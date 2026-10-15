@@ -98,8 +98,14 @@ PIDS+=($!)
 for _ in $(seq 1 60); do grep -q "relay reservation established" "$WORK/gw-b.log" 2>/dev/null && break; sleep 0.5; done
 grep -q "relay reservation established" "$WORK/gw-b.log" || { echo "B 预留失败"; tail -10 "$WORK/gw-b.log"; exit 1; }
 
-B_CIRCUIT=$(curl -s http://127.0.0.1:18094/v1/nodes | sed -n 's/.*"relay_addrs":\["\([^"]*\)"\].*/\1/p' | head -1)
-[ -n "$B_CIRCUIT" ] || { echo "B 未获得 relay_addrs"; cat "$WORK/gw-b.log"; exit 1; }
+B_CIRCUIT=""
+for _ in $(seq 1 40); do
+  B_CIRCUIT=$(curl -s http://127.0.0.1:18094/v1/nodes \
+    | grep -o '"/ip4/10.11.0.1/[^"]*p2p-circuit/p2p/[^"]*"' | head -1 | tr -d '"' || true)
+  [ -n "$B_CIRCUIT" ] && break
+  sleep 0.5
+done
+[ -n "$B_CIRCUIT" ] || { echo "B 未获得可达的 relay_addrs"; cat "$WORK/gw-b.log"; exit 1; }
 echo "B 电路地址: $B_CIRCUIT"
 
 echo "== 启动网关 A（ns-ol-a，NAT 后），经电路地址连接 B =="

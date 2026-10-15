@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/spf13/cobra"
 
@@ -23,6 +24,8 @@ func main() {
 func newRootCmd() *cobra.Command {
 	var configPath string
 	var connectTo []string
+	var connectDelay time.Duration
+	var pingInterval time.Duration
 
 	cmd := &cobra.Command{
 		Use:           "olgw",
@@ -44,12 +47,14 @@ func newRootCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return gateway.Run(ctx, cfg, log, connectTo)
+			return gateway.Run(ctx, cfg, log, connectTo, connectDelay, pingInterval)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
 	cmd.Flags().StringSliceVar(&connectTo, "connect", nil, "debug: dial and ping these multiaddrs (with /p2p/<peer-id>) after start")
+	cmd.Flags().DurationVar(&connectDelay, "connect-delay", 0, "debug: wait before dialing -connect targets (DCUtR needs both sides settled)")
+	cmd.Flags().DurationVar(&pingInterval, "ping-interval", 0, "debug: keep pinging -connect targets at this interval (0 = ping once)")
 	_ = cmd.MarkFlagRequired("config")
 
 	return cmd

@@ -82,12 +82,13 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
+func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, connectDelay, pingInterval time.Duration) error {
 	node, err := p2p.New(p2p.Options{
-		IdentityKeyPath:   cfg.IdentityKey,
-		ListenAddrs:       cfg.Listen,
-		PrivateNetworkKey: cfg.PrivateNetworkKey,
-		Logger:            log,
+		IdentityKeyPath:    cfg.IdentityKey,
+		ListenAddrs:        cfg.Listen,
+		PrivateNetworkKey:  cfg.PrivateNetworkKey,
+		Logger:             log,
+		EnableHolePunching: true,
 	})
 	if err != nil {
 		return err
@@ -100,10 +101,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		"reachable_subnets", cfg.ReachableSubnets,
 	)
 
-	if err := node.DialAndPing(ctx, log, connect); err != nil {
-		return err
-	}
-
+	// 先启动注册与中继预留（产生首个经中继观测的公网地址，DCUtR 服务由此激活），
+	// 再做调试连接——避免对端在打洞处理器就绪前触发。
 	client, err := regclient.New(node.Host, cfg.OlregEndpoints, cfg.RenewInterval.D(), log)
 	if err != nil {
 		return err
@@ -118,6 +117,36 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		}
 	}()
 	go runRelayManager(ctx, node, client, log)
+
+	if len(connect) > 0 {
+		if connectDelay > 0 {
+			log.Info("delaying debug connect", "delay", connectDelay.String())
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-time.After(connectDelay):
+			}
+		}
+		if err := node.DialAndPing(ctx, log, connect); err != nil {
+			return err
+		}
+		if pingInterval > 0 {
+			go func() {
+				t := time.NewTicker(pingInterval)
+				defer t.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case <-t.C:
+						if err := node.DialAndPing(ctx, log, connect); err != nil {
+							log.Warn("periodic ping failed", "err", err)
+						}
+					}
+				}
+			}()
+		}
+	}
 
 	<-ctx.Done()
 	log.Info("olgw shutting down")

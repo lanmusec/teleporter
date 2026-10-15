@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p"
+	"github.com/libp2p/go-libp2p/core/connmgr"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/pnet"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	ma "github.com/multiformats/go-multiaddr"
 
@@ -24,6 +26,11 @@ type Options struct {
 	ListenAddrs       []string
 	PrivateNetworkKey string
 	Logger            *slog.Logger
+
+	// EnableHolePunching 启用 DCUtR 打洞服务（经中继连接后尝试升级直连）。
+	EnableHolePunching bool
+	// ConnectionGater 在连接建立时做准入拦截（如仅允许经中继的入站）。
+	ConnectionGater connmgr.ConnectionGater
 }
 
 type Node struct {
@@ -64,6 +71,13 @@ func New(opts Options) (*Node, error) {
 	}
 	if psk != nil {
 		libp2pOpts = append(libp2pOpts, libp2p.PrivateNetwork(psk))
+	}
+	if opts.ConnectionGater != nil {
+		libp2pOpts = append(libp2pOpts, libp2p.ConnectionGater(opts.ConnectionGater))
+	}
+	if opts.EnableHolePunching {
+		libp2pOpts = append(libp2pOpts,
+			libp2p.EnableHolePunching(holepunch.WithTracer(&slogTracer{log: opts.Logger})))
 	}
 
 	h, err := libp2p.New(libp2pOpts...)
