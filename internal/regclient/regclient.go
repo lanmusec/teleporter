@@ -243,6 +243,22 @@ func (c *Client) ListRelays(ctx context.Context) ([]*protocol.Relay, error) {
 	return r.Relays, nil
 }
 
+// LookupPeer 查询指定网关的可达地址（含中继地址）。
+func (c *Client) LookupPeer(ctx context.Context, id peer.ID) (*protocol.LookupPeerResp, error) {
+	req := &protocol.Request{
+		Kind: &protocol.Request_LookupPeer{LookupPeer: &protocol.LookupPeerReq{PeerId: []byte(id)}},
+	}
+	resp, err := c.Call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	r := resp.GetLookupPeer()
+	if r == nil {
+		return nil, errors.New("unexpected response type for lookup_peer")
+	}
+	return r, nil
+}
+
 // Run 维持注册与心跳：注册成功后按 renewEvery 续约；续约失败则回到注册重试（含退避）。
 func (c *Client) Run(ctx context.Context, params Params) error {
 	backoff := time.Second

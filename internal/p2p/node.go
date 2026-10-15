@@ -103,6 +103,19 @@ func AddrStrings(addrs []ma.Multiaddr) []string {
 	return out
 }
 
+// ParseAddrs 解析字符串形式的 multiaddr 列表。
+func ParseAddrs(ss []string) ([]ma.Multiaddr, error) {
+	out := make([]ma.Multiaddr, 0, len(ss))
+	for _, s := range ss {
+		a, err := ma.NewMultiaddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("parse multiaddr %q: %w", s, err)
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 func usesQUICStack(addr ma.Multiaddr) bool {
 	for _, p := range []int{ma.P_QUIC, ma.P_QUIC_V1, ma.P_WEBTRANSPORT, ma.P_WEBRTC_DIRECT} {
 		if _, err := addr.ValueForProtocol(p); err == nil {

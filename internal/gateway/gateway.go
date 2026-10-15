@@ -19,6 +19,13 @@ type TUNConfig struct {
 	MTU  int    `yaml:"mtu"`
 }
 
+type DatapathConfig struct {
+	// Enabled 打开 TUN 数据面（需 CAP_NET_ADMIN）；关闭时网关仅提供控制面。
+	Enabled bool `yaml:"enabled"`
+	// MSSClamp 在 TCP SYN 上夹紧 MSS，避免经 1350 MTU 隧道时产生分片。
+	MSSClamp bool `yaml:"mss_clamp"`
+}
+
 type Config struct {
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
@@ -27,6 +34,7 @@ type Config struct {
 	ReachableSubnets  []string        `yaml:"reachable_subnets"`
 	RenewInterval     config.Duration `yaml:"renew_interval"`
 	TUN               TUNConfig       `yaml:"tun"`
+	Datapath          DatapathConfig  `yaml:"datapath"`
 	ACLFile           string          `yaml:"acl_file"`
 	Log               config.Log      `yaml:"log"`
 }
@@ -40,6 +48,7 @@ func DefaultConfig() *Config {
 		Listen:        []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
 		RenewInterval: config.Duration(20 * time.Second),
 		TUN:           TUNConfig{Name: "tun0", MTU: 1350},
+		Datapath:      DatapathConfig{Enabled: true, MSSClamp: true},
 		Log:           config.Log{Level: "info"},
 	}
 }
@@ -118,6 +127,18 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}()
 	go runRelayManager(ctx, node, client, log)
 
+	dpDone := make(chan struct{})
+	if cfg.Datapath.Enabled {
+		go func() {
+			defer close(dpDone)
+			if err := runDatapath(ctx, node, client, cfg, log); err != nil {
+				log.Error("datapath exited", "err", err)
+			}
+		}()
+	} else {
+		close(dpDone)
+	}
+
 	if len(connect) > 0 {
 		if connectDelay > 0 {
 			log.Info("delaying debug connect", "delay", connectDelay.String())
@@ -149,6 +170,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}
 
 	<-ctx.Done()
+	select {
+	case <-dpDone: // 等待数据面收尾（清理路由、打印统计）
+	case <-time.After(3 * time.Second):
+	}
 	log.Info("olgw shutting down")
 	return nil
 }
