@@ -29,8 +29,13 @@ systemctl daemon-reload && systemctl enable --now olgw
 - olgw 需要能访问 olreg：`olreg_endpoints` 填 `<地址>/udp/<端口>/quic-v1/p2p/<PeerID>`。
 - 网内设备访问对端虚拟段的两种方式：网关做主路由时设备默认网关指向它；
   旁路由时为设备/DHCP 下发 `对端虚拟段 → 网关` 静态路由（见设计文档 §3.3）。
-- ACL 默认拒绝：用管理 API `POST /v1/acl` 逐条放行（源/目标虚拟段、协议、端口），
-  网关数秒内自动同步生效；审计日志与指标见 olgw 日志与 `metrics_listen`。
+- ACL 默认拒绝：用管理 API 逐条放行（源/目标虚拟段、协议、端口），网关数秒内
+  自动同步生效；审计日志与指标见 olgw 日志与 `metrics_listen`。
+  - 两网互信（一次生成双向）：`POST /v1/acl/trust {"vnet_a":"10.240.0.0/24","vnet_b":"10.240.1.0/24"}`
+  - 全网互信（N 网免逐对配置）：`POST /v1/acl/trust {"vnet_a":"*","vnet_b":"*"}`
+  - 通配符也可直接用于单条规则：`POST /v1/acl {"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`
+  - 说明：`trust` 只是把"双向分别授权"合成一次调用；反伪源校验（源地址必须来自
+    其所属网关）与默认拒绝策略不受通配影响。
 
 ## olreg / olrel systemd（非容器部署）
 

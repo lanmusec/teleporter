@@ -81,3 +81,62 @@ func TestEngineDefaultDeny(t *testing.T) {
 		t.Fatal("nil engine must deny")
 	}
 }
+
+func TestWildcardRules(t *testing.T) {
+	valid := []Rule{
+		{SourceVNet: "*", DestVNet: "*", Protocol: "any"},
+		{SourceVNet: "*", DestVNet: "10.240.2.0/24", Protocol: "icmp"},
+		{SourceVNet: "10.240.1.0/24", DestVNet: "*", Protocol: "tcp", Ports: "443"},
+	}
+	for _, r := range valid {
+		if err := r.Validate(); err != nil {
+			t.Fatalf("valid wildcard rule rejected: %+v: %v", r, err)
+		}
+	}
+
+	engine, err := New([]Rule{
+		{ID: 1, SourceVNet: "*", DestVNet: "10.240.2.0/24", Protocol: "icmp"},
+		{ID: 2, SourceVNet: "10.240.1.0/24", DestVNet: "*", Protocol: "tcp", Ports: "443"},
+		{ID: 3, SourceVNet: "*", DestVNet: "*", Protocol: "udp", Ports: "53"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		src, dst string
+		proto    uint8
+		port     uint16
+		wantID   uint64
+		wantOK   bool
+	}{
+		{"10.240.9.1", "10.240.2.5", 1, 0, 1, true},   // 任意源 -> 段B icmp
+		{"10.240.1.5", "10.240.9.5", 6, 443, 2, true}, // 段A -> 任意 tcp/443
+		{"10.240.1.5", "10.240.9.5", 6, 80, 0, false}, // 端口不匹配
+		{"10.240.9.1", "10.240.8.1", 17, 53, 3, true}, // 全网信任 udp/53
+		{"10.240.9.1", "10.240.8.1", 6, 53, 0, false}, // 协议不匹配
+	}
+	for _, c := range cases {
+		id, ok := engine.Allow(net.ParseIP(c.src), net.ParseIP(c.dst), c.proto, c.port)
+		if ok != c.wantOK || (ok && id != c.wantID) {
+			t.Fatalf("Allow(%s->%s proto=%d port=%d) = %d,%v want %d,%v",
+				c.src, c.dst, c.proto, c.port, id, ok, c.wantID, c.wantOK)
+		}
+	}
+
+	// 全网互信单规则
+	mesh, err := New([]Rule{{ID: 9, SourceVNet: "*", DestVNet: "*", Protocol: "any"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := mesh.Allow(net.ParseIP("10.240.1.1"), net.ParseIP("10.240.2.1"), 6, 1); !ok {
+		t.Fatal("* -> * any 应放行任意跨网流量")
+	}
+}
+
+func TestRuleReversed(t *testing.T) {
+	r := Rule{SourceVNet: "10.240.1.0/24", DestVNet: "10.240.2.0/24", Protocol: "tcp", Ports: "80"}
+	rev := r.Reversed()
+	if rev.SourceVNet != r.DestVNet || rev.DestVNet != r.SourceVNet || rev.Protocol != r.Protocol || rev.Ports != r.Ports || rev.ID != 0 {
+		t.Fatalf("Reversed = %+v", rev)
+	}
+}

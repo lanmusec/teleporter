@@ -178,3 +178,118 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 		t.Fatalf("route mismatch: %s %v", pid, ok)
 	}
 }
+
+// TestThreeGatewayMesh 验证 >2 个网关的全互联：三张网两两互通
+// （C 最后加入，A/B 的路由表经重注册/Sync 自动补齐），并保持跨对端反伪源。
+func TestThreeGatewayMesh(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	regNode, err := p2p.New(p2p.Options{
+		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		Logger:          testLog(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { regNode.Close() })
+
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv, err := server.New(server.Options{
+		Host: regNode.Host, Store: store.NewMem(), Pool: pool,
+		TTL: time.Minute, Log: testLog(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	go srv.Run(ctx)
+	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
+
+	gwA := newGWEnv(t, ctx, "mesh-a", regAddr, "192.168.1.0/24")
+	gwB := newGWEnv(t, ctx, "mesh-b", regAddr, "192.168.2.0/24")
+	gwC := newGWEnv(t, ctx, "mesh-c", regAddr, "192.168.3.0/24")
+	// 重注册拉齐路由（生产环境由 Sync 巡检自动完成）
+	gwA.refresh(t, ctx, "192.168.1.0/24")
+	gwB.refresh(t, ctx, "192.168.2.0/24")
+	gwC.refresh(t, ctx, "192.168.3.0/24")
+
+	gws := []*gwEnv{gwA, gwB, gwC}
+	for _, x := range gws {
+		for _, y := range gws {
+			if x != y {
+				x.tm.Ensure(ctx, y.node.Host.ID())
+			}
+		}
+	}
+
+	type ep struct{ real, virt net.IP }
+	epOf := func(gw *gwEnv) ep {
+		// 真实网段 192.168.<x>.0/24：第三段取自网段地址
+		real := net.ParseIP(fmt.Sprintf("192.168.%d.50", gw.table.own[0].real.IP.To4()[2]))
+		return ep{real: real, virt: vnet.Translate(real, gw.table.own[0].real, gw.table.own[0].vnet)}
+	}
+	a, b, c := epOf(gwA), epOf(gwB), epOf(gwC)
+
+	// 前置断言：路由与源翻译就绪（曾在高负载下出现一次未复现的丢包，
+	// 丢包点已加 Debug 日志；此处断言便于定位）
+	if pid, ok := gwA.table.matchPeer(b.virt); !ok {
+		t.Fatalf("matchPeer(%s) 失败；A peers=%v", b.virt, gwA.table.peerRoutes())
+	} else if pid != gwB.node.Host.ID() {
+		t.Fatalf("matchPeer(%s) 指向 %s，期望 %s", b.virt, pid, gwB.node.Host.ID())
+	}
+	if _, ok := gwA.table.toVnet(a.real); !ok {
+		t.Fatalf("toVnet(%s) 失败；A own=%v", a.real, gwA.table.own)
+	}
+
+	check := func(name string, from, sink *gwEnv, src, dst ep) {
+		t.Helper()
+		sink.fio.reset()
+		from.dp.handleFromLAN(ctx, buildIPv4UDP(t, src.real, dst.virt, 40000, 53, []byte(name)))
+		deadline := time.Now().Add(10 * time.Second)
+		for time.Now().Before(deadline) && sink.fio.lastWrite() == nil {
+			time.Sleep(20 * time.Millisecond)
+		}
+		if sink.fio.lastWrite() == nil {
+			t.Fatalf("%s 未送达: from(rx_lan=%d tx_tun=%d dropLAN=%d dropSend=%d) sink(rx_tun=%d dropTun=%d dropACL=%d)",
+				name, from.dp.stats.rxFromLAN.Load(), from.dp.stats.txToTunnel.Load(),
+				from.dp.stats.dropLAN.Load(), from.dp.stats.dropSend.Load(),
+				sink.dp.stats.rxFromTunnel.Load(), sink.dp.stats.dropTunnel.Load(), sink.dp.stats.dropACL.Load())
+		}
+		h, err := parseIPv4(sink.fio.lastWrite())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if net.IP(h.src[:]).String() != src.virt.String() || net.IP(h.dst[:]).String() != dst.real.String() {
+			t.Fatalf("%s 翻译 = %s -> %s，期望 %s -> %s", name, h.src, h.dst, src.virt, dst.real)
+		}
+		verifyChecksums(t, sink.fio.lastWrite())
+	}
+
+	check("A→B", gwA, gwB, a, b)
+	check("A→C", gwA, gwC, a, c)
+	check("B→A", gwB, gwA, b, a)
+	check("B→C", gwB, gwC, b, c)
+	check("C→A", gwC, gwA, c, a)
+	check("C→B", gwC, gwB, c, b)
+
+	// 路由均指向正确的对端
+	if pid, ok := gwA.table.matchPeer(c.virt); !ok || pid != gwC.node.Host.ID() {
+		t.Fatalf("A 路由未指向 C: %s %v", pid, ok)
+	}
+	if pid, ok := gwC.table.matchPeer(b.virt); !ok || pid != gwB.node.Host.ID() {
+		t.Fatalf("C 路由未指向 B: %s %v", pid, ok)
+	}
+
+	// 跨对端反伪源：B 的隧道上伪造 C 网段源地址必须被丢弃
+	spoof := buildIPv4UDP(t, c.virt, a.virt, 53, 40000, []byte("spoof"))
+	dropsBefore := gwA.dp.stats.dropTunnel.Load()
+	gwA.dp.handleFromTunnel(gwB.node.Host.ID(), spoof)
+	if gwA.dp.stats.dropTunnel.Load() != dropsBefore+1 {
+		t.Fatal("跨对端伪源未被丢弃")
+	}
+}

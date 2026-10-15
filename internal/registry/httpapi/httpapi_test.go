@@ -133,3 +133,67 @@ func TestACLEndpoints(t *testing.T) {
 		t.Fatalf("double delete status = %d, want 404", dresp2.StatusCode)
 	}
 }
+
+func TestACLTrustEndpoint(t *testing.T) {
+	st := store.NewMem()
+	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+
+	post := func(body string) (int, map[string]any) {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/v1/acl/trust", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// 双向互信：一条请求生成两个方向
+	code, body := post(`{"vnet_a":"10.240.1.0/24","vnet_b":"10.240.2.0/24"}`)
+	if code != http.StatusOK {
+		t.Fatalf("trust status = %d, body = %v", code, body)
+	}
+	rules, _ := body["rules"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("trust rules = %v", body["rules"])
+	}
+	r0 := rules[0].(map[string]any)
+	r1 := rules[1].(map[string]any)
+	if r0["source_vnet"] != "10.240.1.0/24" || r0["dest_vnet"] != "10.240.2.0/24" || r0["protocol"] != "any" {
+		t.Fatalf("forward rule = %v", r0)
+	}
+	if r1["source_vnet"] != "10.240.2.0/24" || r1["dest_vnet"] != "10.240.1.0/24" {
+		t.Fatalf("reverse rule = %v", r1)
+	}
+
+	// 通配符全网互信（a==b="*"）：单条规则
+	code, body = post(`{"vnet_a":"*","vnet_b":"*","protocol":"icmp"}`)
+	if code != http.StatusOK {
+		t.Fatalf("wildcard trust status = %d", code)
+	}
+	if rules, _ := body["rules"].([]any); len(rules) != 1 {
+		t.Fatalf("wildcard trust rules = %v", body["rules"])
+	} else if r := rules[0].(map[string]any); r["source_vnet"] != "*" || r["dest_vnet"] != "*" {
+		t.Fatalf("wildcard rule = %v", r)
+	}
+
+	// 非法网段 → 400
+	if code, _ := post(`{"vnet_a":"bad","vnet_b":"10.240.2.0/24"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid trust status = %d", code)
+	}
+
+	// 总计 3 条规则落库
+	resp, err := http.Get(srv.URL + "/v1/acl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var list map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&list)
+	if rules, _ := list["rules"].([]any); len(rules) != 3 {
+		t.Fatalf("total rules = %v", list["rules"])
+	}
+}

@@ -101,6 +101,51 @@ func Handler(s store.Store, log *slog.Logger) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "revision": rev})
 	})
 
+	// 互信便捷入口：一次调用生成两个方向的规则（direction 独立授权仍然成立，
+	// 只是免去漏配反向方向的负担）。支持通配符 "*"：{"vnet_a":"*","vnet_b":"*"}
+	// 即全网互信（生成单条 "* -> *" 规则）。
+	mux.HandleFunc("POST /v1/acl/trust", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			VnetA    string `json:"vnet_a"`
+			VnetB    string `json:"vnet_b"`
+			Protocol string `json:"protocol"`
+			Ports    string `json:"ports"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if req.Protocol == "" {
+			req.Protocol = "any"
+		}
+		forward := acl.Rule{SourceVNet: req.VnetA, DestVNet: req.VnetB, Protocol: req.Protocol, Ports: req.Ports}
+		if err := forward.Validate(); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+
+		rules := []acl.Rule{forward}
+		if req.VnetA != req.VnetB {
+			rules = append(rules, forward.Reversed())
+		}
+		var saved []acl.Rule
+		var rev uint64
+		for _, rule := range rules {
+			s, r2, err := s.PutACL(r.Context(), rule)
+			if err != nil {
+				log.Error("http put acl (trust)", "err", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+				return
+			}
+			saved = append(saved, s)
+			rev = r2
+		}
+		log.Info("acl trust saved",
+			"vnet_a", req.VnetA, "vnet_b", req.VnetB,
+			"protocol", req.Protocol, "ports", req.Ports, "rules", len(saved), "revision", rev)
+		writeJSON(w, http.StatusOK, map[string]any{"rules": saved, "revision": rev})
+	})
+
 	return mux
 }
 

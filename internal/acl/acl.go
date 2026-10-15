@@ -1,5 +1,7 @@
 // Package acl 实现访问控制规则模型：默认拒绝，逐条授权
 // （源虚拟段 -> 目标虚拟段，可选协议与目的端口），两个方向分别授权。
+// 源/目标支持通配符 "*"（匹配任意虚拟段），如 "* -> * any" 即全网互信；
+// 建议用 httpapi 的 /v1/acl/trust 一键生成双向规则，避免漏配反向方向。
 package acl
 
 import (
@@ -9,19 +11,22 @@ import (
 	"strings"
 )
 
+// Wildcard 表示匹配任意虚拟段。
+const Wildcard = "*"
+
 type Rule struct {
 	ID         uint64 `json:"id"`
-	SourceVNet string `json:"source_vnet"`
-	DestVNet   string `json:"dest_vnet"`
-	Protocol   string `json:"protocol"` // tcp | udp | icmp | any
-	Ports      string `json:"ports"`    // "80,443,8000-9000"，空 = 任意端口
+	SourceVNet string `json:"source_vnet"` // CIDR 或 "*"
+	DestVNet   string `json:"dest_vnet"`   // CIDR 或 "*"
+	Protocol   string `json:"protocol"`    // tcp | udp | icmp | any
+	Ports      string `json:"ports"`       // "80,443,8000-9000"，空 = 任意端口
 }
 
 func (r Rule) Validate() error {
-	if _, err := parseCIDR(r.SourceVNet); err != nil {
+	if _, _, err := parseVNet(r.SourceVNet); err != nil {
 		return fmt.Errorf("source_vnet: %w", err)
 	}
-	if _, err := parseCIDR(r.DestVNet); err != nil {
+	if _, _, err := parseVNet(r.DestVNet); err != nil {
 		return fmt.Errorf("dest_vnet: %w", err)
 	}
 	switch r.Protocol {
@@ -38,6 +43,20 @@ func (r Rule) Validate() error {
 		return fmt.Errorf("ports: %w", err)
 	}
 	return nil
+}
+
+// Reversed 返回方向互换的副本（ID 清零，用于互信配对创建）。
+func (r Rule) Reversed() Rule {
+	return Rule{SourceVNet: r.DestVNet, DestVNet: r.SourceVNet, Protocol: r.Protocol, Ports: r.Ports}
+}
+
+// parseVNet 解析虚拟段；"*" 表示任意（返回 any=true 与 nil 网段）。
+func parseVNet(s string) (*net.IPNet, bool, error) {
+	if strings.TrimSpace(s) == Wildcard {
+		return nil, true, nil
+	}
+	n, err := parseCIDR(s)
+	return n, false, err
 }
 
 func parseCIDR(s string) (*net.IPNet, error) {
@@ -89,11 +108,13 @@ type Engine struct {
 }
 
 type compiledRule struct {
-	id     uint64
-	source *net.IPNet
-	dest   *net.IPNet
-	proto  uint8 // 0 = any
-	ports  []portRange
+	id        uint64
+	source    *net.IPNet // nil 表示任意（sourceAny）
+	dest      *net.IPNet // nil 表示任意（destAny）
+	sourceAny bool
+	destAny   bool
+	proto     uint8 // 0 = any
+	ports     []portRange
 }
 
 // New 编译规则集；nil 或空 slice 得到"默认拒绝"的空引擎。
@@ -113,8 +134,8 @@ func compile(r Rule) (compiledRule, error) {
 	if err := r.Validate(); err != nil {
 		return compiledRule{}, err
 	}
-	src, _ := parseCIDR(r.SourceVNet)
-	dst, _ := parseCIDR(r.DestVNet)
+	src, srcAny, _ := parseVNet(r.SourceVNet)
+	dst, dstAny, _ := parseVNet(r.DestVNet)
 	ports, err := parsePorts(r.Ports)
 	if err != nil {
 		return compiledRule{}, err
@@ -128,7 +149,10 @@ func compile(r Rule) (compiledRule, error) {
 	case "icmp":
 		proto = 1
 	}
-	return compiledRule{id: r.ID, source: src, dest: dst, proto: proto, ports: ports}, nil
+	return compiledRule{
+		id: r.ID, source: src, dest: dst, sourceAny: srcAny, destAny: dstAny,
+		proto: proto, ports: ports,
+	}, nil
 }
 
 func (e *Engine) RuleCount() int {
@@ -145,7 +169,10 @@ func (e *Engine) Allow(src, dst net.IP, l4Proto uint8, dstPort uint16) (uint64, 
 		return 0, false
 	}
 	for _, r := range e.rules {
-		if !r.source.Contains(src) || !r.dest.Contains(dst) {
+		if !r.sourceAny && !r.source.Contains(src) {
+			continue
+		}
+		if !r.destAny && !r.dest.Contains(dst) {
 			continue
 		}
 		if r.proto != 0 && r.proto != l4Proto {

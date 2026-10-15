@@ -40,6 +40,12 @@ func (f *fakeIO) lastWrite() []byte {
 	return f.writes[len(f.writes)-1]
 }
 
+func (f *fakeIO) reset() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.writes = nil
+}
+
 type fakeSender struct {
 	mu   sync.Mutex
 	pkts map[peer.ID][][]byte

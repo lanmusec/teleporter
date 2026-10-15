@@ -236,11 +236,13 @@ func (d *Datapath) handleFromLAN(ctx context.Context, pkt []byte) {
 	toPeer, ok := table.matchPeer(dst)
 	if !ok {
 		d.stats.dropLAN.Add(1)
+		d.log.Debug("drop LAN packet: no route for dst", "dst", dst.String(), "peer_routes", table.peerRoutes())
 		return
 	}
 	newSrc, ok := table.toVnet(net.IP(h.src[:]))
 	if !ok {
 		d.stats.dropLAN.Add(1)
+		d.log.Debug("drop LAN packet: src outside reachable subnets", "src", net.IP(h.src[:]).String())
 		return
 	}
 	sport, dport := l4Ports(pkt, h)
