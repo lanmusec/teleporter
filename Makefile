@@ -1,0 +1,32 @@
+MODULE    := github.com/njarr/overlink
+BINS      := olreg olrel olgw
+PLATFORMS := linux/amd64 linux/arm64
+
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
+COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
+DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+
+LDFLAGS := -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.Date=$(DATE)
+
+.PHONY: build build-all vet test clean
+
+build:
+	@mkdir -p bin
+	@for bin in $(BINS); do \
+		go build -ldflags '$(LDFLAGS)' -o bin/$$bin ./cmd/$$bin || exit 1; \
+	done
+
+build-all:
+	@mkdir -p bin
+	@for bin in $(BINS); do for plat in $(PLATFORMS); do \
+		GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/$$bin-$${plat%/*}-$${plat#*/} ./cmd/$$bin || exit 1; \
+	done; done
+
+vet:
+	go vet ./...
+
+test:
+	go test ./...
+
+clean:
+	rm -rf bin

@@ -1,0 +1,12 @@
+olgw:
+  identity_key: /var/lib/olgw/olgw.key
+  olreg_endpoints:
+    - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWOlregPlaceholder
+  reachable_subnets:
+    - 192.168.1.0/24
+  tun:
+    name: tun0
+    mtu: 1350
+  acl_file: /var/lib/olgw/acl.json
+  log:
+    level: info
