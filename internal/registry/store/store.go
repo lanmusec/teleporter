@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"time"
+
+	"github.com/njarr/overlink/internal/acl"
 )
 
 // Vnet 是一个真实网段到虚拟段的分配结果。
@@ -58,6 +60,13 @@ type Store interface {
 	// ExpireRelays 摘除 LastSeen 早于 before 的中继，返回 PeerID（升序）。
 	ExpireRelays(ctx context.Context, before time.Time) ([]string, error)
 	ListRelays(ctx context.Context) ([]Relay, error)
+
+	// PutACL 新增（ID=0，分配 ID）或替换（ID>0）规则，递增 revision，
+	// 返回持久化后的规则与新 revision。
+	PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64, error)
+	// DeleteACL 删除规则并递增 revision；不存在返回 ErrNotFound。
+	DeleteACL(ctx context.Context, id uint64) (uint64, error)
+	ListACL(ctx context.Context) ([]acl.Rule, error)
 
 	Close() error
 }

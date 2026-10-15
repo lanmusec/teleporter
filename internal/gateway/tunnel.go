@@ -51,12 +51,17 @@ type tunnelManager struct {
 	rxMu sync.RWMutex
 	rx   func(from peer.ID, pkt []byte)
 
-	mu      sync.Mutex
-	tunnels map[peer.ID]*tunnel
+	mu       sync.Mutex
+	tunnels  map[peer.ID]*tunnel
+	ensuring map[peer.ID]bool
 }
 
 func newTunnelManager(h host.Host, client *regclient.Client, log *slog.Logger) *tunnelManager {
-	return &tunnelManager{host: h, client: client, log: log, tunnels: make(map[peer.ID]*tunnel)}
+	return &tunnelManager{
+		host: h, client: client, log: log,
+		tunnels:  make(map[peer.ID]*tunnel),
+		ensuring: make(map[peer.ID]bool),
+	}
 }
 
 func (m *tunnelManager) setRx(rx func(peer.ID, []byte)) {
@@ -94,17 +99,31 @@ func (m *tunnelManager) Ensure(ctx context.Context, to peer.ID) {
 	}
 }
 
-// ensureIfMissing 仅在缺少存活隧道时建立（周期巡检用）。
+// ensureIfMissing 仅在缺少存活隧道时建立（周期巡检用，单飞、可并发调用）；
+// 绑定连接已被 swarm 剪枝/更换的隧道会被重建。
 func (m *tunnelManager) ensureIfMissing(ctx context.Context, to peer.ID) {
 	m.mu.Lock()
-	t, ok := m.tunnels[to]
-	m.mu.Unlock()
-	if ok && !t.isDead() {
+	if t, ok := m.tunnels[to]; ok {
+		if t.connActive() {
+			m.mu.Unlock()
+			return
+		}
+		delete(m.tunnels, to)
+		t.close()
+	}
+	if m.ensuring[to] {
+		m.mu.Unlock()
 		return
 	}
-	if _, err := m.get(ctx, to); err != nil {
-		m.log.Debug("tunnel ensure retry pending", "peer", to.String(), "err", err)
-	}
+	m.ensuring[to] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.ensuring, to)
+		m.mu.Unlock()
+	}()
+
+	m.Ensure(ctx, to)
 }
 
 func (m *tunnelManager) get(ctx context.Context, to peer.ID) (*tunnel, error) {
@@ -214,10 +233,12 @@ func (t *tunnel) establish(ctx context.Context) error {
 		}
 	}
 
-	// stream 模式（中继连接或非 QUIC 传输）
+	// stream 模式（中继连接或非 QUIC 传输）；
+	// 注意：swarm 的 NewStream 默认拒绝复用受限（中继）连接，须显式允许。
 	sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	stream, err := m.host.NewStream(sctx, t.peer, libp2pprotocol.ID(tunnelProtocolID))
+	stream, err := m.host.NewStream(
+		network.WithAllowLimitedConn(sctx, "tunnel"), t.peer, libp2pprotocol.ID(tunnelProtocolID))
 	if err != nil {
 		return fmt.Errorf("open tunnel stream: %w", err)
 	}
@@ -269,10 +290,10 @@ func (t *tunnel) send(pkt []byte) error {
 	t.mu.Unlock()
 
 	if qc != nil {
-		// 连接可能已被 swarm 剪除（双向同时拨号产生重复连接）：
-		// 在死连接上发 datagram 会静默黑洞，这里显式检测并触发重建。
-		if err := qc.Context().Err(); err != nil {
-			return fmt.Errorf("tunnel connection closed: %w", err)
+		// 绑定连接可能已被 swarm 剪除（双向同时拨号产生重复连接）或被替换：
+		// 在死连接上发 datagram 会静默黑洞，这里显式校验并触发重建。
+		if !t.connActive() {
+			return errors.New("tunnel connection superseded or closed")
 		}
 		err := qc.SendDatagram(frame)
 		var tooLarge *quic.DatagramTooLargeError
@@ -346,6 +367,38 @@ func (t *tunnel) isDead() bool {
 	return t.dead
 }
 
+// connActive 校验隧道绑定的连接仍是当前对端的活跃连接。
+func (t *tunnel) connActive() bool {
+	t.mu.Lock()
+	qc, stream, dead := t.qc, t.stream, t.dead
+	t.mu.Unlock()
+	if dead {
+		return false
+	}
+	if qc != nil {
+		if qc.Context().Err() != nil {
+			return false
+		}
+		for _, c := range t.mgr.host.Network().ConnsToPeer(t.peer) {
+			var x *quic.Conn
+			if c.As(&x) && x == qc {
+				return true
+			}
+		}
+		return false
+	}
+	if stream != nil {
+		sc := stream.Conn()
+		for _, c := range t.mgr.host.Network().ConnsToPeer(t.peer) {
+			if c == sc {
+				return true
+			}
+		}
+		return false
+	}
+	return false
+}
+
 func (t *tunnel) markDead() {
 	t.mu.Lock()
 	t.dead = true
@@ -367,9 +420,23 @@ func (t *tunnel) close() {
 }
 
 // resolveConn 返回对端的可用连接：优先直连，否则中继；无连接时经注册中心查地址并拨号。
+// 拨号竞争裁决：双方同时 Ensure 时，peer ID 较大的一方先短暂等待对端入站连接，
+// 避免双向同时拨号产生重复连接（swarm 剪枝后各自绑定不同连接导致 datagram 黑洞）。
 func resolveConn(ctx context.Context, h host.Host, client *regclient.Client, to peer.ID) (network.Conn, error) {
 	if c := bestConn(h, to); c != nil {
 		return c, nil
+	}
+	if h.ID().String() > to.String() {
+		deadline := time.Now().Add(1500 * time.Millisecond)
+		for time.Now().Before(deadline) {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			time.Sleep(100 * time.Millisecond)
+			if c := bestConn(h, to); c != nil {
+				return c, nil
+			}
+		}
 	}
 	rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()

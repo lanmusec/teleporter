@@ -1,0 +1,12 @@
+olreg:
+  listen:
+    - /ip4/0.0.0.0/udp/4001/quic-v1
+  identity_key: /var/lib/overlink/olreg.key
+  http_listen: 0.0.0.0:8090
+  metrics_listen: 0.0.0.0:9101
+  lease_ttl: 60s
+  vnet_pool: 10.240.0.0/12
+  store:
+    dsn: postgres://overlink:overlink@postgres:5432/overlink?sslmode=disable
+  log:
+    level: info

@@ -34,6 +34,15 @@ func (e *RegistryError) Error() string {
 	return fmt.Sprintf("registry error %s: %s", e.Code, e.Message)
 }
 
+// State 是注册中心下发状态的本地快照：虚拟段分配、路由表、ACL、revision。
+// 由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
+type State struct {
+	Vnets    []*protocol.VnetAssignment
+	Routes   []*protocol.Route
+	ACL      []*protocol.AclRule
+	Revision uint64
+}
+
 type Client struct {
 	host       host.Host
 	endpoints  []peer.AddrInfo
@@ -43,7 +52,7 @@ type Client struct {
 
 	mu         sync.Mutex
 	preferred  int
-	snapshot   *protocol.RegisterResp
+	state      *State
 	relayAddrs []string
 }
 
@@ -147,7 +156,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 		return nil, errors.New("unexpected response type for register")
 	}
 	c.mu.Lock()
-	c.snapshot = r
+	c.state = &State{Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision}
 	c.mu.Unlock()
 
 	c.log.Info("registered with olreg",
@@ -171,12 +180,39 @@ func (c *Client) Renew(ctx context.Context) error {
 	if r == nil {
 		return errors.New("unexpected response type for renew")
 	}
-	c.mu.Lock()
-	if c.snapshot != nil {
-		c.snapshot.Revision = r.Revision
-	}
-	c.mu.Unlock()
 	return nil
+}
+
+// Sync 拉取最新路由与 ACL；revision 变化时整体替换本地状态（保留虚拟段分配）。
+// 未注册（无本地状态）时不执行——避免发布缺少虚拟段分配的残缺状态。
+func (c *Client) Sync(ctx context.Context) (bool, error) {
+	c.mu.Lock()
+	cur := c.state
+	c.mu.Unlock()
+	if cur == nil {
+		return false, nil
+	}
+
+	req := &protocol.Request{
+		Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{SinceRevision: cur.Revision}},
+	}
+	resp, err := c.Call(ctx, req)
+	if err != nil {
+		return false, err
+	}
+	r := resp.GetSync()
+	if r == nil {
+		return false, errors.New("unexpected response type for sync")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.state == nil || c.state.Revision == r.Revision {
+		return false, nil
+	}
+	next := &State{Routes: r.Routes, ACL: r.Acl, Revision: r.Revision, Vnets: c.state.Vnets}
+	c.state = next
+	return true, nil
 }
 
 // SetRelayAddrs 设置中继可达地址（/p2p-circuit 形式），随下次注册上报。
@@ -189,7 +225,7 @@ func (c *Client) SetRelayAddrs(addrs []string) {
 // ForceReRegister 使 Run 循环立即重新注册（例如中继地址变化后）。
 func (c *Client) ForceReRegister() {
 	c.mu.Lock()
-	c.snapshot = nil
+	c.state = nil
 	c.mu.Unlock()
 	select {
 	case c.kick <- struct{}{}:
@@ -197,11 +233,11 @@ func (c *Client) ForceReRegister() {
 	}
 }
 
-// Snapshot 返回最近一次注册的响应（虚拟段分配、路由、revision）。
-func (c *Client) Snapshot() *protocol.RegisterResp {
+// State 返回最近一次注册/同步的状态快照（虚拟段分配、路由、ACL、revision）。
+func (c *Client) State() *State {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.snapshot
+	return c.state
 }
 
 type RelayParams struct {
@@ -259,14 +295,15 @@ func (c *Client) LookupPeer(ctx context.Context, id peer.ID) (*protocol.LookupPe
 	return r, nil
 }
 
-// Run 维持注册与心跳：注册成功后按 renewEvery 续约；续约失败则回到注册重试（含退避）。
+// Run 维持注册、心跳与状态同步：注册成功后按 renewEvery 续约并按同频
+// 拉取 Sync（路由/ACL 变化即时生效）；续约失败则回到注册重试（含退避）。
 func (c *Client) Run(ctx context.Context, params Params) error {
 	backoff := time.Second
 	for {
 		if ctx.Err() != nil {
 			return nil
 		}
-		if c.Snapshot() == nil {
+		if c.State() == nil {
 			if _, err := c.Register(ctx, params); err != nil {
 				c.log.Warn("register failed", "err", err, "retry_in", backoff.String())
 				if !sleepCtx(ctx, backoff) {
@@ -288,8 +325,15 @@ func (c *Client) Run(ctx context.Context, params Params) error {
 		if err := c.Renew(ctx); err != nil {
 			c.log.Warn("renew failed; will re-register", "err", err)
 			c.mu.Lock()
-			c.snapshot = nil
+			c.state = nil
 			c.mu.Unlock()
+			continue
+		}
+		if changed, err := c.Sync(ctx); err != nil {
+			c.log.Warn("state sync failed", "err", err)
+		} else if changed {
+			st := c.State()
+			c.log.Info("state updated", "revision", st.Revision, "routes", len(st.Routes), "acl", len(st.ACL))
 		}
 	}
 }

@@ -13,7 +13,9 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
 	ma "github.com/multiformats/go-multiaddr"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/registry/store"
 	"github.com/njarr/overlink/internal/vnet"
@@ -28,7 +30,15 @@ type Options struct {
 	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
 	SweepEvery time.Duration
 
+	// Metrics 非 nil 时注册 RPC 指标（方法计数与耗时）。
+	Metrics prometheus.Registerer
+
 	Log *slog.Logger
+}
+
+type rpcMetrics struct {
+	requests *prometheus.CounterVec
+	duration *prometheus.HistogramVec
 }
 
 type Server struct {
@@ -38,6 +48,7 @@ type Server struct {
 	ttl        time.Duration
 	sweepEvery time.Duration
 	log        *slog.Logger
+	metrics    *rpcMetrics
 }
 
 func New(opts Options) (*Server, error) {
@@ -51,14 +62,28 @@ func New(opts Options) (*Server, error) {
 	if every <= 0 {
 		every = max(opts.TTL/3, time.Second)
 	}
-	return &Server{
+	s := &Server{
 		host:       opts.Host,
 		store:      opts.Store,
 		pool:       opts.Pool,
 		ttl:        opts.TTL,
 		sweepEvery: every,
 		log:        opts.Log,
-	}, nil
+	}
+	if opts.Metrics != nil {
+		s.metrics = &rpcMetrics{
+			requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+				Name: "olreg_rpc_requests_total", Help: "Registry RPC requests by method and result."},
+				[]string{"method", "result"}),
+			duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+				Name:    "olreg_rpc_duration_seconds",
+				Help:    "Registry RPC duration by method.",
+				Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1},
+			}, []string{"method"}),
+		}
+		opts.Metrics.MustRegister(s.metrics.requests, s.metrics.duration)
+	}
+	return s, nil
 }
 
 func (s *Server) Start() {
@@ -110,10 +135,40 @@ func (s *Server) handleStream(stream network.Stream) {
 		return
 	}
 
+	method := requestMethod(&req)
+	start := time.Now()
 	resp := s.dispatch(context.Background(), remote, &req)
+	if s.metrics != nil {
+		result := "ok"
+		if resp.GetError() != nil {
+			result = "error"
+		}
+		s.metrics.requests.WithLabelValues(method, result).Inc()
+		s.metrics.duration.WithLabelValues(method).Observe(time.Since(start).Seconds())
+	}
+
 	if err := protocol.WriteMsg(stream, resp); err != nil {
 		s.log.Warn("write registry response", "peer", remote.String(), "err", err)
 		stream.Reset()
+	}
+}
+
+func requestMethod(req *protocol.Request) string {
+	switch req.Kind.(type) {
+	case *protocol.Request_Register:
+		return "register"
+	case *protocol.Request_Renew:
+		return "renew"
+	case *protocol.Request_LookupPeer:
+		return "lookup_peer"
+	case *protocol.Request_RegisterRelay:
+		return "register_relay"
+	case *protocol.Request_ListRelays:
+		return "list_relays"
+	case *protocol.Request_Sync:
+		return "sync"
+	default:
+		return "unknown"
 	}
 }
 
@@ -129,6 +184,8 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Req
 		return s.handleRegisterRelay(ctx, remote, k.RegisterRelay)
 	case *protocol.Request_ListRelays:
 		return s.handleListRelays(ctx, remote, k.ListRelays)
+	case *protocol.Request_Sync:
+		return s.handleSync(ctx, remote, k.Sync)
 	default:
 		return errResp("bad_request", "unknown request kind")
 	}
@@ -224,6 +281,11 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		s.log.Error("list routes", "err", err)
 		return errResp("internal", "store failure")
 	}
+	aclRules, err := s.store.ListACL(ctx)
+	if err != nil {
+		s.log.Error("list acl", "err", err)
+		return errResp("internal", "store failure")
+	}
 
 	resp := &protocol.RegisterResp{Revision: rev}
 	for _, v := range assignments {
@@ -239,6 +301,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 			Subnet:   r.Subnet,
 			PeerId:   peerIDBytes(r.PeerID),
 		})
+	}
+	for _, r := range aclRules {
+		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
 
 	s.log.Info("node registered",
@@ -356,6 +421,59 @@ func (s *Server) handleListRelays(ctx context.Context, remote peer.ID, _ *protoc
 	}
 	s.log.Debug("relays listed", "from", remote.String(), "count", len(relays))
 	return &protocol.Response{Kind: &protocol.Response_ListRelays{ListRelays: resp}}
+}
+
+// handleSync 返回最新路由与 ACL 全量快照（MVP：revision 变化即全量，
+// 接口形态已为增量预留 since_revision）。
+func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.SyncReq) *protocol.Response {
+	routes, err := s.store.Routes(ctx)
+	if err != nil {
+		s.log.Error("list routes", "err", err)
+		return errResp("internal", "store failure")
+	}
+	aclRules, err := s.store.ListACL(ctx)
+	if err != nil {
+		s.log.Error("list acl", "err", err)
+		return errResp("internal", "store failure")
+	}
+	rev, err := s.store.Revision(ctx)
+	if err != nil {
+		s.log.Error("read revision", "err", err)
+		return errResp("internal", "store failure")
+	}
+	resp := &protocol.SyncResp{Revision: rev}
+	for _, r := range routes {
+		resp.Routes = append(resp.Routes, &protocol.Route{
+			VnetCidr: r.VnetCIDR,
+			Subnet:   r.Subnet,
+			PeerId:   peerIDBytes(r.PeerID),
+		})
+	}
+	for _, r := range aclRules {
+		resp.Acl = append(resp.Acl, aclToProto(r))
+	}
+	s.log.Debug("sync served", "from", remote.String(), "revision", rev, "routes", len(routes), "acl", len(aclRules))
+	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
+}
+
+func aclToProto(r acl.Rule) *protocol.AclRule {
+	return &protocol.AclRule{
+		Id:         r.ID,
+		SourceVnet: r.SourceVNet,
+		DestVnet:   r.DestVNet,
+		Protocol:   r.Protocol,
+		Ports:      r.Ports,
+	}
+}
+
+func aclFromProto(r *protocol.AclRule) acl.Rule {
+	return acl.Rule{
+		ID:         r.Id,
+		SourceVNet: r.SourceVnet,
+		DestVNet:   r.DestVnet,
+		Protocol:   r.Protocol,
+		Ports:      r.Ports,
+	}
 }
 
 // peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。

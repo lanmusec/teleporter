@@ -15,5 +15,6 @@ olgw:
     enabled: true          # 打开 TUN 数据面（需 CAP_NET_ADMIN 与 /dev/net/tun）
     mss_clamp: true        # 在 TCP SYN 上夹紧 MSS，避免经隧道产生分片
   acl_file: /var/lib/olgw/acl.json
+  metrics_listen: 127.0.0.1:9102
   log:
     level: info

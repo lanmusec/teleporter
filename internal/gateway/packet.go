@@ -47,6 +47,18 @@ func parseIPv4(pkt []byte) (ipv4Header, error) {
 	return h, nil
 }
 
+// l4Ports 返回源/目的端口（仅 TCP/UDP；其它协议为 0）。
+func l4Ports(pkt []byte, h ipv4Header) (sport, dport uint16) {
+	if h.proto != ipProtoTCP && h.proto != ipProtoUDP {
+		return 0, 0
+	}
+	l4 := pkt[h.ihl:]
+	if len(l4) < 4 {
+		return 0, 0
+	}
+	return binary.BigEndian.Uint16(l4[0:2]), binary.BigEndian.Uint16(l4[2:4])
+}
+
 // rewriteAddrs 就地改写源/目的地址并重算 IP 与 L4 校验和。
 func rewriteAddrs(pkt []byte, newSrc, newDst net.IP) error {
 	h, err := parseIPv4(pkt)

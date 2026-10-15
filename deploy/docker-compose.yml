@@ -1,0 +1,48 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: overlink
+      POSTGRES_PASSWORD: overlink
+      POSTGRES_DB: overlink
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U overlink"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  olreg:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: overlink:dev
+    command: ["/usr/local/bin/olreg", "-c", "/etc/overlink/olreg.yaml"]
+    volumes:
+      - ./configs/olreg.compose.yaml:/etc/overlink/olreg.yaml:ro
+      - ./data/olreg:/var/lib/overlink
+    ports:
+      - "4001:4001/udp"          # libp2p（QUIC）
+      - "127.0.0.1:8090:8090"    # 管理 API（默认仅本机）
+      - "127.0.0.1:9101:9101"    # 指标
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
+  olrel:
+    image: overlink:dev
+    command: ["/usr/local/bin/olrel", "-c", "/etc/overlink/olrel.yaml"]
+    volumes:
+      # up.sh 依据 olreg PeerID 渲染生成
+      - ./data/olrel.yaml:/etc/overlink/olrel.yaml:ro
+      - ./data/olrel:/var/lib/overlink
+    ports:
+      - "4002:4002/udp"
+    depends_on:
+      - olreg
+    restart: unless-stopped
+
+volumes:
+  pgdata: {}

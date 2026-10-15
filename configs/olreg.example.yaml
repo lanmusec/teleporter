@@ -4,6 +4,7 @@ olreg:
   identity_key: /var/lib/olreg/olreg.key
   # private_network_key: /etc/overlink/psk.key  # 可选：私网 PSK，32+ 字节 hex
   http_listen: 127.0.0.1:8090
+  metrics_listen: 127.0.0.1:9101
   lease_ttl: 60s
   vnet_pool: 10.240.0.0/12
   store:

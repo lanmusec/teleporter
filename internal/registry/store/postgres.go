@@ -12,6 +12,8 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
+
+	"github.com/njarr/overlink/internal/acl"
 )
 
 //go:embed migrations/*.sql
@@ -323,6 +325,97 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 		}
 		if err := json.Unmarshal(addrs, &r.Addrs); err != nil {
 			return nil, fmt.Errorf("decode relay addrs: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return acl.Rule{}, 0, err
+	}
+	defer tx.Rollback()
+
+	if rule.ID == 0 {
+		err = tx.QueryRowContext(ctx, `
+			INSERT INTO overlink_acl (source_vnet, dest_vnet, protocol, ports)
+			VALUES ($1, $2, $3, $4) RETURNING id`,
+			rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports).Scan(&rule.ID)
+		if err != nil {
+			return acl.Rule{}, 0, fmt.Errorf("insert acl: %w", err)
+		}
+	} else {
+		res, err := tx.ExecContext(ctx, `
+			UPDATE overlink_acl SET source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
+			rule.ID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports)
+		if err != nil {
+			return acl.Rule{}, 0, fmt.Errorf("update acl: %w", err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return acl.Rule{}, 0, err
+		}
+		if n == 0 {
+			return acl.Rule{}, 0, ErrNotFound
+		}
+	}
+
+	var rev uint64
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		return acl.Rule{}, 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return acl.Rule{}, 0, err
+	}
+	return rule, rev, nil
+}
+
+func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM overlink_acl WHERE id = $1`, id)
+	if err != nil {
+		return 0, fmt.Errorf("delete acl: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+
+	var rev uint64
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		return 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
+
+func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT id, source_vnet, dest_vnet, protocol, ports FROM overlink_acl ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []acl.Rule
+	for rows.Next() {
+		var r acl.Rule
+		if err := rows.Scan(&r.ID, &r.SourceVNet, &r.DestVNet, &r.Protocol, &r.Ports); err != nil {
+			return nil, err
 		}
 		out = append(out, r)
 	}

@@ -5,17 +5,21 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/njarr/overlink/internal/acl"
 )
 
 type Mem struct {
 	mu       sync.RWMutex
 	nodes    map[string]Node
 	relays   map[string]Relay
+	acl      []acl.Rule
+	nextACL  uint64
 	revision uint64
 }
 
 func NewMem() *Mem {
-	return &Mem{nodes: make(map[string]Node), relays: make(map[string]Relay)}
+	return &Mem{nodes: make(map[string]Node), relays: make(map[string]Relay), nextACL: 1}
 }
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
@@ -128,6 +132,51 @@ func (m *Mem) ListRelays(_ context.Context) ([]Relay, error) {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
+	return out, nil
+}
+
+func (m *Mem) PutACL(_ context.Context, rule acl.Rule) (acl.Rule, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if rule.ID == 0 {
+		rule.ID = m.nextACL
+		m.nextACL++
+		m.acl = append(m.acl, rule)
+	} else {
+		found := false
+		for i := range m.acl {
+			if m.acl[i].ID == rule.ID {
+				m.acl[i] = rule
+				found = true
+				break
+			}
+		}
+		if !found {
+			return acl.Rule{}, 0, ErrNotFound
+		}
+	}
+	m.revision++
+	return rule, m.revision, nil
+}
+
+func (m *Mem) DeleteACL(_ context.Context, id uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.acl {
+		if m.acl[i].ID == id {
+			m.acl = append(m.acl[:i], m.acl[i+1:]...)
+			m.revision++
+			return m.revision, nil
+		}
+	}
+	return 0, ErrNotFound
+}
+
+func (m *Mem) ListACL(_ context.Context) ([]acl.Rule, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := append([]acl.Rule(nil), m.acl...)
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 

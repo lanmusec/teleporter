@@ -52,11 +52,10 @@ func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}})
-	if err != nil {
+	if _, err := client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}}); err != nil {
 		t.Fatal(err)
 	}
-	table, err := buildRouteTable(node.Host.ID(), resp)
+	table, err := buildRouteTable(node.Host.ID(), client.State())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,14 +69,13 @@ func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string
 	return &gwEnv{node: node, client: client, table: table, dp: dp, fio: fio, tm: tm}
 }
 
-// refresh 重新注册以拉取最新路由（MVP 无增量同步，重注册即全量）。
+// refresh 重新注册以拉取最新路由（MVP 无按需增量，重注册即全量）。
 func (g *gwEnv) refresh(t *testing.T, ctx context.Context, subnet string) {
 	t.Helper()
-	resp, err := g.client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}})
-	if err != nil {
+	if _, err := g.client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}}); err != nil {
 		t.Fatal(err)
 	}
-	table, err := buildRouteTable(g.node.Host.ID(), resp)
+	table, err := buildRouteTable(g.node.Host.ID(), g.client.State())
 	if err != nil {
 		t.Fatal(err)
 	}

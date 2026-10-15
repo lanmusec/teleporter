@@ -14,6 +14,7 @@ message Request {
     LookupPeerReq lookup_peer = 3;
     RegisterRelayReq register_relay = 4;
     ListRelaysReq list_relays = 5;
+    SyncReq sync = 6;
   }
 }
 
@@ -24,6 +25,7 @@ message Response {
     LookupPeerResp lookup_peer = 3;
     RegisterRelayResp register_relay = 4;
     ListRelaysResp list_relays = 5;
+    SyncResp sync = 6;
     RpcError error = 15;
   }
 }
@@ -59,6 +61,27 @@ message RegisterResp {
   repeated VnetAssignment vnets = 1;
   uint64 revision = 2;
   repeated Route routes = 3;
+  repeated AclRule acl = 4;
+}
+
+// ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
+// 两个方向分别授权（A->B 与 B->A 各需规则）。
+message AclRule {
+  uint64 id = 1;
+  string source_vnet = 2;
+  string dest_vnet = 3;
+  string protocol = 4;
+  string ports = 5;
+}
+
+message SyncReq {
+  uint64 since_revision = 1;
+}
+
+message SyncResp {
+  uint64 revision = 1;
+  repeated Route routes = 2;
+  repeated AclRule acl = 3;
 }
 
 message RenewReq {

@@ -20,7 +20,7 @@ const relayReserveMinRefresh = time.Minute
 
 // runRelayManager 从中继列表选中继并维持预留，回填 relay_addrs 后触发重新注册。
 // MVP 策略：取列表第一个中继；预留失效则退避重试（暂不做动态切换）。
-func runRelayManager(ctx context.Context, node *p2p.Node, client *regclient.Client, log *slog.Logger) {
+func runRelayManager(ctx context.Context, node *p2p.Node, client *regclient.Client, log *slog.Logger, m *relayMetrics) {
 	backoff := 2 * time.Second
 	for ctx.Err() == nil {
 		relayInfo, err := pickRelay(ctx, client)
@@ -45,12 +45,18 @@ func runRelayManager(ctx context.Context, node *p2p.Node, client *regclient.Clie
 
 		res, err := circuitclient.Reserve(ctx, node.Host, ai)
 		if err != nil {
+			if m != nil {
+				m.failed.Inc()
+			}
 			log.Warn("relay reservation failed", "relay", ai.ID.String(), "err", err, "retry_in", backoff.String())
 			if !sleepCtx(ctx, backoff) {
 				return
 			}
 			backoff = min(backoff*2, 30*time.Second)
 			continue
+		}
+		if m != nil {
+			m.ok.Inc()
 		}
 
 		relayAddrs := circuitAddrs(node.Host.ID(), ai)

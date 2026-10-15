@@ -9,9 +9,10 @@ import (
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/prometheus/client_golang/prometheus"
 
+	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/vnet"
 )
@@ -41,9 +42,9 @@ type routeTable struct {
 	peer []routeEntry
 }
 
-func buildRouteTable(self peer.ID, resp *protocol.RegisterResp) (*routeTable, error) {
+func buildRouteTable(self peer.ID, st *regclient.State) (*routeTable, error) {
 	rt := &routeTable{}
-	for _, v := range resp.Vnets {
+	for _, v := range st.Vnets {
 		real, err := vnet.ParseSubnet(v.RealSubnet)
 		if err != nil {
 			return nil, fmt.Errorf("own real subnet: %w", err)
@@ -54,7 +55,7 @@ func buildRouteTable(self peer.ID, resp *protocol.RegisterResp) (*routeTable, er
 		}
 		rt.own = append(rt.own, vnetMapping{real: real, vnet: vn})
 	}
-	for _, r := range resp.Routes {
+	for _, r := range st.Routes {
 		pid := peer.ID(r.PeerId)
 		if pid == self {
 			continue
@@ -66,6 +67,21 @@ func buildRouteTable(self peer.ID, resp *protocol.RegisterResp) (*routeTable, er
 		rt.peer = append(rt.peer, routeEntry{vnetPrefix: vn, peer: pid})
 	}
 	return rt, nil
+}
+
+// buildACL 把下发的规则编译为网关侧强制引擎（空规则集 = 默认拒绝）。
+func buildACL(st *regclient.State) (*acl.Engine, error) {
+	rules := make([]acl.Rule, 0, len(st.ACL))
+	for _, r := range st.ACL {
+		rules = append(rules, acl.Rule{
+			ID:         r.Id,
+			SourceVNet: r.SourceVnet,
+			DestVNet:   r.DestVnet,
+			Protocol:   r.Protocol,
+			Ports:      r.Ports,
+		})
+	}
+	return acl.New(rules)
 }
 
 func (rt *routeTable) peerRoutes() []string {
@@ -140,6 +156,7 @@ type datapathStats struct {
 	dropLAN      atomic.Uint64
 	dropTunnel   atomic.Uint64
 	dropSend     atomic.Uint64
+	dropACL      atomic.Uint64
 }
 
 func (s *datapathStats) log(log *slog.Logger) {
@@ -151,20 +168,23 @@ func (s *datapathStats) log(log *slog.Logger) {
 		"drop_lan", s.dropLAN.Load(),
 		"drop_tunnel", s.dropTunnel.Load(),
 		"drop_send", s.dropSend.Load(),
+		"drop_acl", s.dropACL.Load(),
 	)
 }
 
 type Datapath struct {
-	log      *slog.Logger
-	dev      packetIO
-	table    atomic.Pointer[routeTable]
-	tunnels  tunnelSender
-	mssLimit uint16
-	stats    datapathStats
+	log       *slog.Logger
+	dev       packetIO
+	table     atomic.Pointer[routeTable]
+	aclEngine atomic.Pointer[acl.Engine]
+	tunnels   tunnelSender
+	audit     *auditLogger
+	mssLimit  uint16
+	stats     datapathStats
 }
 
 func newDatapath(log *slog.Logger, dev packetIO, table *routeTable, tunnels tunnelSender, mssLimit uint16) *Datapath {
-	d := &Datapath{log: log, dev: dev, tunnels: tunnels, mssLimit: mssLimit}
+	d := &Datapath{log: log, dev: dev, tunnels: tunnels, mssLimit: mssLimit, audit: newAuditLogger(log)}
 	d.table.Store(table)
 	return d
 }
@@ -172,6 +192,11 @@ func newDatapath(log *slog.Logger, dev packetIO, table *routeTable, tunnels tunn
 // setTable 原子替换路由表（注册快照更新时由数据面重建）。
 func (d *Datapath) setTable(t *routeTable) {
 	d.table.Store(t)
+}
+
+// setACL 原子替换 ACL 引擎；未设置（nil）表示不启用强制（仅测试/调试）。
+func (d *Datapath) setACL(e *acl.Engine) {
+	d.aclEngine.Store(e)
 }
 
 // Run 阻塞读取 tun 直至 ctx 结束或设备错误。
@@ -218,6 +243,11 @@ func (d *Datapath) handleFromLAN(ctx context.Context, pkt []byte) {
 		d.stats.dropLAN.Add(1)
 		return
 	}
+	sport, dport := l4Ports(pkt, h)
+	if allowed, _ := d.audit.check(d.aclEngine.Load(), newSrc, dst, h.proto, sport, dport, len(pkt)); !allowed {
+		d.stats.dropACL.Add(1)
+		return
+	}
 	if d.mssLimit > 0 {
 		_, _ = clampTCPMSS(pkt, d.mssLimit)
 	}
@@ -252,6 +282,11 @@ func (d *Datapath) handleFromTunnel(from peer.ID, pkt []byte) {
 		d.stats.dropTunnel.Add(1)
 		return
 	}
+	sport, dport := l4Ports(pkt, h)
+	if allowed, _ := d.audit.check(d.aclEngine.Load(), src, dst, h.proto, sport, dport, len(pkt)); !allowed {
+		d.stats.dropACL.Add(1)
+		return
+	}
 	d.stats.rxFromTunnel.Add(1)
 	if d.mssLimit > 0 {
 		_, _ = clampTCPMSS(pkt, d.mssLimit)
@@ -269,19 +304,30 @@ func (d *Datapath) handleFromTunnel(from peer.ID, pkt []byte) {
 	d.stats.txToLAN.Add(1)
 }
 
-// runDatapath 等待首次注册后打开 TUN、配置虚拟地址与路由、启动数据循环。
-func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, cfg *Config, log *slog.Logger) error {
-	var snap *protocol.RegisterResp
-	for snap == nil {
+// runDatapath 等待首次注册后打开 TUN、配置虚拟地址与路由、启动数据循环；
+// ACL 默认拒绝并周期跟随注册快照更新（本地缓存供 olreg 不可用时降级）。
+func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, cfg *Config, log *slog.Logger, metricsReg *prometheus.Registry) error {
+	var live *regclient.State
+	for live == nil || len(live.Vnets) == 0 {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-time.After(500 * time.Millisecond):
 		}
-		snap = client.Snapshot()
+		live = client.State()
 	}
 
-	table, err := buildRouteTable(node.Host.ID(), snap)
+	st := live
+	if cache := loadStateCache(cfg.ACLFile); cache != nil && cache.Revision >= live.Revision {
+		log.Info("using cached control-plane state", "cache_revision", cache.Revision, "live_revision", live.Revision)
+		st = cache
+	}
+
+	table, err := buildRouteTable(node.Host.ID(), st)
+	if err != nil {
+		return err
+	}
+	engine, err := buildACL(st)
 	if err != nil {
 		return err
 	}
@@ -299,29 +345,37 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 
 	tunnels := newTunnelManager(node.Host, client, log)
 	d := newDatapath(log, dev, table, tunnels, mssLimit)
+	d.setACL(engine)
 	tunnels.setRx(d.handleFromTunnel)
 	node.Host.SetStreamHandler(tunnelProtocolID, tunnels.handleInboundStream)
+	if metricsReg != nil {
+		metricsReg.MustRegister(newDatapathCollector(d))
+	}
 
 	// 网关虚拟地址（tun0 上的自身身份），及对端虚拟段路由
 	vipCIDR := ""
-	if len(snap.Vnets) > 0 && snap.Vnets[0].GatewayVip != "" {
-		if _, vn, err := net.ParseCIDR(snap.Vnets[0].VnetCidr); err == nil {
+	if len(st.Vnets) > 0 && st.Vnets[0].GatewayVip != "" {
+		if _, vn, err := net.ParseCIDR(st.Vnets[0].VnetCidr); err == nil {
 			ones, _ := vn.Mask.Size()
-			vipCIDR = fmt.Sprintf("%s/%d", snap.Vnets[0].GatewayVip, ones)
+			vipCIDR = fmt.Sprintf("%s/%d", st.Vnets[0].GatewayVip, ones)
 		}
 	}
 	peerRoutes := table.peerRoutes()
 	if err := dev.Configure(ctx, vipCIDR, peerRoutes); err != nil {
 		return err
 	}
+	if err := saveStateCache(cfg.ACLFile, st); err != nil {
+		log.Warn("save state cache failed", "err", err)
+	}
 	log.Info("datapath ready",
 		"tun", dev.Name(),
 		"vip", vipCIDR,
 		"peer_routes", peerRoutes,
+		"acl_rules", engine.RuleCount(),
 		"mss_limit", mssLimit,
 	)
 
-	// 跟踪注册快照：路由/对端变化时重建表、注入新路由、补建隧道
+	// 跟踪注册快照：路由/ACL/对端变化时重建并落缓存
 	installed := make(map[string]bool, len(peerRoutes))
 	for _, r := range peerRoutes {
 		installed[r] = true
@@ -329,14 +383,14 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 	go func() {
 		t := time.NewTicker(2 * time.Second)
 		defer t.Stop()
-		lastRev := snap.Revision
+		lastRev := st.Revision
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-t.C:
 			}
-			cur := client.Snapshot()
+			cur := client.State()
 			if cur == nil {
 				continue
 			}
@@ -346,22 +400,36 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 				if err != nil {
 					log.Warn("rebuild route table", "err", err)
 				} else {
-					d.setTable(newTable)
-					for _, r := range newTable.peerRoutes() {
-						if installed[r] {
-							continue
+					newEngine, err := buildACL(cur)
+					if err != nil {
+						log.Warn("rebuild acl", "err", err)
+					} else {
+						d.setTable(newTable)
+						d.setACL(newEngine)
+						for _, r := range newTable.peerRoutes() {
+							if installed[r] {
+								continue
+							}
+							if err := dev.AddRoute(ctx, r); err != nil {
+								log.Warn("add route failed", "route", r, "err", err)
+								continue
+							}
+							installed[r] = true
 						}
-						if err := dev.AddRoute(ctx, r); err != nil {
-							log.Warn("add route failed", "route", r, "err", err)
-							continue
+						if err := saveStateCache(cfg.ACLFile, cur); err != nil {
+							log.Warn("save state cache failed", "err", err)
 						}
-						installed[r] = true
+						log.Info("state updated",
+							"revision", cur.Revision,
+							"peer_routes", newTable.peerRoutes(),
+							"acl_rules", newEngine.RuleCount(),
+						)
 					}
-					log.Info("route table updated", "revision", cur.Revision, "peer_routes", newTable.peerRoutes())
 				}
 			}
+			// 补建隧道可能因拨号阻塞数秒：需与状态重建解耦
 			for _, pid := range d.table.Load().peerIDs() {
-				tunnels.ensureIfMissing(ctx, pid)
+				go tunnels.ensureIfMissing(ctx, pid)
 			}
 		}
 	}()

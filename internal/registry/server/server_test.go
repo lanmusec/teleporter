@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
+	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/p2p"
 	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
@@ -271,6 +272,53 @@ func TestRegisterAndListRelays(t *testing.T) {
 	var regErr *regclient.RegistryError
 	if !errors.As(err, &regErr) || regErr.Code != "peer_mismatch" {
 		t.Fatalf("register relay with wrong peer: err = %v, want peer_mismatch", err)
+	}
+}
+
+func TestSyncDeliversACL(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, _ := newTestClient(t, env)
+	ctx := context.Background()
+
+	resp, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Acl) != 0 {
+		t.Fatalf("expected no acl initially, got %d", len(resp.Acl))
+	}
+
+	rule, _, err := env.store.PutACL(ctx, acl.Rule{
+		SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	syncResp, err := cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{
+		Sync: &protocol.SyncReq{SinceRevision: resp.Revision},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sr := syncResp.GetSync()
+	if sr == nil || len(sr.Acl) != 1 {
+		t.Fatalf("sync resp = %+v", syncResp)
+	}
+	if sr.Acl[0].Id != rule.ID || sr.Acl[0].SourceVnet != "10.240.0.0/24" || sr.Acl[0].Ports != "8080" {
+		t.Fatalf("acl rule = %+v", sr.Acl[0])
+	}
+	if sr.Revision <= resp.Revision {
+		t.Fatalf("sync revision %d should exceed register revision %d", sr.Revision, resp.Revision)
+	}
+
+	// 重新注册也应携带最新 ACL
+	resp2, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp2.Acl) != 1 {
+		t.Fatalf("re-register acl = %d", len(resp2.Acl))
 	}
 }
 

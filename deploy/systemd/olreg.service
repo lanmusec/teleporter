@@ -1,0 +1,19 @@
+[Unit]
+Description=overlink registry (olreg)
+Documentation=https://github.com/njarr/overlink
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=overlink
+Group=overlink
+ExecStart=/usr/local/bin/olreg -c /etc/overlink/olreg.yaml
+Restart=on-failure
+RestartSec=3
+StateDirectory=overlink
+LimitNOFILE=65536
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

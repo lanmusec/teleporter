@@ -97,6 +97,7 @@ olreg:
   listen: [/ip4/10.100.0.3/udp/14061/quic-v1]
   identity_key: /tmp/overlink-netns-dp/olreg.key
   http_listen: 127.0.0.1:18096
+  metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
 EOF
 ip netns exec ns-ol-relay ./bin/olreg -c "$WORK/olreg.yaml" 2>"$WORK/olreg.log" &
@@ -128,6 +129,7 @@ olgw:
   olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
   reachable_subnets: [192.168.$net.0/24]
   renew_interval: 10s
+  metrics_listen: 127.0.0.1:910$([ "$side" = a ] && echo 2 || echo 3)
   datapath:
     enabled: true
     mss_clamp: true
@@ -158,8 +160,39 @@ echo "虚拟段: A=$VN_A B=$VN_B；设备虚拟地址: $HOST_A_VIRT / $HOST_B_VI
 ip netns exec ns-ol-host-a ip route replace "$VN_B" via 192.168.1.1
 ip netns exec ns-ol-host-b ip route replace "$VN_A" via 192.168.2.1
 
+echo "== ACL：默认拒绝验证（A -> B:9999 未授权） =="
+ip netns exec ns-ol-host-b sh -c 'nc -l -p 9999 > /tmp/overlink-netns-dp/acl-test.txt' &
+PIDS+=($!)
+sleep 0.5
+if ip netns exec ns-ol-host-a sh -c 'echo denied-probe | nc -w 2 '"$HOST_B_VIRT"' 9999' 2>/dev/null; then
+  echo "FAIL: 未授权流量未被拒绝"; exit 1
+fi
+grep -q "flow denied" "$WORK/gw-a.log" || { echo "FAIL: 未见审计拒绝记录"; tail -5 "$WORK/gw-a.log"; exit 1; }
+echo "未授权 TCP 9999 被拒绝且有审计记录 ✓"
+
+echo "== ACL：下发放行规则（首次同步前全拒） =="
+acl_post() {
+  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/acl \
+    -d "{\"source_vnet\":\"$1\",\"dest_vnet\":\"$2\",\"protocol\":\"$3\",\"ports\":\"$4\"}"
+}
+acl_post "$VN_A" "$VN_B" icmp "" >/dev/null
+acl_post "$VN_B" "$VN_A" icmp "" >/dev/null
+acl_post "$VN_A" "$VN_B" tcp 8080 >/dev/null
+acl_post "$VN_A" "$VN_B" tcp 5201 >/dev/null
+acl_post "$VN_A" "$VN_B" tcp 9999 >/dev/null
+echo "已写入 5 条规则，等待网关同步（renew/sync 周期 10s）…"
+sleep 12
+
+echo "== ACL：新规则生效后放行（含回程 established） =="
+if echo acl-updated | ip netns exec ns-ol-host-a nc -w 3 "$HOST_B_VIRT" 9999; then
+  sleep 0.5
+  grep -q "acl-updated" "$WORK/acl-test.txt" && echo "动态放行生效 ✓"
+else
+  echo "FAIL: 放行规则未生效"; exit 1
+fi
+
 # 给数据面留出路由表同步与隧道补建的时间
-sleep 4
+sleep 2
 
 echo "== ICMP：A 设备 -> B 设备（虚拟地址 ${HOST_B_VIRT}） =="
 ip netns exec ns-ol-host-a ping -c 3 -W 2 "$HOST_B_VIRT" || { echo "FAIL: A->B ping 不通"; tail -20 "$WORK/gw-a.log" "$WORK/gw-b.log"; exit 1; }
@@ -189,5 +222,14 @@ else
   echo "（未安装 iperf3，跳过吞吐测量；可用 apt install iperf3 后重跑）"
 fi
 
+echo "== 指标与审计 =="
+ip netns exec ns-ol-gw-a curl -s http://127.0.0.1:9102/metrics > "$WORK/gw-a-metrics.txt"
+grep -E 'olgw_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
+grep -q 'reason="acl_denied"' "$WORK/gw-a-metrics.txt" || { echo "FAIL: 指标缺少 acl_denied"; exit 1; }
+ip netns exec ns-ol-relay curl -s http://127.0.0.1:9101/metrics > "$WORK/olreg-metrics.txt"
+grep -E "olreg_rpc_" "$WORK/olreg-metrics.txt" | sed -n '1,4p' || true
+echo "审计（允许）:"; grep "flow allowed" "$WORK/gw-a.log" | sed -n '1,2p' || true
+echo "审计（拒绝）:"; grep "flow denied" "$WORK/gw-a.log" | sed -n '1,2p' || true
+
 echo "== 结果 =="
-echo "PASS（M5 数据面）：两网设备经虚拟地址 ICMP/TCP 双向互通"
+echo "PASS（M6）：ACL 默认拒绝与动态放行生效、审计与指标可查；数据面 ICMP/TCP 双向互通"

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/njarr/overlink/internal/acl"
 )
 
 // testStoreBehavior 是所有 Store 实现共用的一致性测试。
@@ -162,5 +164,49 @@ func testStoreBehavior(t *testing.T, s Store) {
 	expiredRelays, err = s.ExpireRelays(ctx, later.Add(time.Minute))
 	if err != nil || len(expiredRelays) != 1 || expiredRelays[0] != "relayB" {
 		t.Fatalf("ExpireRelays(all) = %v, %v", expiredRelays, err)
+	}
+
+	// ACL
+	revBeforeACL, _ := s.Revision(ctx)
+	r1, rev1, err := s.PutACL(ctx, acl.Rule{SourceVNet: "10.240.1.0/24", DestVNet: "10.240.2.0/24", Protocol: "tcp", Ports: "80,443"})
+	if err != nil || r1.ID == 0 {
+		t.Fatalf("PutACL(insert) = %+v, %v", r1, err)
+	}
+	if rev1 != revBeforeACL+1 {
+		t.Fatalf("revision after PutACL = %d, want %d", rev1, revBeforeACL+1)
+	}
+	r2, _, err := s.PutACL(ctx, acl.Rule{SourceVNet: "10.240.2.0/24", DestVNet: "10.240.1.0/24", Protocol: "icmp"})
+	if err != nil || r2.ID == r1.ID {
+		t.Fatalf("PutACL(second) = %+v, %v", r2, err)
+	}
+	// 更新既有规则
+	r1.Protocol = "udp"
+	r1.Ports = "53"
+	updated, _, err := s.PutACL(ctx, r1)
+	if err != nil || updated.Protocol != "udp" {
+		t.Fatalf("PutACL(update) = %+v, %v", updated, err)
+	}
+	if _, _, err := s.PutACL(ctx, acl.Rule{ID: 9999, SourceVNet: "10.0.0.0/8", DestVNet: "10.0.1.0/24"}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("PutACL(update missing) err = %v, want ErrNotFound", err)
+	}
+
+	rules, err := s.ListACL(ctx)
+	if err != nil || len(rules) != 2 {
+		t.Fatalf("ListACL = %+v, %v", rules, err)
+	}
+	if rules[0].Protocol != "udp" || rules[0].Ports != "53" {
+		t.Fatalf("updated rule mismatch: %+v", rules[0])
+	}
+
+	revBeforeDel, _ := s.Revision(ctx)
+	revDel, err := s.DeleteACL(ctx, r2.ID)
+	if err != nil || revDel != revBeforeDel+1 {
+		t.Fatalf("DeleteACL = %d, %v", revDel, err)
+	}
+	if _, err := s.DeleteACL(ctx, r2.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteACL(missing) err = %v, want ErrNotFound", err)
+	}
+	if rules, _ := s.ListACL(ctx); len(rules) != 1 || rules[0].ID != r1.ID {
+		t.Fatalf("ListACL after delete = %+v", rules)
 	}
 }

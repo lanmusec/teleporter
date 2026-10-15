@@ -8,7 +8,10 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/njarr/overlink/internal/config"
+	"github.com/njarr/overlink/internal/metrics"
 	"github.com/njarr/overlink/internal/p2p"
 	"github.com/njarr/overlink/internal/registry/httpapi"
 	"github.com/njarr/overlink/internal/registry/server"
@@ -25,6 +28,7 @@ type Config struct {
 	IdentityKey       string          `yaml:"identity_key"`
 	PrivateNetworkKey string          `yaml:"private_network_key"`
 	HTTPListen        string          `yaml:"http_listen"`
+	MetricsListen     string          `yaml:"metrics_listen"`
 	LeaseTTL          config.Duration `yaml:"lease_ttl"`
 	VnetPool          string          `yaml:"vnet_pool"`
 	Store             StoreConfig     `yaml:"store"`
@@ -109,15 +113,24 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer st.Close()
 
+	var metricsReg *prometheus.Registry
+	if cfg.MetricsListen != "" {
+		metricsReg = metrics.NewRegistry()
+	}
+
 	srv, err := server.New(server.Options{
-		Host:  node.Host,
-		Store: st,
-		Pool:  pool,
-		TTL:   cfg.LeaseTTL.D(),
-		Log:   log,
+		Host:    node.Host,
+		Store:   st,
+		Pool:    pool,
+		TTL:     cfg.LeaseTTL.D(),
+		Metrics: metricsReg,
+		Log:     log,
 	})
 	if err != nil {
 		return err
+	}
+	if metricsReg != nil {
+		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
 	srv.Start()
 	go srv.Run(ctx)

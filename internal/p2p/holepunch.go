@@ -9,14 +9,19 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-// slogTracer 把 DCUtR 事件转成日志：开始/成功/失败（含耗时）/尝试/协议错误。
+// slogTracer 把 DCUtR 事件转成日志：开始/成功/失败（含耗时）/尝试/协议错误；
+// 可选 hook 供指标导出（在日志之前调用）。
 type slogTracer struct {
-	log *slog.Logger
+	log  *slog.Logger
+	hook func(*holepunch.Event)
 }
 
 var _ holepunch.EventTracer = &slogTracer{}
 
 func (t *slogTracer) Trace(evt *holepunch.Event) {
+	if t.hook != nil {
+		t.hook(evt)
+	}
 	remote := evt.Remote.String()
 	// libp2p 以指针形式投递事件（Evt: &XXXEvt{...}）
 	switch e := evt.Evt.(type) {

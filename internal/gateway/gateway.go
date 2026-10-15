@@ -8,7 +8,10 @@ import (
 	"net"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+
 	"github.com/njarr/overlink/internal/config"
+	"github.com/njarr/overlink/internal/metrics"
 	"github.com/njarr/overlink/internal/p2p"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/version"
@@ -36,6 +39,7 @@ type Config struct {
 	TUN               TUNConfig       `yaml:"tun"`
 	Datapath          DatapathConfig  `yaml:"datapath"`
 	ACLFile           string          `yaml:"acl_file"`
+	MetricsListen     string          `yaml:"metrics_listen"`
 	Log               config.Log      `yaml:"log"`
 }
 
@@ -92,12 +96,20 @@ func (c *Config) Validate() error {
 }
 
 func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, connectDelay, pingInterval time.Duration) error {
+	hpMetrics := newHolePunchMetrics()
+	relayMetrics := newRelayMetrics()
+	var metricsReg *prometheus.Registry
+	if cfg.MetricsListen != "" {
+		metricsReg = metrics.NewRegistry()
+	}
+
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:    cfg.IdentityKey,
 		ListenAddrs:        cfg.Listen,
 		PrivateNetworkKey:  cfg.PrivateNetworkKey,
 		Logger:             log,
 		EnableHolePunching: true,
+		HolePunchHook:      hpMetrics.observe,
 	})
 	if err != nil {
 		return err
@@ -116,6 +128,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	if err != nil {
 		return err
 	}
+	if metricsReg != nil {
+		metricsReg.MustRegister(newControlCollector(client, hpMetrics, relayMetrics))
+		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
+	}
 	params := regclient.Params{
 		ReachableSubnets: cfg.ReachableSubnets,
 		Version:          version.Version,
@@ -125,13 +141,13 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 			log.Error("registration loop exited", "err", err)
 		}
 	}()
-	go runRelayManager(ctx, node, client, log)
+	go runRelayManager(ctx, node, client, log, relayMetrics)
 
 	dpDone := make(chan struct{})
 	if cfg.Datapath.Enabled {
 		go func() {
 			defer close(dpDone)
-			if err := runDatapath(ctx, node, client, cfg, log); err != nil {
+			if err := runDatapath(ctx, node, client, cfg, log, metricsReg); err != nil {
 				log.Error("datapath exited", "err", err)
 			}
 		}()

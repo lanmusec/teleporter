@@ -29,6 +29,8 @@ type Options struct {
 
 	// EnableHolePunching 启用 DCUtR 打洞服务（经中继连接后尝试升级直连）。
 	EnableHolePunching bool
+	// HolePunchHook 可选：接收 DCUtR 事件（用于指标导出）。
+	HolePunchHook func(*holepunch.Event)
 	// ConnectionGater 在连接建立时做准入拦截（如仅允许经中继的入站）。
 	ConnectionGater connmgr.ConnectionGater
 }
@@ -77,7 +79,7 @@ func New(opts Options) (*Node, error) {
 	}
 	if opts.EnableHolePunching {
 		libp2pOpts = append(libp2pOpts,
-			libp2p.EnableHolePunching(holepunch.WithTracer(&slogTracer{log: opts.Logger})))
+			libp2p.EnableHolePunching(holepunch.WithTracer(&slogTracer{log: opts.Logger, hook: opts.HolePunchHook})))
 	}
 
 	h, err := libp2p.New(libp2pOpts...)
