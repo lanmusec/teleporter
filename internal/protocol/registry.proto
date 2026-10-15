@@ -12,6 +12,8 @@ message Request {
     RegisterReq register = 1;
     RenewReq renew = 2;
     LookupPeerReq lookup_peer = 3;
+    RegisterRelayReq register_relay = 4;
+    ListRelaysReq list_relays = 5;
   }
 }
 
@@ -20,6 +22,8 @@ message Response {
     RegisterResp register = 1;
     RenewResp renew = 2;
     LookupPeerResp lookup_peer = 3;
+    RegisterRelayResp register_relay = 4;
+    ListRelaysResp list_relays = 5;
     RpcError error = 15;
   }
 }
@@ -75,4 +79,28 @@ message LookupPeerResp {
   repeated string relay_addrs = 3;
   repeated string reachable_subnets = 4;
   repeated VnetAssignment vnets = 5;
+}
+
+message Relay {
+  bytes peer_id = 1;
+  repeated string addrs = 2;
+  string region = 3;
+  uint32 max_reservations = 4;
+}
+
+message RegisterRelayReq {
+  bytes peer_id = 1;
+  repeated string addrs = 2;
+  string region = 3;
+  uint32 max_reservations = 4;
+}
+
+message RegisterRelayResp {
+  uint64 revision = 1;
+}
+
+message ListRelaysReq {}
+
+message ListRelaysResp {
+  repeated Relay relays = 1;
 }

@@ -258,3 +258,73 @@ func (p *Postgres) Revision(ctx context.Context) (uint64, error) {
 	}
 	return rev, nil
 }
+
+func (p *Postgres) PutRelay(ctx context.Context, r Relay) error {
+	addrs, err := json.Marshal(r.Addrs)
+	if err != nil {
+		return err
+	}
+	_, err = p.db.ExecContext(ctx, `
+		INSERT INTO overlink_relays (peer_id, addrs, region, max_reservations, last_seen)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (peer_id) DO UPDATE SET
+			addrs = EXCLUDED.addrs,
+			region = EXCLUDED.region,
+			max_reservations = EXCLUDED.max_reservations,
+			last_seen = EXCLUDED.last_seen`,
+		r.PeerID, addrs, r.Region, r.MaxReservations, r.LastSeen)
+	if err != nil {
+		return fmt.Errorf("upsert relay: %w", err)
+	}
+	return nil
+}
+
+func (p *Postgres) ExpireRelays(ctx context.Context, before time.Time) ([]string, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`DELETE FROM overlink_relays WHERE last_seen < $1 RETURNING peer_id`, before)
+	if err != nil {
+		return nil, fmt.Errorf("expire relays: %w", err)
+	}
+	var expired []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		expired = append(expired, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	sort.Strings(expired)
+	return expired, nil
+}
+
+func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT peer_id, addrs, region, max_reservations, last_seen FROM overlink_relays ORDER BY peer_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Relay
+	for rows.Next() {
+		var (
+			r     Relay
+			addrs []byte
+		)
+		if err := rows.Scan(&r.PeerID, &addrs, &r.Region, &r.MaxReservations, &r.LastSeen); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(addrs, &r.Addrs); err != nil {
+			return nil, fmt.Errorf("decode relay addrs: %w", err)
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}

@@ -28,6 +28,8 @@ type Request struct {
 	//	*Request_Register
 	//	*Request_Renew
 	//	*Request_LookupPeer
+	//	*Request_RegisterRelay
+	//	*Request_ListRelays
 	Kind          isRequest_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -97,6 +99,24 @@ func (x *Request) GetLookupPeer() *LookupPeerReq {
 	return nil
 }
 
+func (x *Request) GetRegisterRelay() *RegisterRelayReq {
+	if x != nil {
+		if x, ok := x.Kind.(*Request_RegisterRelay); ok {
+			return x.RegisterRelay
+		}
+	}
+	return nil
+}
+
+func (x *Request) GetListRelays() *ListRelaysReq {
+	if x != nil {
+		if x, ok := x.Kind.(*Request_ListRelays); ok {
+			return x.ListRelays
+		}
+	}
+	return nil
+}
+
 type isRequest_Kind interface {
 	isRequest_Kind()
 }
@@ -113,11 +133,23 @@ type Request_LookupPeer struct {
 	LookupPeer *LookupPeerReq `protobuf:"bytes,3,opt,name=lookup_peer,json=lookupPeer,proto3,oneof"`
 }
 
+type Request_RegisterRelay struct {
+	RegisterRelay *RegisterRelayReq `protobuf:"bytes,4,opt,name=register_relay,json=registerRelay,proto3,oneof"`
+}
+
+type Request_ListRelays struct {
+	ListRelays *ListRelaysReq `protobuf:"bytes,5,opt,name=list_relays,json=listRelays,proto3,oneof"`
+}
+
 func (*Request_Register) isRequest_Kind() {}
 
 func (*Request_Renew) isRequest_Kind() {}
 
 func (*Request_LookupPeer) isRequest_Kind() {}
+
+func (*Request_RegisterRelay) isRequest_Kind() {}
+
+func (*Request_ListRelays) isRequest_Kind() {}
 
 type Response struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -126,6 +158,8 @@ type Response struct {
 	//	*Response_Register
 	//	*Response_Renew
 	//	*Response_LookupPeer
+	//	*Response_RegisterRelay
+	//	*Response_ListRelays
 	//	*Response_Error
 	Kind          isResponse_Kind `protobuf_oneof:"kind"`
 	unknownFields protoimpl.UnknownFields
@@ -196,6 +230,24 @@ func (x *Response) GetLookupPeer() *LookupPeerResp {
 	return nil
 }
 
+func (x *Response) GetRegisterRelay() *RegisterRelayResp {
+	if x != nil {
+		if x, ok := x.Kind.(*Response_RegisterRelay); ok {
+			return x.RegisterRelay
+		}
+	}
+	return nil
+}
+
+func (x *Response) GetListRelays() *ListRelaysResp {
+	if x != nil {
+		if x, ok := x.Kind.(*Response_ListRelays); ok {
+			return x.ListRelays
+		}
+	}
+	return nil
+}
+
 func (x *Response) GetError() *RpcError {
 	if x != nil {
 		if x, ok := x.Kind.(*Response_Error); ok {
@@ -221,6 +273,14 @@ type Response_LookupPeer struct {
 	LookupPeer *LookupPeerResp `protobuf:"bytes,3,opt,name=lookup_peer,json=lookupPeer,proto3,oneof"`
 }
 
+type Response_RegisterRelay struct {
+	RegisterRelay *RegisterRelayResp `protobuf:"bytes,4,opt,name=register_relay,json=registerRelay,proto3,oneof"`
+}
+
+type Response_ListRelays struct {
+	ListRelays *ListRelaysResp `protobuf:"bytes,5,opt,name=list_relays,json=listRelays,proto3,oneof"`
+}
+
 type Response_Error struct {
 	Error *RpcError `protobuf:"bytes,15,opt,name=error,proto3,oneof"`
 }
@@ -230,6 +290,10 @@ func (*Response_Register) isResponse_Kind() {}
 func (*Response_Renew) isResponse_Kind() {}
 
 func (*Response_LookupPeer) isResponse_Kind() {}
+
+func (*Response_RegisterRelay) isResponse_Kind() {}
+
+func (*Response_ListRelays) isResponse_Kind() {}
 
 func (*Response_Error) isResponse_Kind() {}
 
@@ -751,22 +815,288 @@ func (x *LookupPeerResp) GetVnets() []*VnetAssignment {
 	return nil
 }
 
+type Relay struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	PeerId          []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Addrs           []string               `protobuf:"bytes,2,rep,name=addrs,proto3" json:"addrs,omitempty"`
+	Region          string                 `protobuf:"bytes,3,opt,name=region,proto3" json:"region,omitempty"`
+	MaxReservations uint32                 `protobuf:"varint,4,opt,name=max_reservations,json=maxReservations,proto3" json:"max_reservations,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *Relay) Reset() {
+	*x = Relay{}
+	mi := &file_registry_proto_msgTypes[11]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Relay) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Relay) ProtoMessage() {}
+
+func (x *Relay) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[11]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Relay.ProtoReflect.Descriptor instead.
+func (*Relay) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{11}
+}
+
+func (x *Relay) GetPeerId() []byte {
+	if x != nil {
+		return x.PeerId
+	}
+	return nil
+}
+
+func (x *Relay) GetAddrs() []string {
+	if x != nil {
+		return x.Addrs
+	}
+	return nil
+}
+
+func (x *Relay) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *Relay) GetMaxReservations() uint32 {
+	if x != nil {
+		return x.MaxReservations
+	}
+	return 0
+}
+
+type RegisterRelayReq struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	PeerId          []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Addrs           []string               `protobuf:"bytes,2,rep,name=addrs,proto3" json:"addrs,omitempty"`
+	Region          string                 `protobuf:"bytes,3,opt,name=region,proto3" json:"region,omitempty"`
+	MaxReservations uint32                 `protobuf:"varint,4,opt,name=max_reservations,json=maxReservations,proto3" json:"max_reservations,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *RegisterRelayReq) Reset() {
+	*x = RegisterRelayReq{}
+	mi := &file_registry_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterRelayReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterRelayReq) ProtoMessage() {}
+
+func (x *RegisterRelayReq) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterRelayReq.ProtoReflect.Descriptor instead.
+func (*RegisterRelayReq) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *RegisterRelayReq) GetPeerId() []byte {
+	if x != nil {
+		return x.PeerId
+	}
+	return nil
+}
+
+func (x *RegisterRelayReq) GetAddrs() []string {
+	if x != nil {
+		return x.Addrs
+	}
+	return nil
+}
+
+func (x *RegisterRelayReq) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *RegisterRelayReq) GetMaxReservations() uint32 {
+	if x != nil {
+		return x.MaxReservations
+	}
+	return 0
+}
+
+type RegisterRelayResp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Revision      uint64                 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *RegisterRelayResp) Reset() {
+	*x = RegisterRelayResp{}
+	mi := &file_registry_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *RegisterRelayResp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*RegisterRelayResp) ProtoMessage() {}
+
+func (x *RegisterRelayResp) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use RegisterRelayResp.ProtoReflect.Descriptor instead.
+func (*RegisterRelayResp) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *RegisterRelayResp) GetRevision() uint64 {
+	if x != nil {
+		return x.Revision
+	}
+	return 0
+}
+
+type ListRelaysReq struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRelaysReq) Reset() {
+	*x = ListRelaysReq{}
+	mi := &file_registry_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRelaysReq) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRelaysReq) ProtoMessage() {}
+
+func (x *ListRelaysReq) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRelaysReq.ProtoReflect.Descriptor instead.
+func (*ListRelaysReq) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{14}
+}
+
+type ListRelaysResp struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Relays        []*Relay               `protobuf:"bytes,1,rep,name=relays,proto3" json:"relays,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListRelaysResp) Reset() {
+	*x = ListRelaysResp{}
+	mi := &file_registry_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListRelaysResp) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListRelaysResp) ProtoMessage() {}
+
+func (x *ListRelaysResp) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListRelaysResp.ProtoReflect.Descriptor instead.
+func (*ListRelaysResp) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *ListRelaysResp) GetRelays() []*Relay {
+	if x != nil {
+		return x.Relays
+	}
+	return nil
+}
+
 var File_registry_proto protoreflect.FileDescriptor
 
 const file_registry_proto_rawDesc = "" +
 	"\n" +
-	"\x0eregistry.proto\x12\x14overlink.registry.v1\"\xd2\x01\n" +
+	"\x0eregistry.proto\x12\x14overlink.registry.v1\"\xeb\x02\n" +
 	"\aRequest\x12?\n" +
 	"\bregister\x18\x01 \x01(\v2!.overlink.registry.v1.RegisterReqH\x00R\bregister\x126\n" +
 	"\x05renew\x18\x02 \x01(\v2\x1e.overlink.registry.v1.RenewReqH\x00R\x05renew\x12F\n" +
 	"\vlookup_peer\x18\x03 \x01(\v2#.overlink.registry.v1.LookupPeerReqH\x00R\n" +
-	"lookupPeerB\x06\n" +
-	"\x04kind\"\x8e\x02\n" +
+	"lookupPeer\x12O\n" +
+	"\x0eregister_relay\x18\x04 \x01(\v2&.overlink.registry.v1.RegisterRelayReqH\x00R\rregisterRelay\x12F\n" +
+	"\vlist_relays\x18\x05 \x01(\v2#.overlink.registry.v1.ListRelaysReqH\x00R\n" +
+	"listRelaysB\x06\n" +
+	"\x04kind\"\xa9\x03\n" +
 	"\bResponse\x12@\n" +
 	"\bregister\x18\x01 \x01(\v2\".overlink.registry.v1.RegisterRespH\x00R\bregister\x127\n" +
 	"\x05renew\x18\x02 \x01(\v2\x1f.overlink.registry.v1.RenewRespH\x00R\x05renew\x12G\n" +
 	"\vlookup_peer\x18\x03 \x01(\v2$.overlink.registry.v1.LookupPeerRespH\x00R\n" +
-	"lookupPeer\x126\n" +
+	"lookupPeer\x12P\n" +
+	"\x0eregister_relay\x18\x04 \x01(\v2'.overlink.registry.v1.RegisterRelayRespH\x00R\rregisterRelay\x12G\n" +
+	"\vlist_relays\x18\x05 \x01(\v2$.overlink.registry.v1.ListRelaysRespH\x00R\n" +
+	"listRelays\x126\n" +
 	"\x05error\x18\x0f \x01(\v2\x1e.overlink.registry.v1.RpcErrorH\x00R\x05errorB\x06\n" +
 	"\x04kind\"8\n" +
 	"\bRpcError\x12\x12\n" +
@@ -805,7 +1135,22 @@ const file_registry_proto_rawDesc = "" +
 	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12:\n" +
-	"\x05vnets\x18\x05 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnetsB-Z+github.com/njarr/overlink/internal/protocolb\x06proto3"
+	"\x05vnets\x18\x05 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnets\"y\n" +
+	"\x05Relay\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
+	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x16\n" +
+	"\x06region\x18\x03 \x01(\tR\x06region\x12)\n" +
+	"\x10max_reservations\x18\x04 \x01(\rR\x0fmaxReservations\"\x84\x01\n" +
+	"\x10RegisterRelayReq\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
+	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x16\n" +
+	"\x06region\x18\x03 \x01(\tR\x06region\x12)\n" +
+	"\x10max_reservations\x18\x04 \x01(\rR\x0fmaxReservations\"/\n" +
+	"\x11RegisterRelayResp\x12\x1a\n" +
+	"\brevision\x18\x01 \x01(\x04R\brevision\"\x0f\n" +
+	"\rListRelaysReq\"E\n" +
+	"\x0eListRelaysResp\x123\n" +
+	"\x06relays\x18\x01 \x03(\v2\x1b.overlink.registry.v1.RelayR\x06relaysB-Z+github.com/njarr/overlink/internal/protocolb\x06proto3"
 
 var (
 	file_registry_proto_rawDescOnce sync.Once
@@ -819,36 +1164,46 @@ func file_registry_proto_rawDescGZIP() []byte {
 	return file_registry_proto_rawDescData
 }
 
-var file_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 11)
+var file_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_registry_proto_goTypes = []any{
-	(*Request)(nil),        // 0: overlink.registry.v1.Request
-	(*Response)(nil),       // 1: overlink.registry.v1.Response
-	(*RpcError)(nil),       // 2: overlink.registry.v1.RpcError
-	(*VnetAssignment)(nil), // 3: overlink.registry.v1.VnetAssignment
-	(*Route)(nil),          // 4: overlink.registry.v1.Route
-	(*RegisterReq)(nil),    // 5: overlink.registry.v1.RegisterReq
-	(*RegisterResp)(nil),   // 6: overlink.registry.v1.RegisterResp
-	(*RenewReq)(nil),       // 7: overlink.registry.v1.RenewReq
-	(*RenewResp)(nil),      // 8: overlink.registry.v1.RenewResp
-	(*LookupPeerReq)(nil),  // 9: overlink.registry.v1.LookupPeerReq
-	(*LookupPeerResp)(nil), // 10: overlink.registry.v1.LookupPeerResp
+	(*Request)(nil),           // 0: overlink.registry.v1.Request
+	(*Response)(nil),          // 1: overlink.registry.v1.Response
+	(*RpcError)(nil),          // 2: overlink.registry.v1.RpcError
+	(*VnetAssignment)(nil),    // 3: overlink.registry.v1.VnetAssignment
+	(*Route)(nil),             // 4: overlink.registry.v1.Route
+	(*RegisterReq)(nil),       // 5: overlink.registry.v1.RegisterReq
+	(*RegisterResp)(nil),      // 6: overlink.registry.v1.RegisterResp
+	(*RenewReq)(nil),          // 7: overlink.registry.v1.RenewReq
+	(*RenewResp)(nil),         // 8: overlink.registry.v1.RenewResp
+	(*LookupPeerReq)(nil),     // 9: overlink.registry.v1.LookupPeerReq
+	(*LookupPeerResp)(nil),    // 10: overlink.registry.v1.LookupPeerResp
+	(*Relay)(nil),             // 11: overlink.registry.v1.Relay
+	(*RegisterRelayReq)(nil),  // 12: overlink.registry.v1.RegisterRelayReq
+	(*RegisterRelayResp)(nil), // 13: overlink.registry.v1.RegisterRelayResp
+	(*ListRelaysReq)(nil),     // 14: overlink.registry.v1.ListRelaysReq
+	(*ListRelaysResp)(nil),    // 15: overlink.registry.v1.ListRelaysResp
 }
 var file_registry_proto_depIdxs = []int32{
 	5,  // 0: overlink.registry.v1.Request.register:type_name -> overlink.registry.v1.RegisterReq
 	7,  // 1: overlink.registry.v1.Request.renew:type_name -> overlink.registry.v1.RenewReq
 	9,  // 2: overlink.registry.v1.Request.lookup_peer:type_name -> overlink.registry.v1.LookupPeerReq
-	6,  // 3: overlink.registry.v1.Response.register:type_name -> overlink.registry.v1.RegisterResp
-	8,  // 4: overlink.registry.v1.Response.renew:type_name -> overlink.registry.v1.RenewResp
-	10, // 5: overlink.registry.v1.Response.lookup_peer:type_name -> overlink.registry.v1.LookupPeerResp
-	2,  // 6: overlink.registry.v1.Response.error:type_name -> overlink.registry.v1.RpcError
-	3,  // 7: overlink.registry.v1.RegisterResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
-	4,  // 8: overlink.registry.v1.RegisterResp.routes:type_name -> overlink.registry.v1.Route
-	3,  // 9: overlink.registry.v1.LookupPeerResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	12, // 3: overlink.registry.v1.Request.register_relay:type_name -> overlink.registry.v1.RegisterRelayReq
+	14, // 4: overlink.registry.v1.Request.list_relays:type_name -> overlink.registry.v1.ListRelaysReq
+	6,  // 5: overlink.registry.v1.Response.register:type_name -> overlink.registry.v1.RegisterResp
+	8,  // 6: overlink.registry.v1.Response.renew:type_name -> overlink.registry.v1.RenewResp
+	10, // 7: overlink.registry.v1.Response.lookup_peer:type_name -> overlink.registry.v1.LookupPeerResp
+	13, // 8: overlink.registry.v1.Response.register_relay:type_name -> overlink.registry.v1.RegisterRelayResp
+	15, // 9: overlink.registry.v1.Response.list_relays:type_name -> overlink.registry.v1.ListRelaysResp
+	2,  // 10: overlink.registry.v1.Response.error:type_name -> overlink.registry.v1.RpcError
+	3,  // 11: overlink.registry.v1.RegisterResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
+	4,  // 12: overlink.registry.v1.RegisterResp.routes:type_name -> overlink.registry.v1.Route
+	3,  // 13: overlink.registry.v1.LookupPeerResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
+	11, // 14: overlink.registry.v1.ListRelaysResp.relays:type_name -> overlink.registry.v1.Relay
+	15, // [15:15] is the sub-list for method output_type
+	15, // [15:15] is the sub-list for method input_type
+	15, // [15:15] is the sub-list for extension type_name
+	15, // [15:15] is the sub-list for extension extendee
+	0,  // [0:15] is the sub-list for field type_name
 }
 
 func init() { file_registry_proto_init() }
@@ -860,11 +1215,15 @@ func file_registry_proto_init() {
 		(*Request_Register)(nil),
 		(*Request_Renew)(nil),
 		(*Request_LookupPeer)(nil),
+		(*Request_RegisterRelay)(nil),
+		(*Request_ListRelays)(nil),
 	}
 	file_registry_proto_msgTypes[1].OneofWrappers = []any{
 		(*Response_Register)(nil),
 		(*Response_Renew)(nil),
 		(*Response_LookupPeer)(nil),
+		(*Response_RegisterRelay)(nil),
+		(*Response_ListRelays)(nil),
 		(*Response_Error)(nil),
 	}
 	type x struct{}
@@ -873,7 +1232,7 @@ func file_registry_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_registry_proto_rawDesc), len(file_registry_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   11,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

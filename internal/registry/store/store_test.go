@@ -120,4 +120,47 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || rev6 != rev4+1 {
 		t.Fatalf("re-register after expire: rev=%d err=%v, want %d", rev6, err, rev4+1)
 	}
+
+	relayA := Relay{PeerID: "relayA", Addrs: []string{"/ip4/203.0.113.9/udp/4001/quic-v1"}, Region: "test", MaxReservations: 10, LastSeen: now}
+	relayB := Relay{PeerID: "relayB", Addrs: []string{"/ip4/203.0.113.10/udp/4001/quic-v1"}, Region: "test", MaxReservations: 20, LastSeen: later}
+	if err := s.PutRelay(ctx, relayA); err != nil {
+		t.Fatalf("PutRelay: %v", err)
+	}
+	if err := s.PutRelay(ctx, relayB); err != nil {
+		t.Fatalf("PutRelay: %v", err)
+	}
+
+	relays, err := s.ListRelays(ctx)
+	if err != nil {
+		t.Fatalf("ListRelays: %v", err)
+	}
+	if len(relays) != 2 || relays[0].PeerID != "relayA" || relays[1].PeerID != "relayB" {
+		t.Fatalf("relays = %+v", relays)
+	}
+	if relays[0].Region != "test" || relays[0].MaxReservations != 10 || len(relays[0].Addrs) != 1 {
+		t.Fatalf("relayA fields = %+v", relays[0])
+	}
+
+	if err := s.PutRelay(ctx, relayA); err != nil {
+		t.Fatalf("PutRelay(renew): %v", err)
+	}
+	revAfterRelay, _ := s.Revision(ctx)
+	if revAfterRelay != rev6 {
+		t.Fatalf("relay ops must not bump revision: %d -> %d", rev6, revAfterRelay)
+	}
+
+	expiredRelays, err := s.ExpireRelays(ctx, now.Add(30*time.Second))
+	if err != nil {
+		t.Fatalf("ExpireRelays: %v", err)
+	}
+	if len(expiredRelays) != 1 || expiredRelays[0] != "relayA" {
+		t.Fatalf("expiredRelays = %v, want [relayA]", expiredRelays)
+	}
+	if relays, _ := s.ListRelays(ctx); len(relays) != 1 || relays[0].PeerID != "relayB" {
+		t.Fatalf("relays after expire = %+v", relays)
+	}
+	expiredRelays, err = s.ExpireRelays(ctx, later.Add(time.Minute))
+	if err != nil || len(expiredRelays) != 1 || expiredRelays[0] != "relayB" {
+		t.Fatalf("ExpireRelays(all) = %v, %v", expiredRelays, err)
+	}
 }

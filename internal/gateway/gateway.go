@@ -117,6 +117,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 			log.Error("registration loop exited", "err", err)
 		}
 	}()
+	go runRelayManager(ctx, node, client, log)
 
 	<-ctx.Done()
 	log.Info("olgw shutting down")

@@ -30,6 +30,15 @@ type Route struct {
 	PeerID   string `json:"peer_id"`
 }
 
+// Relay 是中继节点的登记记录。
+type Relay struct {
+	PeerID          string    `json:"peer_id"`
+	Addrs           []string  `json:"addrs"`
+	Region          string    `json:"region"`
+	MaxReservations uint32    `json:"max_reservations"`
+	LastSeen        time.Time `json:"last_seen"`
+}
+
 var ErrNotFound = errors.New("store: node not found")
 
 type Store interface {
@@ -43,5 +52,12 @@ type Store interface {
 	ListNodes(ctx context.Context) ([]Node, error)
 	Routes(ctx context.Context) ([]Route, error)
 	Revision(ctx context.Context) (uint64, error)
+
+	// PutRelay 写入/替换中继登记（重复登记即续期；中继不参与 revision）。
+	PutRelay(ctx context.Context, r Relay) error
+	// ExpireRelays 摘除 LastSeen 早于 before 的中继，返回 PeerID（升序）。
+	ExpireRelays(ctx context.Context, before time.Time) ([]string, error)
+	ListRelays(ctx context.Context) ([]Relay, error)
+
 	Close() error
 }

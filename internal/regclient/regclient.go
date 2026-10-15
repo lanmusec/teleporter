@@ -39,10 +39,12 @@ type Client struct {
 	endpoints  []peer.AddrInfo
 	renewEvery time.Duration
 	log        *slog.Logger
+	kick       chan struct{}
 
-	mu        sync.Mutex
-	preferred int
-	snapshot  *protocol.RegisterResp
+	mu         sync.Mutex
+	preferred  int
+	snapshot   *protocol.RegisterResp
+	relayAddrs []string
 }
 
 func New(h host.Host, endpoints []string, renewEvery time.Duration, log *slog.Logger) (*Client, error) {
@@ -64,7 +66,7 @@ func New(h host.Host, endpoints []string, renewEvery time.Duration, log *slog.Lo
 		}
 		eps = append(eps, *ai)
 	}
-	return &Client{host: h, endpoints: eps, renewEvery: renewEvery, log: log}, nil
+	return &Client{host: h, endpoints: eps, renewEvery: renewEvery, log: log, kick: make(chan struct{}, 1)}, nil
 }
 
 // Call 依次尝试端点（从上一次成功的端点开始），耗尽后返回最后一个错误。
@@ -123,11 +125,15 @@ func (c *Client) callOne(ctx context.Context, ep peer.AddrInfo, req *protocol.Re
 }
 
 func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp, error) {
+	c.mu.Lock()
+	relayAddrs := append(append([]string(nil), p.RelayAddrs...), c.relayAddrs...)
+	c.mu.Unlock()
+
 	req := &protocol.Request{
 		Kind: &protocol.Request_Register{Register: &protocol.RegisterReq{
 			PeerId:           []byte(c.host.ID()),
 			Addrs:            p2p.AddrStrings(c.host.Addrs()),
-			RelayAddrs:       p.RelayAddrs,
+			RelayAddrs:       relayAddrs,
 			ReachableSubnets: p.ReachableSubnets,
 			Version:          p.Version,
 		}},
@@ -147,6 +153,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 	c.log.Info("registered with olreg",
 		"vnets", vnetStrings(r.Vnets),
 		"routes", len(r.Routes),
+		"relay_addrs", len(relayAddrs),
 		"revision", r.Revision,
 	)
 	return r, nil
@@ -172,11 +179,68 @@ func (c *Client) Renew(ctx context.Context) error {
 	return nil
 }
 
+// SetRelayAddrs 设置中继可达地址（/p2p-circuit 形式），随下次注册上报。
+func (c *Client) SetRelayAddrs(addrs []string) {
+	c.mu.Lock()
+	c.relayAddrs = append([]string(nil), addrs...)
+	c.mu.Unlock()
+}
+
+// ForceReRegister 使 Run 循环立即重新注册（例如中继地址变化后）。
+func (c *Client) ForceReRegister() {
+	c.mu.Lock()
+	c.snapshot = nil
+	c.mu.Unlock()
+	select {
+	case c.kick <- struct{}{}:
+	default:
+	}
+}
+
 // Snapshot 返回最近一次注册的响应（虚拟段分配、路由、revision）。
 func (c *Client) Snapshot() *protocol.RegisterResp {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.snapshot
+}
+
+type RelayParams struct {
+	Region          string
+	MaxReservations uint32
+}
+
+func (c *Client) RegisterRelay(ctx context.Context, p RelayParams) error {
+	req := &protocol.Request{
+		Kind: &protocol.Request_RegisterRelay{RegisterRelay: &protocol.RegisterRelayReq{
+			PeerId:          []byte(c.host.ID()),
+			Addrs:           p2p.AddrStrings(c.host.Addrs()),
+			Region:          p.Region,
+			MaxReservations: p.MaxReservations,
+		}},
+	}
+	resp, err := c.Call(ctx, req)
+	if err != nil {
+		return err
+	}
+	if resp.GetRegisterRelay() == nil {
+		return errors.New("unexpected response type for register_relay")
+	}
+	return nil
+}
+
+func (c *Client) ListRelays(ctx context.Context) ([]*protocol.Relay, error) {
+	req := &protocol.Request{
+		Kind: &protocol.Request_ListRelays{ListRelays: &protocol.ListRelaysReq{}},
+	}
+	resp, err := c.Call(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	r := resp.GetListRelays()
+	if r == nil {
+		return nil, errors.New("unexpected response type for list_relays")
+	}
+	return r.Relays, nil
 }
 
 // Run 维持注册与心跳：注册成功后按 renewEvery 续约；续约失败则回到注册重试（含退避）。
@@ -201,6 +265,7 @@ func (c *Client) Run(ctx context.Context, params Params) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-c.kick:
 		case <-time.After(c.renewEvery):
 		}
 

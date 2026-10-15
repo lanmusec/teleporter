@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/njarr/overlink/internal/p2p"
 	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
@@ -240,6 +242,35 @@ func TestRegisterRejectsBadSubnets(t *testing.T) {
 				t.Fatalf("err = %v, want code %s", err, tc.code)
 			}
 		})
+	}
+}
+
+func TestRegisterAndListRelays(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, node := newTestClient(t, env)
+	ctx := context.Background()
+
+	if err := cli.RegisterRelay(ctx, regclient.RelayParams{Region: "test", MaxReservations: 7}); err != nil {
+		t.Fatalf("register relay: %v", err)
+	}
+	relays, err := cli.ListRelays(ctx)
+	if err != nil {
+		t.Fatalf("list relays: %v", err)
+	}
+	if len(relays) != 1 {
+		t.Fatalf("relays = %+v", relays)
+	}
+	r := relays[0]
+	if peer.ID(r.PeerId) != node.Host.ID() || r.Region != "test" || r.MaxReservations != 7 || len(r.Addrs) == 0 {
+		t.Fatalf("relay = %+v", r)
+	}
+
+	_, err = cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_RegisterRelay{
+		RegisterRelay: &protocol.RegisterRelayReq{PeerId: []byte("not-the-connection-peer")},
+	}})
+	var regErr *regclient.RegistryError
+	if !errors.As(err, &regErr) || regErr.Code != "peer_mismatch" {
+		t.Fatalf("register relay with wrong peer: err = %v, want peer_mismatch", err)
 	}
 }
 

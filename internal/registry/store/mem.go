@@ -10,11 +10,12 @@ import (
 type Mem struct {
 	mu       sync.RWMutex
 	nodes    map[string]Node
+	relays   map[string]Relay
 	revision uint64
 }
 
 func NewMem() *Mem {
-	return &Mem{nodes: make(map[string]Node)}
+	return &Mem{nodes: make(map[string]Node), relays: make(map[string]Relay)}
 }
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
@@ -95,6 +96,40 @@ func (m *Mem) Revision(_ context.Context) (uint64, error) {
 }
 
 func (m *Mem) Close() error { return nil }
+
+func (m *Mem) PutRelay(_ context.Context, r Relay) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r.Addrs = append([]string(nil), r.Addrs...)
+	m.relays[r.PeerID] = r
+	return nil
+}
+
+func (m *Mem) ExpireRelays(_ context.Context, before time.Time) ([]string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var expired []string
+	for id, r := range m.relays {
+		if r.LastSeen.Before(before) {
+			expired = append(expired, id)
+			delete(m.relays, id)
+		}
+	}
+	sort.Strings(expired)
+	return expired, nil
+}
+
+func (m *Mem) ListRelays(_ context.Context) ([]Relay, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Relay, 0, len(m.relays))
+	for _, r := range m.relays {
+		r.Addrs = append([]string(nil), r.Addrs...)
+		out = append(out, r)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
+	return out, nil
+}
 
 func cloneNode(n Node) Node {
 	n.Addrs = append([]string(nil), n.Addrs...)

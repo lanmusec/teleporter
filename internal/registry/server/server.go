@@ -88,6 +88,15 @@ func (s *Server) sweep(ctx context.Context) {
 	if len(expired) > 0 {
 		s.log.Info("nodes expired", "count", len(expired), "peers", expired)
 	}
+
+	expiredRelays, err := s.store.ExpireRelays(ctx, time.Now().Add(-s.ttl))
+	if err != nil {
+		s.log.Error("relay sweep failed", "err", err)
+		return
+	}
+	if len(expiredRelays) > 0 {
+		s.log.Info("relays expired", "count", len(expiredRelays), "peers", expiredRelays)
+	}
 }
 
 func (s *Server) handleStream(stream network.Stream) {
@@ -116,6 +125,10 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Req
 		return s.handleRenew(ctx, remote, k.Renew)
 	case *protocol.Request_LookupPeer:
 		return s.handleLookup(ctx, remote, k.LookupPeer)
+	case *protocol.Request_RegisterRelay:
+		return s.handleRegisterRelay(ctx, remote, k.RegisterRelay)
+	case *protocol.Request_ListRelays:
+		return s.handleListRelays(ctx, remote, k.ListRelays)
 	default:
 		return errResp("bad_request", "unknown request kind")
 	}
@@ -224,7 +237,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		resp.Routes = append(resp.Routes, &protocol.Route{
 			VnetCidr: r.VnetCIDR,
 			Subnet:   r.Subnet,
-			PeerId:   []byte(r.PeerID),
+			PeerId:   peerIDBytes(r.PeerID),
 		})
 	}
 
@@ -269,7 +282,7 @@ func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol
 	}
 
 	resp := &protocol.LookupPeerResp{
-		PeerId:           []byte(node.PeerID),
+		PeerId:           peerIDBytes(node.PeerID),
 		Addrs:            node.Addrs,
 		RelayAddrs:       node.RelayAddrs,
 		ReachableSubnets: node.ReachableSubnets,
@@ -283,6 +296,75 @@ func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol
 	}
 	s.log.Debug("peer looked up", "from", remote.String(), "target", target.String())
 	return &protocol.Response{Kind: &protocol.Response_LookupPeer{LookupPeer: resp}}
+}
+
+func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *protocol.RegisterRelayReq) *protocol.Response {
+	if peer.ID(req.PeerId) != remote {
+		return errResp("peer_mismatch", "peer_id must match the connection identity")
+	}
+	if len(req.Addrs) == 0 {
+		return errResp("bad_request", "addrs is required")
+	}
+	for _, a := range req.Addrs {
+		if _, err := ma.NewMultiaddr(a); err != nil {
+			return errResp("bad_request", fmt.Sprintf("invalid addr %q: %v", a, err))
+		}
+	}
+
+	rec := store.Relay{
+		PeerID:          remote.String(),
+		Addrs:           req.Addrs,
+		Region:          req.Region,
+		MaxReservations: req.MaxReservations,
+		LastSeen:        time.Now(),
+	}
+	if err := s.store.PutRelay(ctx, rec); err != nil {
+		s.log.Error("put relay", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	s.log.Info("relay registered",
+		"peer", remote.String(),
+		"region", req.Region,
+		"max_reservations", req.MaxReservations,
+		"addrs", len(req.Addrs),
+	)
+
+	rev, err := s.store.Revision(ctx)
+	if err != nil {
+		s.log.Error("read revision", "err", err)
+		return errResp("internal", "store failure")
+	}
+	return &protocol.Response{Kind: &protocol.Response_RegisterRelay{
+		RegisterRelay: &protocol.RegisterRelayResp{Revision: rev},
+	}}
+}
+
+func (s *Server) handleListRelays(ctx context.Context, remote peer.ID, _ *protocol.ListRelaysReq) *protocol.Response {
+	relays, err := s.store.ListRelays(ctx)
+	if err != nil {
+		s.log.Error("list relays", "err", err)
+		return errResp("internal", "store failure")
+	}
+	resp := &protocol.ListRelaysResp{}
+	for _, r := range relays {
+		resp.Relays = append(resp.Relays, &protocol.Relay{
+			PeerId:          peerIDBytes(r.PeerID),
+			Addrs:           r.Addrs,
+			Region:          r.Region,
+			MaxReservations: r.MaxReservations,
+		})
+	}
+	s.log.Debug("relays listed", "from", remote.String(), "count", len(relays))
+	return &protocol.Response{Kind: &protocol.Response_ListRelays{ListRelays: resp}}
+}
+
+// peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。
+func peerIDBytes(s string) []byte {
+	pid, err := peer.Decode(s)
+	if err != nil {
+		return nil
+	}
+	return []byte(pid)
 }
 
 func (s *Server) allocatedVnets(ctx context.Context) ([]*net.IPNet, error) {
