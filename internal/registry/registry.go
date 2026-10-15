@@ -6,12 +6,14 @@ import (
 	"log/slog"
 
 	"github.com/njarr/overlink/internal/config"
+	"github.com/njarr/overlink/internal/p2p"
 )
 
 type Config struct {
-	Listen      []string   `yaml:"listen"`
-	IdentityKey string     `yaml:"identity_key"`
-	Log         config.Log `yaml:"log"`
+	Listen            []string   `yaml:"listen"`
+	IdentityKey       string     `yaml:"identity_key"`
+	PrivateNetworkKey string     `yaml:"private_network_key"`
+	Log               config.Log `yaml:"log"`
 }
 
 type file struct {
@@ -26,7 +28,7 @@ func DefaultConfig() *Config {
 }
 
 func LoadFile(path string) (*Config, error) {
-	var f file
+	f := file{Olreg: *DefaultConfig()}
 	if err := config.Load(path, &f); err != nil {
 		return nil, err
 	}
@@ -43,8 +45,24 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func Run(ctx context.Context, cfg *Config, log *slog.Logger) error {
-	log.Info("olreg starting", "listen", cfg.Listen)
+func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
+	node, err := p2p.New(p2p.Options{
+		IdentityKeyPath:   cfg.IdentityKey,
+		ListenAddrs:       cfg.Listen,
+		PrivateNetworkKey: cfg.PrivateNetworkKey,
+		Logger:            log,
+	})
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+
+	log.Info("olreg host ready", "peer_id", node.Host.ID().String(), "addrs", node.AddrStrings())
+
+	if err := node.DialAndPing(ctx, log, connect); err != nil {
+		return err
+	}
+
 	<-ctx.Done()
 	log.Info("olreg shutting down")
 	return nil

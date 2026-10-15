@@ -8,6 +8,7 @@ import (
 	"net"
 
 	"github.com/njarr/overlink/internal/config"
+	"github.com/njarr/overlink/internal/p2p"
 )
 
 type TUNConfig struct {
@@ -16,12 +17,14 @@ type TUNConfig struct {
 }
 
 type Config struct {
-	IdentityKey      string     `yaml:"identity_key"`
-	OlregEndpoints   []string   `yaml:"olreg_endpoints"`
-	ReachableSubnets []string   `yaml:"reachable_subnets"`
-	TUN              TUNConfig  `yaml:"tun"`
-	ACLFile          string     `yaml:"acl_file"`
-	Log              config.Log `yaml:"log"`
+	Listen            []string   `yaml:"listen"`
+	IdentityKey       string     `yaml:"identity_key"`
+	PrivateNetworkKey string     `yaml:"private_network_key"`
+	OlregEndpoints    []string   `yaml:"olreg_endpoints"`
+	ReachableSubnets  []string   `yaml:"reachable_subnets"`
+	TUN               TUNConfig  `yaml:"tun"`
+	ACLFile           string     `yaml:"acl_file"`
+	Log               config.Log `yaml:"log"`
 }
 
 type file struct {
@@ -30,13 +33,14 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		TUN: TUNConfig{Name: "tun0", MTU: 1350},
-		Log: config.Log{Level: "info"},
+		Listen: []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		TUN:    TUNConfig{Name: "tun0", MTU: 1350},
+		Log:    config.Log{Level: "info"},
 	}
 }
 
 func LoadFile(path string) (*Config, error) {
-	var f file
+	f := file{Olgw: *DefaultConfig()}
 	if err := config.Load(path, &f); err != nil {
 		return nil, err
 	}
@@ -44,6 +48,9 @@ func LoadFile(path string) (*Config, error) {
 }
 
 func (c *Config) Validate() error {
+	if len(c.Listen) == 0 {
+		return errors.New("listen: at least one multiaddr is required")
+	}
 	if c.IdentityKey == "" {
 		return errors.New("identity_key: required")
 	}
@@ -67,13 +74,28 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-func Run(ctx context.Context, cfg *Config, log *slog.Logger) error {
-	log.Info("olgw starting",
-		"olreg_endpoints", len(cfg.OlregEndpoints),
+func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
+	node, err := p2p.New(p2p.Options{
+		IdentityKeyPath:   cfg.IdentityKey,
+		ListenAddrs:       cfg.Listen,
+		PrivateNetworkKey: cfg.PrivateNetworkKey,
+		Logger:            log,
+	})
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+
+	log.Info("olgw host ready",
+		"peer_id", node.Host.ID().String(),
+		"addrs", node.AddrStrings(),
 		"reachable_subnets", cfg.ReachableSubnets,
-		"tun", cfg.TUN.Name,
-		"mtu", cfg.TUN.MTU,
 	)
+
+	if err := node.DialAndPing(ctx, log, connect); err != nil {
+		return err
+	}
+
 	<-ctx.Done()
 	log.Info("olgw shutting down")
 	return nil

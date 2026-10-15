@@ -1,5 +1,8 @@
 olgw:
+  listen:
+    - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/olgw/olgw.key
+  # private_network_key: /etc/overlink/psk.key  # 可选：私网 PSK，32+ 字节 hex
   olreg_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWOlregPlaceholder
   reachable_subnets:

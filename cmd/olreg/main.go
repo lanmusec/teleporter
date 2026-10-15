@@ -22,6 +22,7 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	var configPath string
+	var connectTo []string
 
 	cmd := &cobra.Command{
 		Use:           "olreg",
@@ -43,11 +44,12 @@ func newRootCmd() *cobra.Command {
 			}
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 			defer stop()
-			return registry.Run(ctx, cfg, log)
+			return registry.Run(ctx, cfg, log, connectTo)
 		},
 	}
 
 	cmd.Flags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
+	cmd.Flags().StringSliceVar(&connectTo, "connect", nil, "debug: dial and ping these multiaddrs (with /p2p/<peer-id>) after start")
 	_ = cmd.MarkFlagRequired("config")
 
 	return cmd

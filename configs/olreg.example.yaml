@@ -2,5 +2,6 @@ olreg:
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/olreg/olreg.key
+  # private_network_key: /etc/overlink/psk.key  # 可选：私网 PSK，32+ 字节 hex
   log:
     level: info
