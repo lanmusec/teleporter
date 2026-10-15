@@ -1,0 +1,321 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
+	ma "github.com/multiformats/go-multiaddr"
+
+	"github.com/njarr/overlink/internal/protocol"
+	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/vnet"
+)
+
+type Options struct {
+	Host  host.Host
+	Store store.Store
+	Pool  *vnet.Pool
+	TTL   time.Duration
+
+	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
+	SweepEvery time.Duration
+
+	Log *slog.Logger
+}
+
+type Server struct {
+	host       host.Host
+	store      store.Store
+	pool       *vnet.Pool
+	ttl        time.Duration
+	sweepEvery time.Duration
+	log        *slog.Logger
+}
+
+func New(opts Options) (*Server, error) {
+	if opts.Host == nil || opts.Store == nil || opts.Pool == nil || opts.Log == nil {
+		return nil, errors.New("server: host, store, pool and logger are required")
+	}
+	if opts.TTL <= 0 {
+		return nil, errors.New("server: ttl must be positive")
+	}
+	every := opts.SweepEvery
+	if every <= 0 {
+		every = max(opts.TTL/3, time.Second)
+	}
+	return &Server{
+		host:       opts.Host,
+		store:      opts.Store,
+		pool:       opts.Pool,
+		ttl:        opts.TTL,
+		sweepEvery: every,
+		log:        opts.Log,
+	}, nil
+}
+
+func (s *Server) Start() {
+	s.host.SetStreamHandler(libp2pprotocol.ID(protocol.ID), s.handleStream)
+}
+
+// Run 运行租约清扫循环，阻塞到 ctx 结束。
+func (s *Server) Run(ctx context.Context) {
+	t := time.NewTicker(s.sweepEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			s.sweep(ctx)
+		}
+	}
+}
+
+func (s *Server) sweep(ctx context.Context) {
+	expired, err := s.store.ExpireNodes(ctx, time.Now().Add(-s.ttl))
+	if err != nil {
+		s.log.Error("lease sweep failed", "err", err)
+		return
+	}
+	if len(expired) > 0 {
+		s.log.Info("nodes expired", "count", len(expired), "peers", expired)
+	}
+}
+
+func (s *Server) handleStream(stream network.Stream) {
+	defer stream.Close()
+	remote := stream.Conn().RemotePeer()
+
+	var req protocol.Request
+	if err := protocol.ReadMsg(stream, &req); err != nil {
+		s.log.Warn("read registry request", "peer", remote.String(), "err", err)
+		stream.Reset()
+		return
+	}
+
+	resp := s.dispatch(context.Background(), remote, &req)
+	if err := protocol.WriteMsg(stream, resp); err != nil {
+		s.log.Warn("write registry response", "peer", remote.String(), "err", err)
+		stream.Reset()
+	}
+}
+
+func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Request) *protocol.Response {
+	switch k := req.Kind.(type) {
+	case *protocol.Request_Register:
+		return s.handleRegister(ctx, remote, k.Register)
+	case *protocol.Request_Renew:
+		return s.handleRenew(ctx, remote, k.Renew)
+	case *protocol.Request_LookupPeer:
+		return s.handleLookup(ctx, remote, k.LookupPeer)
+	default:
+		return errResp("bad_request", "unknown request kind")
+	}
+}
+
+func errResp(code, msg string) *protocol.Response {
+	return &protocol.Response{
+		Kind: &protocol.Response_Error{Error: &protocol.RpcError{Code: code, Message: msg}},
+	}
+}
+
+func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protocol.RegisterReq) *protocol.Response {
+	if peer.ID(req.PeerId) != remote {
+		return errResp("peer_mismatch", "peer_id must match the connection identity")
+	}
+	if len(req.ReachableSubnets) == 0 {
+		return errResp("bad_request", "reachable_subnets is required")
+	}
+	if len(req.Addrs) == 0 {
+		return errResp("bad_request", "addrs is required")
+	}
+	for _, a := range req.Addrs {
+		if _, err := ma.NewMultiaddr(a); err != nil {
+			return errResp("bad_request", fmt.Sprintf("invalid addr %q: %v", a, err))
+		}
+	}
+
+	subnets := make([]*net.IPNet, 0, len(req.ReachableSubnets))
+	seen := make(map[string]bool, len(req.ReachableSubnets))
+	for _, sstr := range req.ReachableSubnets {
+		if seen[sstr] {
+			return errResp("bad_request", fmt.Sprintf("duplicate reachable_subnet %q", sstr))
+		}
+		seen[sstr] = true
+		n, err := vnet.ParseSubnet(sstr)
+		if err != nil {
+			return errResp("bad_request", err.Error())
+		}
+		subnets = append(subnets, n)
+	}
+
+	existing, err := s.store.GetNode(ctx, remote.String())
+	hasExisting := err == nil
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		s.log.Error("load node", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+
+	used, err := s.allocatedVnets(ctx)
+	if err != nil {
+		s.log.Error("list allocated vnets", "err", err)
+		return errResp("internal", "store failure")
+	}
+
+	assignments := make([]store.Vnet, 0, len(subnets))
+	for i, sub := range subnets {
+		realSubnet := req.ReachableSubnets[i]
+		if hasExisting {
+			if v, ok := findVnet(existing.Vnets, realSubnet); ok {
+				assignments = append(assignments, v)
+				continue
+			}
+		}
+		vn, err := s.pool.Allocate(sub, used)
+		if err != nil {
+			return errResp("vnet_allocation_failed", err.Error())
+		}
+		used = append(used, vn)
+		assignments = append(assignments, store.Vnet{
+			RealSubnet: realSubnet,
+			Cidr:       vn.String(),
+			GatewayVIP: vnet.GatewayVIP(vn).String(),
+		})
+	}
+
+	rec := store.Node{
+		PeerID:           remote.String(),
+		Addrs:            req.Addrs,
+		RelayAddrs:       req.RelayAddrs,
+		ReachableSubnets: req.ReachableSubnets,
+		Vnets:            assignments,
+		Version:          req.Version,
+		LastSeen:         time.Now(),
+	}
+	rev, err := s.store.PutNode(ctx, rec)
+	if err != nil {
+		s.log.Error("put node", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+
+	routes, err := s.store.Routes(ctx)
+	if err != nil {
+		s.log.Error("list routes", "err", err)
+		return errResp("internal", "store failure")
+	}
+
+	resp := &protocol.RegisterResp{Revision: rev}
+	for _, v := range assignments {
+		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
+			RealSubnet: v.RealSubnet,
+			VnetCidr:   v.Cidr,
+			GatewayVip: v.GatewayVIP,
+		})
+	}
+	for _, r := range routes {
+		resp.Routes = append(resp.Routes, &protocol.Route{
+			VnetCidr: r.VnetCIDR,
+			Subnet:   r.Subnet,
+			PeerId:   []byte(r.PeerID),
+		})
+	}
+
+	s.log.Info("node registered",
+		"peer", remote.String(),
+		"subnets", req.ReachableSubnets,
+		"vnets", vnetStrings(assignments),
+		"revision", rev,
+	)
+	return &protocol.Response{Kind: &protocol.Response_Register{Register: resp}}
+}
+
+func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {
+	if peer.ID(req.PeerId) != remote {
+		return errResp("peer_mismatch", "peer_id must match the connection identity")
+	}
+	if err := s.store.TouchNode(ctx, remote.String(), time.Now()); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errResp("not_registered", "renew received before registration")
+		}
+		s.log.Error("touch node", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	rev, err := s.store.Revision(ctx)
+	if err != nil {
+		s.log.Error("read revision", "err", err)
+		return errResp("internal", "store failure")
+	}
+	s.log.Debug("node renewed", "peer", remote.String(), "revision", rev)
+	return &protocol.Response{Kind: &protocol.Response_Renew{Renew: &protocol.RenewResp{Revision: rev}}}
+}
+
+func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol.LookupPeerReq) *protocol.Response {
+	target := peer.ID(req.PeerId)
+	node, err := s.store.GetNode(ctx, target.String())
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("not_found", "peer not registered")
+	}
+	if err != nil {
+		s.log.Error("lookup node", "target", target.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+
+	resp := &protocol.LookupPeerResp{
+		PeerId:           []byte(node.PeerID),
+		Addrs:            node.Addrs,
+		RelayAddrs:       node.RelayAddrs,
+		ReachableSubnets: node.ReachableSubnets,
+	}
+	for _, v := range node.Vnets {
+		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
+			RealSubnet: v.RealSubnet,
+			VnetCidr:   v.Cidr,
+			GatewayVip: v.GatewayVIP,
+		})
+	}
+	s.log.Debug("peer looked up", "from", remote.String(), "target", target.String())
+	return &protocol.Response{Kind: &protocol.Response_LookupPeer{LookupPeer: resp}}
+}
+
+func (s *Server) allocatedVnets(ctx context.Context) ([]*net.IPNet, error) {
+	nodes, err := s.store.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*net.IPNet
+	for _, n := range nodes {
+		for _, v := range n.Vnets {
+			vn, err := vnet.ParseSubnet(v.Cidr)
+			if err != nil {
+				return nil, fmt.Errorf("stored vnet %q: %w", v.Cidr, err)
+			}
+			out = append(out, vn)
+		}
+	}
+	return out, nil
+}
+
+func findVnet(vnets []store.Vnet, realSubnet string) (store.Vnet, bool) {
+	for _, v := range vnets {
+		if v.RealSubnet == realSubnet {
+			return v, true
+		}
+	}
+	return store.Vnet{}, false
+}
+
+func vnetStrings(vnets []store.Vnet) []string {
+	out := make([]string, 0, len(vnets))
+	for _, v := range vnets {
+		out = append(out, v.RealSubnet+" -> "+v.Cidr)
+	}
+	return out
+}

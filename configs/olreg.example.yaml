@@ -3,5 +3,11 @@ olreg:
     - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/olreg/olreg.key
   # private_network_key: /etc/overlink/psk.key  # 可选：私网 PSK，32+ 字节 hex
+  http_listen: 127.0.0.1:8090
+  lease_ttl: 60s
+  vnet_pool: 10.240.0.0/12
+  store:
+    # 留空则使用内存存储（仅开发调试；重启丢注册）
+    dsn: postgres://overlink:overlink@127.0.0.1:5432/overlink?sslmode=disable
   log:
     level: info

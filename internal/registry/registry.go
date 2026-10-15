@@ -3,17 +3,32 @@ package registry
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net/http"
+	"time"
 
 	"github.com/njarr/overlink/internal/config"
 	"github.com/njarr/overlink/internal/p2p"
+	"github.com/njarr/overlink/internal/registry/httpapi"
+	"github.com/njarr/overlink/internal/registry/server"
+	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/vnet"
 )
 
+type StoreConfig struct {
+	DSN string `yaml:"dsn"`
+}
+
 type Config struct {
-	Listen            []string   `yaml:"listen"`
-	IdentityKey       string     `yaml:"identity_key"`
-	PrivateNetworkKey string     `yaml:"private_network_key"`
-	Log               config.Log `yaml:"log"`
+	Listen            []string        `yaml:"listen"`
+	IdentityKey       string          `yaml:"identity_key"`
+	PrivateNetworkKey string          `yaml:"private_network_key"`
+	HTTPListen        string          `yaml:"http_listen"`
+	LeaseTTL          config.Duration `yaml:"lease_ttl"`
+	VnetPool          string          `yaml:"vnet_pool"`
+	Store             StoreConfig     `yaml:"store"`
+	Log               config.Log      `yaml:"log"`
 }
 
 type file struct {
@@ -22,8 +37,11 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		Listen: []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		Log:    config.Log{Level: "info"},
+		Listen:     []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		HTTPListen: "127.0.0.1:8090",
+		LeaseTTL:   config.Duration(60 * time.Second),
+		VnetPool:   "10.240.0.0/12",
+		Log:        config.Log{Level: "info"},
 	}
 }
 
@@ -41,6 +59,15 @@ func (c *Config) Validate() error {
 	}
 	if c.IdentityKey == "" {
 		return errors.New("identity_key: required")
+	}
+	if c.HTTPListen == "" {
+		return errors.New("http_listen: required")
+	}
+	if c.LeaseTTL.D() <= 0 {
+		return errors.New("lease_ttl: must be positive")
+	}
+	if _, err := vnet.ParsePool(c.VnetPool); err != nil {
+		return fmt.Errorf("vnet_pool: %w", err)
 	}
 	return nil
 }
@@ -63,7 +90,62 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return err
 	}
 
-	<-ctx.Done()
+	pool, err := vnet.ParsePool(cfg.VnetPool)
+	if err != nil {
+		return err
+	}
+
+	var st store.Store
+	if cfg.Store.DSN == "" {
+		log.Warn("store.dsn is empty: using in-memory store (dev only)")
+		st = store.NewMem()
+	} else {
+		pg, err := store.NewPostgres(ctx, cfg.Store.DSN)
+		if err != nil {
+			return fmt.Errorf("postgres store: %w", err)
+		}
+		st = pg
+		log.Info("postgres store ready")
+	}
+	defer st.Close()
+
+	srv, err := server.New(server.Options{
+		Host:  node.Host,
+		Store: st,
+		Pool:  pool,
+		TTL:   cfg.LeaseTTL.D(),
+		Log:   log,
+	})
+	if err != nil {
+		return err
+	}
+	srv.Start()
+	go srv.Run(ctx)
+	log.Info("registry protocol serving",
+		"lease_ttl", cfg.LeaseTTL.D().String(),
+		"vnet_pool", pool.CIDR().String(),
+	)
+
+	httpSrv := &http.Server{Addr: cfg.HTTPListen, Handler: httpapi.Handler(st, log)}
+	httpErr := make(chan error, 1)
+	go func() {
+		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			httpErr <- err
+		}
+	}()
+	log.Info("admin http api listening", "addr", cfg.HTTPListen)
+
+	select {
+	case <-ctx.Done():
+	case err := <-httpErr:
+		return fmt.Errorf("http api: %w", err)
+	}
+
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := httpSrv.Shutdown(sctx); err != nil {
+		log.Warn("http api shutdown", "err", err)
+	}
 	log.Info("olreg shutting down")
 	return nil
 }

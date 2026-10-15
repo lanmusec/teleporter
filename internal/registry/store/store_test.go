@@ -1,0 +1,123 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"testing"
+	"time"
+)
+
+// testStoreBehavior 是所有 Store 实现共用的一致性测试。
+func testStoreBehavior(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	if _, err := s.GetNode(ctx, "nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNode(absent) err = %v, want ErrNotFound", err)
+	}
+
+	n := Node{
+		PeerID:           "peerA",
+		Addrs:            []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
+		ReachableSubnets: []string{"192.168.1.0/24"},
+		Vnets:            []Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
+		Version:          "test",
+		LastSeen:         now,
+	}
+	rev1, err := s.PutNode(ctx, n)
+	if err != nil {
+		t.Fatalf("PutNode: %v", err)
+	}
+	if rev1 == 0 {
+		t.Fatal("revision must be > 0 after PutNode")
+	}
+
+	got, err := s.GetNode(ctx, "peerA")
+	if err != nil {
+		t.Fatalf("GetNode: %v", err)
+	}
+	if got.Version != "test" || len(got.Addrs) != 1 || len(got.Vnets) != 1 || got.Vnets[0].Cidr != "10.240.0.0/24" {
+		t.Fatalf("GetNode roundtrip mismatch: %+v", got)
+	}
+	if !got.LastSeen.Equal(now) {
+		t.Fatalf("LastSeen = %v, want %v", got.LastSeen, now)
+	}
+
+	routes, err := s.Routes(ctx)
+	if err != nil {
+		t.Fatalf("Routes: %v", err)
+	}
+	if len(routes) != 1 || routes[0].VnetCIDR != "10.240.0.0/24" || routes[0].Subnet != "192.168.1.0/24" || routes[0].PeerID != "peerA" {
+		t.Fatalf("Routes = %+v", routes)
+	}
+
+	later := now.Add(time.Minute)
+	if err := s.TouchNode(ctx, "peerA", later); err != nil {
+		t.Fatalf("TouchNode: %v", err)
+	}
+	rev2, err := s.Revision(ctx)
+	if err != nil {
+		t.Fatalf("Revision: %v", err)
+	}
+	if rev2 != rev1 {
+		t.Fatalf("TouchNode must not bump revision: %d -> %d", rev1, rev2)
+	}
+	got, _ = s.GetNode(ctx, "peerA")
+	if !got.LastSeen.Equal(later) {
+		t.Fatalf("TouchNode LastSeen = %v, want %v", got.LastSeen, later)
+	}
+
+	if err := s.TouchNode(ctx, "ghost", later); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TouchNode(absent) err = %v, want ErrNotFound", err)
+	}
+
+	n.Addrs = append(n.Addrs, "/ip4/203.0.113.7/udp/14001/quic-v1")
+	rev3, err := s.PutNode(ctx, n)
+	if err != nil {
+		t.Fatalf("PutNode(update): %v", err)
+	}
+	if rev3 != rev2+1 {
+		t.Fatalf("revision after update = %d, want %d", rev3, rev2+1)
+	}
+
+	nodes, err := s.ListNodes(ctx)
+	if err != nil {
+		t.Fatalf("ListNodes: %v", err)
+	}
+	if len(nodes) != 1 || len(nodes[0].Addrs) != 2 {
+		t.Fatalf("ListNodes = %+v", nodes)
+	}
+
+	expired, err := s.ExpireNodes(ctx, later.Add(time.Second))
+	if err != nil {
+		t.Fatalf("ExpireNodes: %v", err)
+	}
+	if len(expired) != 1 || expired[0] != "peerA" {
+		t.Fatalf("expired = %v, want [peerA]", expired)
+	}
+	rev4, _ := s.Revision(ctx)
+	if rev4 != rev3+1 {
+		t.Fatalf("revision after expire = %d, want %d", rev4, rev3+1)
+	}
+	if _, err := s.GetNode(ctx, "peerA"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired node still present: %v", err)
+	}
+	if routes, _ := s.Routes(ctx); len(routes) != 0 {
+		t.Fatalf("routes not cleared after expire: %+v", routes)
+	}
+
+	expired, err = s.ExpireNodes(ctx, time.Now().Add(time.Hour))
+	if err != nil || len(expired) != 0 {
+		t.Fatalf("ExpireNodes(no-op) = %v, %v", expired, err)
+	}
+	rev5, _ := s.Revision(ctx)
+	if rev5 != rev4 {
+		t.Fatal("empty expire must not bump revision")
+	}
+
+	rev6, err := s.PutNode(ctx, n)
+	if err != nil || rev6 != rev4+1 {
+		t.Fatalf("re-register after expire: rev=%d err=%v, want %d", rev6, err, rev4+1)
+	}
+}

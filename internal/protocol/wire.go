@@ -1,0 +1,37 @@
+package protocol
+
+import (
+	"fmt"
+	"io"
+
+	msgio "github.com/libp2p/go-msgio"
+	"google.golang.org/protobuf/proto"
+)
+
+// ID 是注册中心控制协议的 libp2p 协议名。
+const ID = "/overlink/registry/1.0.0"
+
+// MaxMessageSize 上限 1 MiB：控制消息都很小，超限视为异常。
+const MaxMessageSize = 1 << 20
+
+func WriteMsg(w io.Writer, m proto.Message) error {
+	b, err := proto.Marshal(m)
+	if err != nil {
+		return fmt.Errorf("marshal: %w", err)
+	}
+	if err := msgio.NewVarintWriter(w).WriteMsg(b); err != nil {
+		return fmt.Errorf("write frame: %w", err)
+	}
+	return nil
+}
+
+func ReadMsg(r io.Reader, m proto.Message) error {
+	b, err := msgio.NewVarintReaderSize(r, MaxMessageSize).ReadMsg()
+	if err != nil {
+		return fmt.Errorf("read frame: %w", err)
+	}
+	if err := proto.Unmarshal(b, m); err != nil {
+		return fmt.Errorf("unmarshal: %w", err)
+	}
+	return nil
+}

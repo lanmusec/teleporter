@@ -1,0 +1,78 @@
+syntax = "proto3";
+
+package overlink.registry.v1;
+
+option go_package = "github.com/njarr/overlink/internal/protocol";
+
+// 一个流处理一次请求/响应，变长整数长度前缀（go-msgio）封帧。
+// 协议 ID：/overlink/registry/1.0.0
+
+message Request {
+  oneof kind {
+    RegisterReq register = 1;
+    RenewReq renew = 2;
+    LookupPeerReq lookup_peer = 3;
+  }
+}
+
+message Response {
+  oneof kind {
+    RegisterResp register = 1;
+    RenewResp renew = 2;
+    LookupPeerResp lookup_peer = 3;
+    RpcError error = 15;
+  }
+}
+
+message RpcError {
+  string code = 1;
+  string message = 2;
+}
+
+message VnetAssignment {
+  string real_subnet = 1;
+  string vnet_cidr = 2;
+  string gateway_vip = 3;
+}
+
+// 路由按虚拟段寻址：vnet_cidr 全局唯一，subnet 为对应真实网段
+// （不同网络允许存在相同的真实网段）。
+message Route {
+  string vnet_cidr = 1;
+  string subnet = 2;
+  bytes peer_id = 3;
+}
+
+message RegisterReq {
+  bytes peer_id = 1;
+  repeated string addrs = 2;
+  repeated string relay_addrs = 3;
+  repeated string reachable_subnets = 4;
+  string version = 5;
+}
+
+message RegisterResp {
+  repeated VnetAssignment vnets = 1;
+  uint64 revision = 2;
+  repeated Route routes = 3;
+}
+
+message RenewReq {
+  bytes peer_id = 1;
+}
+
+message RenewResp {
+  uint64 revision = 1;
+}
+
+message LookupPeerReq {
+  bytes peer_id = 1;
+}
+
+message LookupPeerResp {
+  bytes peer_id = 1;
+  repeated string addrs = 2;
+  repeated string relay_addrs = 3;
+  repeated string reachable_subnets = 4;
+  repeated VnetAssignment vnets = 5;
+}

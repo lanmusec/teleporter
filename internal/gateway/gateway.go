@@ -6,9 +6,12 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"time"
 
 	"github.com/njarr/overlink/internal/config"
 	"github.com/njarr/overlink/internal/p2p"
+	"github.com/njarr/overlink/internal/regclient"
+	"github.com/njarr/overlink/internal/version"
 )
 
 type TUNConfig struct {
@@ -17,14 +20,15 @@ type TUNConfig struct {
 }
 
 type Config struct {
-	Listen            []string   `yaml:"listen"`
-	IdentityKey       string     `yaml:"identity_key"`
-	PrivateNetworkKey string     `yaml:"private_network_key"`
-	OlregEndpoints    []string   `yaml:"olreg_endpoints"`
-	ReachableSubnets  []string   `yaml:"reachable_subnets"`
-	TUN               TUNConfig  `yaml:"tun"`
-	ACLFile           string     `yaml:"acl_file"`
-	Log               config.Log `yaml:"log"`
+	Listen            []string        `yaml:"listen"`
+	IdentityKey       string          `yaml:"identity_key"`
+	PrivateNetworkKey string          `yaml:"private_network_key"`
+	OlregEndpoints    []string        `yaml:"olreg_endpoints"`
+	ReachableSubnets  []string        `yaml:"reachable_subnets"`
+	RenewInterval     config.Duration `yaml:"renew_interval"`
+	TUN               TUNConfig       `yaml:"tun"`
+	ACLFile           string          `yaml:"acl_file"`
+	Log               config.Log      `yaml:"log"`
 }
 
 type file struct {
@@ -33,9 +37,10 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		Listen: []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		TUN:    TUNConfig{Name: "tun0", MTU: 1350},
-		Log:    config.Log{Level: "info"},
+		Listen:        []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		RenewInterval: config.Duration(20 * time.Second),
+		TUN:           TUNConfig{Name: "tun0", MTU: 1350},
+		Log:           config.Log{Level: "info"},
 	}
 }
 
@@ -56,6 +61,9 @@ func (c *Config) Validate() error {
 	}
 	if len(c.OlregEndpoints) == 0 {
 		return errors.New("olreg_endpoints: at least one endpoint is required")
+	}
+	if c.RenewInterval.D() <= 0 {
+		return errors.New("renew_interval: must be positive")
 	}
 	if len(c.ReachableSubnets) == 0 {
 		return errors.New("reachable_subnets: at least one subnet is required")
@@ -95,6 +103,20 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err := node.DialAndPing(ctx, log, connect); err != nil {
 		return err
 	}
+
+	client, err := regclient.New(node.Host, cfg.OlregEndpoints, cfg.RenewInterval.D(), log)
+	if err != nil {
+		return err
+	}
+	params := regclient.Params{
+		ReachableSubnets: cfg.ReachableSubnets,
+		Version:          version.Version,
+	}
+	go func() {
+		if err := client.Run(ctx, params); err != nil {
+			log.Error("registration loop exited", "err", err)
+		}
+	}()
 
 	<-ctx.Done()
 	log.Info("olgw shutting down")

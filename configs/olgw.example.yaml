@@ -7,6 +7,7 @@ olgw:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWOlregPlaceholder
   reachable_subnets:
     - 192.168.1.0/24
+  renew_interval: 20s
   tun:
     name: tun0
     mtu: 1350

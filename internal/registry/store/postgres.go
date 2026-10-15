@@ -1,0 +1,260 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+
+	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+)
+
+//go:embed migrations/*.sql
+var migrationsFS embed.FS
+
+type Postgres struct {
+	db *sql.DB
+}
+
+func NewPostgres(ctx context.Context, dsn string) (*Postgres, error) {
+	db, err := sql.Open("pgx", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("open db: %w", err)
+	}
+	if err := db.PingContext(ctx); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("connect db: %w", err)
+	}
+	p := &Postgres{db: db}
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err := goose.Up(db, "migrations"); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("migrate: %w", err)
+	}
+	return p, nil
+}
+
+func (p *Postgres) Close() error {
+	return p.db.Close()
+}
+
+func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
+	addrs, err := json.Marshal(n.Addrs)
+	if err != nil {
+		return 0, err
+	}
+	relayAddrs, err := json.Marshal(n.RelayAddrs)
+	if err != nil {
+		return 0, err
+	}
+	subnets, err := json.Marshal(n.ReachableSubnets)
+	if err != nil {
+		return 0, err
+	}
+	vnets, err := json.Marshal(n.Vnets)
+	if err != nil {
+		return 0, err
+	}
+
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	_, err = tx.ExecContext(ctx, `
+		INSERT INTO overlink_nodes
+			(peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (peer_id) DO UPDATE SET
+			addrs = EXCLUDED.addrs,
+			relay_addrs = EXCLUDED.relay_addrs,
+			reachable_subnets = EXCLUDED.reachable_subnets,
+			vnets = EXCLUDED.vnets,
+			version = EXCLUDED.version,
+			last_seen = EXCLUDED.last_seen`,
+		n.PeerID, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen)
+	if err != nil {
+		return 0, fmt.Errorf("upsert node: %w", err)
+	}
+
+	if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_routes WHERE peer_id = $1`, n.PeerID); err != nil {
+		return 0, fmt.Errorf("clear routes: %w", err)
+	}
+	for _, v := range n.Vnets {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO overlink_routes (vnet_cidr, real_subnet, peer_id) VALUES ($1, $2, $3)`,
+			v.Cidr, v.RealSubnet, n.PeerID); err != nil {
+			return 0, fmt.Errorf("insert route %s: %w", v.Cidr, err)
+		}
+	}
+
+	var rev uint64
+	if err := tx.QueryRowContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		return 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
+
+func (p *Postgres) TouchNode(ctx context.Context, peerID string, lastSeen time.Time) error {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE overlink_nodes SET last_seen = $2 WHERE peer_id = $1`, peerID, lastSeen)
+	if err != nil {
+		return fmt.Errorf("touch node: %w", err)
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.QueryContext(ctx,
+		`DELETE FROM overlink_nodes WHERE last_seen < $1 RETURNING peer_id`, before)
+	if err != nil {
+		return nil, fmt.Errorf("expire nodes: %w", err)
+	}
+	var expired []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		expired = append(expired, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(expired) > 0 {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+			return nil, fmt.Errorf("bump revision: %w", err)
+		}
+		sort.Strings(expired)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return expired, nil
+}
+
+func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
+	row := p.db.QueryRowContext(ctx, `
+		SELECT peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		FROM overlink_nodes WHERE peer_id = $1`, peerID)
+
+	var (
+		n                                Node
+		addrs, relayAddrs, subnets, vnets []byte
+	)
+	err := row.Scan(&n.PeerID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Node{}, ErrNotFound
+	}
+	if err != nil {
+		return Node{}, err
+	}
+	if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
+		return Node{}, err
+	}
+	return n, nil
+}
+
+func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		FROM overlink_nodes ORDER BY peer_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Node
+	for rows.Next() {
+		var (
+			n                                Node
+			addrs, relayAddrs, subnets, vnets []byte
+		)
+		if err := rows.Scan(&n.PeerID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen); err != nil {
+			return nil, err
+		}
+		if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func decodeNodeJSON(n *Node, addrs, relayAddrs, subnets, vnets []byte) error {
+	if err := json.Unmarshal(addrs, &n.Addrs); err != nil {
+		return fmt.Errorf("decode addrs: %w", err)
+	}
+	if err := json.Unmarshal(relayAddrs, &n.RelayAddrs); err != nil {
+		return fmt.Errorf("decode relay_addrs: %w", err)
+	}
+	if err := json.Unmarshal(subnets, &n.ReachableSubnets); err != nil {
+		return fmt.Errorf("decode reachable_subnets: %w", err)
+	}
+	if err := json.Unmarshal(vnets, &n.Vnets); err != nil {
+		return fmt.Errorf("decode vnets: %w", err)
+	}
+	return nil
+}
+
+func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT vnet_cidr, real_subnet, peer_id FROM overlink_routes ORDER BY vnet_cidr`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Route
+	for rows.Next() {
+		var r Route
+		if err := rows.Scan(&r.VnetCIDR, &r.Subnet, &r.PeerID); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) Revision(ctx context.Context) (uint64, error) {
+	var rev uint64
+	if err := p.db.QueryRowContext(ctx, `SELECT revision FROM overlink_meta`).Scan(&rev); err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
