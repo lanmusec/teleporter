@@ -55,6 +55,8 @@ message RegisterReq {
   repeated string relay_addrs = 3;
   repeated string reachable_subnets = 4;
   string version = 5;
+  // 所属组网；空 = "default"（向后兼容）。
+  string network = 6;
 }
 
 message RegisterResp {
@@ -62,6 +64,7 @@ message RegisterResp {
   uint64 revision = 2;
   repeated Route routes = 3;
   repeated AclRule acl = 4;
+  string network = 5;
 }
 
 // ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
@@ -82,6 +85,7 @@ message SyncResp {
   uint64 revision = 1;
   repeated Route routes = 2;
   repeated AclRule acl = 3;
+  string network = 4;
 }
 
 message RenewReq {

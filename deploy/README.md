@@ -9,8 +9,14 @@ sudo deploy/up.sh
 - 首次启动自动构建镜像、拉起 postgres 与 olreg，从日志提取 olreg PeerID 后渲染
   `data/olrel.yaml` 并启动 olrel；数据持久化在 `deploy/data/`（olreg 身份密钥、
   中继密钥、PG 数据卷）。
-- 管理 API：`http://127.0.0.1:8090`（ACL：`POST /v1/acl`）；指标：
-  `http://127.0.0.1:9101/metrics`。
+- 管理 API：`http://127.0.0.1:8090`；指标：`http://127.0.0.1:9101/metrics`。
+  多组网（多租户）：先创建网络再接入网关——
+  ```bash
+  curl -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A"}'
+  curl localhost:8090/v1/networks/net-a/nodes      # 按网查看
+  curl -X POST localhost:8090/v1/networks/net-a/acl/trust -d '{"vnet_a":"*","vnet_b":"*"}'
+  ```
+  网关配置 `network: net-a`（缺省 `default`）；不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
   确认 `region`；管理 API 与指标默认仅绑定本机。
 

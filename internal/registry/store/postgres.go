@@ -77,16 +77,17 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO overlink_nodes
-			(peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)
+			(peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT (peer_id) DO UPDATE SET
+			network_id = EXCLUDED.network_id,
 			addrs = EXCLUDED.addrs,
 			relay_addrs = EXCLUDED.relay_addrs,
 			reachable_subnets = EXCLUDED.reachable_subnets,
 			vnets = EXCLUDED.vnets,
 			version = EXCLUDED.version,
 			last_seen = EXCLUDED.last_seen`,
-		n.PeerID, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen)
+		n.PeerID, n.Network, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen)
 	if err != nil {
 		return 0, fmt.Errorf("upsert node: %w", err)
 	}
@@ -96,8 +97,8 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	}
 	for _, v := range n.Vnets {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO overlink_routes (vnet_cidr, real_subnet, peer_id) VALUES ($1, $2, $3)`,
-			v.Cidr, v.RealSubnet, n.PeerID); err != nil {
+			`INSERT INTO overlink_routes (vnet_cidr, real_subnet, peer_id, network_id) VALUES ($1, $2, $3, $4)`,
+			v.Cidr, v.RealSubnet, n.PeerID, n.Network); err != nil {
 			return 0, fmt.Errorf("insert route %s: %w", v.Cidr, err)
 		}
 	}
@@ -172,14 +173,14 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 
 func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
 		FROM overlink_nodes WHERE peer_id = $1`, peerID)
 
 	var (
 		n                                Node
 		addrs, relayAddrs, subnets, vnets []byte
 	)
-	err := row.Scan(&n.PeerID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen)
+	err := row.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNotFound
 	}
@@ -194,7 +195,7 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 
 func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
 		FROM overlink_nodes ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
@@ -207,7 +208,7 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 			n                                Node
 			addrs, relayAddrs, subnets, vnets []byte
 		)
-		if err := rows.Scan(&n.PeerID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen); err != nil {
+		if err := rows.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen); err != nil {
 			return nil, err
 		}
 		if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
@@ -236,7 +237,7 @@ func decodeNodeJSON(n *Node, addrs, relayAddrs, subnets, vnets []byte) error {
 
 func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT vnet_cidr, real_subnet, peer_id FROM overlink_routes ORDER BY vnet_cidr`)
+		`SELECT vnet_cidr, real_subnet, peer_id, network_id FROM overlink_routes ORDER BY vnet_cidr`)
 	if err != nil {
 		return nil, err
 	}
@@ -245,7 +246,7 @@ func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
 	var out []Route
 	for rows.Next() {
 		var r Route
-		if err := rows.Scan(&r.VnetCIDR, &r.Subnet, &r.PeerID); err != nil {
+		if err := rows.Scan(&r.VnetCIDR, &r.Subnet, &r.PeerID, &r.Network); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
@@ -340,16 +341,16 @@ func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64,
 
 	if rule.ID == 0 {
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO overlink_acl (source_vnet, dest_vnet, protocol, ports)
-			VALUES ($1, $2, $3, $4) RETURNING id`,
-			rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports).Scan(&rule.ID)
+			INSERT INTO overlink_acl (network_id, source_vnet, dest_vnet, protocol, ports)
+			VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+			rule.Network, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports).Scan(&rule.ID)
 		if err != nil {
 			return acl.Rule{}, 0, fmt.Errorf("insert acl: %w", err)
 		}
 	} else {
 		res, err := tx.ExecContext(ctx, `
-			UPDATE overlink_acl SET source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
-			rule.ID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports)
+			UPDATE overlink_acl SET network_id = $6, source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
+			rule.ID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports, rule.Network)
 		if err != nil {
 			return acl.Rule{}, 0, fmt.Errorf("update acl: %w", err)
 		}
@@ -405,7 +406,7 @@ func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
 
 func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, source_vnet, dest_vnet, protocol, ports FROM overlink_acl ORDER BY id`)
+		`SELECT id, network_id, source_vnet, dest_vnet, protocol, ports FROM overlink_acl ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -414,10 +415,75 @@ func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
 	var out []acl.Rule
 	for rows.Next() {
 		var r acl.Rule
-		if err := rows.Scan(&r.ID, &r.SourceVNet, &r.DestVNet, &r.Protocol, &r.Ports); err != nil {
+		if err := rows.Scan(&r.ID, &r.Network, &r.SourceVNet, &r.DestVNet, &r.Protocol, &r.Ports); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_networks (id, name, created_at) VALUES ($1, $2, $3)
+		ON CONFLICT (id) DO NOTHING`, n.ID, n.Name, n.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("create network: %w", err)
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if aff == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+func (p *Postgres) GetNetwork(ctx context.Context, id string) (Network, error) {
+	var n Network
+	err := p.db.QueryRowContext(ctx,
+		`SELECT id, name, created_at FROM overlink_networks WHERE id = $1`, id).
+		Scan(&n.ID, &n.Name, &n.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Network{}, ErrNotFound
+	}
+	if err != nil {
+		return Network{}, err
+	}
+	return n, nil
+}
+
+func (p *Postgres) ListNetworks(ctx context.Context) ([]Network, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT id, name, created_at FROM overlink_networks ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Network
+	for rows.Next() {
+		var n Network
+		if err := rows.Scan(&n.ID, &n.Name, &n.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) DeleteNetwork(ctx context.Context, id string) error {
+	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_networks WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete network: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

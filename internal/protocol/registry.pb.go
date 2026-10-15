@@ -510,8 +510,10 @@ type RegisterReq struct {
 	RelayAddrs       []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
 	ReachableSubnets []string               `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
 	Version          string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 所属组网；空 = "default"（向后兼容）。
+	Network       string `protobuf:"bytes,6,opt,name=network,proto3" json:"network,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *RegisterReq) Reset() {
@@ -579,12 +581,20 @@ func (x *RegisterReq) GetVersion() string {
 	return ""
 }
 
+func (x *RegisterReq) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
+}
+
 type RegisterResp struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Vnets         []*VnetAssignment      `protobuf:"bytes,1,rep,name=vnets,proto3" json:"vnets,omitempty"`
 	Revision      uint64                 `protobuf:"varint,2,opt,name=revision,proto3" json:"revision,omitempty"`
 	Routes        []*Route               `protobuf:"bytes,3,rep,name=routes,proto3" json:"routes,omitempty"`
 	Acl           []*AclRule             `protobuf:"bytes,4,rep,name=acl,proto3" json:"acl,omitempty"`
+	Network       string                 `protobuf:"bytes,5,opt,name=network,proto3" json:"network,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -645,6 +655,13 @@ func (x *RegisterResp) GetAcl() []*AclRule {
 		return x.Acl
 	}
 	return nil
+}
+
+func (x *RegisterResp) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
 }
 
 // ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
@@ -774,6 +791,7 @@ type SyncResp struct {
 	Revision      uint64                 `protobuf:"varint,1,opt,name=revision,proto3" json:"revision,omitempty"`
 	Routes        []*Route               `protobuf:"bytes,2,rep,name=routes,proto3" json:"routes,omitempty"`
 	Acl           []*AclRule             `protobuf:"bytes,3,rep,name=acl,proto3" json:"acl,omitempty"`
+	Network       string                 `protobuf:"bytes,4,opt,name=network,proto3" json:"network,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -827,6 +845,13 @@ func (x *SyncResp) GetAcl() []*AclRule {
 		return x.Acl
 	}
 	return nil
+}
+
+func (x *SyncResp) GetNetwork() string {
+	if x != nil {
+		return x.Network
+	}
+	return ""
 }
 
 type RenewReq struct {
@@ -1335,19 +1360,21 @@ const file_registry_proto_rawDesc = "" +
 	"\x05Route\x12\x1b\n" +
 	"\tvnet_cidr\x18\x01 \x01(\tR\bvnetCidr\x12\x16\n" +
 	"\x06subnet\x18\x02 \x01(\tR\x06subnet\x12\x17\n" +
-	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xa4\x01\n" +
+	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xbe\x01\n" +
 	"\vRegisterReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x1f\n" +
 	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\tR\aversion\"\xcc\x01\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\x12\x18\n" +
+	"\anetwork\x18\x06 \x01(\tR\anetwork\"\xe6\x01\n" +
 	"\fRegisterResp\x12:\n" +
 	"\x05vnets\x18\x01 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnets\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x123\n" +
 	"\x06routes\x18\x03 \x03(\v2\x1b.overlink.registry.v1.RouteR\x06routes\x12/\n" +
-	"\x03acl\x18\x04 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\"\x89\x01\n" +
+	"\x03acl\x18\x04 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\x12\x18\n" +
+	"\anetwork\x18\x05 \x01(\tR\anetwork\"\x89\x01\n" +
 	"\aAclRule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vsource_vnet\x18\x02 \x01(\tR\n" +
@@ -1356,11 +1383,12 @@ const file_registry_proto_rawDesc = "" +
 	"\bprotocol\x18\x04 \x01(\tR\bprotocol\x12\x14\n" +
 	"\x05ports\x18\x05 \x01(\tR\x05ports\"0\n" +
 	"\aSyncReq\x12%\n" +
-	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\x8c\x01\n" +
+	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\xa6\x01\n" +
 	"\bSyncResp\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x123\n" +
 	"\x06routes\x18\x02 \x03(\v2\x1b.overlink.registry.v1.RouteR\x06routes\x12/\n" +
-	"\x03acl\x18\x03 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\"#\n" +
+	"\x03acl\x18\x03 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\x12\x18\n" +
+	"\anetwork\x18\x04 \x01(\tR\anetwork\"#\n" +
 	"\bRenewReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"'\n" +
 	"\tRenewResp\x12\x1a\n" +

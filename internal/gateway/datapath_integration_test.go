@@ -37,6 +37,10 @@ type gwEnv struct {
 }
 
 func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string) *gwEnv {
+	return newGWEnvInNetwork(t, ctx, keyName, regAddr, "default", subnet)
+}
+
+func newGWEnvInNetwork(t *testing.T, ctx context.Context, keyName, regAddr, network, subnet string) *gwEnv {
 	t.Helper()
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath: filepath.Join(t.TempDir(), keyName+".key"),
@@ -52,7 +56,7 @@ func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}}); err != nil {
+	if _, err := client.Register(ctx, regclient.Params{Network: network, ReachableSubnets: []string{subnet}}); err != nil {
 		t.Fatal(err)
 	}
 	table, err := buildRouteTable(node.Host.ID(), client.State())
@@ -72,7 +76,11 @@ func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string
 // refresh 重新注册以拉取最新路由（MVP 无按需增量，重注册即全量）。
 func (g *gwEnv) refresh(t *testing.T, ctx context.Context, subnet string) {
 	t.Helper()
-	if _, err := g.client.Register(ctx, regclient.Params{ReachableSubnets: []string{subnet}}); err != nil {
+	p := regclient.Params{ReachableSubnets: []string{subnet}}
+	if st := g.client.State(); st != nil {
+		p.Network = st.Network
+	}
+	if _, err := g.client.Register(ctx, p); err != nil {
 		t.Fatal(err)
 	}
 	table, err := buildRouteTable(g.node.Host.ID(), g.client.State())
@@ -291,5 +299,86 @@ func TestThreeGatewayMesh(t *testing.T) {
 	gwA.dp.handleFromTunnel(gwB.node.Host.ID(), spoof)
 	if gwA.dp.stats.dropTunnel.Load() != dropsBefore+1 {
 		t.Fatal("跨对端伪源未被丢弃")
+	}
+}
+
+// TestNetworkIsolationDataplane 验证组网隔离的纵深防御：
+// 跨组网对端不在本网路由表内；即使 out-of-band 建连并把隧道包注入进来，
+// 也会因源地址不属于"本网对端"而被数据面丢弃。
+func TestNetworkIsolationDataplane(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	regNode, err := p2p.New(p2p.Options{
+		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
+		Logger:          testLog(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { regNode.Close() })
+
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := store.NewMem()
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+		t.Fatal(err)
+	}
+	srv, err := server.New(server.Options{
+		Host: regNode.Host, Store: st, Pool: pool,
+		TTL: time.Minute, Log: testLog(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.Start()
+	go srv.Run(ctx)
+	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
+
+	gwA1 := newGWEnvInNetwork(t, ctx, "iso-a1", regAddr, "default", "192.168.1.0/24")
+	gwA2 := newGWEnvInNetwork(t, ctx, "iso-a2", regAddr, "default", "192.168.2.0/24")
+	gwB := newGWEnvInNetwork(t, ctx, "iso-b", regAddr, "net-b", "192.168.1.0/24") // 与 A1 同真实网段（跨网合法）
+	gwA1.refresh(t, ctx, "192.168.1.0/24")
+	gwA2.refresh(t, ctx, "192.168.2.0/24")
+	gwB.refresh(t, ctx, "192.168.1.0/24")
+
+	type ep struct{ real, virt net.IP }
+	epOf := func(gw *gwEnv) ep {
+		real := net.ParseIP(fmt.Sprintf("192.168.%d.50", gw.table.own[0].real.IP.To4()[2]))
+		return ep{real: real, virt: vnet.Translate(real, gw.table.own[0].real, gw.table.own[0].vnet)}
+	}
+	a1, a2, b := epOf(gwA1), epOf(gwA2), epOf(gwB)
+
+	// 路由隔离：A1 看不到 net-b；同网的 A2 可见
+	if _, ok := gwA1.table.matchPeer(b.virt); ok {
+		t.Fatal("A1 不应看到跨组网（net-b）路由")
+	}
+	if len(gwB.table.peerRoutes()) != 0 {
+		t.Fatalf("net-b 仅有自身，peer routes 应为空: %v", gwB.table.peerRoutes())
+	}
+	if pid, ok := gwA1.table.matchPeer(a2.virt); !ok || pid != gwA2.node.Host.ID() {
+		t.Fatalf("A1 应看到同网 A2 的路由")
+	}
+
+	// 同网数据面正常
+	gwA1.tm.Ensure(ctx, gwA2.node.Host.ID())
+	gwA2.tm.Ensure(ctx, gwA1.node.Host.ID())
+	gwA2.dp.handleFromLAN(ctx, buildIPv4UDP(t, a2.real, a1.virt, 40000, 53, []byte("same-net")))
+	waitUntil(t, 10*time.Second, func() bool { return gwA1.fio.lastWrite() != nil }, "同网数据面应可达")
+
+	// 跨网 out-of-band 注入：B 的隧道上声称 net-b 虚拟段源 → 被丢弃
+	gwA1.fio.reset()
+	gwB.tm.Ensure(ctx, gwA1.node.Host.ID()) // 模拟 out-of-band 建连成功
+	spoof := buildIPv4UDP(t, b.virt, a1.virt, 53, 40000, []byte("cross-net"))
+	dropsBefore := gwA1.dp.stats.dropTunnel.Load()
+	gwA1.dp.handleFromTunnel(gwB.node.Host.ID(), spoof)
+	if gwA1.dp.stats.dropTunnel.Load() != dropsBefore+1 {
+		t.Fatal("跨组网报文必须被丢弃")
+	}
+	if gwA1.fio.lastWrite() != nil {
+		t.Fatal("跨组网报文不得注入 tun")
 	}
 }

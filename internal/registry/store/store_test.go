@@ -19,8 +19,32 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("GetNode(absent) err = %v, want ErrNotFound", err)
 	}
 
+	// 组网 CRUD
+	if err := s.CreateNetwork(ctx, Network{ID: "net-a", Name: "厂区A", CreatedAt: now}); err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	if err := s.CreateNetwork(ctx, Network{ID: "net-a", Name: "duplicate"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateNetwork(dup) err = %v, want ErrExists", err)
+	}
+	if got, err := s.GetNetwork(ctx, "net-a"); err != nil || got.Name != "厂区A" || !got.CreatedAt.Equal(now) {
+		t.Fatalf("GetNetwork = %+v, %v", got, err)
+	}
+	if _, err := s.GetNetwork(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNetwork(absent) err = %v, want ErrNotFound", err)
+	}
+	if nets, err := s.ListNetworks(ctx); err != nil || len(nets) < 2 || nets[0].ID >= nets[1].ID {
+		t.Fatalf("ListNetworks = %+v, %v（应含 default 与 net-a 且有序）", nets, err)
+	}
+	if err := s.DeleteNetwork(ctx, "net-a"); err != nil {
+		t.Fatalf("DeleteNetwork: %v", err)
+	}
+	if err := s.DeleteNetwork(ctx, "net-a"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteNetwork(again) err = %v, want ErrNotFound", err)
+	}
+
 	n := Node{
 		PeerID:           "peerA",
+		Network:          "default",
 		Addrs:            []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
 		ReachableSubnets: []string{"192.168.1.0/24"},
 		Vnets:            []Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
@@ -39,7 +63,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil {
 		t.Fatalf("GetNode: %v", err)
 	}
-	if got.Version != "test" || len(got.Addrs) != 1 || len(got.Vnets) != 1 || got.Vnets[0].Cidr != "10.240.0.0/24" {
+	if got.Version != "test" || got.Network != "default" || len(got.Addrs) != 1 || len(got.Vnets) != 1 || got.Vnets[0].Cidr != "10.240.0.0/24" {
 		t.Fatalf("GetNode roundtrip mismatch: %+v", got)
 	}
 	if !got.LastSeen.Equal(now) {
@@ -50,7 +74,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil {
 		t.Fatalf("Routes: %v", err)
 	}
-	if len(routes) != 1 || routes[0].VnetCIDR != "10.240.0.0/24" || routes[0].Subnet != "192.168.1.0/24" || routes[0].PeerID != "peerA" {
+	if len(routes) != 1 || routes[0].VnetCIDR != "10.240.0.0/24" || routes[0].Subnet != "192.168.1.0/24" || routes[0].PeerID != "peerA" || routes[0].Network != "default" {
 		t.Fatalf("Routes = %+v", routes)
 	}
 
@@ -168,14 +192,14 @@ func testStoreBehavior(t *testing.T, s Store) {
 
 	// ACL
 	revBeforeACL, _ := s.Revision(ctx)
-	r1, rev1, err := s.PutACL(ctx, acl.Rule{SourceVNet: "10.240.1.0/24", DestVNet: "10.240.2.0/24", Protocol: "tcp", Ports: "80,443"})
+	r1, rev1, err := s.PutACL(ctx, acl.Rule{Network: "default", SourceVNet: "10.240.1.0/24", DestVNet: "10.240.2.0/24", Protocol: "tcp", Ports: "80,443"})
 	if err != nil || r1.ID == 0 {
 		t.Fatalf("PutACL(insert) = %+v, %v", r1, err)
 	}
 	if rev1 != revBeforeACL+1 {
 		t.Fatalf("revision after PutACL = %d, want %d", rev1, revBeforeACL+1)
 	}
-	r2, _, err := s.PutACL(ctx, acl.Rule{SourceVNet: "10.240.2.0/24", DestVNet: "10.240.1.0/24", Protocol: "icmp"})
+	r2, _, err := s.PutACL(ctx, acl.Rule{Network: "net-b", SourceVNet: "10.240.2.0/24", DestVNet: "10.240.1.0/24", Protocol: "icmp"})
 	if err != nil || r2.ID == r1.ID {
 		t.Fatalf("PutACL(second) = %+v, %v", r2, err)
 	}
@@ -194,8 +218,11 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || len(rules) != 2 {
 		t.Fatalf("ListACL = %+v, %v", rules, err)
 	}
-	if rules[0].Protocol != "udp" || rules[0].Ports != "53" {
+	if rules[0].Protocol != "udp" || rules[0].Ports != "53" || rules[0].Network != "default" {
 		t.Fatalf("updated rule mismatch: %+v", rules[0])
+	}
+	if rules[1].Network != "net-b" {
+		t.Fatalf("second rule network mismatch: %+v", rules[1])
 	}
 
 	revBeforeDel, _ := s.Revision(ctx)

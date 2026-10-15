@@ -15,8 +15,16 @@ type Vnet struct {
 	GatewayVIP string `json:"gateway_vip"`
 }
 
+// Network 是组网（多租户隔离单元）；网关单归属，跨网不可发现/不可路由。
+type Network struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 type Node struct {
 	PeerID           string    `json:"peer_id"`
+	Network          string    `json:"network"`
 	Addrs            []string  `json:"addrs"`
 	RelayAddrs       []string  `json:"relay_addrs"`
 	ReachableSubnets []string  `json:"reachable_subnets"`
@@ -25,11 +33,12 @@ type Node struct {
 	LastSeen         time.Time `json:"last_seen"`
 }
 
-// Route 以虚拟段为路由目标（vnet_cidr 全局唯一；不同网络可以存在相同的真实网段）。
+// Route 以虚拟段为路由目标（vnet_cidr 全局唯一；不同组网可以存在相同的真实网段）。
 type Route struct {
 	VnetCIDR string `json:"vnet_cidr"`
 	Subnet   string `json:"real_subnet"`
 	PeerID   string `json:"peer_id"`
+	Network  string `json:"network"`
 }
 
 // Relay 是中继节点的登记记录。
@@ -41,9 +50,19 @@ type Relay struct {
 	LastSeen        time.Time `json:"last_seen"`
 }
 
-var ErrNotFound = errors.New("store: node not found")
+var ErrNotFound = errors.New("store: not found")
+
+// ErrExists 表示目标（如组网 ID）已存在。
+var ErrExists = errors.New("store: already exists")
 
 type Store interface {
+	// CreateNetwork 创建组网；ID 已存在返回 ErrExists。
+	CreateNetwork(ctx context.Context, n Network) error
+	GetNetwork(ctx context.Context, id string) (Network, error)
+	ListNetworks(ctx context.Context) ([]Network, error)
+	// DeleteNetwork 删除组网（是否允许删除由调用方按节点占用判断）；不存在返回 ErrNotFound。
+	DeleteNetwork(ctx context.Context, id string) error
+
 	// PutNode 写入/替换节点记录并递增 revision，返回新 revision。
 	PutNode(ctx context.Context, n Node) (uint64, error)
 	// TouchNode 仅更新 LastSeen（续约），不递增 revision。

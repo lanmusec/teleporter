@@ -11,6 +11,7 @@ import (
 
 type Mem struct {
 	mu       sync.RWMutex
+	networks map[string]Network
 	nodes    map[string]Node
 	relays   map[string]Relay
 	acl      []acl.Rule
@@ -19,7 +20,56 @@ type Mem struct {
 }
 
 func NewMem() *Mem {
-	return &Mem{nodes: make(map[string]Node), relays: make(map[string]Relay), nextACL: 1}
+	return &Mem{
+		networks: map[string]Network{"default": {ID: "default", Name: "默认网络", CreatedAt: time.Now()}},
+		nodes:    make(map[string]Node),
+		relays:   make(map[string]Relay),
+		nextACL:  1,
+	}
+}
+
+func (m *Mem) CreateNetwork(_ context.Context, n Network) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.networks[n.ID]; ok {
+		return ErrExists
+	}
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = time.Now()
+	}
+	m.networks[n.ID] = n
+	return nil
+}
+
+func (m *Mem) GetNetwork(_ context.Context, id string) (Network, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n, ok := m.networks[id]
+	if !ok {
+		return Network{}, ErrNotFound
+	}
+	return n, nil
+}
+
+func (m *Mem) ListNetworks(_ context.Context) ([]Network, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Network, 0, len(m.networks))
+	for _, n := range m.networks {
+		out = append(out, n)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) DeleteNetwork(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.networks[id]; !ok {
+		return ErrNotFound
+	}
+	delete(m.networks, id)
+	return nil
 }
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
@@ -86,7 +136,7 @@ func (m *Mem) Routes(_ context.Context) ([]Route, error) {
 	var out []Route
 	for id, n := range m.nodes {
 		for _, v := range n.Vnets {
-			out = append(out, Route{VnetCIDR: v.Cidr, Subnet: v.RealSubnet, PeerID: id})
+			out = append(out, Route{VnetCIDR: v.Cidr, Subnet: v.RealSubnet, PeerID: id, Network: n.Network})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].VnetCIDR < out[j].VnetCIDR })

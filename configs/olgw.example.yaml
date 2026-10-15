@@ -1,4 +1,5 @@
 olgw:
+  network: default         # 所属组网（须先经管理 API 创建；缺省 default）
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/olgw/olgw.key

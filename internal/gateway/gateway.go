@@ -30,6 +30,8 @@ type DatapathConfig struct {
 }
 
 type Config struct {
+	// Network 是所属组网（须已由管理员创建；空 = "default"）。
+	Network           string          `yaml:"network"`
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
 	PrivateNetworkKey string          `yaml:"private_network_key"`
@@ -49,6 +51,7 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
+		Network:       "default",
 		Listen:        []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
 		RenewInterval: config.Duration(20 * time.Second),
 		TUN:           TUNConfig{Name: "tun0", MTU: 1350},
@@ -133,6 +136,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
 	params := regclient.Params{
+		Network:          cfg.Network,
 		ReachableSubnets: cfg.ReachableSubnets,
 		Version:          version.Version,
 	}

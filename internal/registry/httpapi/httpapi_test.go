@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,7 @@ func TestHandler(t *testing.T) {
 	ctx := context.Background()
 	if _, err := st.PutNode(ctx, store.Node{
 		PeerID:           "peerA",
+		Network:          "default",
 		Addrs:            []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
 		ReachableSubnets: []string{"192.168.1.0/24"},
 		Vnets:            []store.Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
@@ -195,5 +197,108 @@ func TestACLTrustEndpoint(t *testing.T) {
 	_ = json.NewDecoder(resp.Body).Decode(&list)
 	if rules, _ := list["rules"].([]any); len(rules) != 3 {
 		t.Fatalf("total rules = %v", list["rules"])
+	}
+}
+
+func TestNetworksAPI(t *testing.T) {
+	st := store.NewMem()
+	ctx := context.Background()
+	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	defer srv.Close()
+
+	do := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, rd)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// 创建 / 重复 / 非法 ID
+	if code, body := do("POST", "/v1/networks", `{"id":"net-a","name":"厂区A"}`); code != http.StatusOK {
+		t.Fatalf("create = %d %v", code, body)
+	}
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-a"}`); code != http.StatusConflict {
+		t.Fatalf("duplicate create = %d, want 409", code)
+	}
+	if code, _ := do("POST", "/v1/networks", `{"id":"Bad ID"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid id = %d, want 400", code)
+	}
+
+	// 列表含 default 与 net-a
+	code, body := do("GET", "/v1/networks", "")
+	if code != http.StatusOK {
+		t.Fatalf("list = %d", code)
+	}
+	if nets, _ := body["networks"].([]any); len(nets) != 2 {
+		t.Fatalf("networks = %v", body["networks"])
+	}
+
+	// 嵌套 ACL：net-a 下建互信（通配单条），default 视图不可见
+	code, body = do("POST", "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*"}`)
+	if code != http.StatusOK {
+		t.Fatalf("trust in net-a = %d %v", code, body)
+	}
+	if rules, _ := body["rules"].([]any); len(rules) != 1 {
+		t.Fatalf("net-a trust rules = %v", body["rules"])
+	} else if r := rules[0].(map[string]any); r["network"] != "net-a" {
+		t.Fatalf("rule network = %v", r["network"])
+	}
+	if code, body := do("GET", "/v1/acl", ""); code != http.StatusOK {
+		t.Fatalf("default acl = %d", code)
+	} else if rules, _ := body["rules"].([]any); len(rules) != 0 {
+		t.Fatalf("default acl must not see net-a rules: %v", body["rules"])
+	}
+	if code, body := do("GET", "/v1/networks/net-a/acl", ""); code != http.StatusOK {
+		t.Fatalf("net-a acl = %d", code)
+	} else if rules, _ := body["rules"].([]any); len(rules) != 1 {
+		t.Fatalf("net-a acl = %v", body["rules"])
+	}
+
+	// 旧端点等价 default：建一条规则，再用 net-a 的路径删它 → 404（跨网不可操作）
+	code, body = do("POST", "/v1/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`)
+	if code != http.StatusOK {
+		t.Fatalf("legacy acl = %d", code)
+	}
+	defaultRuleID := int(body["rule"].(map[string]any)["id"].(float64))
+	if code, _ := do("DELETE", "/v1/networks/net-a/acl/"+strconv.Itoa(defaultRuleID), ""); code != http.StatusNotFound {
+		t.Fatalf("cross-network delete = %d, want 404", code)
+	}
+	if code, _ := do("DELETE", "/v1/acl/"+strconv.Itoa(defaultRuleID), ""); code != http.StatusOK {
+		t.Fatalf("legacy delete = %d, want 200", code)
+	}
+
+	// 未知组网嵌套访问 → 404；default 不可删；空网可删
+	if code, _ := do("GET", "/v1/networks/ghost/nodes", ""); code != http.StatusNotFound {
+		t.Fatalf("nested unknown network = %d, want 404", code)
+	}
+	if code, _ := do("DELETE", "/v1/networks/default", ""); code != http.StatusBadRequest {
+		t.Fatalf("delete default = %d, want 400", code)
+	}
+	if code, _ := do("DELETE", "/v1/networks/net-a", ""); code != http.StatusOK {
+		t.Fatalf("delete net-a = %d, want 200", code)
+	}
+	if code, _ := do("DELETE", "/v1/networks/net-a", ""); code != http.StatusNotFound {
+		t.Fatalf("delete again = %d, want 404", code)
+	}
+
+	// 非空组网不可删
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-x"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNode(ctx, store.Node{PeerID: "p-x", Network: "net-x", LastSeen: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := do("DELETE", "/v1/networks/net-x", ""); code != http.StatusConflict {
+		t.Fatalf("delete non-empty = %d, want 409", code)
 	}
 }

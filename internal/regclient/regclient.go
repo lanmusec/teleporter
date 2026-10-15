@@ -19,6 +19,8 @@ import (
 )
 
 type Params struct {
+	// Network 是所属组网（空 = "default"，与服务端约定一致）。
+	Network          string
 	ReachableSubnets []string
 	RelayAddrs       []string
 	Version          string
@@ -37,6 +39,7 @@ func (e *RegistryError) Error() string {
 // State 是注册中心下发状态的本地快照：虚拟段分配、路由表、ACL、revision。
 // 由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
 type State struct {
+	Network  string
 	Vnets    []*protocol.VnetAssignment
 	Routes   []*protocol.Route
 	ACL      []*protocol.AclRule
@@ -145,6 +148,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 			RelayAddrs:       relayAddrs,
 			ReachableSubnets: p.ReachableSubnets,
 			Version:          p.Version,
+			Network:          p.Network,
 		}},
 	}
 	resp, err := c.Call(ctx, req)
@@ -156,7 +160,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 		return nil, errors.New("unexpected response type for register")
 	}
 	c.mu.Lock()
-	c.state = &State{Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision}
+	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision}
 	c.mu.Unlock()
 
 	c.log.Info("registered with olreg",
@@ -210,7 +214,7 @@ func (c *Client) Sync(ctx context.Context) (bool, error) {
 	if c.state == nil || c.state.Revision == r.Revision {
 		return false, nil
 	}
-	next := &State{Routes: r.Routes, ACL: r.Acl, Revision: r.Revision, Vnets: c.state.Vnets}
+	next := &State{Network: r.Network, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision, Vnets: c.state.Vnets}
 	c.state = next
 	return true, nil
 }

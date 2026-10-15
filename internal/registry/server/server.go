@@ -227,6 +227,21 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		subnets = append(subnets, n)
 	}
 
+	network := req.Network
+	if network == "" {
+		network = "default"
+	}
+	if _, err := s.store.GetNetwork(ctx, network); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return errResp("network_not_found", fmt.Sprintf("network %q does not exist", network))
+		}
+		s.log.Error("load network", "network", network, "err", err)
+		return errResp("internal", "store failure")
+	}
+	if err := s.checkSubnetOverlap(ctx, network, remote.String(), subnets); err != nil {
+		return errResp("subnet_overlap", err.Error())
+	}
+
 	existing, err := s.store.GetNode(ctx, remote.String())
 	hasExisting := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
@@ -263,6 +278,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 
 	rec := store.Node{
 		PeerID:           remote.String(),
+		Network:          network,
 		Addrs:            req.Addrs,
 		RelayAddrs:       req.RelayAddrs,
 		ReachableSubnets: req.ReachableSubnets,
@@ -287,7 +303,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	resp := &protocol.RegisterResp{Revision: rev}
+	resp := &protocol.RegisterResp{Revision: rev, Network: network}
 	for _, v := range assignments {
 		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
 			RealSubnet: v.RealSubnet,
@@ -296,6 +312,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		})
 	}
 	for _, r := range routes {
+		if r.Network != network {
+			continue
+		}
 		resp.Routes = append(resp.Routes, &protocol.Route{
 			VnetCidr: r.VnetCIDR,
 			Subnet:   r.Subnet,
@@ -303,11 +322,15 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		})
 	}
 	for _, r := range aclRules {
+		if r.Network != network {
+			continue
+		}
 		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
 
 	s.log.Info("node registered",
 		"peer", remote.String(),
+		"network", network,
 		"subnets", req.ReachableSubnets,
 		"vnets", vnetStrings(assignments),
 		"revision", rev,
@@ -336,9 +359,19 @@ func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.
 }
 
 func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol.LookupPeerReq) *protocol.Response {
+	requester, err := s.store.GetNode(ctx, remote.String())
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("not_registered", "lookup before registration")
+	}
+	if err != nil {
+		s.log.Error("load requester", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+
 	target := peer.ID(req.PeerId)
 	node, err := s.store.GetNode(ctx, target.String())
-	if errors.Is(err, store.ErrNotFound) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && node.Network != requester.Network) {
+		// 跨组网不可见：与"不存在"同一响应，避免探测出其它组网的成员
 		return errResp("not_found", "peer not registered")
 	}
 	if err != nil {
@@ -426,6 +459,16 @@ func (s *Server) handleListRelays(ctx context.Context, remote peer.ID, _ *protoc
 // handleSync 返回最新路由与 ACL 全量快照（MVP：revision 变化即全量，
 // 接口形态已为增量预留 since_revision）。
 func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.SyncReq) *protocol.Response {
+	requester, err := s.store.GetNode(ctx, remote.String())
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("not_registered", "sync before registration")
+	}
+	if err != nil {
+		s.log.Error("load requester", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	network := requester.Network
+
 	routes, err := s.store.Routes(ctx)
 	if err != nil {
 		s.log.Error("list routes", "err", err)
@@ -441,18 +484,28 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		s.log.Error("read revision", "err", err)
 		return errResp("internal", "store failure")
 	}
-	resp := &protocol.SyncResp{Revision: rev}
+	resp := &protocol.SyncResp{Revision: rev, Network: network}
+	routeCount := 0
 	for _, r := range routes {
+		if r.Network != network {
+			continue
+		}
+		routeCount++
 		resp.Routes = append(resp.Routes, &protocol.Route{
 			VnetCidr: r.VnetCIDR,
 			Subnet:   r.Subnet,
 			PeerId:   peerIDBytes(r.PeerID),
 		})
 	}
+	aclCount := 0
 	for _, r := range aclRules {
+		if r.Network != network {
+			continue
+		}
+		aclCount++
 		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
-	s.log.Debug("sync served", "from", remote.String(), "revision", rev, "routes", len(routes), "acl", len(aclRules))
+	s.log.Debug("sync served", "from", remote.String(), "network", network, "revision", rev, "routes", routeCount, "acl", aclCount)
 	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
 }
 
@@ -483,6 +536,32 @@ func peerIDBytes(s string) []byte {
 		return nil
 	}
 	return []byte(pid)
+}
+
+// checkSubnetOverlap 校验同组网内真实网段不与其它网关注册的网段重叠；
+// 跨组网允许重叠——这正是虚拟段寻址要解决的场景。
+func (s *Server) checkSubnetOverlap(ctx context.Context, network, self string, subnets []*net.IPNet) error {
+	nodes, err := s.store.ListNodes(ctx)
+	if err != nil {
+		return fmt.Errorf("list nodes: %w", err)
+	}
+	for _, n := range nodes {
+		if n.PeerID == self || n.Network != network {
+			continue
+		}
+		for _, sstr := range n.ReachableSubnets {
+			other, err := vnet.ParseSubnet(sstr)
+			if err != nil {
+				continue
+			}
+			for _, sub := range subnets {
+				if vnet.Overlaps(sub, other) {
+					return fmt.Errorf("subnet %s overlaps %s of peer %s in network %q", sub, sstr, n.PeerID, network)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) allocatedVnets(ctx context.Context) ([]*net.IPNet, error) {

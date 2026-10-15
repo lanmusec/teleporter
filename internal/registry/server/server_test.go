@@ -139,34 +139,44 @@ func TestRegisterRenewLookupExpiry(t *testing.T) {
 		LookupPeer: &protocol.LookupPeerReq{PeerId: []byte(cliNode.Host.ID())},
 	}})
 	var regErr *regclient.RegistryError
-	if !errors.As(err, &regErr) || regErr.Code != "not_found" {
-		t.Fatalf("lookup after expiry: err = %v, want not_found", err)
+	if !errors.As(err, &regErr) || regErr.Code != "not_registered" {
+		t.Fatalf("lookup after expiry: err = %v, want not_registered（查询方自身也已被摘除）", err)
 	}
 	if err := cli.Renew(ctx); !errors.As(err, &regErr) || regErr.Code != "not_registered" {
 		t.Fatalf("renew after expiry: err = %v, want not_registered", err)
 	}
 }
 
-func TestDuplicateRealSubnetAcrossGateways(t *testing.T) {
+func TestDuplicateRealSubnetAcrossNetworks(t *testing.T) {
 	env := newTestEnv(t, time.Minute)
 	cliA, _ := newTestClient(t, env)
 	cliB, _ := newTestClient(t, env)
 	ctx := context.Background()
 
+	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+		t.Fatal(err)
+	}
+
 	respA, err := cliA.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	respB, err := cliB.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	respB, err := cliB.Register(ctx, regclient.Params{Network: "net-b", ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatal(err) // 跨组网相同真实网段是核心场景，必须允许
 	}
 	if respA.Vnets[0].VnetCidr == respB.Vnets[0].VnetCidr {
 		t.Fatalf("duplicate real subnets must map to distinct vnets: %s == %s",
 			respA.Vnets[0].VnetCidr, respB.Vnets[0].VnetCidr)
 	}
-	if len(respB.Routes) != 2 {
-		t.Fatalf("routes = %d, want 2", len(respB.Routes))
+	if len(respB.Routes) != 1 {
+		t.Fatalf("routes = %d, want 1（组网隔离：B 不应看到 A 的路由）", len(respB.Routes))
+	}
+
+	// 同组网内重复真实网段被拒绝
+	cliC, _ := newTestClient(t, env)
+	if _, err := cliC.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}}); err == nil {
+		t.Fatal("同组网内重叠真实网段必须被拒绝")
 	}
 }
 
@@ -289,7 +299,7 @@ func TestSyncDeliversACL(t *testing.T) {
 	}
 
 	rule, _, err := env.store.PutACL(ctx, acl.Rule{
-		SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
+		Network: "default", SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -332,4 +342,88 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatal(msg)
+}
+
+func TestRegisterUnknownNetwork(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, _ := newTestClient(t, env)
+	_, err := cli.Register(context.Background(), regclient.Params{
+		Network: "ghost", ReachableSubnets: []string{"192.168.1.0/24"},
+	})
+	var regErr *regclient.RegistryError
+	if !errors.As(err, &regErr) || regErr.Code != "network_not_found" {
+		t.Fatalf("err = %v, want network_not_found", err)
+	}
+}
+
+func TestNetworkIsolation(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+		t.Fatal(err)
+	}
+
+	cliA1, nodeA1 := newTestClient(t, env)
+	cliA2, _ := newTestClient(t, env)
+	cliB1, nodeB1 := newTestClient(t, env)
+
+	if _, err := cliA1.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+	respA2, err := cliA2.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.2.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	respB1, err := cliB1.Register(ctx, regclient.Params{Network: "net-b", ReachableSubnets: []string{"192.168.3.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 注册响应只含本网路由
+	if len(respA2.Routes) != 2 {
+		t.Fatalf("A2 routes = %d, want 2（本网 A1+A2）", len(respA2.Routes))
+	}
+	if len(respB1.Routes) != 1 {
+		t.Fatalf("B1 routes = %d, want 1（只含自身，隔离到 net-b）", len(respB1.Routes))
+	}
+	if respB1.Network != "net-b" {
+		t.Fatalf("B1 network = %q", respB1.Network)
+	}
+
+	// 跨网 lookup 与"不存在"同响应（不可探测）
+	_, err = cliA1.Call(ctx, &protocol.Request{Kind: &protocol.Request_LookupPeer{
+		LookupPeer: &protocol.LookupPeerReq{PeerId: []byte(nodeB1.Host.ID())},
+	}})
+	var regErr *regclient.RegistryError
+	if !errors.As(err, &regErr) || regErr.Code != "not_found" {
+		t.Fatalf("cross-network lookup err = %v, want not_found", err)
+	}
+	// 同网 lookup 正常
+	if _, err := cliA1.Call(ctx, &protocol.Request{Kind: &protocol.Request_LookupPeer{
+		LookupPeer: &protocol.LookupPeerReq{PeerId: []byte(nodeA1.Host.ID())},
+	}}); err != nil {
+		t.Fatalf("same-network lookup: %v", err)
+	}
+
+	// ACL 按网下发：net-b 的规则不会出现在 default 的同步里，反之亦然
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "net-b", SourceVNet: "*", DestVNet: "*", Protocol: "any"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "default", SourceVNet: "*", DestVNet: "*", Protocol: "icmp"}); err != nil {
+		t.Fatal(err)
+	}
+	syncA, err := cliA1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(syncA.GetSync().Acl); n != 1 || syncA.GetSync().Acl[0].Protocol != "icmp" {
+		t.Fatalf("default sync acl = %+v, want 仅本网 icmp 规则", syncA.GetSync().Acl)
+	}
+	syncB, err := cliB1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(syncB.GetSync().Acl); n != 1 || syncB.GetSync().Acl[0].Protocol != "any" {
+		t.Fatalf("net-b sync acl = %+v, want 仅本网 any 规则", syncB.GetSync().Acl)
+	}
 }
