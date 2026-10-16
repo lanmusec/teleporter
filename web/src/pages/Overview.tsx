@@ -1,0 +1,138 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Alert, Badge, Button, Card, Col, Row, Statistic, Table, Typography } from 'antd'
+import { api, enc } from '../api'
+import CreateNetworkModal from '../components/CreateNetworkModal'
+import type { AclRule, GwNode, Healthz, Network, Route } from '../types'
+import { fmtTime, isOnline } from '../utils'
+
+export default function Overview() {
+  const [networks, setNetworks] = useState<Network[]>([])
+  const [nodes, setNodes] = useState<GwNode[]>([])
+  const [routeCount, setRouteCount] = useState(0)
+  const [aclCount, setAclCount] = useState(0)
+  const [health, setHealth] = useState<Healthz | null>(null)
+  const [err, setErr] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const [nets, hz] = await Promise.all([
+        api<{ networks: Network[] }>('/v1/networks'),
+        api<Healthz>('/v1/healthz'),
+      ])
+      const list = nets.networks ?? []
+      setNetworks(list)
+      setHealth(hz)
+      const agg = await Promise.all(
+        list.map(async (n) => {
+          const [nd, rt, ac] = await Promise.all([
+            api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
+            api<{ routes: Route[] }>(`/v1/networks/${enc(n.id)}/routes`),
+            api<{ rules: AclRule[] }>(`/v1/networks/${enc(n.id)}/acl`),
+          ])
+          return { nodes: nd.nodes ?? [], routes: rt.routes ?? [], rules: ac.rules ?? [] }
+        }),
+      )
+      setNodes(agg.flatMap((a) => a.nodes))
+      setRouteCount(agg.reduce((s, a) => s + a.routes.length, 0))
+      setAclCount(agg.reduce((s, a) => s + a.rules.length, 0))
+      setErr('')
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const online = nodes.filter((n) => isOnline(n.last_seen)).length
+
+  return (
+    <>
+      <Typography.Title level={4} style={{ marginTop: 0 }}>
+        概览
+      </Typography.Title>
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
+
+      <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="组网" value={networks.length} />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="在线网关" value={online} suffix={`/ ${nodes.length}`} />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="路由条目" value={routeCount} />
+          </Card>
+        </Col>
+        <Col xs={12} md={6}>
+          <Card size="small">
+            <Statistic title="ACL 规则" value={aclCount} />
+          </Card>
+        </Col>
+      </Row>
+
+      <Card
+        size="small"
+        title="控制面状态"
+        style={{ marginBottom: 16 }}
+        extra={
+          health ? (
+            <span>
+              <Badge status="success" /> 健康（<code>/v1/healthz</code> ok）
+              <span className="kicker" style={{ marginLeft: 12 }}>
+                revision {health.revision} · {health.version}
+              </span>
+            </span>
+          ) : (
+            <span className="kicker">不可达</span>
+          )
+        }
+      >
+        <span className="kicker">在线网关按最近心跳 ≤ 60s 计（对应租约 TTL）；组网详情显示精确心跳时间。</span>
+      </Card>
+
+      <Card
+        size="small"
+        title="组网一览"
+        extra={
+          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+            创建组网
+          </Button>
+        }
+      >
+        <Table<Network>
+          rowKey="id"
+          size="small"
+          pagination={false}
+          dataSource={networks}
+          columns={[
+            { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
+            { title: '名称', dataIndex: 'name' },
+            { title: '网关数', dataIndex: 'nodes' },
+            {
+              title: '创建时间',
+              dataIndex: 'created_at',
+              render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
+            },
+            {
+              title: '',
+              key: 'ops',
+              align: 'right',
+              render: (_, r) => <Link to={`/networks/${enc(r.id)}`}>查看</Link>,
+            },
+          ]}
+        />
+      </Card>
+
+      <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+    </>
+  )
+}

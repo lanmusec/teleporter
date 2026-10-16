@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.Date=$(DATE)
 
-.PHONY: build build-all vet test clean
+.PHONY: build build-all vet test web clean
 
 build:
 	@mkdir -p bin
@@ -28,5 +28,9 @@ vet:
 test:
 	go test ./...
 
+# 构建控制台前端 dist（VERSION 与 Go ldflags 同源，供版本一致性校验）
+web:
+	cd web && npm ci --no-audit --no-fund && VERSION=$(VERSION) npm run build
+
 clean:
-	rm -rf bin
+	rm -rf bin web/dist

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
+	"golang.org/x/crypto/bcrypt"
 
 	"github.com/njarr/overlink/internal/config"
 	"github.com/njarr/overlink/internal/metrics"
@@ -33,6 +34,11 @@ type Config struct {
 	VnetPool          string          `yaml:"vnet_pool"`
 	Store             StoreConfig     `yaml:"store"`
 	Log               config.Log      `yaml:"log"`
+
+	AdminUser         string `yaml:"admin_user"`
+	AdminPassword     string `yaml:"admin_password"`
+	AdminPasswordHash string `yaml:"admin_password_hash"`
+	AdminCookieSecure bool   `yaml:"admin_cookie_secure"`
 }
 
 type file struct {
@@ -45,6 +51,7 @@ func DefaultConfig() *Config {
 		HTTPListen: "127.0.0.1:8090",
 		LeaseTTL:   config.Duration(60 * time.Second),
 		VnetPool:   "10.240.0.0/12",
+		AdminUser:  "admin",
 		Log:        config.Log{Level: "info"},
 	}
 }
@@ -72,6 +79,13 @@ func (c *Config) Validate() error {
 	}
 	if _, err := vnet.ParsePool(c.VnetPool); err != nil {
 		return fmt.Errorf("vnet_pool: %w", err)
+	}
+	if c.AdminPasswordHash != "" {
+		if _, err := bcrypt.Cost([]byte(c.AdminPasswordHash)); err != nil {
+			return fmt.Errorf("admin_password_hash: %w", err)
+		}
+	} else if len(c.AdminPassword) > 72 {
+		return errors.New("admin_password: exceeds bcrypt 72-byte limit; use admin_password_hash")
 	}
 	return nil
 }
@@ -139,7 +153,16 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		"vnet_pool", pool.CIDR().String(),
 	)
 
-	httpSrv := &http.Server{Addr: cfg.HTTPListen, Handler: httpapi.Handler(st, log)}
+	handler, err := httpapi.Handler(st, log, httpapi.AuthConfig{
+		User:         cfg.AdminUser,
+		Password:     cfg.AdminPassword,
+		PasswordHash: cfg.AdminPasswordHash,
+		CookieSecure: cfg.AdminCookieSecure,
+	})
+	if err != nil {
+		return fmt.Errorf("http api: %w", err)
+	}
+	httpSrv := &http.Server{Addr: cfg.HTTPListen, Handler: handler}
 	httpErr := make(chan error, 1)
 	go func() {
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

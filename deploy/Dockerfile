@@ -4,7 +4,9 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN go build -trimpath -ldflags "-s -w" -o /out/ ./cmd/...
+ARG VERSION=dev
+ARG COMMIT=none
+RUN go build -trimpath -ldflags "-s -w -X github.com/njarr/overlink/internal/version.Version=$VERSION -X github.com/njarr/overlink/internal/version.Commit=$COMMIT" -o /out/ ./cmd/...
 
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates iproute2

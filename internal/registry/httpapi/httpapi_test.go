@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/version"
 )
 
 func TestHandler(t *testing.T) {
@@ -29,7 +30,7 @@ func TestHandler(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	get := func(path string) (int, map[string]any) {
@@ -49,6 +50,9 @@ func TestHandler(t *testing.T) {
 	code, body := get("/v1/healthz")
 	if code != http.StatusOK || body["status"] != "ok" {
 		t.Fatalf("healthz = %d %v", code, body)
+	}
+	if body["version"] != version.Version {
+		t.Fatalf("healthz version = %v, want %q", body["version"], version.Version)
 	}
 
 	code, body = get("/v1/nodes")
@@ -72,7 +76,7 @@ func TestHandler(t *testing.T) {
 
 func TestACLEndpoints(t *testing.T) {
 	st := store.NewMem()
-	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	post := func(ruleJSON string) (int, map[string]any) {
@@ -138,7 +142,7 @@ func TestACLEndpoints(t *testing.T) {
 
 func TestACLTrustEndpoint(t *testing.T) {
 	st := store.NewMem()
-	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	post := func(body string) (int, map[string]any) {
@@ -203,7 +207,7 @@ func TestACLTrustEndpoint(t *testing.T) {
 func TestNetworksAPI(t *testing.T) {
 	st := store.NewMem()
 	ctx := context.Background()
-	srv := httptest.NewServer(Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil))))
+	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	do := func(method, path, body string) (int, map[string]any) {
@@ -300,5 +304,46 @@ func TestNetworksAPI(t *testing.T) {
 	}
 	if code, _ := do("DELETE", "/v1/networks/net-x", ""); code != http.StatusConflict {
 		t.Fatalf("delete non-empty = %d, want 409", code)
+	}
+}
+
+func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Server {
+	t.Helper()
+	h, err := Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestRelaysEndpoint(t *testing.T) {
+	st := store.NewMem()
+	ctx := context.Background()
+	if err := st.PutRelay(ctx, store.Relay{
+		PeerID: "relayA", Addrs: []string{"/ip4/203.0.113.1/udp/4002/quic-v1"},
+		Region: "cn", MaxReservations: 8, LastSeen: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServer(t, st, AuthConfig{})
+
+	resp, err := http.Get(srv.URL + "/v1/relays")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("relays = %d", resp.StatusCode)
+	}
+	var body struct {
+		Relays []store.Relay `json:"relays"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Relays) != 1 || body.Relays[0].PeerID != "relayA" || body.Relays[0].Region != "cn" {
+		t.Fatalf("relays = %+v", body.Relays)
 	}
 }

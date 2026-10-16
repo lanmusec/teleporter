@@ -12,18 +12,47 @@ import (
 
 	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/version"
 )
 
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // Handler 提供管理 API：组网 CRUD（/v1/networks）与网络维度视图
-// （/v1/networks/{network}/nodes|routes|acl）。旧的无前缀端点保留，
-// 等价于 default 组网，兼容既有脚本。
-func Handler(s store.Store, log *slog.Logger) http.Handler {
+// （/v1/networks/{network}/nodes|routes|acl）以及登录/登出。
+// 认证开启时保护全部 /v1/*（仅 GET /v1/healthz 与 POST /v1/login 豁免）。
+func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, error) {
+	authState, err := newAuthState(auth, log)
+	if err != nil {
+		return nil, err
+	}
+	if !authState.enabled {
+		log.Warn("admin auth DISABLED: configure admin_password_hash to enable; keep http_listen on loopback")
+	}
+
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("GET /v1/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	mux.HandleFunc("GET /v1/healthz", func(w http.ResponseWriter, r *http.Request) {
+		rev, err := s.Revision(r.Context())
+		if err != nil {
+			storeErr(w, log, "healthz revision", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version.Version, "revision": rev})
+	})
+
+	mux.HandleFunc("POST /v1/login", authState.handleLogin)
+	mux.HandleFunc("POST /v1/logout", authState.handleLogout)
+
+	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
+		relays, err := s.ListRelays(r.Context())
+		if err != nil {
+			storeErr(w, log, "list relays", err)
+			return
+		}
+		if relays == nil {
+			relays = []store.Relay{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"relays": relays})
 	})
 
 	// —— 组网管理 ——
@@ -290,7 +319,7 @@ func Handler(s store.Store, log *slog.Logger) http.Handler {
 	mux.HandleFunc("POST /v1/networks/{network}/acl/trust", aclTrustHandler)
 	mux.HandleFunc("POST /v1/acl/trust", aclTrustHandler)
 
-	return mux
+	return authState.wrap(mux), nil
 }
 
 // resolveNetwork 取请求的组网：嵌套路径携带 network 并校验存在；旧端点等价 default。

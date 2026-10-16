@@ -1,0 +1,15 @@
+body {
+  margin: 0;
+  background: #f6f7f9;
+  font-family: -apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+}
+
+.kicker {
+  color: #667085;
+  font-size: 12px;
+}

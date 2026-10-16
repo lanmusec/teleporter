@@ -8,5 +8,10 @@ olreg:
   vnet_pool: 10.240.0.0/12
   store:
     dsn: postgres://overlink:overlink@postgres:5432/overlink?sslmode=disable
+  # —— 管理面认证（控制台）——
+  # 未配置密码 = 认证关闭（仅 127.0.0.1 绑定）。启用见 deploy/README.md：
+  # admin_user: admin
+  # admin_password_hash: "$2a$10$..."   # htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
+  # admin_cookie_secure: true           # 置于 TLS 之后时开启
   log:
     level: info

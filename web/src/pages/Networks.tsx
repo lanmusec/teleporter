@@ -1,0 +1,101 @@
+import { useCallback, useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import { Alert, Button, Card, Popconfirm, Table, Typography, message } from 'antd'
+import { api, enc } from '../api'
+import CreateNetworkModal from '../components/CreateNetworkModal'
+import type { Network } from '../types'
+import { fmtTime } from '../utils'
+
+export default function Networks() {
+  const [networks, setNetworks] = useState<Network[]>([])
+  const [err, setErr] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<{ networks: Network[] }>('/v1/networks')
+      setNetworks(res.networks ?? [])
+      setErr('')
+    } catch (e) {
+      setErr((e as Error).message)
+    }
+  }, [])
+
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const del = async (id: string) => {
+    try {
+      await api(`/v1/networks/${enc(id)}`, { method: 'DELETE' })
+      message.success(`已删除组网 ${id}`)
+      void load()
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  return (
+    <>
+      <Typography.Title level={4} style={{ marginTop: 0 }}>
+        组网
+      </Typography.Title>
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
+
+      <Card
+        size="small"
+        title="组网列表"
+        extra={
+          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+            创建组网
+          </Button>
+        }
+      >
+        <Table<Network>
+          rowKey="id"
+          size="small"
+          pagination={false}
+          dataSource={networks}
+          columns={[
+            { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
+            { title: '名称', dataIndex: 'name' },
+            { title: '网关数', dataIndex: 'nodes' },
+            {
+              title: '创建时间',
+              dataIndex: 'created_at',
+              render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
+            },
+            {
+              title: '',
+              key: 'ops',
+              align: 'right',
+              render: (_, r) => (
+                <>
+                  <Link to={`/networks/${enc(r.id)}`}>查看</Link>
+                  {r.id !== 'default' && (
+                    <Popconfirm
+                      title={`删除组网 ${r.id}？（仅允许删除空网）`}
+                      okText="删除"
+                      cancelText="取消"
+                      onConfirm={() => void del(r.id)}
+                    >
+                      <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  )}
+                </>
+              ),
+            },
+          ]}
+        />
+      </Card>
+
+      <div className="kicker" style={{ marginTop: 12 }}>
+        先建网，网关以 network 归属；跨网不可发现 / 不可路由 / 不可放行。
+      </div>
+
+      <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+    </>
+  )
+}
