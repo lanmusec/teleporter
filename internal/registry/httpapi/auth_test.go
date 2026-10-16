@@ -14,6 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/vnet"
 )
 
 func discardLogger() *slog.Logger {
@@ -123,7 +124,11 @@ func TestAuthPasswordHashConfig(t *testing.T) {
 }
 
 func TestAuthInvalidHashConfig(t *testing.T) {
-	if _, err := Handler(store.NewMem(), discardLogger(), AuthConfig{PasswordHash: "not-a-bcrypt-hash"}); err == nil {
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Handler(store.NewMem(), pool, discardLogger(), AuthConfig{PasswordHash: "not-a-bcrypt-hash"}); err == nil {
 		t.Fatal("want error for invalid admin_password_hash")
 	}
 }

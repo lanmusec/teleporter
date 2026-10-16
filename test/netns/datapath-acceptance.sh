@@ -107,7 +107,7 @@ PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
-ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网","vnet_segment":"10.240.0.0/20"}' >/dev/null
 # 业务参数中心下发（C2）：加快续约以便 ACL 及时同步；数据面/MTU/MSS 用系统默认
 ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18096/v1/networks/main/config \
   -d '{"renew_interval_sec":10,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null

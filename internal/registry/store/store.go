@@ -165,6 +165,18 @@ type Token struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// VnetSegment 是虚拟地址空间的一段分配。owner 当前为网络
+// （owner_type="network"、owner_id=网络 ID）；owner_type/owner_id 的间接化与
+// parent_id 层级为多用户/多租户预留——未来"池 → 租户段 → 网络段"仅增数据不改结构。
+type VnetSegment struct {
+	ID        uint64    `json:"id"`
+	Cidr      string    `json:"cidr"`
+	ParentID  *uint64   `json:"parent_id,omitempty"`
+	OwnerType string    `json:"owner_type"`
+	OwnerID   string    `json:"owner_id"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // KnownPeer 是"曾入网"凭据：首次入网时由中心绑定身份与归属；
 // 删除即吊销（再入网须新 token）。不随租约过期。
 type KnownPeer struct {
@@ -194,6 +206,18 @@ type Store interface {
 	DeleteNetwork(ctx context.Context, id string) error
 	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
 	UpdateNetworkConfig(ctx context.Context, network string, cfg NodeConfig) (uint64, error)
+
+	// —— 虚拟段分配（owner 间接化与 parent 层级为多用户/多租户预留）——
+
+	// CreateVnetSegment 写入段分配；同 owner 已存在返回 ErrExists。
+	CreateVnetSegment(ctx context.Context, seg VnetSegment) error
+	// GetVnetSegmentByOwner 按 owner 读取段；不存在返回 ErrNotFound。
+	GetVnetSegmentByOwner(ctx context.Context, ownerType, ownerID string) (VnetSegment, error)
+	ListVnetSegments(ctx context.Context) ([]VnetSegment, error)
+	// UpdateVnetSegment 调整该 owner 的段 CIDR；不存在返回 ErrNotFound。
+	UpdateVnetSegment(ctx context.Context, ownerType, ownerID, cidr string) error
+	// DeleteVnetSegment 删除段分配；不存在返回 ErrNotFound。
+	DeleteVnetSegment(ctx context.Context, ownerType, ownerID string) error
 
 	// GetNodeConfig 读取节点覆盖与其 revision；无覆盖返回 ErrNotFound。
 	GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error)

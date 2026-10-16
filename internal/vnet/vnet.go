@@ -105,6 +105,65 @@ func Overlaps(a, b *net.IPNet) bool {
 	return a.Contains(b.IP) || b.Contains(a.IP)
 }
 
+// Contains 判断 inner 是否完整落在 outer 内（含相等）。
+func Contains(outer, inner *net.IPNet) bool {
+	if !outer.Contains(inner.IP) {
+		return false
+	}
+	return maskSize(outer) <= maskSize(inner)
+}
+
+// Subtract 返回 container 中未被 allocated 覆盖的空闲空间（CIDR 列表，按地址升序）。
+func Subtract(container *net.IPNet, allocated []*net.IPNet) []*net.IPNet {
+	var out []*net.IPNet
+	var rec func(n *net.IPNet)
+	rec = func(n *net.IPNet) {
+		for _, a := range allocated {
+			if Overlaps(n, a) {
+				if maskSize(n) >= 32 {
+					return // 单地址被占
+				}
+				left, right := split(n)
+				rec(left)
+				rec(right)
+				return
+			}
+		}
+		out = append(out, n)
+	}
+	rec(container)
+	return out
+}
+
+// FindBlock 在空闲段列表中取首个对齐的、掩码为 mask 的块（如建议值生成）；无则 nil。
+func FindBlock(free []*net.IPNet, mask int) *net.IPNet {
+	if mask < 0 || mask > 32 {
+		return nil
+	}
+	block := uint32(1) << (32 - mask)
+	for _, f := range free {
+		fMask := maskSize(f)
+		if fMask > mask {
+			continue // 空闲段比目标块小
+		}
+		fbase := ipToUint32(f.IP)
+		fsize := uint32(1) << (32 - fMask)
+		aligned := (fbase + block - 1) &^ (block - 1)
+		if aligned+block <= fbase+fsize {
+			return &net.IPNet{IP: uint32ToIP(aligned), Mask: net.CIDRMask(mask, 32)}
+		}
+	}
+	return nil
+}
+
+func split(n *net.IPNet) (left, right *net.IPNet) {
+	ones := maskSize(n)
+	half := uint32(1) << (32 - ones - 1)
+	base := ipToUint32(n.IP)
+	return &net.IPNet{IP: uint32ToIP(base), Mask: net.CIDRMask(ones+1, 32)},
+		&net.IPNet{IP: uint32ToIP(base + half), Mask: net.CIDRMask(ones+1, 32)}
+}
+
 func ipToUint32(ip net.IP) uint32 {
 	ip4 := ip.To4()
 	if ip4 == nil {

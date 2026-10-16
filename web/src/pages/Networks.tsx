@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Card, Popconfirm, Table, Typography, message } from 'antd'
+import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import type { Network } from '../types'
@@ -59,6 +59,11 @@ export default function Networks() {
           columns={[
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
             { title: '名称', dataIndex: 'name' },
+            {
+              title: '虚拟段',
+              dataIndex: 'vnet_segment',
+              render: (v?: string) => (v ? <Tag className="mono">{v}</Tag> : <span className="kicker">—</span>),
+            },
             { title: '网关数', dataIndex: 'nodes' },
             {
               title: '创建时间',

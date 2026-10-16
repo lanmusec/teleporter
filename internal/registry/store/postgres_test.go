@@ -31,7 +31,7 @@ func TestPostgresStore(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens, overlink_known_peers, overlink_node_config, overlink_relay_config;
+		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens, overlink_known_peers, overlink_node_config, overlink_relay_config, overlink_vnet_segments;
 		 UPDATE overlink_meta SET revision = 0`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}

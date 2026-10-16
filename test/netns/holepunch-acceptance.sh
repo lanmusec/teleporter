@@ -115,7 +115,7 @@ PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
-ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/networks -d '{"id":"main","name":"验收网","vnet_segment":"10.240.0.0/20"}' >/dev/null
 # 中继 region/配额中心下发（C2）
 ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18095/v1/relays/config \
   -d '{"region":"netns-hp","max_reservations":16,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null

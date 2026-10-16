@@ -183,7 +183,7 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 		FROM overlink_nodes WHERE peer_id = $1`, peerID)
 
 	var (
-		n                                Node
+		n                                 Node
 		addrs, relayAddrs, subnets, vnets []byte
 	)
 	err := row.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
@@ -213,7 +213,7 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n                                Node
+			n                                 Node
 			addrs, relayAddrs, subnets, vnets []byte
 		)
 		if err := rows.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
@@ -838,4 +838,109 @@ func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+func (p *Postgres) CreateVnetSegment(ctx context.Context, seg VnetSegment) error {
+	var created any
+	if !seg.CreatedAt.IsZero() {
+		created = seg.CreatedAt
+	}
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_vnet_segments (cidr, parent_id, owner_type, owner_id, created_at)
+		VALUES ($1, $2, $3, $4, COALESCE($5, now()))
+		ON CONFLICT (owner_type, owner_id) DO NOTHING`,
+		seg.Cidr, seg.ParentID, seg.OwnerType, seg.OwnerID, created)
+	if err != nil {
+		return fmt.Errorf("create vnet segment: %w", err)
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if aff == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+func (p *Postgres) GetVnetSegmentByOwner(ctx context.Context, ownerType, ownerID string) (VnetSegment, error) {
+	var (
+		seg    VnetSegment
+		parent sql.NullInt64
+	)
+	err := p.db.QueryRowContext(ctx, `
+		SELECT id, cidr, parent_id, owner_type, owner_id, created_at
+		FROM overlink_vnet_segments WHERE owner_type = $1 AND owner_id = $2`, ownerType, ownerID).
+		Scan(&seg.ID, &seg.Cidr, &parent, &seg.OwnerType, &seg.OwnerID, &seg.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return VnetSegment{}, ErrNotFound
+	}
+	if err != nil {
+		return VnetSegment{}, err
+	}
+	if parent.Valid {
+		pid := uint64(parent.Int64)
+		seg.ParentID = &pid
+	}
+	return seg, nil
+}
+
+func (p *Postgres) ListVnetSegments(ctx context.Context) ([]VnetSegment, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, cidr, parent_id, owner_type, owner_id, created_at
+		FROM overlink_vnet_segments ORDER BY cidr`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []VnetSegment
+	for rows.Next() {
+		var (
+			seg    VnetSegment
+			parent sql.NullInt64
+		)
+		if err := rows.Scan(&seg.ID, &seg.Cidr, &parent, &seg.OwnerType, &seg.OwnerID, &seg.CreatedAt); err != nil {
+			return nil, err
+		}
+		if parent.Valid {
+			pid := uint64(parent.Int64)
+			seg.ParentID = &pid
+		}
+		out = append(out, seg)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) UpdateVnetSegment(ctx context.Context, ownerType, ownerID, cidr string) error {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE overlink_vnet_segments SET cidr = $3 WHERE owner_type = $1 AND owner_id = $2`,
+		ownerType, ownerID, cidr)
+	if err != nil {
+		return fmt.Errorf("update vnet segment: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) DeleteVnetSegment(ctx context.Context, ownerType, ownerID string) error {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM overlink_vnet_segments WHERE owner_type = $1 AND owner_id = $2`, ownerType, ownerID)
+	if err != nil {
+		return fmt.Errorf("delete vnet segment: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

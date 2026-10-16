@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -40,8 +41,15 @@ type authState struct {
 	log     *slog.Logger
 
 	mu       sync.Mutex
-	sessions map[string]time.Time     // token → 过期时间
+	sessions map[string]session       // token → 会话（多用户预留：记录操作者身份）
 	failures map[string]*loginFailure // 客户端 IP → 失败计数
+}
+
+// session 是内存会话记录；未来多用户/角色/租户作用域在 users 表后挂，
+// 会话仅需扩展字段，接口不变。
+type session struct {
+	user    string
+	expires time.Time
 }
 
 type loginFailure struct {
@@ -49,12 +57,23 @@ type loginFailure struct {
 	last  time.Time
 }
 
+// ctxKey 是请求上下文中操作者身份（用户名）的键。
+type ctxKey struct{}
+
+// userOf 返回当前请求的操作者用户名（认证关闭或未建立会话时为空）。
+func userOf(r *http.Request) string {
+	if v, ok := r.Context().Value(ctxKey{}).(string); ok {
+		return v
+	}
+	return ""
+}
+
 func newAuthState(cfg AuthConfig, log *slog.Logger) (*authState, error) {
 	a := &authState{
 		user:     cfg.User,
 		secure:   cfg.CookieSecure,
 		log:      log,
-		sessions: make(map[string]time.Time),
+		sessions: make(map[string]session),
 		failures: make(map[string]*loginFailure),
 	}
 	if a.user == "" {
@@ -79,6 +98,7 @@ func newAuthState(cfg AuthConfig, log *slog.Logger) (*authState, error) {
 }
 
 // wrap 保护全部 /v1/*：仅 GET /v1/healthz 与 POST /v1/login 豁免。
+// 认证开启时把会话身份放入请求上下文（操作日志据此记录 user）。
 func (a *authState) wrap(next http.Handler) http.Handler {
 	if !a.enabled {
 		return next
@@ -88,11 +108,12 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 		case "/v1/healthz", "/v1/login":
 			next.ServeHTTP(w, r)
 		default:
-			if !a.validSession(r) {
+			user, ok := a.validSession(r)
+			if !ok {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
-			next.ServeHTTP(w, r)
+			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, user)))
 		}
 	})
 }
@@ -125,7 +146,7 @@ func (a *authState) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	a.sweepLocked()
-	a.sessions[token] = time.Now().Add(sessionTTL)
+	a.sessions[token] = session{user: a.user, expires: time.Now().Add(sessionTTL)}
 	a.mu.Unlock()
 	a.resetFailures(ip)
 	http.SetCookie(w, &http.Cookie{
@@ -144,6 +165,9 @@ func (a *authState) handleLogin(w http.ResponseWriter, r *http.Request) {
 func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil {
 		a.mu.Lock()
+		if sess, ok := a.sessions[c.Value]; ok {
+			a.log.Info("admin logout", "user", sess.user)
+		}
 		delete(a.sessions, c.Value)
 		a.mu.Unlock()
 	}
@@ -159,22 +183,23 @@ func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-func (a *authState) validSession(r *http.Request) bool {
+// validSession 校验会话并返回操作者身份（多用户预留：会话即携带用户）。
+func (a *authState) validSession(r *http.Request) (string, bool) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
-		return false
+		return "", false
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	exp, ok := a.sessions[c.Value]
+	sess, ok := a.sessions[c.Value]
 	if !ok {
-		return false
+		return "", false
 	}
-	if time.Now().After(exp) {
+	if time.Now().After(sess.expires) {
 		delete(a.sessions, c.Value)
-		return false
+		return "", false
 	}
-	return true
+	return sess.user, true
 }
 
 func (a *authState) failureDelay(ip string) time.Duration {
@@ -212,8 +237,8 @@ func (a *authState) resetFailures(ip string) {
 // sweepLocked 清理过期会话与过期失败记录（惰性，登录时顺带执行）。
 func (a *authState) sweepLocked() {
 	now := time.Now()
-	for t, exp := range a.sessions {
-		if now.After(exp) {
+	for t, sess := range a.sessions {
+		if now.After(sess.expires) {
 			delete(a.sessions, t)
 		}
 	}

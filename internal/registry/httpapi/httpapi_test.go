@@ -15,6 +15,7 @@ import (
 
 	"github.com/njarr/overlink/internal/registry/store"
 	"github.com/njarr/overlink/internal/version"
+	"github.com/njarr/overlink/internal/vnet"
 )
 
 func TestHandler(t *testing.T) {
@@ -247,29 +248,70 @@ func TestNetworksAPI(t *testing.T) {
 		return resp.StatusCode, m
 	}
 
-	// 创建 / 重复 / 非法 ID
-	if code, body := do("POST", "/v1/networks", `{"id":"net-a","name":"厂区A"}`); code != http.StatusOK {
+	// 创建 / 重复 / 非法 ID / 缺段
+	if code, body := do("POST", "/v1/networks", `{"id":"net-a","name":"厂区A","vnet_segment":"10.240.0.0/20"}`); code != http.StatusOK {
 		t.Fatalf("create = %d %v", code, body)
 	}
-	if code, _ := do("POST", "/v1/networks", `{"id":"net-a"}`); code != http.StatusConflict {
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-a","name":"厂区A","vnet_segment":"10.240.16.0/20"}`); code != http.StatusConflict {
 		t.Fatalf("duplicate create = %d, want 409", code)
 	}
-	if code, _ := do("POST", "/v1/networks", `{"id":"Bad ID"}`); code != http.StatusBadRequest {
+	if code, _ := do("POST", "/v1/networks", `{"id":"Bad ID","vnet_segment":"10.240.16.0/20"}`); code != http.StatusBadRequest {
 		t.Fatalf("invalid id = %d, want 400", code)
 	}
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-noseg"}`); code != http.StatusBadRequest {
+		t.Fatalf("missing segment = %d, want 400", code)
+	}
 
-	// 列表（无预置网络：仅 net-a）
-	code, body := do("GET", "/v1/networks", "")
+	// 段校验：池外 / 非网络地址 / 与既有段重叠（带建议）/ 与已分配虚拟段冲突
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-x1","vnet_segment":"192.168.0.0/20"}`); code != http.StatusBadRequest {
+		t.Fatalf("segment outside pool = %d, want 400", code)
+	}
+	if code, body := do("POST", "/v1/networks", `{"id":"net-x3","vnet_segment":"10.240.32.0/18"}`); code != http.StatusBadRequest {
+		t.Fatalf("non-network address = %d, want 400", code)
+	} else if msg, _ := body["error"].(string); !strings.Contains(msg, "10.240.0.0/18") {
+		t.Fatalf("non-network address error = %q, want 规范写法提示", msg)
+	}
+	code, body := do("POST", "/v1/networks", `{"id":"net-x2","vnet_segment":"10.240.0.0/16"}`)
+	if code != http.StatusBadRequest {
+		t.Fatalf("overlap segment = %d, want 400", code)
+	}
+	if msg, _ := body["error"].(string); !strings.Contains(msg, "net-a") || !strings.Contains(msg, "最近可用") {
+		t.Fatalf("overlap error should name conflict & suggestion: %q", msg)
+	}
+
+	// 虚拟段视图：池 / 已用段 / 空闲 / 建议
+	code, body = do("GET", "/v1/vnet-pool", "")
+	if code != http.StatusOK {
+		t.Fatalf("vnet-pool = %d", code)
+	}
+	if body["pool"] != "10.240.0.0/12" || body["suggestion"] != "10.240.16.0/20" {
+		t.Fatalf("vnet-pool = %v", body)
+	}
+	if segs, _ := body["segments"].([]any); len(segs) != 1 || segs[0].(map[string]any)["owner_id"] != "net-a" {
+		t.Fatalf("segments = %v", body["segments"])
+	}
+
+	// 列表（无预置网络：仅 net-a，带虚拟段）
+	code, body = do("GET", "/v1/networks", "")
 	if code != http.StatusOK {
 		t.Fatalf("list = %d", code)
 	}
 	if nets, _ := body["networks"].([]any); len(nets) != 1 {
 		t.Fatalf("networks = %v（无预置 default）", body["networks"])
+	} else if n0 := nets[0].(map[string]any); n0["vnet_segment"] != "10.240.0.0/20" {
+		t.Fatalf("list vnet_segment = %v", n0["vnet_segment"])
 	}
 
 	// 嵌套 ACL 隔离：net-a 建互信（通配单条），net-b 不可见
-	if code, _ := do("POST", "/v1/networks", `{"id":"net-b"}`); code != http.StatusOK {
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-b","vnet_segment":"10.240.16.0/20"}`); code != http.StatusOK {
 		t.Fatalf("create net-b = %d", code)
+	}
+	// 改段：net-b（空网）可扩可挪；与 net-a 冲突则 400；被占段挪走后空闲
+	if code, body := do("PUT", "/v1/networks/net-b/segment", `{"vnet_segment":"10.240.32.0/20"}`); code != http.StatusOK {
+		t.Fatalf("move segment = %d %v", code, body)
+	}
+	if code, _ := do("PUT", "/v1/networks/net-b/segment", `{"vnet_segment":"10.240.0.0/20"}`); code != http.StatusBadRequest {
+		t.Fatalf("move onto taken = %d, want 400", code)
 	}
 	code, body = do("POST", "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*"}`)
 	if code != http.StatusOK {
@@ -469,7 +511,11 @@ func TestConfigAPI(t *testing.T) {
 
 func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Server {
 	t.Helper()
-	h, err := Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), auth)
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Handler(st, pool, slog.New(slog.NewTextHandler(io.Discard, nil)), auth)
 	if err != nil {
 		t.Fatal(err)
 	}

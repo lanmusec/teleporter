@@ -26,7 +26,6 @@ import (
 type Options struct {
 	Host  host.Host
 	Store store.Store
-	Pool  *vnet.Pool
 	TTL   time.Duration
 
 	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
@@ -46,7 +45,6 @@ type rpcMetrics struct {
 type Server struct {
 	host       host.Host
 	store      store.Store
-	pool       *vnet.Pool
 	ttl        time.Duration
 	sweepEvery time.Duration
 	log        *slog.Logger
@@ -54,8 +52,8 @@ type Server struct {
 }
 
 func New(opts Options) (*Server, error) {
-	if opts.Host == nil || opts.Store == nil || opts.Pool == nil || opts.Log == nil {
-		return nil, errors.New("server: host, store, pool and logger are required")
+	if opts.Host == nil || opts.Store == nil || opts.Log == nil {
+		return nil, errors.New("server: host, store and logger are required")
 	}
 	if opts.TTL <= 0 {
 		return nil, errors.New("server: ttl must be positive")
@@ -67,7 +65,6 @@ func New(opts Options) (*Server, error) {
 	s := &Server{
 		host:       opts.Host,
 		store:      opts.Store,
-		pool:       opts.Pool,
 		ttl:        opts.TTL,
 		sweepEvery: every,
 		log:        opts.Log,
@@ -275,6 +272,23 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("subnet_overlap", err.Error())
 	}
 
+	// 节点虚拟段一律在所属网络段内按同掩码分配（单一分配路径；
+	// 段在建网时显式规划，缺段视为中心侧配置异常）。
+	seg, err := s.store.GetVnetSegmentByOwner(ctx, "network", network)
+	if errors.Is(err, store.ErrNotFound) {
+		s.log.Error("network has no vnet segment", "network", network)
+		return errResp("network_not_found", fmt.Sprintf("network %q has no vnet segment (misconfigured)", network))
+	}
+	if err != nil {
+		s.log.Error("load vnet segment", "network", network, "err", err)
+		return errResp("internal", "store failure")
+	}
+	segPool, err := vnet.ParsePool(seg.Cidr)
+	if err != nil {
+		s.log.Error("network vnet segment invalid", "network", network, "cidr", seg.Cidr, "err", err)
+		return errResp("internal", "store failure")
+	}
+
 	used, err := s.allocatedVnets(ctx)
 	if err != nil {
 		s.log.Error("list allocated vnets", "err", err)
@@ -290,9 +304,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 				continue
 			}
 		}
-		vn, err := s.pool.Allocate(sub, used)
+		vn, err := segPool.Allocate(sub, used)
 		if err != nil {
-			return errResp("vnet_allocation_failed", err.Error())
+			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（网络虚拟段 %s）", err, seg.Cidr))
 		}
 		used = append(used, vn)
 		assignments = append(assignments, store.Vnet{

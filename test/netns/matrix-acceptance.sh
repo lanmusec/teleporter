@@ -138,7 +138,7 @@ run_mode() {
   for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/olreg.log" 2>/dev/null && break; sleep 0.3; done
   PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
   # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 olreg 内存态全新）
-  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网","vnet_segment":"10.240.0.0/20"}' >/dev/null
   # 业务参数中心下发（C2）：加快续约；数据面/MTU/MSS 用系统默认
   ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18097/v1/networks/main/config \
     -d '{"renew_interval_sec":5,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null

@@ -132,3 +132,60 @@ func TestTranslate(t *testing.T) {
 		t.Fatalf("network address translate = %s, want 10.240.2.0", got)
 	}
 }
+
+func TestSubtract(t *testing.T) {
+	container := mustSubnet(t, "10.240.0.0/28")
+	allocated := []*net.IPNet{mustSubnet(t, "10.240.0.4/30")}
+	free := Subtract(container, allocated)
+	if len(free) != 2 || free[0].String() != "10.240.0.0/30" || free[1].String() != "10.240.0.8/29" {
+		t.Fatalf("free = %v, want [10.240.0.0/30 10.240.0.8/29]", free)
+	}
+
+	// 与重叠块（跨越两份分配）也能正确切分
+	allocated = []*net.IPNet{mustSubnet(t, "10.240.0.2/31"), mustSubnet(t, "10.240.0.8/31")}
+	free = Subtract(container, allocated)
+	// 10.240.0.0/30 内 2-3 被占 → 10.240.0.0/31 空闲；4-7 空闲为 /30；8-9 被占；10-15 空闲为 /29
+	want := []string{"10.240.0.0/31", "10.240.0.4/30", "10.240.0.10/31", "10.240.0.12/30"}
+	if len(free) != len(want) {
+		t.Fatalf("free = %v, want %v", free, want)
+	}
+	for i := range want {
+		if free[i].String() != want[i] {
+			t.Fatalf("free[%d] = %s, want %s（全部: %v）", i, free[i], want[i], free)
+		}
+	}
+
+	// 全占 → 空
+	if got := Subtract(mustSubnet(t, "10.0.0.0/30"), []*net.IPNet{mustSubnet(t, "10.0.0.0/29")}); len(got) != 0 {
+		t.Fatalf("fully covered = %v, want empty", got)
+	}
+}
+
+func TestFindBlock(t *testing.T) {
+	free := []*net.IPNet{mustSubnet(t, "10.240.0.0/30"), mustSubnet(t, "10.240.0.8/29")}
+	if b := FindBlock(free, 29); b == nil || b.String() != "10.240.0.8/29" {
+		t.Fatalf("mask 29 = %v, want 10.240.0.8/29", b)
+	}
+	if b := FindBlock(free, 26); b != nil {
+		t.Fatalf("mask 26 = %v, want nil", b)
+	}
+	// 对齐：块起点须向上取整到块边界
+	if b := FindBlock([]*net.IPNet{mustSubnet(t, "10.240.0.4/30")}, 31); b == nil || b.String() != "10.240.0.4/31" {
+		t.Fatalf("aligned = %v, want 10.240.0.4/31", b)
+	}
+	if b := FindBlock([]*net.IPNet{mustSubnet(t, "10.240.0.0/30")}, 20); b != nil {
+		t.Fatalf("too big = %v, want nil", b)
+	}
+}
+
+func TestContains(t *testing.T) {
+	if !Contains(mustSubnet(t, "10.240.0.0/20"), mustSubnet(t, "10.240.1.0/24")) {
+		t.Fatal("10.240.1.0/24 should be inside 10.240.0.0/20")
+	}
+	if Contains(mustSubnet(t, "10.240.0.0/24"), mustSubnet(t, "10.240.0.0/20")) {
+		t.Fatal("wider net must not be contained")
+	}
+	if Contains(mustSubnet(t, "10.240.0.0/24"), mustSubnet(t, "10.240.1.0/24")) {
+		t.Fatal("disjoint must not be contained")
+	}
+}

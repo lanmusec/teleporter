@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -127,6 +128,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer st.Close()
 
+	// 存量网络补段：保证"节点虚拟段一律在所属网络段内分配"的单一语义
+	// （不引入"有段/无段"混合模式）。
+	ensureNetworkSegments(ctx, st, pool, log)
+
 	var metricsReg *prometheus.Registry
 	if cfg.MetricsListen != "" {
 		metricsReg = metrics.NewRegistry()
@@ -136,7 +141,6 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	opts := server.Options{
 		Host:  node.Host,
 		Store: st,
-		Pool:  pool,
 		TTL:   cfg.LeaseTTL.D(),
 		Log:   log,
 	}
@@ -157,7 +161,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		"vnet_pool", pool.CIDR().String(),
 	)
 
-	handler, err := httpapi.Handler(st, log, httpapi.AuthConfig{
+	handler, err := httpapi.Handler(st, pool, log, httpapi.AuthConfig{
 		User:         cfg.AdminUser,
 		Password:     cfg.AdminPassword,
 		PasswordHash: cfg.AdminPasswordHash,
@@ -188,4 +192,69 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	log.Info("olreg shutting down")
 	return nil
+}
+
+// backfillSegmentMask 是存量网络补段的默认掩码（/20 足以容纳典型 /24 网段组）。
+const backfillSegmentMask = 20
+
+// ensureNetworkSegments 为缺失虚拟段的网络补段：落在全局池内，避开已分配段与
+// 既有节点虚拟段；保证此后节点虚拟段一律"段内分配"。
+func ensureNetworkSegments(ctx context.Context, st store.Store, pool *vnet.Pool, log *slog.Logger) {
+	nets, err := st.ListNetworks(ctx)
+	if err != nil {
+		log.Error("ensure segments: list networks", "err", err)
+		return
+	}
+	allocated, err := allocatedCIDRs(ctx, st, pool)
+	if err != nil {
+		log.Error("ensure segments: list allocations", "err", err)
+		return
+	}
+	for _, n := range nets {
+		if _, err := st.GetVnetSegmentByOwner(ctx, "network", n.ID); err == nil {
+			continue
+		} else if !errors.Is(err, store.ErrNotFound) {
+			log.Error("ensure segments: get segment", "network", n.ID, "err", err)
+			continue
+		}
+		block := vnet.FindBlock(vnet.Subtract(pool.CIDR(), allocated), backfillSegmentMask)
+		if block == nil {
+			log.Error("ensure segments: no free block", "network", n.ID, "mask", backfillSegmentMask)
+			continue
+		}
+		if err := st.CreateVnetSegment(ctx, store.VnetSegment{
+			Cidr: block.String(), OwnerType: "network", OwnerID: n.ID, CreatedAt: time.Now(),
+		}); err != nil {
+			log.Error("ensure segments: create", "network", n.ID, "err", err)
+			continue
+		}
+		allocated = append(allocated, block)
+		log.Info("vnet segment backfilled", "network", n.ID, "cidr", block.String())
+	}
+}
+
+// allocatedCIDRs 汇总池内已占用空间：全部分配段 + 既有节点虚拟段。
+func allocatedCIDRs(ctx context.Context, st store.Store, pool *vnet.Pool) ([]*net.IPNet, error) {
+	segs, err := st.ListVnetSegments(ctx)
+	if err != nil {
+		return nil, err
+	}
+	nodes, err := st.ListNodes(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var out []*net.IPNet
+	for _, s := range segs {
+		if n, err := vnet.ParseSubnet(s.Cidr); err == nil && vnet.Overlaps(n, pool.CIDR()) {
+			out = append(out, n)
+		}
+	}
+	for _, n := range nodes {
+		for _, v := range n.Vnets {
+			if cidr, err := vnet.ParseSubnet(v.Cidr); err == nil && vnet.Overlaps(cidr, pool.CIDR()) {
+				out = append(out, cidr)
+			}
+		}
+	}
+	return out, nil
 }

@@ -3,6 +3,23 @@ export interface Network {
   name: string
   nodes: number
   created_at: string
+  vnet_segment?: string
+}
+
+export interface VnetSegment {
+  id: number
+  cidr: string
+  owner_type: string
+  owner_id: string
+  parent_id?: number
+  created_at: string
+}
+
+export interface VnetPool {
+  pool: string
+  segments: VnetSegment[]
+  free: string[]
+  suggestion: string
 }
 
 export interface Vnet {

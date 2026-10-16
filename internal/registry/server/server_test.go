@@ -18,7 +18,6 @@ import (
 	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/vnet"
 )
 
 func discardLog() *slog.Logger {
@@ -28,6 +27,7 @@ func discardLog() *slog.Logger {
 type testEnv struct {
 	srvNode *p2p.Node
 	store   *store.Mem
+	segSeq  int
 }
 
 func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
@@ -42,15 +42,10 @@ func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
 	}
 	t.Cleanup(func() { node.Close() })
 
-	pool, err := vnet.ParsePool("10.240.0.0/12")
-	if err != nil {
-		t.Fatal(err)
-	}
 	st := store.NewMem()
 	srv, err := New(Options{
 		Host:       node.Host,
 		Store:      st,
-		Pool:       pool,
 		TTL:        ttl,
 		SweepEvery: 50 * time.Millisecond,
 		Log:        discardLog(),
@@ -71,8 +66,8 @@ func (e *testEnv) endpoint() string {
 	return e.srvNode.Host.Addrs()[0].String() + "/p2p/" + e.srvNode.Host.ID().String()
 }
 
-// mintToken 确保网络存在并签发一个多次使用的测试 token（直接写 store，绕过管理 API）。
-func (e *testEnv) mintToken(t *testing.T, network string) string {
+// ensureNetwork 建网（如不存在）并按 /20 递增补虚拟段（网络虚拟段为必填规划）。
+func (e *testEnv) ensureNetwork(t *testing.T, network string) {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := e.store.GetNetwork(ctx, network); errors.Is(err, store.ErrNotFound) {
@@ -82,6 +77,23 @@ func (e *testEnv) mintToken(t *testing.T, network string) string {
 	} else if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.store.GetVnetSegmentByOwner(ctx, "network", network); errors.Is(err, store.ErrNotFound) {
+		cidr := fmt.Sprintf("10.240.%d.0/20", e.segSeq*16)
+		e.segSeq++
+		if err := e.store.CreateVnetSegment(ctx, store.VnetSegment{
+			Cidr: cidr, OwnerType: "network", OwnerID: network, CreatedAt: time.Now(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// mintToken 确保网络存在并签发一个多次使用的测试 token（直接写 store，绕过管理 API）。
+func (e *testEnv) mintToken(t *testing.T, network string) string {
+	t.Helper()
+	e.ensureNetwork(t, network)
 	return e.mintTokenFor(t, network, 100, time.Hour)
 }
 
@@ -535,9 +547,7 @@ func TestEnrollmentRequiredAndTokenLifecycle(t *testing.T) {
 	}
 
 	// 过期 token → token_expired
-	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-x"}); err != nil {
-		t.Fatal(err)
-	}
+	env.ensureNetwork(t, "net-x")
 	expired := env.mintTokenFor(t, "net-x", 1, -time.Minute)
 	_, err = cli.Register(ctx, regclient.Params{EnrollToken: expired, ReachableSubnets: []string{"192.168.1.0/24"}})
 	if !errors.As(err, &regErr) || regErr.Code != "token_expired" {

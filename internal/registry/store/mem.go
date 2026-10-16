@@ -24,6 +24,8 @@ type Mem struct {
 
 	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
 	relayConfig *RelayConfig             // nil = 系统默认
+	segments    map[string]VnetSegment   // ownerType/ownerID → 段分配
+	nextSegID   uint64
 }
 
 type memToken struct {
@@ -47,7 +49,71 @@ func NewMem() *Mem {
 		tokenIdx:    make(map[string]*memToken),
 		known:       make(map[string]KnownPeer),
 		nodeConfigs: make(map[string]memNodeConfig),
+		segments:    make(map[string]VnetSegment),
 	}
+}
+
+func segKey(ownerType, ownerID string) string { return ownerType + "/" + ownerID }
+
+func (m *Mem) CreateVnetSegment(_ context.Context, seg VnetSegment) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := segKey(seg.OwnerType, seg.OwnerID)
+	if _, ok := m.segments[key]; ok {
+		return ErrExists
+	}
+	m.nextSegID++
+	seg.ID = m.nextSegID
+	if seg.CreatedAt.IsZero() {
+		seg.CreatedAt = time.Now()
+	}
+	m.segments[key] = seg
+	return nil
+}
+
+func (m *Mem) GetVnetSegmentByOwner(_ context.Context, ownerType, ownerID string) (VnetSegment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	seg, ok := m.segments[segKey(ownerType, ownerID)]
+	if !ok {
+		return VnetSegment{}, ErrNotFound
+	}
+	return seg, nil
+}
+
+func (m *Mem) ListVnetSegments(_ context.Context) ([]VnetSegment, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]VnetSegment, 0, len(m.segments))
+	for _, seg := range m.segments {
+		out = append(out, seg)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Cidr < out[j].Cidr })
+	return out, nil
+}
+
+func (m *Mem) UpdateVnetSegment(_ context.Context, ownerType, ownerID, cidr string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := segKey(ownerType, ownerID)
+	seg, ok := m.segments[key]
+	if !ok {
+		return ErrNotFound
+	}
+	seg.Cidr = cidr
+	m.segments[key] = seg
+	return nil
+}
+
+func (m *Mem) DeleteVnetSegment(_ context.Context, ownerType, ownerID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := segKey(ownerType, ownerID)
+	if _, ok := m.segments[key]; !ok {
+		return ErrNotFound
+	}
+	delete(m.segments, key)
+	return nil
 }
 
 func (m *Mem) CreateNetwork(_ context.Context, n Network) error {

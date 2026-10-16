@@ -399,6 +399,62 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || rc.Region != "sh-1" || rc.MaxReservations != 8 || rc.CircuitDurationSec != 60 {
 		t.Fatalf("GetRelayConfig = %+v, %v", rc, err)
 	}
+
+	// —— 虚拟段分配（owner 间接化与 parent 层级：多租户/多用户预留） ——
+
+	if _, err := s.GetVnetSegmentByOwner(ctx, "network", "ghost"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetVnetSegmentByOwner(absent) err = %v, want ErrNotFound", err)
+	}
+	seg := VnetSegment{Cidr: "10.240.0.0/20", OwnerType: "network", OwnerID: "net-cfg", CreatedAt: now}
+	if err := s.CreateVnetSegment(ctx, seg); err != nil {
+		t.Fatalf("CreateVnetSegment: %v", err)
+	}
+	if err := s.CreateVnetSegment(ctx, seg); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateVnetSegment(dup owner) err = %v, want ErrExists", err)
+	}
+	gotSeg, err := s.GetVnetSegmentByOwner(ctx, "network", "net-cfg")
+	if err != nil || gotSeg.Cidr != "10.240.0.0/20" || gotSeg.OwnerID != "net-cfg" || !gotSeg.CreatedAt.Equal(now) {
+		t.Fatalf("GetVnetSegmentByOwner = %+v, %v", gotSeg, err)
+	}
+
+	// 层级预留验证：同一张表可承载其它 owner 类型与 parent 关系（未来 租户段→网络段）
+	if err := s.CreateVnetSegment(ctx, VnetSegment{Cidr: "10.240.0.0/16", OwnerType: "tenant", OwnerID: "t-1", CreatedAt: now}); err != nil {
+		t.Fatalf("CreateVnetSegment(tenant): %v", err)
+	}
+	tenant, err := s.GetVnetSegmentByOwner(ctx, "tenant", "t-1")
+	if err != nil || tenant.ID == 0 {
+		t.Fatalf("GetVnetSegmentByOwner(tenant) = %+v, %v", tenant, err)
+	}
+	if err := s.CreateVnetSegment(ctx, VnetSegment{Cidr: "10.240.0.0/20", ParentID: &tenant.ID, OwnerType: "network", OwnerID: "net-nested"}); err != nil {
+		t.Fatalf("CreateVnetSegment(nested): %v", err)
+	}
+	nested, err := s.GetVnetSegmentByOwner(ctx, "network", "net-nested")
+	if err != nil || nested.ParentID == nil || *nested.ParentID != tenant.ID {
+		t.Fatalf("nested segment = %+v, %v（parent 层级应保留）", nested, err)
+	}
+
+	segs, err := s.ListVnetSegments(ctx)
+	if err != nil || len(segs) != 3 || segs[0].Cidr != "10.240.0.0/16" {
+		t.Fatalf("ListVnetSegments = %+v, %v", segs, err)
+	}
+	if err := s.UpdateVnetSegment(ctx, "network", "net-cfg", "10.240.16.0/20"); err != nil {
+		t.Fatalf("UpdateVnetSegment: %v", err)
+	}
+	if gotSeg, _ := s.GetVnetSegmentByOwner(ctx, "network", "net-cfg"); gotSeg.Cidr != "10.240.16.0/20" {
+		t.Fatalf("segment after update = %+v", gotSeg)
+	}
+	if err := s.UpdateVnetSegment(ctx, "network", "ghost", "10.240.32.0/20"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateVnetSegment(absent) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteVnetSegment(ctx, "network", "net-cfg"); err != nil {
+		t.Fatalf("DeleteVnetSegment: %v", err)
+	}
+	if _, err := s.GetVnetSegmentByOwner(ctx, "network", "net-cfg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("segment after delete = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteVnetSegment(ctx, "network", "net-cfg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteVnetSegment(again) err = %v, want ErrNotFound", err)
+	}
 }
 
 // TestTokenConsumeAtomic 并发扣减不允许超发（uses 上限是硬约束）。
