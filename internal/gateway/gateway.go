@@ -294,9 +294,11 @@ func watchConfig(ctx context.Context, client *regclient.Client, log *slog.Logger
 				"config_revision", conf.ConfigRevision)
 		}
 		if conf.TunMtu != last.TunMtu {
+			client.SetRestartPending(true)
 			log.Warn("config change requires restart: tun_mtu", "old", last.TunMtu, "new", conf.TunMtu)
 		}
 		if conf.DatapathEnabled != last.DatapathEnabled {
+			client.SetRestartPending(true)
 			log.Warn("config change requires restart: datapath_enabled", "old", last.DatapathEnabled, "new", conf.DatapathEnabled)
 		}
 		last = conf

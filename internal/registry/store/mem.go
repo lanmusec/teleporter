@@ -105,7 +105,7 @@ func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
 	return m.revision, nil
 }
 
-func (m *Mem) TouchNode(_ context.Context, peerID string, lastSeen time.Time) error {
+func (m *Mem) TouchNode(_ context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n, ok := m.nodes[peerID]
@@ -113,6 +113,8 @@ func (m *Mem) TouchNode(_ context.Context, peerID string, lastSeen time.Time) er
 		return ErrNotFound
 	}
 	n.LastSeen = lastSeen
+	n.AppliedConfigRevision = appliedConfigRev
+	n.RestartPending = restartPending
 	m.nodes[peerID] = n
 	return nil
 }

@@ -1000,10 +1000,13 @@ func (x *SyncResp) GetConfig() *NodeConfig {
 }
 
 type RenewReq struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PeerId        []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state  protoimpl.MessageState `protogen:"open.v1"`
+	PeerId []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	// 节点已应用的配置版本与"待重启"标记（控制台落后指示/待重启标记）。
+	ConfigRevision uint64 `protobuf:"varint,3,opt,name=config_revision,json=configRevision,proto3" json:"config_revision,omitempty"`
+	RestartPending bool   `protobuf:"varint,4,opt,name=restart_pending,json=restartPending,proto3" json:"restart_pending,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
 }
 
 func (x *RenewReq) Reset() {
@@ -1041,6 +1044,20 @@ func (x *RenewReq) GetPeerId() []byte {
 		return x.PeerId
 	}
 	return nil
+}
+
+func (x *RenewReq) GetConfigRevision() uint64 {
+	if x != nil {
+		return x.ConfigRevision
+	}
+	return 0
+}
+
+func (x *RenewReq) GetRestartPending() bool {
+	if x != nil {
+		return x.RestartPending
+	}
+	return false
 }
 
 type RenewResp struct {
@@ -1542,9 +1559,11 @@ const file_registry_proto_rawDesc = "" +
 	"\x06routes\x18\x02 \x03(\v2\x1b.overlink.registry.v1.RouteR\x06routes\x12/\n" +
 	"\x03acl\x18\x03 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\x12\x18\n" +
 	"\anetwork\x18\x04 \x01(\tR\anetwork\x128\n" +
-	"\x06config\x18\x05 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"#\n" +
+	"\x06config\x18\x05 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"{\n" +
 	"\bRenewReq\x12\x17\n" +
-	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"'\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12'\n" +
+	"\x0fconfig_revision\x18\x03 \x01(\x04R\x0econfigRevision\x12'\n" +
+	"\x0frestart_pending\x18\x04 \x01(\bR\x0erestartPendingJ\x04\b\x02\x10\x03\"'\n" +
 	"\tRenewResp\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\"(\n" +
 	"\rLookupPeerReq\x12\x17\n" +

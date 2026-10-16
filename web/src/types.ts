@@ -20,6 +20,9 @@ export interface GwNode {
   vnets: Vnet[] | null
   version: string
   last_seen: string
+  config_revision: number
+  applied_config_revision: number
+  restart_pending: boolean
 }
 
 export interface Route {
@@ -50,4 +53,50 @@ export interface Healthz {
   status: string
   version: string
   revision: number
+}
+
+export interface Token {
+  id: string
+  network: string
+  expires_at: string
+  uses_left: number
+  used_by: string[] | null
+  created_at: string
+}
+
+export interface KnownPeer {
+  peer_id: string
+  network: string
+  first_enrolled_at: string
+}
+
+export interface NodeConfig {
+  reachable_subnets: string[] | null
+  renew_interval_sec: number
+  tun_mtu: number
+  mss_clamp: boolean
+  datapath_enabled: boolean
+  region: string
+  max_reservations: number
+  circuit_duration_sec: number
+  circuit_data_bytes: number
+}
+
+export interface NodeConfigOverride {
+  reachable_subnets?: string[]
+  renew_interval_sec?: number
+  tun_mtu?: number
+  mss_clamp?: boolean
+  datapath_enabled?: boolean
+  region?: string
+  max_reservations?: number
+  circuit_duration_sec?: number
+  circuit_data_bytes?: number
+}
+
+export interface RelayConfig {
+  region: string
+  max_reservations: number
+  circuit_duration_sec: number
+  circuit_data_bytes: number
 }

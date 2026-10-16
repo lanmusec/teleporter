@@ -113,6 +113,10 @@ message SyncResp {
 
 message RenewReq {
   bytes peer_id = 1;
+  reserved 2;
+  // 节点已应用的配置版本与"待重启"标记（控制台落后指示/待重启标记）。
+  uint64 config_revision = 3;
+  bool restart_pending = 4;
 }
 
 message RenewResp {

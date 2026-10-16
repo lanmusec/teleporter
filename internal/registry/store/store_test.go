@@ -85,7 +85,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 
 	later := now.Add(time.Minute)
-	if err := s.TouchNode(ctx, "peerA", later); err != nil {
+	if err := s.TouchNode(ctx, "peerA", later, 7, true); err != nil {
 		t.Fatalf("TouchNode: %v", err)
 	}
 	rev2, err := s.Revision(ctx)
@@ -99,8 +99,11 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if !got.LastSeen.Equal(later) {
 		t.Fatalf("TouchNode LastSeen = %v, want %v", got.LastSeen, later)
 	}
+	if got.AppliedConfigRevision != 7 || !got.RestartPending {
+		t.Fatalf("TouchNode 应用状态 = rev %d pending %v, want 7/true", got.AppliedConfigRevision, got.RestartPending)
+	}
 
-	if err := s.TouchNode(ctx, "ghost", later); !errors.Is(err, ErrNotFound) {
+	if err := s.TouchNode(ctx, "ghost", later, 0, false); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("TouchNode(absent) err = %v, want ErrNotFound", err)
 	}
 

@@ -55,10 +55,11 @@ type Client struct {
 	log        *slog.Logger
 	kick       chan struct{}
 
-	mu         sync.Mutex
-	preferred  int
-	state      *State
-	relayAddrs []string
+	mu             sync.Mutex
+	preferred      int
+	state          *State
+	relayAddrs     []string
+	restartPending bool
 }
 
 func New(h host.Host, endpoints []string, renewEvery time.Duration, log *slog.Logger) (*Client, error) {
@@ -174,9 +175,29 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 	return r, nil
 }
 
+// SetRestartPending 设置"待重启"标记（存在已下发但须重启才能生效的配置变更时），
+// 随续约上报给中心（控制台标记展示）。
+func (c *Client) SetRestartPending(v bool) {
+	c.mu.Lock()
+	c.restartPending = v
+	c.mu.Unlock()
+}
+
 func (c *Client) Renew(ctx context.Context) error {
+	c.mu.Lock()
+	applied := uint64(0)
+	if c.state != nil && c.state.Config != nil {
+		applied = c.state.Config.ConfigRevision
+	}
+	pending := c.restartPending
+	c.mu.Unlock()
+
 	req := &protocol.Request{
-		Kind: &protocol.Request_Renew{Renew: &protocol.RenewReq{PeerId: []byte(c.host.ID())}},
+		Kind: &protocol.Request_Renew{Renew: &protocol.RenewReq{
+			PeerId:         []byte(c.host.ID()),
+			ConfigRevision: applied,
+			RestartPending: pending,
+		}},
 	}
 	resp, err := c.Call(ctx, req)
 	if err != nil {

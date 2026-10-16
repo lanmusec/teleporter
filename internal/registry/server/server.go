@@ -312,6 +312,11 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		Version:          req.Version,
 		LastSeen:         time.Now(),
 	}
+	if hasExisting {
+		// 保留节点上报的应用状态（续约时维护，重注册不重置）
+		rec.AppliedConfigRevision = existing.AppliedConfigRevision
+		rec.RestartPending = existing.RestartPending
+	}
 	rev, err := s.store.PutNode(ctx, rec)
 	if err != nil {
 		s.log.Error("put node", "peer", remote.String(), "err", err)
@@ -503,7 +508,7 @@ func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.
 	if peer.ID(req.PeerId) != remote {
 		return errResp("peer_mismatch", "peer_id must match the connection identity")
 	}
-	if err := s.store.TouchNode(ctx, remote.String(), time.Now()); err != nil {
+	if err := s.store.TouchNode(ctx, remote.String(), time.Now(), req.ConfigRevision, req.RestartPending); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return errResp("not_registered", "renew received before registration")
 		}

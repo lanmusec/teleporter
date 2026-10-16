@@ -11,6 +11,7 @@ export default function Overview() {
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [routeCount, setRouteCount] = useState(0)
   const [aclCount, setAclCount] = useState(0)
+  const [pendingCount, setPendingCount] = useState(0)
   const [health, setHealth] = useState<Healthz | null>(null)
   const [err, setErr] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
@@ -26,17 +27,19 @@ export default function Overview() {
       setHealth(hz)
       const agg = await Promise.all(
         list.map(async (n) => {
-          const [nd, rt, ac] = await Promise.all([
+          const [nd, rt, ac, pd] = await Promise.all([
             api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
             api<{ routes: Route[] }>(`/v1/networks/${enc(n.id)}/routes`),
             api<{ rules: AclRule[] }>(`/v1/networks/${enc(n.id)}/acl`),
+            api<{ pending: { peer_id: string }[] }>(`/v1/networks/${enc(n.id)}/pending`),
           ])
-          return { nodes: nd.nodes ?? [], routes: rt.routes ?? [], rules: ac.rules ?? [] }
+          return { nodes: nd.nodes ?? [], routes: rt.routes ?? [], rules: ac.rules ?? [], pending: pd.pending ?? [] }
         }),
       )
       setNodes(agg.flatMap((a) => a.nodes))
       setRouteCount(agg.reduce((s, a) => s + a.routes.length, 0))
       setAclCount(agg.reduce((s, a) => s + a.rules.length, 0))
+      setPendingCount(agg.reduce((s, a) => s + a.pending.length, 0))
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -48,6 +51,7 @@ export default function Overview() {
   }, [load])
 
   const online = nodes.filter((n) => isOnline(n.last_seen)).length
+  const restartPending = nodes.filter((n) => n.restart_pending).length
 
   return (
     <>
@@ -57,22 +61,40 @@ export default function Overview() {
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
 
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
-        <Col xs={12} md={6}>
+        <Col flex="1 1 150px">
           <Card size="small">
             <Statistic title="组网" value={networks.length} />
           </Card>
         </Col>
-        <Col xs={12} md={6}>
+        <Col flex="1 1 150px">
           <Card size="small">
             <Statistic title="在线网关" value={online} suffix={`/ ${nodes.length}`} />
           </Card>
         </Col>
-        <Col xs={12} md={6}>
+        <Col flex="1 1 150px">
+          <Card size="small">
+            <Statistic
+              title="待上线节点"
+              value={pendingCount}
+              valueStyle={pendingCount > 0 ? { color: '#f79009' } : undefined}
+            />
+          </Card>
+        </Col>
+        <Col flex="1 1 150px">
+          <Card size="small">
+            <Statistic
+              title="待重启网关"
+              value={restartPending}
+              valueStyle={restartPending > 0 ? { color: '#f79009' } : undefined}
+            />
+          </Card>
+        </Col>
+        <Col flex="1 1 150px">
           <Card size="small">
             <Statistic title="路由条目" value={routeCount} />
           </Card>
         </Col>
-        <Col xs={12} md={6}>
+        <Col flex="1 1 150px">
           <Card size="small">
             <Statistic title="ACL 规则" value={aclCount} />
           </Card>

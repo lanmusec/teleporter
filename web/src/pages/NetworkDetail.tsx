@@ -3,8 +3,10 @@ import { Link, useParams } from 'react-router-dom'
 import { Alert, Breadcrumb, Button, Card, Popconfirm, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import AddRuleModal from '../components/AddRuleModal'
+import NetworkConfigForm from '../components/NetworkConfigForm'
+import NodeConfigDrawer from '../components/NodeConfigDrawer'
 import TrustModal from '../components/TrustModal'
-import type { AclRule, GwNode, Route } from '../types'
+import type { AclRule, GwNode, KnownPeer, Route } from '../types'
 import { relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
@@ -20,26 +22,48 @@ function TagList({ arr }: { arr?: string[] | null }) {
   )
 }
 
+function ConfigRevisionCell({ n }: { n: GwNode }) {
+  const applied = n.applied_config_revision ?? 0
+  const current = n.config_revision ?? 0
+  let tag
+  if (n.restart_pending) tag = <Tag color="orange">待重启</Tag>
+  else if (applied === 0) tag = <Tag>未上报</Tag>
+  else if (applied < current) tag = <Tag color="gold">待应用</Tag>
+  else tag = <Tag color="green">最新</Tag>
+  return (
+    <>
+      <span className="kicker">
+        {applied === 0 ? '—' : applied}/{current}
+      </span>{' '}
+      {tag}
+    </>
+  )
+}
+
 export default function NetworkDetail() {
   const { id = '' } = useParams()
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [routes, setRoutes] = useState<Route[]>([])
   const [rules, setRules] = useState<AclRule[]>([])
+  const [pending, setPending] = useState<KnownPeer[]>([])
   const [err, setErr] = useState('')
   const [trustOpen, setTrustOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
+  const [drawerNode, setDrawerNode] = useState<GwNode | null>(null)
 
   const load = useCallback(async () => {
     try {
-      const [nd, rt, ac] = await Promise.all([
+      const [nd, rt, ac, pd] = await Promise.all([
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
         api<{ routes: Route[] }>(`/v1/networks/${enc(id)}/routes`),
         api<{ rules: AclRule[] }>(`/v1/networks/${enc(id)}/acl`),
+        api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
       ])
       setNodes(nd.nodes ?? [])
       setRoutes(rt.routes ?? [])
       setRules(ac.rules ?? [])
+      setPending(pd.pending ?? [])
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -60,61 +84,146 @@ export default function NetworkDetail() {
     }
   }
 
+  const revoke = async (peerID: string) => {
+    try {
+      await api(`/v1/networks/${enc(id)}/nodes/${enc(peerID)}/revoke`, { method: 'POST' })
+      message.success('已吊销（再入网须新令牌）')
+      if (drawerNode?.peer_id === peerID) setDrawerNode(null)
+      void load()
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
   const nodesTable = (
-    <Table<GwNode>
-      rowKey="peer_id"
-      size="small"
-      pagination={false}
-      dataSource={nodes}
-      locale={{
-        emptyText: (
-          <div className="kicker">
-            该组网暂无网关注册（网关配置 network: {id} 后启动即出现）
-          </div>
-        ),
-      }}
-      columns={[
-        {
-          title: '网关 PeerID',
-          dataIndex: 'peer_id',
-          render: (v: string) => (
-            <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
-              {shortId(v, 18)}
-            </Typography.Text>
-          ),
-        },
-        {
-          title: '可达网段',
-          dataIndex: 'reachable_subnets',
-          render: (v: string[] | null) => <TagList arr={v} />,
-        },
-        {
-          title: '虚拟段',
-          dataIndex: 'vnets',
-          render: (v: GwNode['vnets']) => <TagList arr={(v ?? []).map((x) => x.vnet_cidr)} />,
-        },
-        {
-          title: '监听地址',
-          dataIndex: 'addrs',
-          render: (v: string[] | null) => <TagList arr={v} />,
-        },
-        {
-          title: '中继',
-          dataIndex: 'relay_addrs',
-          render: (v: string[] | null) =>
-            v && v.length ? <Tag>已预留</Tag> : <span className="kicker">—</span>,
-        },
-        {
-          title: '版本 / 最近心跳',
-          key: 'hb',
-          render: (_, r) => (
-            <span className="kicker">
-              {r.version} · {relTime(r.last_seen)}
+    <>
+      <Table<GwNode>
+        rowKey="peer_id"
+        size="small"
+        pagination={false}
+        dataSource={nodes}
+        locale={{
+          emptyText: <div className="kicker">该组网暂无网关注册（网关配置 enroll_token 后启动即出现）</div>,
+        }}
+        columns={[
+          {
+            title: '网关 PeerID',
+            dataIndex: 'peer_id',
+            render: (v: string) => (
+              <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+                {shortId(v, 18)}
+              </Typography.Text>
+            ),
+          },
+          {
+            title: '可达网段',
+            dataIndex: 'reachable_subnets',
+            render: (v: string[] | null) => <TagList arr={v} />,
+          },
+          {
+            title: '虚拟段',
+            dataIndex: 'vnets',
+            render: (v: GwNode['vnets']) => <TagList arr={(v ?? []).map((x) => x.vnet_cidr)} />,
+          },
+          {
+            title: '监听地址',
+            dataIndex: 'addrs',
+            render: (v: string[] | null) => <TagList arr={v} />,
+          },
+          {
+            title: '中继',
+            dataIndex: 'relay_addrs',
+            render: (v: string[] | null) =>
+              v && v.length ? <Tag>已预留</Tag> : <span className="kicker">—</span>,
+          },
+          {
+            title: '配置版本',
+            key: 'cfg',
+            render: (_, r) => <ConfigRevisionCell n={r} />,
+          },
+          {
+            title: '版本 / 最近心跳',
+            key: 'hb',
+            render: (_, r) => (
+              <span className="kicker">
+                {r.version} · {relTime(r.last_seen)}
+              </span>
+            ),
+          },
+          {
+            title: '',
+            key: 'ops',
+            align: 'right',
+            render: (_, r) => (
+              <>
+                <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
+                  配置
+                </Button>
+                <Popconfirm
+                  title={`吊销 ${shortId(r.peer_id, 12)}？（删除节点与入网凭据，再入网须新令牌）`}
+                  okText="吊销"
+                  cancelText="取消"
+                  onConfirm={() => void revoke(r.peer_id)}
+                >
+                  <Button type="link" size="small" danger>
+                    吊销
+                  </Button>
+                </Popconfirm>
+              </>
+            ),
+          },
+        ]}
+      />
+      {pending.length > 0 && (
+        <div style={{ marginTop: 16 }}>
+          <Typography.Title level={5} style={{ marginTop: 0 }}>
+            待上线节点（已入网、未注册）
+            <span className="kicker" style={{ marginLeft: 8, fontWeight: 400 }}>
+              网关离线或尚未启动；租约过期后出现在此
             </span>
-          ),
-        },
-      ]}
-    />
+          </Typography.Title>
+          <Table<KnownPeer>
+            rowKey="peer_id"
+            size="small"
+            pagination={false}
+            dataSource={pending}
+            columns={[
+              {
+                title: 'PeerID',
+                dataIndex: 'peer_id',
+                render: (v: string) => (
+                  <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+                    {shortId(v, 18)}
+                  </Typography.Text>
+                ),
+              },
+              {
+                title: '首次入网',
+                dataIndex: 'first_enrolled_at',
+                render: (v: string) => <span className="kicker">{relTime(v)}</span>,
+              },
+              {
+                title: '',
+                key: 'ops',
+                align: 'right',
+                render: (_, r) => (
+                  <Popconfirm
+                    title={`吊销 ${shortId(r.peer_id, 12)}？（再入网须新令牌）`}
+                    okText="吊销"
+                    cancelText="取消"
+                    onConfirm={() => void revoke(r.peer_id)}
+                  >
+                    <Button type="link" size="small" danger>
+                      吊销
+                    </Button>
+                  </Popconfirm>
+                ),
+              },
+            ]}
+          />
+        </div>
+      )}
+    </>
   )
 
   const routesTable = (
@@ -220,6 +329,7 @@ export default function NetworkDetail() {
             { key: 'nodes', label: '网关', children: nodesTable },
             { key: 'routes', label: '路由', children: routesTable },
             { key: 'acl', label: 'ACL 规则', children: aclTable },
+            { key: 'config', label: '配置', children: <NetworkConfigForm network={id} /> },
           ]}
         />
       </Card>
@@ -232,6 +342,13 @@ export default function NetworkDetail() {
         onDone={() => void load()}
       />
       <AddRuleModal network={id} open={addOpen} onClose={() => setAddOpen(false)} onDone={() => void load()} />
+      <NodeConfigDrawer
+        network={id}
+        node={drawerNode}
+        open={drawerNode !== null}
+        onClose={() => setDrawerNode(null)}
+        onSaved={() => void load()}
+      />
     </>
   )
 }

@@ -77,8 +77,9 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO overlink_nodes
-			(peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			(peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
+			 applied_config_revision, restart_pending)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 		ON CONFLICT (peer_id) DO UPDATE SET
 			network_id = EXCLUDED.network_id,
 			addrs = EXCLUDED.addrs,
@@ -86,8 +87,11 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 			reachable_subnets = EXCLUDED.reachable_subnets,
 			vnets = EXCLUDED.vnets,
 			version = EXCLUDED.version,
-			last_seen = EXCLUDED.last_seen`,
-		n.PeerID, n.Network, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen)
+			last_seen = EXCLUDED.last_seen,
+			applied_config_revision = EXCLUDED.applied_config_revision,
+			restart_pending = EXCLUDED.restart_pending`,
+		n.PeerID, n.Network, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen,
+		n.AppliedConfigRevision, n.RestartPending)
 	if err != nil {
 		return 0, fmt.Errorf("upsert node: %w", err)
 	}
@@ -114,9 +118,10 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	return rev, nil
 }
 
-func (p *Postgres) TouchNode(ctx context.Context, peerID string, lastSeen time.Time) error {
+func (p *Postgres) TouchNode(ctx context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE overlink_nodes SET last_seen = $2 WHERE peer_id = $1`, peerID, lastSeen)
+		`UPDATE overlink_nodes SET last_seen = $2, applied_config_revision = $3, restart_pending = $4 WHERE peer_id = $1`,
+		peerID, lastSeen, appliedConfigRev, restartPending)
 	if err != nil {
 		return fmt.Errorf("touch node: %w", err)
 	}
@@ -173,14 +178,16 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 
 func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
+		       applied_config_revision, restart_pending
 		FROM overlink_nodes WHERE peer_id = $1`, peerID)
 
 	var (
-		n                                 Node
+		n                                Node
 		addrs, relayAddrs, subnets, vnets []byte
 	)
-	err := row.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen)
+	err := row.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
+		&n.AppliedConfigRevision, &n.RestartPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNotFound
 	}
@@ -195,7 +202,8 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 
 func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen
+		SELECT peer_id, network_id, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
+		       applied_config_revision, restart_pending
 		FROM overlink_nodes ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
@@ -205,10 +213,11 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n                                 Node
+			n                                Node
 			addrs, relayAddrs, subnets, vnets []byte
 		)
-		if err := rows.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen); err != nil {
+		if err := rows.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
+			&n.AppliedConfigRevision, &n.RestartPending); err != nil {
 			return nil, err
 		}
 		if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
