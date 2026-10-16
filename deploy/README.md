@@ -10,14 +10,16 @@ sudo deploy/up.sh
   `data/olrel.yaml` 并启动 olrel；数据持久化在 `deploy/data/`（olreg 身份密钥、
   中继密钥、PG 数据卷）。
 - 管理 API：`http://127.0.0.1:8090`；指标：`http://127.0.0.1:9101/metrics`。
-  多组网（多租户）+ 准入（C1）：**先建网 → 签发入网令牌 → 网关凭令牌入网**——
+  多组网（多租户）+ 准入（C1）：**先建网（必填虚拟段）→ 签发入网令牌 → 网关凭令牌入网**——
   ```bash
-  curl -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A"}'
+  curl localhost:8090/v1/vnet-pool    # 池/已用段/空闲段/建议值（建网前查看）
+  curl -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A","vnet_segment":"10.240.0.0/20"}'
   # 签发令牌（明文仅返回一次，支持多台共用；返回 {"token":{...},"plaintext":"ol-enr-..."}）
   curl -X POST localhost:8090/v1/tokens -d '{"network":"net-a","ttl_sec":86400,"uses":10}'
   curl localhost:8090/v1/networks/net-a/nodes      # 按网查看
   curl -X POST localhost:8090/v1/networks/net-a/acl/trust -d '{"vnet_a":"*","vnet_b":"*"}'
   ```
+  虚拟段**建网时显式规划**（段内为节点分配虚拟地址；冲突/越界返回 400 并附最近可用建议）；
   无预置 `default` 网络；网关配置 `enroll_token: "ol-enr-..."` 首次入网（归属由令牌决定，
   不再自报 network），首次注册后可移除该字段（重启凭 known_peers 免 token）；无 token 且
   从未入网的网关拒绝启动。不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
@@ -41,7 +43,9 @@ sudo deploy/up.sh
 `up.sh` 在 `web/dist` 缺失时自动构建（`make web` 亦可），nginx 容器静态托管 dist
 并把 `/v1` 同源反代到 olreg（会话 Cookie 直接可用，无需 CORS 调整）。
 
-- 入口：`http://127.0.0.1:8080`（默认仅绑定本机；远端访问请经 ssh 隧道或自行加 TLS 反代）
+- 入口：`http://127.0.0.1:8080`（默认仅绑定本机；远端访问请经 ssh 隧道或自行加 TLS 反代）。
+  需直接对公网/内网暴露时，在 compose 目录建 `.env`：`CONSOLE_BIND=80`（或 `0.0.0.0:80`），
+  然后 `docker compose up -d console`；**暴露时必须同时开启管理员认证**（见下）。
 - 管理员认证：未配置密码 = 认证关闭（启动日志告警）。启用方式——生成 bcrypt hash 填入
   `deploy/configs/olreg.compose.yaml`：
 
@@ -68,6 +72,22 @@ sudo deploy/up.sh
   "待重启"标记；吊销 → 该节点进入"待上线"面板 → 面板内再吊销；③ 配置 tab 改续约间隔 →
   网关行"待应用"→（≤间隔后）回到"最新"；④ 概览"待上线/待重启"卡片计数跟随变化。
 - 前端开发：`cd web && npm install && npm run dev`（Vite 已把 `/v1` 代理到 127.0.0.1:8090）。
+
+## 控制面离线包（无外网目标机）
+
+```bash
+make control-pkg    # 产出 dist/overlink-control-<version>.tar.gz
+```
+
+包内含：overlink 镜像（olreg+olrel 二进制）、postgres/nginx 镜像（docker save）、
+控制台 dist、离线 compose 与一键 `up.sh`；目标机只需已装 docker + compose
+（镜像用 `docker load` 导入，不访问外网）：
+
+```bash
+tar xzf overlink-control-*.tar.gz && cd overlink-control-* && ./up.sh
+```
+
+细节（端口/ssh 隧道访问/鉴权开启/升级保留 data/、卸载）见包内 README.md。
 
 ## 网关（olgw，systemd，需 Linux）
 

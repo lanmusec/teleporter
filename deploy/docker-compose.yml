@@ -53,7 +53,9 @@ services:
       - ./nginx/console.conf:/etc/nginx/conf.d/default.conf:ro
       - ../web/dist:/srv/console:ro
     ports:
-      - "127.0.0.1:8080:80"      # 控制台（默认仅本机；对外请自行加 TLS 反代）
+      # 控制台：默认仅本机（远端走 ssh 隧道）；对公网/前置反代暴露时设
+      # CONSOLE_BIND（如 80 或 0.0.0.0:80），并务必同时开启 admin 认证
+      - "${CONSOLE_BIND:-127.0.0.1:8080}:80"
     depends_on:
       - olreg
     restart: unless-stopped

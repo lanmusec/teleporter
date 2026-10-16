@@ -1,2 +1,4 @@
 /bin/
 deploy/data/
+/dist/
+TESTENV.md

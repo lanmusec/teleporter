@@ -1,0 +1,54 @@
+# overlink 控制面离线包
+
+自包含的控制面部署包（olreg 注册中心 + olrel 中继 + PostgreSQL + 控制台），
+目标机**无需外网**，仅需已安装 docker 与 compose 插件。
+
+## 内容
+
+```
+images/            三个镜像（docker save 产物，gzip）：overlink（olreg+olrel 二进制）、postgres、nginx
+configs/           olreg/olrel 配置（compose 用）
+nginx/             控制台站点配置（静态托管 web/dist + /v1 同源反代 olreg）
+web/dist/          控制台前端构建产物
+docker-compose.yml 离线编排（镜像引用固定为本包版本，无 build 段）
+up.sh              一键：加载镜像 → 起 postgres/olreg → 渲染 olrel 配置 → olrel + console
+```
+
+## 部署
+
+```bash
+# 目标机（解包后可删除 tar.gz）
+tar xzf overlink-control-*.tar.gz
+cd overlink-control-*
+./up.sh
+```
+
+- 数据持久化在本目录 `data/`（olreg/olrel 身份密钥、PG 数据卷）——**升级/迁移请保留该目录**。
+- 端口（默认仅本机绑定，见 docker-compose.yml）：
+  - `4001/udp` olreg（对公网开放给网关接入）
+  - `4002/udp` olrel（对公网开放给中继兜底）
+  - `127.0.0.1:8090` 管理 API、`127.0.0.1:8080` 控制台、`127.0.0.1:9101` 指标
+- 远端访问控制台/API：`ssh -L 8080:127.0.0.1:8080 -L 8090:127.0.0.1:8090 root@<主机>`
+  后浏览器打开 `http://127.0.0.1:8080`。
+  如需直接对公网/内网暴露控制台：在本目录建 `.env` 写 `CONSOLE_BIND=80`（或 `0.0.0.0:80`），
+  `docker compose up -d console`，即监听 `http://<主机公网IP>/`；**暴露时必须同时开启管理员
+  认证**（见下），生产环境更建议前置 TLS 反代。
+- 管控鉴权默认关闭（仅 loopback 可达）。若经隧道长期使用或对外暴露，请在
+  `configs/olreg.compose.yaml` 配置 `admin_password_hash`（生成方式见仓库 deploy/README.md），
+  然后 `docker compose up -d --force-recreate olreg`。
+- 网关接入：olgw 的 `olreg_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
+  （`./up.sh` 输出中带完整示例），首次入网需控制台/API 签发 `enroll_token`。
+
+## 升级
+
+用新版本离线包解包后，将旧包 `data/` 目录拷贝覆盖到新包目录（把旧包 `data/`
+覆盖新包的 `data/`，或直接在新包目录解包并保留 `data/`），再
+`FORCE_LOAD=1 ./up.sh`——同版本 tag 的镜像需要强制刷新（`FORCE_LOAD=1`），
+不同版本 tag 可直接 `./up.sh`；compose 会以新镜像重建容器，PG 迁移自动执行。
+注意保留本目录的 `.env`（如 `CONSOLE_BIND`）与 `configs/olreg.compose.yaml`
+中的人工配置（如 `admin_password_hash`）——重新解包会覆盖这两个文件。
+
+## 卸载
+
+`cd overlink-control-* && docker compose down`
+（数据保留在 `data/`；彻底删除含 `data/`、镜像用 `docker rmi overlink:<版本>`）。

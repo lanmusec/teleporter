@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.Date=$(DATE)
 
-.PHONY: build build-all vet test web clean
+.PHONY: build build-all vet test web clean control-pkg
 
 build:
 	@mkdir -p bin
@@ -32,5 +32,9 @@ test:
 web:
 	cd web && npm ci --no-audit --no-fund && VERSION=$(VERSION) npm run build
 
+# 打控制面离线包（镜像+dist+部署文件 → dist/overlink-control-<version>.tar.gz）
+control-pkg:
+	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
+
 clean:
-	rm -rf bin web/dist
+	rm -rf bin web/dist dist
