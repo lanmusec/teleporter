@@ -17,14 +17,26 @@ type Mem struct {
 	acl      []acl.Rule
 	nextACL  uint64
 	revision uint64
+
+	tokens   map[string]*memToken // id → token
+	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
+	known    map[string]KnownPeer
+}
+
+type memToken struct {
+	tok  Token
+	hash string
 }
 
 func NewMem() *Mem {
 	return &Mem{
-		networks: map[string]Network{"default": {ID: "default", Name: "默认网络", CreatedAt: time.Now()}},
+		networks: make(map[string]Network),
 		nodes:    make(map[string]Node),
 		relays:   make(map[string]Relay),
 		nextACL:  1,
+		tokens:   make(map[string]*memToken),
+		tokenIdx: make(map[string]*memToken),
+		known:    make(map[string]KnownPeer),
 	}
 }
 
@@ -128,6 +140,17 @@ func (m *Mem) ListNodes(_ context.Context) ([]Node, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
 	return out, nil
+}
+
+func (m *Mem) DeleteNode(_ context.Context, peerID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.nodes[peerID]; !ok {
+		return ErrNotFound
+	}
+	delete(m.nodes, peerID)
+	m.revision++
+	return nil
 }
 
 func (m *Mem) Routes(_ context.Context) ([]Route, error) {
@@ -236,4 +259,113 @@ func cloneNode(n Node) Node {
 	n.ReachableSubnets = append([]string(nil), n.ReachableSubnets...)
 	n.Vnets = append([]Vnet(nil), n.Vnets...)
 	return n
+}
+
+func (m *Mem) CreateToken(_ context.Context, t Token, tokenHash []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.tokens[t.ID]; ok {
+		return ErrExists
+	}
+	key := string(tokenHash)
+	if _, ok := m.tokenIdx[key]; ok {
+		return ErrExists
+	}
+	t.UsedBy = append([]string(nil), t.UsedBy...)
+	if t.UsedBy == nil {
+		t.UsedBy = []string{}
+	}
+	mt := &memToken{tok: t, hash: key}
+	m.tokens[t.ID] = mt
+	m.tokenIdx[key] = mt
+	return nil
+}
+
+func (m *Mem) ListTokens(_ context.Context) ([]Token, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Token, 0, len(m.tokens))
+	for _, mt := range m.tokens {
+		t := mt.tok
+		t.UsedBy = append([]string{}, t.UsedBy...)
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
+	return out, nil
+}
+
+func (m *Mem) ConsumeToken(_ context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mt, ok := m.tokenIdx[string(tokenHash)]
+	if !ok {
+		return Token{}, ErrNotFound
+	}
+	if now.After(mt.tok.ExpiresAt) {
+		return Token{}, ErrTokenExpired
+	}
+	if mt.tok.UsesLeft <= 0 {
+		return Token{}, ErrTokenExhausted
+	}
+	mt.tok.UsesLeft--
+	mt.tok.UsedBy = append(mt.tok.UsedBy, peerID)
+	out := mt.tok
+	out.UsedBy = append([]string{}, mt.tok.UsedBy...)
+	return out, nil
+}
+
+func (m *Mem) DeleteToken(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mt, ok := m.tokens[id]
+	if !ok {
+		return ErrNotFound
+	}
+	delete(m.tokens, id)
+	delete(m.tokenIdx, mt.hash)
+	return nil
+}
+
+func (m *Mem) PutKnownPeer(_ context.Context, k KnownPeer) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if k.FirstEnrolledAt.IsZero() {
+		k.FirstEnrolledAt = time.Now()
+	}
+	if old, ok := m.known[k.PeerID]; ok && !old.FirstEnrolledAt.IsZero() {
+		k.FirstEnrolledAt = old.FirstEnrolledAt
+	}
+	m.known[k.PeerID] = k
+	return nil
+}
+
+func (m *Mem) GetKnownPeer(_ context.Context, peerID string) (KnownPeer, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	k, ok := m.known[peerID]
+	if !ok {
+		return KnownPeer{}, ErrNotFound
+	}
+	return k, nil
+}
+
+func (m *Mem) DeleteKnownPeer(_ context.Context, peerID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.known[peerID]; !ok {
+		return ErrNotFound
+	}
+	delete(m.known, peerID)
+	return nil
+}
+
+func (m *Mem) ListKnownPeers(_ context.Context) ([]KnownPeer, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]KnownPeer, 0, len(m.known))
+	for _, k := range m.known {
+		out = append(out, k)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
+	return out, nil
 }

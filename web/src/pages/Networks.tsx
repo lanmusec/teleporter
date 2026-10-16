@@ -72,18 +72,16 @@ export default function Networks() {
               render: (_, r) => (
                 <>
                   <Link to={`/networks/${enc(r.id)}`}>查看</Link>
-                  {r.id !== 'default' && (
-                    <Popconfirm
-                      title={`删除组网 ${r.id}？（仅允许删除空网）`}
-                      okText="删除"
-                      cancelText="取消"
-                      onConfirm={() => void del(r.id)}
-                    >
-                      <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
-                        删除
-                      </Button>
-                    </Popconfirm>
-                  )}
+                  <Popconfirm
+                    title={`删除组网 ${r.id}？（仅允许删除空网）`}
+                    okText="删除"
+                    cancelText="取消"
+                    onConfirm={() => void del(r.id)}
+                  >
+                    <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
+                      删除
+                    </Button>
+                  </Popconfirm>
                 </>
               ),
             },

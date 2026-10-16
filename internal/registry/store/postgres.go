@@ -177,7 +177,7 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 		FROM overlink_nodes WHERE peer_id = $1`, peerID)
 
 	var (
-		n                                Node
+		n                                 Node
 		addrs, relayAddrs, subnets, vnets []byte
 	)
 	err := row.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen)
@@ -205,7 +205,7 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n                                Node
+			n                                 Node
 			addrs, relayAddrs, subnets, vnets []byte
 		)
 		if err := rows.Scan(&n.PeerID, &n.Network, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen); err != nil {
@@ -233,6 +233,34 @@ func decodeNodeJSON(n *Node, addrs, relayAddrs, subnets, vnets []byte) error {
 		return fmt.Errorf("decode vnets: %w", err)
 	}
 	return nil
+}
+
+func (p *Postgres) DeleteNode(ctx context.Context, peerID string) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `DELETE FROM overlink_nodes WHERE peer_id = $1`, peerID)
+	if err != nil {
+		return fmt.Errorf("delete node: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_routes WHERE peer_id = $1`, peerID); err != nil {
+		return fmt.Errorf("delete node routes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return fmt.Errorf("bump revision: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
@@ -486,4 +514,171 @@ func (p *Postgres) DeleteNetwork(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+func (p *Postgres) CreateToken(ctx context.Context, t Token, tokenHash []byte) error {
+	usedBy := t.UsedBy
+	if usedBy == nil {
+		usedBy = []string{}
+	}
+	usedByJSON, err := json.Marshal(usedBy)
+	if err != nil {
+		return err
+	}
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_tokens (id, token_hash, network_id, expires_at, uses_left, used_by, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT DO NOTHING`,
+		t.ID, tokenHash, t.Network, t.ExpiresAt, t.UsesLeft, usedByJSON, t.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("create token: %w", err)
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if aff == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+func (p *Postgres) ListTokens(ctx context.Context) ([]Token, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, network_id, expires_at, uses_left, used_by, created_at
+		FROM overlink_tokens ORDER BY created_at, id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []Token
+	for rows.Next() {
+		var (
+			t      Token
+			usedBy []byte
+		)
+		if err := rows.Scan(&t.ID, &t.Network, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
+			return nil, fmt.Errorf("decode used_by: %w", err)
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
+	var (
+		t      Token
+		usedBy []byte
+	)
+	err := p.db.QueryRowContext(ctx, `
+		UPDATE overlink_tokens
+		SET uses_left = uses_left - 1, used_by = used_by || to_jsonb($2::text)
+		WHERE token_hash = $1 AND uses_left > 0 AND expires_at > $3
+		RETURNING id, network_id, expires_at, uses_left, used_by, created_at`,
+		tokenHash, peerID, now).
+		Scan(&t.ID, &t.Network, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// 区分 未知/已吊销、过期与耗尽（供服务端返回精确错误码）
+		var expiresAt time.Time
+		var usesLeft int
+		err2 := p.db.QueryRowContext(ctx,
+			`SELECT expires_at, uses_left FROM overlink_tokens WHERE token_hash = $1`, tokenHash).
+			Scan(&expiresAt, &usesLeft)
+		if errors.Is(err2, sql.ErrNoRows) {
+			return Token{}, ErrNotFound
+		}
+		if err2 != nil {
+			return Token{}, err2
+		}
+		if !now.Before(expiresAt) {
+			return Token{}, ErrTokenExpired
+		}
+		return Token{}, ErrTokenExhausted
+	}
+	if err != nil {
+		return Token{}, fmt.Errorf("consume token: %w", err)
+	}
+	if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
+		return Token{}, fmt.Errorf("decode used_by: %w", err)
+	}
+	return t, nil
+}
+
+func (p *Postgres) DeleteToken(ctx context.Context, id string) error {
+	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_tokens WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete token: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
+	_, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_known_peers (peer_id, network_id, first_enrolled_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (peer_id) DO UPDATE SET network_id = EXCLUDED.network_id`,
+		k.PeerID, k.Network, k.FirstEnrolledAt)
+	if err != nil {
+		return fmt.Errorf("put known peer: %w", err)
+	}
+	return nil
+}
+
+func (p *Postgres) GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error) {
+	var k KnownPeer
+	err := p.db.QueryRowContext(ctx, `
+		SELECT peer_id, network_id, first_enrolled_at FROM overlink_known_peers WHERE peer_id = $1`, peerID).
+		Scan(&k.PeerID, &k.Network, &k.FirstEnrolledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return KnownPeer{}, ErrNotFound
+	}
+	if err != nil {
+		return KnownPeer{}, err
+	}
+	return k, nil
+}
+
+func (p *Postgres) DeleteKnownPeer(ctx context.Context, peerID string) error {
+	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_known_peers WHERE peer_id = $1`, peerID)
+	if err != nil {
+		return fmt.Errorf("delete known peer: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT peer_id, network_id, first_enrolled_at FROM overlink_known_peers ORDER BY peer_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []KnownPeer
+	for rows.Next() {
+		var k KnownPeer
+		if err := rows.Scan(&k.PeerID, &k.Network, &k.FirstEnrolledAt); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
 }

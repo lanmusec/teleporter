@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -69,6 +71,34 @@ func (e *testEnv) endpoint() string {
 	return e.srvNode.Host.Addrs()[0].String() + "/p2p/" + e.srvNode.Host.ID().String()
 }
 
+// mintToken 确保网络存在并签发一个多次使用的测试 token（直接写 store，绕过管理 API）。
+func (e *testEnv) mintToken(t *testing.T, network string) string {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := e.store.GetNetwork(ctx, network); errors.Is(err, store.ErrNotFound) {
+		if err := e.store.CreateNetwork(ctx, store.Network{ID: network}); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	return e.mintTokenFor(t, network, 100, time.Hour)
+}
+
+// mintTokenFor 在指定网络上签发指定配额/有效期的 token。
+func (e *testEnv) mintTokenFor(t *testing.T, network string, uses int, ttl time.Duration) string {
+	t.Helper()
+	ctx := context.Background()
+	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
+	sum := sha256.Sum256([]byte(plain))
+	if err := e.store.CreateToken(ctx, store.Token{
+		ID: plain, Network: network, ExpiresAt: time.Now().Add(ttl), UsesLeft: uses, CreatedAt: time.Now(),
+	}, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	return plain
+}
+
 func newTestClient(t *testing.T, env *testEnv) (*regclient.Client, *p2p.Node) {
 	t.Helper()
 	node, err := p2p.New(p2p.Options{
@@ -95,11 +125,15 @@ func TestRegisterRenewLookupExpiry(t *testing.T) {
 	ctx := context.Background()
 
 	resp, err := cli.Register(ctx, regclient.Params{
+		EnrollToken:      env.mintToken(t, "net-a"),
 		ReachableSubnets: []string{"192.168.1.0/24"},
 		Version:          "test",
 	})
 	if err != nil {
 		t.Fatalf("register: %v", err)
+	}
+	if resp.Network != "net-a" {
+		t.Fatalf("network = %q, want net-a（由 token 指派）", resp.Network)
 	}
 	if len(resp.Vnets) != 1 {
 		t.Fatalf("vnets = %+v", resp.Vnets)
@@ -153,15 +187,14 @@ func TestDuplicateRealSubnetAcrossNetworks(t *testing.T) {
 	cliB, _ := newTestClient(t, env)
 	ctx := context.Background()
 
-	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
-		t.Fatal(err)
-	}
+	tokA := env.mintToken(t, "net-a")
+	tokB := env.mintToken(t, "net-b")
 
-	respA, err := cliA.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	respA, err := cliA.Register(ctx, regclient.Params{EnrollToken: tokA, ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	respB, err := cliB.Register(ctx, regclient.Params{Network: "net-b", ReachableSubnets: []string{"192.168.1.0/24"}})
+	respB, err := cliB.Register(ctx, regclient.Params{EnrollToken: tokB, ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
 		t.Fatal(err) // 跨组网相同真实网段是核心场景，必须允许
 	}
@@ -173,9 +206,9 @@ func TestDuplicateRealSubnetAcrossNetworks(t *testing.T) {
 		t.Fatalf("routes = %d, want 1（组网隔离：B 不应看到 A 的路由）", len(respB.Routes))
 	}
 
-	// 同组网内重复真实网段被拒绝
+	// 同组网内重复真实网段被拒绝（同一多用途 token 的新身份）
 	cliC, _ := newTestClient(t, env)
-	if _, err := cliC.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}}); err == nil {
+	if _, err := cliC.Register(ctx, regclient.Params{EnrollToken: tokA, ReachableSubnets: []string{"192.168.1.0/24"}}); err == nil {
 		t.Fatal("同组网内重叠真实网段必须被拒绝")
 	}
 }
@@ -184,13 +217,14 @@ func TestReRegisterKeepsVnet(t *testing.T) {
 	env := newTestEnv(t, time.Minute)
 	cli, _ := newTestClient(t, env)
 	ctx := context.Background()
-	params := regclient.Params{ReachableSubnets: []string{"192.168.1.0/24", "192.168.2.0/24"}}
+	subnets := []string{"192.168.1.0/24", "192.168.2.0/24"}
 
-	first, err := cli.Register(ctx, params)
+	first, err := cli.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "net-a"), ReachableSubnets: subnets})
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := cli.Register(ctx, params)
+	// 重注册免 token（中心凭 known_peers 识别身份与归属）
+	second, err := cli.Register(ctx, regclient.Params{ReachableSubnets: subnets})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +235,33 @@ func TestReRegisterKeepsVnet(t *testing.T) {
 	}
 	if second.Revision <= first.Revision {
 		t.Fatalf("revision must increase: %d -> %d", first.Revision, second.Revision)
+	}
+}
+
+// TestSubnetDriftKeepsCenterValue 声明漂移以中心为准：已有节点记录的网段不被重注册声明改写。
+func TestSubnetDriftKeepsCenterValue(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, cliNode := newTestClient(t, env)
+	ctx := context.Background()
+
+	first, err := cli.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "net-a"), ReachableSubnets: []string{"192.168.1.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 声明漂移：改为 192.168.9.0/24 重注册 → 中心保持原值与原虚拟段
+	second, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.9.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(second.Vnets) != 1 || second.Vnets[0].RealSubnet != "192.168.1.0/24" || second.Vnets[0].VnetCidr != first.Vnets[0].VnetCidr {
+		t.Fatalf("漂移应以中心为准: first=%+v second=%+v", first.Vnets, second.Vnets)
+	}
+	node, err := env.store.GetNode(ctx, cliNode.Host.ID().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(node.ReachableSubnets) != 1 || node.ReachableSubnets[0] != "192.168.1.0/24" {
+		t.Fatalf("中心存储不应被漂移改写: %v", node.ReachableSubnets)
 	}
 }
 
@@ -235,6 +296,7 @@ func TestRegisterRejectsBadSubnets(t *testing.T) {
 	env := newTestEnv(t, time.Minute)
 	cli, _ := newTestClient(t, env)
 	ctx := context.Background()
+	tok := env.mintToken(t, "net-a")
 
 	cases := []struct {
 		name   string
@@ -247,7 +309,7 @@ func TestRegisterRejectsBadSubnets(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{tc.subnet}})
+			_, err := cli.Register(ctx, regclient.Params{EnrollToken: tok, ReachableSubnets: []string{tc.subnet}})
 			var regErr *regclient.RegistryError
 			if !errors.As(err, &regErr) || regErr.Code != tc.code {
 				t.Fatalf("err = %v, want code %s", err, tc.code)
@@ -290,7 +352,7 @@ func TestSyncDeliversACL(t *testing.T) {
 	cli, _ := newTestClient(t, env)
 	ctx := context.Background()
 
-	resp, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	resp, err := cli.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "net-a"), ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,7 +361,7 @@ func TestSyncDeliversACL(t *testing.T) {
 	}
 
 	rule, _, err := env.store.PutACL(ctx, acl.Rule{
-		Network: "default", SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
+		Network: "net-a", SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -322,7 +384,7 @@ func TestSyncDeliversACL(t *testing.T) {
 		t.Fatalf("sync revision %d should exceed register revision %d", sr.Revision, resp.Revision)
 	}
 
-	// 重新注册也应携带最新 ACL
+	// 重新注册也应携带最新 ACL（免 token）
 	resp2, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
 	if err != nil {
 		t.Fatal(err)
@@ -347,34 +409,112 @@ func waitFor(t *testing.T, timeout time.Duration, cond func() bool, msg string) 
 func TestRegisterUnknownNetwork(t *testing.T) {
 	env := newTestEnv(t, time.Minute)
 	cli, _ := newTestClient(t, env)
-	_, err := cli.Register(context.Background(), regclient.Params{
-		Network: "ghost", ReachableSubnets: []string{"192.168.1.0/24"},
-	})
+	ctx := context.Background()
+
+	// token 指向从未创建的组网（如建网后被删）
+	plain := "ol-enr-ghost"
+	sum := sha256.Sum256([]byte(plain))
+	if err := env.store.CreateToken(ctx, store.Token{
+		ID: "tok-ghost", Network: "ghost", ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
+	}, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	_, err := cli.Register(ctx, regclient.Params{EnrollToken: plain, ReachableSubnets: []string{"192.168.1.0/24"}})
 	var regErr *regclient.RegistryError
 	if !errors.As(err, &regErr) || regErr.Code != "network_not_found" {
 		t.Fatalf("err = %v, want network_not_found", err)
 	}
 }
 
+// TestEnrollmentRequiredAndTokenLifecycle 覆盖 C1 准入验收：
+// 无 token 一律拒绝；无效/过期/耗尽分类拒绝；吊销后再入网被拒；重注册免 token。
+func TestEnrollmentRequiredAndTokenLifecycle(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	var regErr *regclient.RegistryError
+
+	// 无 token 且未知身份 → not_enrolled
+	cli, _ := newTestClient(t, env)
+	_, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "not_enrolled" {
+		t.Fatalf("err = %v, want not_enrolled", err)
+	}
+
+	// 无效 token → token_invalid
+	_, err = cli.Register(ctx, regclient.Params{EnrollToken: "ol-enr-nope", ReachableSubnets: []string{"192.168.1.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "token_invalid" {
+		t.Fatalf("err = %v, want token_invalid", err)
+	}
+
+	// 过期 token → token_expired
+	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-x"}); err != nil {
+		t.Fatal(err)
+	}
+	expired := env.mintTokenFor(t, "net-x", 1, -time.Minute)
+	_, err = cli.Register(ctx, regclient.Params{EnrollToken: expired, ReachableSubnets: []string{"192.168.1.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "token_expired" {
+		t.Fatalf("err = %v, want token_expired", err)
+	}
+
+	// 单次 token：首次注册成功并指派网络
+	once := env.mintTokenFor(t, "net-x", 1, time.Hour)
+	cli2, cli2Node := newTestClient(t, env)
+	resp, err := cli2.Register(ctx, regclient.Params{EnrollToken: once, ReachableSubnets: []string{"192.168.2.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Network != "net-x" {
+		t.Fatalf("network = %q, want net-x", resp.Network)
+	}
+
+	// 重注册免 token
+	if _, err := cli2.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.2.0/24"}}); err != nil {
+		t.Fatalf("tokenless re-register: %v", err)
+	}
+
+	// 吊销（删 known_peers + 节点记录）→ 重启再入网被拒
+	peerID := cli2Node.Host.ID().String()
+	if err := env.store.DeleteKnownPeer(ctx, peerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.DeleteNode(ctx, peerID); err != nil {
+		t.Fatal(err)
+	}
+	// 凭已耗尽的旧 token → token_exhausted
+	_, err = cli2.Register(ctx, regclient.Params{EnrollToken: once, ReachableSubnets: []string{"192.168.2.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "token_exhausted" {
+		t.Fatalf("err = %v, want token_exhausted", err)
+	}
+	// 无 token → not_enrolled（吊销后必须新 token）
+	_, err = cli2.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.2.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "not_enrolled" {
+		t.Fatalf("err = %v, want not_enrolled", err)
+	}
+	// 新 token → 可重新入网（虚拟段重新分配）
+	fresh := env.mintTokenFor(t, "net-x", 1, time.Hour)
+	if _, err := cli2.Register(ctx, regclient.Params{EnrollToken: fresh, ReachableSubnets: []string{"192.168.2.0/24"}}); err != nil {
+		t.Fatalf("re-enroll with fresh token: %v", err)
+	}
+}
+
 func TestNetworkIsolation(t *testing.T) {
 	env := newTestEnv(t, time.Minute)
 	ctx := context.Background()
-	if err := env.store.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
-		t.Fatal(err)
-	}
+	tokA := env.mintToken(t, "net-a")
+	tokB := env.mintToken(t, "net-b")
 
 	cliA1, nodeA1 := newTestClient(t, env)
 	cliA2, _ := newTestClient(t, env)
 	cliB1, nodeB1 := newTestClient(t, env)
 
-	if _, err := cliA1.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}}); err != nil {
+	if _, err := cliA1.Register(ctx, regclient.Params{EnrollToken: tokA, ReachableSubnets: []string{"192.168.1.0/24"}}); err != nil {
 		t.Fatal(err)
 	}
-	respA2, err := cliA2.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.2.0/24"}})
+	respA2, err := cliA2.Register(ctx, regclient.Params{EnrollToken: tokA, ReachableSubnets: []string{"192.168.2.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	respB1, err := cliB1.Register(ctx, regclient.Params{Network: "net-b", ReachableSubnets: []string{"192.168.3.0/24"}})
+	respB1, err := cliB1.Register(ctx, regclient.Params{EnrollToken: tokB, ReachableSubnets: []string{"192.168.3.0/24"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,11 +545,11 @@ func TestNetworkIsolation(t *testing.T) {
 		t.Fatalf("same-network lookup: %v", err)
 	}
 
-	// ACL 按网下发：net-b 的规则不会出现在 default 的同步里，反之亦然
+	// ACL 按网下发：net-b 的规则不会出现在 net-a 的同步里，反之亦然
 	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "net-b", SourceVNet: "*", DestVNet: "*", Protocol: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "default", SourceVNet: "*", DestVNet: "*", Protocol: "icmp"}); err != nil {
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "net-a", SourceVNet: "*", DestVNet: "*", Protocol: "icmp"}); err != nil {
 		t.Fatal(err)
 	}
 	syncA, err := cliA1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
@@ -417,7 +557,7 @@ func TestNetworkIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	if n := len(syncA.GetSync().Acl); n != 1 || syncA.GetSync().Acl[0].Protocol != "icmp" {
-		t.Fatalf("default sync acl = %+v, want 仅本网 icmp 规则", syncA.GetSync().Acl)
+		t.Fatalf("net-a sync acl = %+v, want 仅本网 icmp 规则", syncA.GetSync().Acl)
 	}
 	syncB, err := cliB1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
 	if err != nil {

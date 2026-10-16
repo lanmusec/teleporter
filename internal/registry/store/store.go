@@ -50,10 +50,34 @@ type Relay struct {
 	LastSeen        time.Time `json:"last_seen"`
 }
 
+// Token 是入网令牌（enroll token）。明文仅生成时返回一次，服务端只存 sha256。
+type Token struct {
+	ID        string    `json:"id"`
+	Network   string    `json:"network"`
+	ExpiresAt time.Time `json:"expires_at"`
+	UsesLeft  int       `json:"uses_left"`
+	UsedBy    []string  `json:"used_by"` // 使用过该令牌的 PeerID（按使用顺序）
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// KnownPeer 是"曾入网"凭据：首次入网时由中心绑定身份与归属；
+// 删除即吊销（再入网须新 token）。不随租约过期。
+type KnownPeer struct {
+	PeerID          string    `json:"peer_id"`
+	Network         string    `json:"network"`
+	FirstEnrolledAt time.Time `json:"first_enrolled_at"`
+}
+
 var ErrNotFound = errors.New("store: not found")
 
 // ErrExists 表示目标（如组网 ID）已存在。
 var ErrExists = errors.New("store: already exists")
+
+// ErrTokenExpired / ErrTokenExhausted 是令牌校验失败的分类结果。
+var (
+	ErrTokenExpired   = errors.New("store: token expired")
+	ErrTokenExhausted = errors.New("store: token exhausted")
+)
 
 type Store interface {
 	// CreateNetwork 创建组网；ID 已存在返回 ErrExists。
@@ -71,6 +95,8 @@ type Store interface {
 	ExpireNodes(ctx context.Context, before time.Time) ([]string, error)
 	GetNode(ctx context.Context, peerID string) (Node, error)
 	ListNodes(ctx context.Context) ([]Node, error)
+	// DeleteNode 删除节点记录（含其路由）并递增 revision；不存在返回 ErrNotFound。
+	DeleteNode(ctx context.Context, peerID string) error
 	Routes(ctx context.Context) ([]Route, error)
 	Revision(ctx context.Context) (uint64, error)
 
@@ -79,6 +105,25 @@ type Store interface {
 	// ExpireRelays 摘除 LastSeen 早于 before 的中继，返回 PeerID（升序）。
 	ExpireRelays(ctx context.Context, before time.Time) ([]string, error)
 	ListRelays(ctx context.Context) ([]Relay, error)
+
+	// —— 准入（enroll token 与 known_peers）——
+
+	// CreateToken 写入令牌记录；tokenHash 为明文令牌的 sha256。
+	CreateToken(ctx context.Context, t Token, tokenHash []byte) error
+	// ListTokens 返回全部令牌（不含 hash 与明文）。
+	ListTokens(ctx context.Context) ([]Token, error)
+	// ConsumeToken 按 hash 原子扣减一次使用并追加使用 PeerID。
+	// 未知/已吊销 → ErrNotFound；过期 → ErrTokenExpired；耗尽 → ErrTokenExhausted。
+	ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error)
+	// DeleteToken 吊销令牌（物理删除）；不存在 → ErrNotFound。
+	DeleteToken(ctx context.Context, id string) error
+
+	// PutKnownPeer 记录/更新"曾入网"绑定（幂等；保留首次入网时间）。
+	PutKnownPeer(ctx context.Context, k KnownPeer) error
+	GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error)
+	// DeleteKnownPeer 吊销绑定（再入网须新 token）；不存在 → ErrNotFound。
+	DeleteKnownPeer(ctx context.Context, peerID string) error
+	ListKnownPeers(ctx context.Context) ([]KnownPeer, error)
 
 	// PutACL 新增（ID=0，分配 ID）或替换（ID>0）规则，递增 revision，
 	// 返回持久化后的规则与新 revision。

@@ -510,8 +510,8 @@ type RegisterReq struct {
 	RelayAddrs       []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
 	ReachableSubnets []string               `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
 	Version          string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
-	// 所属组网；空 = "default"（向后兼容）。
-	Network       string `protobuf:"bytes,6,opt,name=network,proto3" json:"network,omitempty"`
+	// 首次入网令牌（ol-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
+	EnrollToken   string `protobuf:"bytes,7,opt,name=enroll_token,json=enrollToken,proto3" json:"enroll_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -581,9 +581,9 @@ func (x *RegisterReq) GetVersion() string {
 	return ""
 }
 
-func (x *RegisterReq) GetNetwork() string {
+func (x *RegisterReq) GetEnrollToken() string {
 	if x != nil {
-		return x.Network
+		return x.EnrollToken
 	}
 	return ""
 }
@@ -1360,15 +1360,15 @@ const file_registry_proto_rawDesc = "" +
 	"\x05Route\x12\x1b\n" +
 	"\tvnet_cidr\x18\x01 \x01(\tR\bvnetCidr\x12\x16\n" +
 	"\x06subnet\x18\x02 \x01(\tR\x06subnet\x12\x17\n" +
-	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xbe\x01\n" +
+	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xcd\x01\n" +
 	"\vRegisterReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x1f\n" +
 	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12\x18\n" +
-	"\aversion\x18\x05 \x01(\tR\aversion\x12\x18\n" +
-	"\anetwork\x18\x06 \x01(\tR\anetwork\"\xe6\x01\n" +
+	"\aversion\x18\x05 \x01(\tR\aversion\x12!\n" +
+	"\fenroll_token\x18\a \x01(\tR\venrollTokenJ\x04\b\x06\x10\a\"\xe6\x01\n" +
 	"\fRegisterResp\x12:\n" +
 	"\x05vnets\x18\x01 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnets\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x123\n" +

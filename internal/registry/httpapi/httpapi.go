@@ -2,6 +2,9 @@ package httpapi
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -17,8 +20,10 @@ import (
 
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// Handler 提供管理 API：组网 CRUD（/v1/networks）与网络维度视图
-// （/v1/networks/{network}/nodes|routes|acl）以及登录/登出。
+// Handler 提供管理 API：组网 CRUD（/v1/networks）、网络维度视图
+// （/v1/networks/{network}/nodes|routes|acl）与准入管理（/v1/tokens、revoke、
+// pending），以及登录/登出。归属不由网关自报：首次注册凭 enroll token、
+// 此后凭 known_peers；无前缀旧端点与 default 兜底已移除。
 // 认证开启时保护全部 /v1/*（仅 GET /v1/healthz 与 POST /v1/login 豁免）。
 func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, error) {
 	authState, err := newAuthState(auth, log)
@@ -112,10 +117,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 
 	mux.HandleFunc("DELETE /v1/networks/{network}", func(w http.ResponseWriter, r *http.Request) {
 		network := r.PathValue("network")
-		if network == "default" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "default network cannot be deleted"})
-			return
-		}
 		if _, err := s.GetNetwork(r.Context(), network); errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
 			return
@@ -142,7 +143,7 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": network})
 	})
 
-	// —— 网络维度视图（同一处理器同时挂嵌套与旧端点；旧端点等价 default）——
+	// —— 网络维度视图（一律嵌套 /v1/networks/{network}/…）——
 
 	nodesHandler := func(w http.ResponseWriter, r *http.Request) {
 		network, ok := resolveNetwork(w, r, s)
@@ -163,7 +164,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	}
 	mux.HandleFunc("GET /v1/networks/{network}/nodes", nodesHandler)
-	mux.HandleFunc("GET /v1/nodes", nodesHandler)
 
 	routesHandler := func(w http.ResponseWriter, r *http.Request) {
 		network, ok := resolveNetwork(w, r, s)
@@ -184,7 +184,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"routes": out})
 	}
 	mux.HandleFunc("GET /v1/networks/{network}/routes", routesHandler)
-	mux.HandleFunc("GET /v1/routes", routesHandler)
 
 	aclListHandler := func(w http.ResponseWriter, r *http.Request) {
 		network, ok := resolveNetwork(w, r, s)
@@ -205,7 +204,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"rules": out})
 	}
 	mux.HandleFunc("GET /v1/networks/{network}/acl", aclListHandler)
-	mux.HandleFunc("GET /v1/acl", aclListHandler)
 
 	aclPutHandler := func(w http.ResponseWriter, r *http.Request) {
 		network, ok := resolveNetwork(w, r, s)
@@ -242,7 +240,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"rule": saved, "revision": rev})
 	}
 	mux.HandleFunc("POST /v1/networks/{network}/acl", aclPutHandler)
-	mux.HandleFunc("POST /v1/acl", aclPutHandler)
 
 	aclDeleteHandler := func(w http.ResponseWriter, r *http.Request) {
 		network, ok := resolveNetwork(w, r, s)
@@ -268,7 +265,6 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "revision": rev})
 	}
 	mux.HandleFunc("DELETE /v1/networks/{network}/acl/{id}", aclDeleteHandler)
-	mux.HandleFunc("DELETE /v1/acl/{id}", aclDeleteHandler)
 
 	// 互信便捷入口：一次调用生成两个方向的规则；支持通配符 "*"。
 	aclTrustHandler := func(w http.ResponseWriter, r *http.Request) {
@@ -317,17 +313,185 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"rules": saved, "revision": rev})
 	}
 	mux.HandleFunc("POST /v1/networks/{network}/acl/trust", aclTrustHandler)
-	mux.HandleFunc("POST /v1/acl/trust", aclTrustHandler)
+
+	// —— 准入管理（enroll token 与吊销）——
+
+	mux.HandleFunc("POST /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Network string `json:"network"`
+			TTLSec  int    `json:"ttl_sec"`
+			Uses    int    `json:"uses"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if req.Network == "" {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "network: required"})
+			return
+		}
+		if _, err := s.GetNetwork(r.Context(), req.Network); errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
+			return
+		} else if err != nil {
+			storeErr(w, log, "get network", err)
+			return
+		}
+		if req.TTLSec <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "ttl_sec: must be positive"})
+			return
+		}
+		if req.Uses <= 0 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "uses: must be positive"})
+			return
+		}
+		plaintext, err := newEnrollToken()
+		if err != nil {
+			storeErr(w, log, "generate token", err)
+			return
+		}
+		idBytes, err := newRandomHex(8)
+		if err != nil {
+			storeErr(w, log, "generate token id", err)
+			return
+		}
+		sum := sha256.Sum256([]byte(plaintext))
+		tok := store.Token{
+			ID:        idBytes,
+			Network:   req.Network,
+			ExpiresAt: time.Now().Add(time.Duration(req.TTLSec) * time.Second).UTC(),
+			UsesLeft:  req.Uses,
+			CreatedAt: time.Now().UTC(),
+		}
+		if err := s.CreateToken(r.Context(), tok, sum[:]); err != nil {
+			storeErr(w, log, "create token", err)
+			return
+		}
+		log.Info("enroll token created",
+			"id", tok.ID, "network", tok.Network,
+			"uses", tok.UsesLeft, "expires_at", tok.ExpiresAt)
+		// 明文仅此一次返回
+		writeJSON(w, http.StatusOK, map[string]any{"token": tok, "plaintext": plaintext})
+	})
+
+	mux.HandleFunc("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
+		toks, err := s.ListTokens(r.Context())
+		if err != nil {
+			storeErr(w, log, "list tokens", err)
+			return
+		}
+		if toks == nil {
+			toks = []store.Token{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tokens": toks})
+	})
+
+	mux.HandleFunc("DELETE /v1/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		if err := s.DeleteToken(r.Context(), id); errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
+			return
+		} else if err != nil {
+			storeErr(w, log, "delete token", err)
+			return
+		}
+		log.Info("enroll token revoked", "id", id)
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+	})
+
+	// 吊销：删 known_peers + 节点记录（再入网须新 token）
+	mux.HandleFunc("POST /v1/networks/{network}/nodes/{peer}/revoke", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		peerID := r.PathValue("peer")
+		node, nodeErr := s.GetNode(r.Context(), peerID)
+		if nodeErr != nil && !errors.Is(nodeErr, store.ErrNotFound) {
+			storeErr(w, log, "get node", nodeErr)
+			return
+		}
+		known, knownErr := s.GetKnownPeer(r.Context(), peerID)
+		if knownErr != nil && !errors.Is(knownErr, store.ErrNotFound) {
+			storeErr(w, log, "get known peer", knownErr)
+			return
+		}
+		inNode := nodeErr == nil && node.Network == network
+		inKnown := knownErr == nil && known.Network == network
+		if !inNode && !inKnown {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "peer not found in network"})
+			return
+		}
+		if inNode {
+			if err := s.DeleteNode(r.Context(), peerID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				storeErr(w, log, "delete node", err)
+				return
+			}
+		}
+		if inKnown {
+			if err := s.DeleteKnownPeer(r.Context(), peerID); err != nil && !errors.Is(err, store.ErrNotFound) {
+				storeErr(w, log, "delete known peer", err)
+				return
+			}
+		}
+		log.Info("peer revoked", "network", network, "peer", peerID, "node", inNode, "known", inKnown)
+		writeJSON(w, http.StatusOK, map[string]any{"revoked": peerID})
+	})
+
+	// 待上线节点：known_peers 有、节点记录无（已入网但未注册/租约已过期）
+	mux.HandleFunc("GET /v1/networks/{network}/pending", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		known, err := s.ListKnownPeers(r.Context())
+		if err != nil {
+			storeErr(w, log, "list known peers", err)
+			return
+		}
+		nodes, err := s.ListNodes(r.Context())
+		if err != nil {
+			storeErr(w, log, "list nodes", err)
+			return
+		}
+		registered := make(map[string]bool, len(nodes))
+		for _, n := range nodes {
+			if n.Network == network {
+				registered[n.PeerID] = true
+			}
+		}
+		out := make([]store.KnownPeer, 0)
+		for _, k := range known {
+			if k.Network == network && !registered[k.PeerID] {
+				out = append(out, k)
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"pending": out})
+	})
 
 	return authState.wrap(mux), nil
 }
 
-// resolveNetwork 取请求的组网：嵌套路径携带 network 并校验存在；旧端点等价 default。
+// newEnrollToken 生成明文入网令牌（ol-enr- 前缀 + 48 hex 字符，192 bit 熵）。
+func newEnrollToken() (string, error) {
+	s, err := newRandomHex(24)
+	if err != nil {
+		return "", err
+	}
+	return "ol-enr-" + s, nil
+}
+
+func newRandomHex(n int) (string, error) {
+	b := make([]byte, n)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
+// resolveNetwork 取嵌套路径的组网并校验存在（旧无前缀端点与 default 兜底已移除）。
 func resolveNetwork(w http.ResponseWriter, r *http.Request, s store.Store) (string, bool) {
 	network := r.PathValue("network")
-	if network == "" {
-		return "default", true
-	}
 	if _, err := s.GetNetwork(r.Context(), network); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})

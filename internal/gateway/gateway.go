@@ -30,8 +30,9 @@ type DatapathConfig struct {
 }
 
 type Config struct {
-	// Network 是所属组网（须已由管理员创建；空 = "default"）。
-	Network           string          `yaml:"network"`
+	// EnrollToken 是首次入网令牌（ol-enr-...，控制台签发）；首次注册后可从本地移除
+	// （重启凭状态缓存 + 中心 known_peers 免 token）。
+	EnrollToken       string          `yaml:"enroll_token"`
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
 	PrivateNetworkKey string          `yaml:"private_network_key"`
@@ -51,7 +52,6 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		Network:       "default",
 		Listen:        []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
 		RenewInterval: config.Duration(20 * time.Second),
 		TUN:           TUNConfig{Name: "tun0", MTU: 1350},
@@ -77,6 +77,10 @@ func (c *Config) Validate() error {
 	}
 	if len(c.OlregEndpoints) == 0 {
 		return errors.New("olreg_endpoints: at least one endpoint is required")
+	}
+	// 无 token 且无本地入网凭据（状态缓存）→ 拒绝启动，不静默绕过准入。
+	if c.EnrollToken == "" && loadStateCache(c.ACLFile) == nil {
+		return errors.New("enroll_token: required for first enrollment (no cached state found); issue a token via the olreg admin API")
 	}
 	if c.RenewInterval.D() <= 0 {
 		return errors.New("renew_interval: must be positive")
@@ -136,7 +140,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
 	params := regclient.Params{
-		Network:          cfg.Network,
+		EnrollToken:      cfg.EnrollToken,
 		ReachableSubnets: cfg.ReachableSubnets,
 		Version:          version.Version,
 	}
@@ -145,6 +149,9 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 			log.Error("registration loop exited", "err", err)
 		}
 	}()
+	// 入网凭据：注册成功即落一次状态缓存（之后 token 可从配置移除；
+	// 重启凭缓存 + 中心 known_peers 免 token，并作为 olreg 不可达时的降级依据）。
+	go saveFirstStateCache(ctx, client, cfg.ACLFile, log)
 	go runRelayManager(ctx, node, client, log, relayMetrics)
 
 	dpDone := make(chan struct{})
@@ -196,4 +203,25 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}
 	log.Info("olgw shutting down")
 	return nil
+}
+
+// saveFirstStateCache 等待首次注册成功并持久化一次状态快照（入网凭据）。
+func saveFirstStateCache(ctx context.Context, client *regclient.Client, path string, log *slog.Logger) {
+	t := time.NewTicker(500 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			st := client.State()
+			if st == nil {
+				continue
+			}
+			if err := saveStateCache(path, st); err != nil {
+				log.Warn("save state cache failed", "err", err)
+			}
+			return
+		}
+	}
 }

@@ -114,6 +114,12 @@ for _ in $(seq 1 30); do grep -q "registry protocol serving" "$WORK/olreg.log" 2
 PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
+echo "== 建网 + 签发入网令牌（C1 准入） =="
+ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/tokens \
+  -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
+[ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
+
 cat > "$WORK/olrel.yaml" <<EOF
 olrel:
   listen: [/ip4/203.0.114.2/udp/14052/quic-v1]
@@ -134,6 +140,7 @@ for side in a b; do
   sub=$([ "$side" = a ] && echo 1 || echo 2)
   cat > "$WORK/olgw-$side.yaml" <<EOF
 olgw:
+  enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/$net.0.2/udp/1405$sub/quic-v1]
   identity_key: /tmp/overlink-netns-hp/gw-$side.key
   olreg_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_OLREG]
@@ -148,7 +155,7 @@ grep -q "relay reservation established" "$WORK/gw-b.log" || { echo "B 预留失�
 
 B_CIRCUIT=""
 for _ in $(seq 1 40); do
-  B_CIRCUIT=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18095/v1/nodes \
+  B_CIRCUIT=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18095/v1/networks/main/nodes \
     | grep -o '"/ip4/203.0.114.2/[^"]*p2p-circuit/p2p/[^"]*"' | head -1 | tr -d '"' || true)
   [ -n "$B_CIRCUIT" ] && break
   sleep 0.5

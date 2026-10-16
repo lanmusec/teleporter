@@ -1,5 +1,7 @@
 olgw:
-  network: default         # 所属组网（须先经管理 API 创建；缺省 default）
+  # 首次入网令牌（控制台"接入令牌"页签发，ol-enr-...）；首次注册后可从本地移除
+  # （重启凭状态缓存 + 中心 known_peers 免 token）。
+  enroll_token: "ol-enr-REPLACE_ME"
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/olgw/olgw.key

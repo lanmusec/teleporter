@@ -2,6 +2,8 @@ package gateway
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -36,11 +38,32 @@ type gwEnv struct {
 	tm     *tunnelManager
 }
 
-func newGWEnv(t *testing.T, ctx context.Context, keyName, regAddr, subnet string) *gwEnv {
-	return newGWEnvInNetwork(t, ctx, keyName, regAddr, "default", subnet)
+func newGWEnv(t *testing.T, ctx context.Context, st store.Store, keyName, regAddr, subnet string) *gwEnv {
+	return newGWEnvInNetwork(t, ctx, st, keyName, regAddr, "main", subnet)
 }
 
-func newGWEnvInNetwork(t *testing.T, ctx context.Context, keyName, regAddr, network, subnet string) *gwEnv {
+// mintTestToken 确保网络存在并签发一个多次使用的测试 token（直接写 store，绕过管理 API）。
+func mintTestToken(t *testing.T, st store.Store, network string) string {
+	t.Helper()
+	tctx := context.Background()
+	if _, err := st.GetNetwork(tctx, network); errors.Is(err, store.ErrNotFound) {
+		if err := st.CreateNetwork(tctx, store.Network{ID: network}); err != nil {
+			t.Fatal(err)
+		}
+	} else if err != nil {
+		t.Fatal(err)
+	}
+	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
+	sum := sha256.Sum256([]byte(plain))
+	if err := st.CreateToken(tctx, store.Token{
+		ID: plain, Network: network, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 100, CreatedAt: time.Now(),
+	}, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	return plain
+}
+
+func newGWEnvInNetwork(t *testing.T, ctx context.Context, st store.Store, keyName, regAddr, network, subnet string) *gwEnv {
 	t.Helper()
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath: filepath.Join(t.TempDir(), keyName+".key"),
@@ -56,7 +79,7 @@ func newGWEnvInNetwork(t *testing.T, ctx context.Context, keyName, regAddr, netw
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := client.Register(ctx, regclient.Params{Network: network, ReachableSubnets: []string{subnet}}); err != nil {
+	if _, err := client.Register(ctx, regclient.Params{EnrollToken: mintTestToken(t, st, network), ReachableSubnets: []string{subnet}}); err != nil {
 		t.Fatal(err)
 	}
 	table, err := buildRouteTable(node.Host.ID(), client.State())
@@ -77,9 +100,6 @@ func newGWEnvInNetwork(t *testing.T, ctx context.Context, keyName, regAddr, netw
 func (g *gwEnv) refresh(t *testing.T, ctx context.Context, subnet string) {
 	t.Helper()
 	p := regclient.Params{ReachableSubnets: []string{subnet}}
-	if st := g.client.State(); st != nil {
-		p.Network = st.Network
-	}
 	if _, err := g.client.Register(ctx, p); err != nil {
 		t.Fatal(err)
 	}
@@ -109,8 +129,9 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st := store.NewMem()
 	srv, err := server.New(server.Options{
-		Host: regNode.Host, Store: store.NewMem(), Pool: pool,
+		Host: regNode.Host, Store: st, Pool: pool,
 		TTL: time.Minute, Log: testLog(),
 	})
 	if err != nil {
@@ -120,8 +141,8 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	go srv.Run(ctx)
 	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
 
-	gwA := newGWEnv(t, ctx, "gw-a", regAddr, "192.168.1.0/24")
-	gwB := newGWEnv(t, ctx, "gw-b", regAddr, "192.168.2.0/24")
+	gwA := newGWEnv(t, ctx, st, "gw-a", regAddr, "192.168.1.0/24")
+	gwB := newGWEnv(t, ctx, st, "gw-b", regAddr, "192.168.2.0/24")
 	// 双方各再注册一次，确保路由表都包含对方
 	gwA.refresh(t, ctx, "192.168.1.0/24")
 	gwB.refresh(t, ctx, "192.168.2.0/24")
@@ -207,8 +228,9 @@ func TestThreeGatewayMesh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	st := store.NewMem()
 	srv, err := server.New(server.Options{
-		Host: regNode.Host, Store: store.NewMem(), Pool: pool,
+		Host: regNode.Host, Store: st, Pool: pool,
 		TTL: time.Minute, Log: testLog(),
 	})
 	if err != nil {
@@ -218,9 +240,9 @@ func TestThreeGatewayMesh(t *testing.T) {
 	go srv.Run(ctx)
 	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
 
-	gwA := newGWEnv(t, ctx, "mesh-a", regAddr, "192.168.1.0/24")
-	gwB := newGWEnv(t, ctx, "mesh-b", regAddr, "192.168.2.0/24")
-	gwC := newGWEnv(t, ctx, "mesh-c", regAddr, "192.168.3.0/24")
+	gwA := newGWEnv(t, ctx, st, "mesh-a", regAddr, "192.168.1.0/24")
+	gwB := newGWEnv(t, ctx, st, "mesh-b", regAddr, "192.168.2.0/24")
+	gwC := newGWEnv(t, ctx, st, "mesh-c", regAddr, "192.168.3.0/24")
 	// 重注册拉齐路由（生产环境由 Sync 巡检自动完成）
 	gwA.refresh(t, ctx, "192.168.1.0/24")
 	gwB.refresh(t, ctx, "192.168.2.0/24")
@@ -338,9 +360,9 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	go srv.Run(ctx)
 	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
 
-	gwA1 := newGWEnvInNetwork(t, ctx, "iso-a1", regAddr, "default", "192.168.1.0/24")
-	gwA2 := newGWEnvInNetwork(t, ctx, "iso-a2", regAddr, "default", "192.168.2.0/24")
-	gwB := newGWEnvInNetwork(t, ctx, "iso-b", regAddr, "net-b", "192.168.1.0/24") // 与 A1 同真实网段（跨网合法）
+	gwA1 := newGWEnvInNetwork(t, ctx, st, "iso-a1", regAddr, "main", "192.168.1.0/24")
+	gwA2 := newGWEnvInNetwork(t, ctx, st, "iso-a2", regAddr, "main", "192.168.2.0/24")
+	gwB := newGWEnvInNetwork(t, ctx, st, "iso-b", regAddr, "net-b", "192.168.1.0/24") // 与 A1 同真实网段（跨网合法）
 	gwA1.refresh(t, ctx, "192.168.1.0/24")
 	gwA2.refresh(t, ctx, "192.168.2.0/24")
 	gwB.refresh(t, ctx, "192.168.1.0/24")

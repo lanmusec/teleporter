@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -19,9 +20,12 @@ import (
 func TestHandler(t *testing.T) {
 	st := store.NewMem()
 	ctx := context.Background()
+	if err := st.CreateNetwork(ctx, store.Network{ID: "main", Name: "主网"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.PutNode(ctx, store.Node{
 		PeerID:           "peerA",
-		Network:          "default",
+		Network:          "main",
 		Addrs:            []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
 		ReachableSubnets: []string{"192.168.1.0/24"},
 		Vnets:            []store.Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
@@ -55,7 +59,7 @@ func TestHandler(t *testing.T) {
 		t.Fatalf("healthz version = %v, want %q", body["version"], version.Version)
 	}
 
-	code, body = get("/v1/nodes")
+	code, body = get("/v1/networks/main/nodes")
 	if code != http.StatusOK {
 		t.Fatalf("nodes status = %d", code)
 	}
@@ -64,7 +68,7 @@ func TestHandler(t *testing.T) {
 		t.Fatalf("nodes = %v", body["nodes"])
 	}
 
-	code, body = get("/v1/routes")
+	code, body = get("/v1/networks/main/routes")
 	if code != http.StatusOK {
 		t.Fatalf("routes status = %d", code)
 	}
@@ -72,16 +76,29 @@ func TestHandler(t *testing.T) {
 	if len(routes) != 1 {
 		t.Fatalf("routes = %v", body["routes"])
 	}
+
+	// 旧无前缀端点已移除 → 404
+	resp, err := http.Get(srv.URL + "/v1/nodes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("legacy /v1/nodes = %d, want 404", resp.StatusCode)
+	}
 }
 
 func TestACLEndpoints(t *testing.T) {
 	st := store.NewMem()
+	if err := st.CreateNetwork(context.Background(), store.Network{ID: "main"}); err != nil {
+		t.Fatal(err)
+	}
 	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	post := func(ruleJSON string) (int, map[string]any) {
 		t.Helper()
-		resp, err := http.Post(srv.URL+"/v1/acl", "application/json", strings.NewReader(ruleJSON))
+		resp, err := http.Post(srv.URL+"/v1/networks/main/acl", "application/json", strings.NewReader(ruleJSON))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -108,7 +125,7 @@ func TestACLEndpoints(t *testing.T) {
 		t.Fatalf("invalid create status = %d, body = %v", code, body)
 	}
 
-	resp, err := http.Get(srv.URL + "/v1/acl")
+	resp, err := http.Get(srv.URL + "/v1/networks/main/acl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,7 +136,7 @@ func TestACLEndpoints(t *testing.T) {
 		t.Fatalf("rules = %v", list["rules"])
 	}
 
-	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/acl/1", nil)
+	req, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/networks/main/acl/1", nil)
 	dresp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +146,7 @@ func TestACLEndpoints(t *testing.T) {
 		t.Fatalf("delete status = %d", dresp.StatusCode)
 	}
 
-	req2, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/acl/1", nil)
+	req2, _ := http.NewRequest(http.MethodDelete, srv.URL+"/v1/networks/main/acl/1", nil)
 	dresp2, err := http.DefaultClient.Do(req2)
 	if err != nil {
 		t.Fatal(err)
@@ -142,12 +159,15 @@ func TestACLEndpoints(t *testing.T) {
 
 func TestACLTrustEndpoint(t *testing.T) {
 	st := store.NewMem()
+	if err := st.CreateNetwork(context.Background(), store.Network{ID: "main"}); err != nil {
+		t.Fatal(err)
+	}
 	srv := newTestServer(t, st, AuthConfig{})
 	defer srv.Close()
 
 	post := func(body string) (int, map[string]any) {
 		t.Helper()
-		resp, err := http.Post(srv.URL+"/v1/acl/trust", "application/json", strings.NewReader(body))
+		resp, err := http.Post(srv.URL+"/v1/networks/main/acl/trust", "application/json", strings.NewReader(body))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -192,7 +212,7 @@ func TestACLTrustEndpoint(t *testing.T) {
 	}
 
 	// 总计 3 条规则落库
-	resp, err := http.Get(srv.URL + "/v1/acl")
+	resp, err := http.Get(srv.URL + "/v1/networks/main/acl")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,16 +258,19 @@ func TestNetworksAPI(t *testing.T) {
 		t.Fatalf("invalid id = %d, want 400", code)
 	}
 
-	// 列表含 default 与 net-a
+	// 列表（无预置网络：仅 net-a）
 	code, body := do("GET", "/v1/networks", "")
 	if code != http.StatusOK {
 		t.Fatalf("list = %d", code)
 	}
-	if nets, _ := body["networks"].([]any); len(nets) != 2 {
-		t.Fatalf("networks = %v", body["networks"])
+	if nets, _ := body["networks"].([]any); len(nets) != 1 {
+		t.Fatalf("networks = %v（无预置 default）", body["networks"])
 	}
 
-	// 嵌套 ACL：net-a 下建互信（通配单条），default 视图不可见
+	// 嵌套 ACL 隔离：net-a 建互信（通配单条），net-b 不可见
+	if code, _ := do("POST", "/v1/networks", `{"id":"net-b"}`); code != http.StatusOK {
+		t.Fatalf("create net-b = %d", code)
+	}
 	code, body = do("POST", "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*"}`)
 	if code != http.StatusOK {
 		t.Fatalf("trust in net-a = %d %v", code, body)
@@ -257,36 +280,28 @@ func TestNetworksAPI(t *testing.T) {
 	} else if r := rules[0].(map[string]any); r["network"] != "net-a" {
 		t.Fatalf("rule network = %v", r["network"])
 	}
-	if code, body := do("GET", "/v1/acl", ""); code != http.StatusOK {
-		t.Fatalf("default acl = %d", code)
+	if code, body := do("GET", "/v1/networks/net-b/acl", ""); code != http.StatusOK {
+		t.Fatalf("net-b acl = %d", code)
 	} else if rules, _ := body["rules"].([]any); len(rules) != 0 {
-		t.Fatalf("default acl must not see net-a rules: %v", body["rules"])
-	}
-	if code, body := do("GET", "/v1/networks/net-a/acl", ""); code != http.StatusOK {
-		t.Fatalf("net-a acl = %d", code)
-	} else if rules, _ := body["rules"].([]any); len(rules) != 1 {
-		t.Fatalf("net-a acl = %v", body["rules"])
+		t.Fatalf("net-b must not see net-a rules: %v", body["rules"])
 	}
 
-	// 旧端点等价 default：建一条规则，再用 net-a 的路径删它 → 404（跨网不可操作）
-	code, body = do("POST", "/v1/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`)
+	// 跨网操作规则 → 404（net-b 下建规则，用 net-a 的路径删它）
+	code, body = do("POST", "/v1/networks/net-b/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`)
 	if code != http.StatusOK {
-		t.Fatalf("legacy acl = %d", code)
+		t.Fatalf("net-b acl = %d", code)
 	}
-	defaultRuleID := int(body["rule"].(map[string]any)["id"].(float64))
-	if code, _ := do("DELETE", "/v1/networks/net-a/acl/"+strconv.Itoa(defaultRuleID), ""); code != http.StatusNotFound {
+	bRuleID := int(body["rule"].(map[string]any)["id"].(float64))
+	if code, _ := do("DELETE", "/v1/networks/net-a/acl/"+strconv.Itoa(bRuleID), ""); code != http.StatusNotFound {
 		t.Fatalf("cross-network delete = %d, want 404", code)
 	}
-	if code, _ := do("DELETE", "/v1/acl/"+strconv.Itoa(defaultRuleID), ""); code != http.StatusOK {
-		t.Fatalf("legacy delete = %d, want 200", code)
+	if code, _ := do("DELETE", "/v1/networks/net-b/acl/"+strconv.Itoa(bRuleID), ""); code != http.StatusOK {
+		t.Fatalf("net-b delete = %d, want 200", code)
 	}
 
-	// 未知组网嵌套访问 → 404；default 不可删；空网可删
+	// 未知组网嵌套访问 → 404；空网可删
 	if code, _ := do("GET", "/v1/networks/ghost/nodes", ""); code != http.StatusNotFound {
 		t.Fatalf("nested unknown network = %d, want 404", code)
-	}
-	if code, _ := do("DELETE", "/v1/networks/default", ""); code != http.StatusBadRequest {
-		t.Fatalf("delete default = %d, want 400", code)
 	}
 	if code, _ := do("DELETE", "/v1/networks/net-a", ""); code != http.StatusOK {
 		t.Fatalf("delete net-a = %d, want 200", code)
@@ -345,5 +360,179 @@ func TestRelaysEndpoint(t *testing.T) {
 	}
 	if len(body.Relays) != 1 || body.Relays[0].PeerID != "relayA" || body.Relays[0].Region != "cn" {
 		t.Fatalf("relays = %+v", body.Relays)
+	}
+}
+
+func TestTokensAPI(t *testing.T) {
+	st := store.NewMem()
+	ctx := context.Background()
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-a"}); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServer(t, st, AuthConfig{})
+	defer srv.Close()
+
+	do := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, rd)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// 校验：缺 network / 未知 network / ttl / uses
+	if code, _ := do("POST", "/v1/tokens", `{"ttl_sec":60,"uses":1}`); code != http.StatusBadRequest {
+		t.Fatalf("missing network = %d, want 400", code)
+	}
+	if code, _ := do("POST", "/v1/tokens", `{"network":"ghost","ttl_sec":60,"uses":1}`); code != http.StatusNotFound {
+		t.Fatalf("unknown network = %d, want 404", code)
+	}
+	if code, _ := do("POST", "/v1/tokens", `{"network":"net-a","ttl_sec":0,"uses":1}`); code != http.StatusBadRequest {
+		t.Fatalf("ttl 0 = %d, want 400", code)
+	}
+	if code, _ := do("POST", "/v1/tokens", `{"network":"net-a","ttl_sec":60,"uses":0}`); code != http.StatusBadRequest {
+		t.Fatalf("uses 0 = %d, want 400", code)
+	}
+
+	// 创建：明文仅返回一次（ol-enr- 前缀 + 48 hex）
+	code, body := do("POST", "/v1/tokens", `{"network":"net-a","ttl_sec":3600,"uses":2}`)
+	if code != http.StatusOK {
+		t.Fatalf("create token = %d %v", code, body)
+	}
+	plain, _ := body["plaintext"].(string)
+	if !strings.HasPrefix(plain, "ol-enr-") || len(plain) != len("ol-enr-")+48 {
+		t.Fatalf("plaintext = %q", plain)
+	}
+	tok, _ := body["token"].(map[string]any)
+	id, _ := tok["id"].(string)
+	if id == "" || tok["network"] != "net-a" || tok["uses_left"].(float64) != 2 {
+		t.Fatalf("token = %v", tok)
+	}
+	if _, hasPlain := tok["plaintext"]; hasPlain {
+		t.Fatal("token 记录不应包含明文")
+	}
+
+	// 列表：不含明文/hash；used_by 为空数组
+	code, body = do("GET", "/v1/tokens", "")
+	if code != http.StatusOK {
+		t.Fatalf("list tokens = %d", code)
+	}
+	toks, _ := body["tokens"].([]any)
+	if len(toks) != 1 {
+		t.Fatalf("tokens = %v", body["tokens"])
+	}
+	t0 := toks[0].(map[string]any)
+	if _, hasPlain := t0["plaintext"]; hasPlain {
+		t.Fatal("列表不应含明文")
+	}
+	if usedBy, ok := t0["used_by"].([]any); !ok || len(usedBy) != 0 {
+		t.Fatalf("used_by = %v, want []", t0["used_by"])
+	}
+
+	// 吊销：物理删除；再删 404
+	if code, _ := do("DELETE", "/v1/tokens/"+id, ""); code != http.StatusOK {
+		t.Fatalf("revoke token = %d, want 200", code)
+	}
+	if code, _ := do("DELETE", "/v1/tokens/"+id, ""); code != http.StatusNotFound {
+		t.Fatalf("revoke again = %d, want 404", code)
+	}
+	if code, body := do("GET", "/v1/tokens", ""); code != http.StatusOK {
+		t.Fatalf("list after revoke = %d", code)
+	} else if toks, _ := body["tokens"].([]any); len(toks) != 0 {
+		t.Fatalf("tokens after revoke = %v", body["tokens"])
+	}
+}
+
+func TestRevokeAndPending(t *testing.T) {
+	st := store.NewMem()
+	ctx := context.Background()
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+		t.Fatal(err)
+	}
+	// peer-1：已入网且在线；peer-2：已入网未注册（pending）；peer-3：属 net-b
+	if err := st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-1", Network: "net-a", FirstEnrolledAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.PutNode(ctx, store.Node{PeerID: "peer-1", Network: "net-a", LastSeen: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-2", Network: "net-a", FirstEnrolledAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-3", Network: "net-b", FirstEnrolledAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := newTestServer(t, st, AuthConfig{})
+	defer srv.Close()
+
+	do := func(method, path string) (int, map[string]any) {
+		t.Helper()
+		req, _ := http.NewRequest(method, srv.URL+path, nil)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// pending：net-a 仅 peer-2（peer-1 已注册、peer-3 属 net-b）
+	code, body := do("GET", "/v1/networks/net-a/pending")
+	if code != http.StatusOK {
+		t.Fatalf("pending = %d", code)
+	}
+	pending, _ := body["pending"].([]any)
+	if len(pending) != 1 || pending[0].(map[string]any)["peer_id"] != "peer-2" {
+		t.Fatalf("pending = %v", body["pending"])
+	}
+	code, body = do("GET", "/v1/networks/net-b/pending")
+	if code != http.StatusOK {
+		t.Fatalf("net-b pending = %d", code)
+	}
+	if pending, _ := body["pending"].([]any); len(pending) != 1 || pending[0].(map[string]any)["peer_id"] != "peer-3" {
+		t.Fatalf("net-b pending = %v", body["pending"])
+	}
+
+	// revoke peer-1：节点记录 + known_peers 一并删除
+	if code, _ := do("POST", "/v1/networks/net-a/nodes/peer-1/revoke"); code != http.StatusOK {
+		t.Fatalf("revoke = %d, want 200", code)
+	}
+	if _, err := st.GetNode(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("node after revoke = %v, want ErrNotFound", err)
+	}
+	if _, err := st.GetKnownPeer(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("known peer after revoke = %v, want ErrNotFound", err)
+	}
+
+	// 跨网 revoke → 404；未知 peer → 404；仅 known（peer-2）→ 200
+	if code, _ := do("POST", "/v1/networks/net-a/nodes/peer-3/revoke"); code != http.StatusNotFound {
+		t.Fatalf("cross-network revoke = %d, want 404", code)
+	}
+	if code, _ := do("POST", "/v1/networks/net-a/nodes/ghost/revoke"); code != http.StatusNotFound {
+		t.Fatalf("revoke unknown = %d, want 404", code)
+	}
+	if code, _ := do("POST", "/v1/networks/net-a/nodes/peer-2/revoke"); code != http.StatusOK {
+		t.Fatalf("revoke known-only = %d, want 200", code)
+	}
+	// 场景 netns 验收依赖：无 token 未入网节点，pending 不再出现
+	if code, body := do("GET", "/v1/networks/net-a/pending"); code != http.StatusOK {
+		t.Fatalf("pending after revoke = %d", code)
+	} else if pending, _ := body["pending"].([]any); len(pending) != 0 {
+		t.Fatalf("pending after revoke = %v", body["pending"])
 	}
 }

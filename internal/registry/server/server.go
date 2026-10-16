@@ -2,10 +2,12 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
+	"sort"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
@@ -213,23 +215,15 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		}
 	}
 
-	subnets := make([]*net.IPNet, 0, len(req.ReachableSubnets))
-	seen := make(map[string]bool, len(req.ReachableSubnets))
-	for _, sstr := range req.ReachableSubnets {
-		if seen[sstr] {
-			return errResp("bad_request", fmt.Sprintf("duplicate reachable_subnet %q", sstr))
-		}
-		seen[sstr] = true
-		n, err := vnet.ParseSubnet(sstr)
-		if err != nil {
-			return errResp("bad_request", err.Error())
-		}
-		subnets = append(subnets, n)
+	declared := req.ReachableSubnets
+	declaredNets, err := parseSubnets(declared)
+	if err != nil {
+		return errResp("bad_request", err.Error())
 	}
 
-	network := req.Network
-	if network == "" {
-		network = "default"
+	network, enrErr := s.resolveEnrollment(ctx, remote, req.EnrollToken)
+	if enrErr != nil {
+		return enrErr
 	}
 	if _, err := s.store.GetNetwork(ctx, network); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -238,15 +232,30 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		s.log.Error("load network", "network", network, "err", err)
 		return errResp("internal", "store failure")
 	}
-	if err := s.checkSubnetOverlap(ctx, network, remote.String(), subnets); err != nil {
-		return errResp("subnet_overlap", err.Error())
-	}
 
 	existing, err := s.store.GetNode(ctx, remote.String())
 	hasExisting := err == nil
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("load node", "peer", remote.String(), "err", err)
 		return errResp("internal", "store failure")
+	}
+
+	// 网段以中心为准：首次入网采纳声明值；已有记录时忽略声明漂移（仅告警）。
+	subnets, authoritative := declaredNets, declared
+	if hasExisting {
+		if !equalStrings(declared, existing.ReachableSubnets) {
+			s.log.Warn("reachable_subnets drift: keeping center value",
+				"peer", remote.String(), "declared", declared, "center", existing.ReachableSubnets)
+		}
+		authoritative = existing.ReachableSubnets
+		subnets, err = parseSubnets(authoritative)
+		if err != nil {
+			s.log.Error("stored reachable_subnets invalid", "peer", remote.String(), "err", err)
+			return errResp("internal", "store failure")
+		}
+	}
+	if err := s.checkSubnetOverlap(ctx, network, remote.String(), subnets); err != nil {
+		return errResp("subnet_overlap", err.Error())
 	}
 
 	used, err := s.allocatedVnets(ctx)
@@ -257,7 +266,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 
 	assignments := make([]store.Vnet, 0, len(subnets))
 	for i, sub := range subnets {
-		realSubnet := req.ReachableSubnets[i]
+		realSubnet := authoritative[i]
 		if hasExisting {
 			if v, ok := findVnet(existing.Vnets, realSubnet); ok {
 				assignments = append(assignments, v)
@@ -281,7 +290,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		Network:          network,
 		Addrs:            req.Addrs,
 		RelayAddrs:       req.RelayAddrs,
-		ReachableSubnets: req.ReachableSubnets,
+		ReachableSubnets: authoritative,
 		Vnets:            assignments,
 		Version:          req.Version,
 		LastSeen:         time.Now(),
@@ -331,11 +340,96 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	s.log.Info("node registered",
 		"peer", remote.String(),
 		"network", network,
-		"subnets", req.ReachableSubnets,
+		"subnets", authoritative,
 		"vnets", vnetStrings(assignments),
 		"revision", rev,
 	)
 	return &protocol.Response{Kind: &protocol.Response_Register{Register: resp}}
+}
+
+// resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭 enroll token
+// （校验并原子扣减、绑定 known_peers）；此后一律凭 known_peers 免 token 重注册。
+// 两者皆无 → 拒绝（不静默绕过准入）。
+func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token string) (string, *protocol.Response) {
+	known, err := s.store.GetKnownPeer(ctx, remote.String())
+	if err == nil {
+		if token != "" {
+			// 已入网节点携 token 重注册：不重复消耗（支持配置中保留 token 的部署）
+			s.log.Debug("enroll token ignored: peer already enrolled", "peer", remote.String(), "network", known.Network)
+		}
+		return known.Network, nil
+	}
+	if !errors.Is(err, store.ErrNotFound) {
+		s.log.Error("load known peer", "peer", remote.String(), "err", err)
+		return "", errResp("internal", "store failure")
+	}
+	if token == "" {
+		return "", errResp("not_enrolled", "peer is not enrolled; provide an enroll token issued via the admin API")
+	}
+
+	sum := sha256.Sum256([]byte(token))
+	consumed, err := s.store.ConsumeToken(ctx, sum[:], remote.String(), time.Now())
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return "", errResp("token_invalid", "enroll token is invalid or revoked")
+	case errors.Is(err, store.ErrTokenExpired):
+		return "", errResp("token_expired", "enroll token has expired")
+	case errors.Is(err, store.ErrTokenExhausted):
+		return "", errResp("token_exhausted", "enroll token has no uses left")
+	case err != nil:
+		s.log.Error("consume token", "peer", remote.String(), "err", err)
+		return "", errResp("internal", "store failure")
+	}
+	if err := s.store.PutKnownPeer(ctx, store.KnownPeer{
+		PeerID:          remote.String(),
+		Network:         consumed.Network,
+		FirstEnrolledAt: time.Now(),
+	}); err != nil {
+		s.log.Error("bind known peer", "peer", remote.String(), "err", err)
+		return "", errResp("internal", "store failure")
+	}
+	s.log.Info("peer enrolled",
+		"peer", remote.String(),
+		"network", consumed.Network,
+		"token", consumed.ID,
+		"uses_left", consumed.UsesLeft,
+	)
+	return consumed.Network, nil
+}
+
+// parseSubnets 解析并去重校验网段列表。
+func parseSubnets(list []string) ([]*net.IPNet, error) {
+	out := make([]*net.IPNet, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, sstr := range list {
+		if seen[sstr] {
+			return nil, fmt.Errorf("duplicate reachable_subnet %q", sstr)
+		}
+		seen[sstr] = true
+		n, err := vnet.ParseSubnet(sstr)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, nil
+}
+
+// equalStrings 无序比较（声明漂移判定不关心声明顺序）。
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	as := append([]string(nil), a...)
+	bs := append([]string(nil), b...)
+	sort.Strings(as)
+	sort.Strings(bs)
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {

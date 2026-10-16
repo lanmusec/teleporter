@@ -10,13 +10,17 @@ sudo deploy/up.sh
   `data/olrel.yaml` 并启动 olrel；数据持久化在 `deploy/data/`（olreg 身份密钥、
   中继密钥、PG 数据卷）。
 - 管理 API：`http://127.0.0.1:8090`；指标：`http://127.0.0.1:9101/metrics`。
-  多组网（多租户）：先创建网络再接入网关——
+  多组网（多租户）+ 准入（C1）：**先建网 → 签发入网令牌 → 网关凭令牌入网**——
   ```bash
   curl -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A"}'
+  # 签发令牌（明文仅返回一次，支持多台共用；返回 {"token":{...},"plaintext":"ol-enr-..."}）
+  curl -X POST localhost:8090/v1/tokens -d '{"network":"net-a","ttl_sec":86400,"uses":10}'
   curl localhost:8090/v1/networks/net-a/nodes      # 按网查看
   curl -X POST localhost:8090/v1/networks/net-a/acl/trust -d '{"vnet_a":"*","vnet_b":"*"}'
   ```
-  网关配置 `network: net-a`（缺省 `default`）；不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
+  无预置 `default` 网络；网关配置 `enroll_token: "ol-enr-..."` 首次入网（归属由令牌决定，
+  不再自报 network），首次注册后可移除该字段（重启凭 known_peers 免 token）；无 token 且
+  从未入网的网关拒绝启动。不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
   确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080 暴露，见下节）。
 
@@ -62,16 +66,19 @@ systemctl daemon-reload && systemctl enable --now olgw
 
 - 单元文件通过 `AmbientCapabilities=CAP_NET_ADMIN` 授予 TUN/路由配置所需能力；
   需确保 `/dev/net/tun` 存在（`modprobe tun`）。
-- olgw 需要能访问 olreg：`olreg_endpoints` 填 `<地址>/udp/<端口>/quic-v1/p2p/<PeerID>`。
+- olgw 需要能访问 olreg：`olreg_endpoints` 填 `<地址>/udp/<端口>/quic-v1/p2p/<PeerID>`；
+  首次入网需 `enroll_token`（控制台/管理 API 签发，见控制面一节）。
 - 网内设备访问对端虚拟段的两种方式：网关做主路由时设备默认网关指向它；
   旁路由时为设备/DHCP 下发 `对端虚拟段 → 网关` 静态路由（见设计文档 §3.3）。
 - ACL 默认拒绝：用管理 API 逐条放行（源/目标虚拟段、协议、端口），网关数秒内
   自动同步生效；审计日志与指标见 olgw 日志与 `metrics_listen`。
-  - 两网互信（一次生成双向）：`POST /v1/acl/trust {"vnet_a":"10.240.0.0/24","vnet_b":"10.240.1.0/24"}`
-  - 全网互信（N 网免逐对配置）：`POST /v1/acl/trust {"vnet_a":"*","vnet_b":"*"}`
-  - 通配符也可直接用于单条规则：`POST /v1/acl {"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`
+  - 两网互信（一次生成双向）：`POST /v1/networks/{n}/acl/trust {"vnet_a":"10.240.0.0/24","vnet_b":"10.240.1.0/24"}`
+  - 全网互信（N 网免逐对配置）：`POST /v1/networks/{n}/acl/trust {"vnet_a":"*","vnet_b":"*"}`
+  - 通配符也可直接用于单条规则：`POST /v1/networks/{n}/acl {"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`
   - 说明：`trust` 只是把"双向分别授权"合成一次调用；反伪源校验（源地址必须来自
     其所属网关）与默认拒绝策略不受通配影响。
+- 吊销节点（网关再入网须新 token）：`POST /v1/networks/{n}/nodes/{peerID}/revoke`；
+  待上线节点（已入网未注册）查看：`GET /v1/networks/{n}/pending`。
 
 ## olreg / olrel systemd（非容器部署）
 

@@ -19,8 +19,9 @@ import (
 )
 
 type Params struct {
-	// Network 是所属组网（空 = "default"，与服务端约定一致）。
-	Network          string
+	// EnrollToken 是首次入网令牌（ol-enr-...，控制台签发）；
+	// 重注册/重启可留空（中心凭 known_peers 识别归属）。
+	EnrollToken      string
 	ReachableSubnets []string
 	RelayAddrs       []string
 	Version          string
@@ -148,7 +149,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 			RelayAddrs:       relayAddrs,
 			ReachableSubnets: p.ReachableSubnets,
 			Version:          p.Version,
-			Network:          p.Network,
+			EnrollToken:      p.EnrollToken,
 		}},
 	}
 	resp, err := c.Call(ctx, req)

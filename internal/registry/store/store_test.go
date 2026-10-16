@@ -2,7 +2,11 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -32,8 +36,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.GetNetwork(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetNetwork(absent) err = %v, want ErrNotFound", err)
 	}
-	if nets, err := s.ListNetworks(ctx); err != nil || len(nets) < 2 || nets[0].ID >= nets[1].ID {
-		t.Fatalf("ListNetworks = %+v, %v（应含 default 与 net-a 且有序）", nets, err)
+	if nets, err := s.ListNetworks(ctx); err != nil || len(nets) != 1 || nets[0].ID != "net-a" {
+		t.Fatalf("ListNetworks = %+v, %v（无预置网络，应恰含 net-a）", nets, err)
 	}
 	if err := s.DeleteNetwork(ctx, "net-a"); err != nil {
 		t.Fatalf("DeleteNetwork: %v", err)
@@ -235,5 +239,122 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if rules, _ := s.ListACL(ctx); len(rules) != 1 || rules[0].ID != r1.ID {
 		t.Fatalf("ListACL after delete = %+v", rules)
+	}
+
+	// —— C1 准入：enroll token 与 known_peers ——
+
+	hashA := sha256.Sum256([]byte("ol-enr-aaa"))
+	if err := s.CreateToken(ctx, Token{ID: "tok-1", Network: "net-a", ExpiresAt: now.Add(time.Hour), UsesLeft: 2, CreatedAt: now}, hashA[:]); err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	if err := s.CreateToken(ctx, Token{ID: "tok-1", Network: "net-a", ExpiresAt: now.Add(time.Hour), UsesLeft: 1}, hashA[:]); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateToken(dup id) err = %v, want ErrExists", err)
+	}
+	if toks, err := s.ListTokens(ctx); err != nil || len(toks) != 1 || toks[0].ID != "tok-1" || toks[0].UsesLeft != 2 {
+		t.Fatalf("ListTokens = %+v, %v", toks, err)
+	}
+
+	got1, err := s.ConsumeToken(ctx, hashA[:], "peer1", now)
+	if err != nil || got1.UsesLeft != 1 || len(got1.UsedBy) != 1 || got1.UsedBy[0] != "peer1" {
+		t.Fatalf("ConsumeToken#1 = %+v, %v", got1, err)
+	}
+	got2, err := s.ConsumeToken(ctx, hashA[:], "peer2", now)
+	if err != nil || got2.UsesLeft != 0 || len(got2.UsedBy) != 2 {
+		t.Fatalf("ConsumeToken#2 = %+v, %v", got2, err)
+	}
+	if _, err := s.ConsumeToken(ctx, hashA[:], "peer3", now); !errors.Is(err, ErrTokenExhausted) {
+		t.Fatalf("ConsumeToken(exhausted) err = %v, want ErrTokenExhausted", err)
+	}
+
+	hashB := sha256.Sum256([]byte("ol-enr-bbb"))
+	if err := s.CreateToken(ctx, Token{ID: "tok-2", Network: "net-a", ExpiresAt: now.Add(-time.Minute), UsesLeft: 1, CreatedAt: now}, hashB[:]); err != nil {
+		t.Fatalf("CreateToken(expired): %v", err)
+	}
+	if _, err := s.ConsumeToken(ctx, hashB[:], "peer1", now); !errors.Is(err, ErrTokenExpired) {
+		t.Fatalf("ConsumeToken(expired) err = %v, want ErrTokenExpired", err)
+	}
+	hashC := sha256.Sum256([]byte("ol-enr-ccc"))
+	if _, err := s.ConsumeToken(ctx, hashC[:], "peer1", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ConsumeToken(unknown) err = %v, want ErrNotFound", err)
+	}
+
+	// 吊销后与未知同响应
+	if err := s.DeleteToken(ctx, "tok-1"); err != nil {
+		t.Fatalf("DeleteToken: %v", err)
+	}
+	if _, err := s.ConsumeToken(ctx, hashA[:], "peer4", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ConsumeToken(revoked) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteToken(ctx, "tok-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteToken(again) err = %v, want ErrNotFound", err)
+	}
+
+	// known_peers：幂等覆盖且保留首次入网时间
+	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peerK", Network: "net-a", FirstEnrolledAt: now}); err != nil {
+		t.Fatalf("PutKnownPeer: %v", err)
+	}
+	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peerK", Network: "net-a", FirstEnrolledAt: later}); err != nil {
+		t.Fatalf("PutKnownPeer(re): %v", err)
+	}
+	k, err := s.GetKnownPeer(ctx, "peerK")
+	if err != nil || k.Network != "net-a" || !k.FirstEnrolledAt.Equal(now) {
+		t.Fatalf("GetKnownPeer = %+v, %v（须保留首次入网时间）", k, err)
+	}
+	if ks, err := s.ListKnownPeers(ctx); err != nil || len(ks) != 1 || ks[0].PeerID != "peerK" {
+		t.Fatalf("ListKnownPeers = %+v, %v", ks, err)
+	}
+	if err := s.DeleteKnownPeer(ctx, "peerK"); err != nil {
+		t.Fatalf("DeleteKnownPeer: %v", err)
+	}
+	if _, err := s.GetKnownPeer(ctx, "peerK"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetKnownPeer(after delete) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteKnownPeer(ctx, "peerK"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteKnownPeer(again) err = %v, want ErrNotFound", err)
+	}
+
+	// DeleteNode（吊销）：删除节点与路由并递增 revision
+	revBeforeDelNode, _ := s.Revision(ctx)
+	if err := s.DeleteNode(ctx, "peerA"); err != nil {
+		t.Fatalf("DeleteNode: %v", err)
+	}
+	revAfterDelNode, _ := s.Revision(ctx)
+	if revAfterDelNode != revBeforeDelNode+1 {
+		t.Fatalf("revision after DeleteNode = %d, want %d", revAfterDelNode, revBeforeDelNode+1)
+	}
+	if _, err := s.GetNode(ctx, "peerA"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNode(after DeleteNode) err = %v, want ErrNotFound", err)
+	}
+	if routes, _ := s.Routes(ctx); len(routes) != 0 {
+		t.Fatalf("routes after DeleteNode = %+v", routes)
+	}
+	if err := s.DeleteNode(ctx, "peerA"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteNode(again) err = %v, want ErrNotFound", err)
+	}
+}
+
+// TestTokenConsumeAtomic 并发扣减不允许超发（uses 上限是硬约束）。
+func TestTokenConsumeAtomic(t *testing.T) {
+	s := NewMem()
+	ctx := context.Background()
+	hash := sha256.Sum256([]byte("ol-enr-concurrent"))
+	if err := s.CreateToken(ctx, Token{ID: "tok-c", Network: "net-a", ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 10, CreatedAt: time.Now()}, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 40
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			if _, err := s.ConsumeToken(ctx, hash[:], fmt.Sprintf("peer-%d", i), time.Now()); err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok != 10 {
+		t.Fatalf("successful consumes = %d, want 10", ok)
 	}
 }

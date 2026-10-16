@@ -138,6 +138,11 @@ run_mode() {
   ip netns exec ns-ol-relay ./bin/olreg -c "$WORK/olreg.yaml" 2>"$WORK/olreg.log" & PIDS+=($!)
   for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/olreg.log" 2>/dev/null && break; sleep 0.3; done
   PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
+  # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 olreg 内存态全新）
+  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+  ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/tokens \
+    -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
+  [ -n "$ENROLL_TOKEN" ] || { echo "[$MODE] FAIL：未取到 enroll token"; exit 1; }
   sed "s|__OLREG__|/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_OLREG|" "$WORK/olrel.yaml.tpl" > "$WORK/olrel.yaml"
   ip netns exec ns-ol-relay ./bin/olrel -c "$WORK/olrel.yaml" 2>"$WORK/olrel.log" & PIDS+=($!)
   for _ in $(seq 1 40); do grep -q "relay registered with olreg" "$WORK/olrel.log" 2>/dev/null && break; sleep 0.3; done
@@ -146,6 +151,7 @@ run_mode() {
     lan=$([ "$side" = a ] && echo 1 || echo 2); net=$([ "$side" = a ] && echo 10.11 || echo 10.12)
     cat > "$WORK/olgw-$side.yaml" <<EOF
 olgw:
+  enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/$net.0.2/udp/1407$([ "$side" = a ] && echo 3 || echo 4)/quic-v1]
   identity_key: /tmp/overlink-matrix/gw-$side.key
   olreg_endpoints: [/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_OLREG]
@@ -165,8 +171,8 @@ EOF
     echo "[$MODE] FAIL：数据面未就绪"; tail -8 "$WORK/gw-a.log" "$WORK/gw-b.log"; exit 1
   fi
 
-  VN_A=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18097/v1/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
-  VN_B=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18097/v1/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+  VN_A=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18097/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+  VN_B=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18097/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
   [ -n "$VN_A" ] && [ -n "$VN_B" ] || { echo "[$MODE] FAIL：虚拟段获取失败"; exit 1; }
   HOST_B_VIRT=$(echo "$VN_B" | sed 's|\.0/[0-9]*$|.10|')
   HOST_A_VIRT=$(echo "$VN_A" | sed 's|\.0/[0-9]*$|.10|')
@@ -174,7 +180,7 @@ EOF
   ip netns exec ns-ol-host-b ip route replace "$VN_A" via 192.168.2.1
 
   acl_post() {
-    ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/acl \
+    ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks/main/acl \
       -d "{\"source_vnet\":\"$1\",\"dest_vnet\":\"$2\",\"protocol\":\"$3\",\"ports\":\"$4\"}" >/dev/null
   }
   acl_post "$VN_A" "$VN_B" icmp ""

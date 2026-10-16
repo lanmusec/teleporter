@@ -106,6 +106,12 @@ for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/olreg.log" 2
 PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
+echo "== 建网 + 签发入网令牌（C1 准入） =="
+ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/tokens \
+  -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
+[ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
+
 cat > "$WORK/olrel.yaml" <<EOF
 olrel:
   listen: [/ip4/10.100.0.3/udp/14062/quic-v1]
@@ -124,6 +130,7 @@ for side in a b; do
   wan=$([ "$side" = a ] && echo 11 || echo 12)
   cat > "$WORK/olgw-$side.yaml" <<EOF
 olgw:
+  enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/10.100.0.$wan/udp/1406$net/quic-v1]
   identity_key: /tmp/overlink-netns-dp/gw-$side.key
   olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
@@ -149,8 +156,8 @@ grep -q "datapath ready" "$WORK/gw-b.log" || { echo "B 数据面未就绪"; tail
 echo "-- A 数据面 --"; grep "datapath ready" "$WORK/gw-a.log"
 
 # 虚拟段：从注册中心取（host 位保持，.10 映射为 .10）
-VN_A=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
-VN_B=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+VN_A=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+VN_B=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
 [ -n "$VN_A" ] && [ -n "$VN_B" ] || { echo "未取到虚拟段"; exit 1; }
 HOST_A_VIRT=$(echo "$VN_A" | sed 's|\.0/[0-9]*$|.10|')
 HOST_B_VIRT=$(echo "$VN_B" | sed 's|\.0/[0-9]*$|.10|')
@@ -172,7 +179,7 @@ echo "未授权 TCP 9999 被拒绝且有审计记录 ✓"
 
 echo "== ACL：下发放行规则（首次同步前全拒） =="
 acl_post() {
-  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/acl \
+  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks/main/acl \
     -d "{\"source_vnet\":\"$1\",\"dest_vnet\":\"$2\",\"protocol\":\"$3\",\"ports\":\"$4\"}"
 }
 acl_post "$VN_A" "$VN_B" icmp "" >/dev/null
