@@ -26,17 +26,17 @@ type TUNDevice struct {
 	closeErr  error
 }
 
-func OpenTUN(cfg TUNConfig, log *slog.Logger) (*TUNDevice, error) {
-	dev, err := tun.CreateTUN(cfg.Name, cfg.MTU)
+func OpenTUN(name string, mtu int, log *slog.Logger) (*TUNDevice, error) {
+	dev, err := tun.CreateTUN(name, mtu)
 	if err != nil {
-		return nil, fmt.Errorf("create tun %q: %w (需要 CAP_NET_ADMIN 与 /dev/net/tun)", cfg.Name, err)
+		return nil, fmt.Errorf("create tun %q: %w (需要 CAP_NET_ADMIN 与 /dev/net/tun)", name, err)
 	}
-	name, err := dev.Name()
+	devName, err := dev.Name()
 	if err != nil {
 		dev.Close()
 		return nil, err
 	}
-	return &TUNDevice{dev: dev, name: name, log: log}, nil
+	return &TUNDevice{dev: dev, name: devName, log: log}, nil
 }
 
 const (

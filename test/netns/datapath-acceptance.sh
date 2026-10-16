@@ -108,6 +108,9 @@ PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
 ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+# 业务参数中心下发（C2）：加快续约以便 ACL 及时同步；数据面/MTU/MSS 用系统默认
+ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18096/v1/networks/main/config \
+  -d '{"renew_interval_sec":10,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null
 ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/tokens \
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
@@ -117,7 +120,6 @@ olrel:
   listen: [/ip4/10.100.0.3/udp/14062/quic-v1]
   identity_key: /tmp/overlink-netns-dp/olrel.key
   olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
-  region: netns-dp
   register_interval: 15s
 EOF
 ip netns exec ns-ol-relay ./bin/olrel -c "$WORK/olrel.yaml" 2>"$WORK/olrel.log" &
@@ -135,11 +137,7 @@ olgw:
   identity_key: /tmp/overlink-netns-dp/gw-$side.key
   olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
   reachable_subnets: [192.168.$net.0/24]
-  renew_interval: 10s
   metrics_listen: 127.0.0.1:910$([ "$side" = a ] && echo 2 || echo 3)
-  datapath:
-    enabled: true
-    mss_clamp: true
   log:
     level: debug
 EOF
@@ -166,6 +164,13 @@ echo "虚拟段: A=$VN_A B=$VN_B；设备虚拟地址: $HOST_A_VIRT / $HOST_B_VI
 # 两侧设备把对端虚拟段指向网关
 ip netns exec ns-ol-host-a ip route replace "$VN_B" via 192.168.1.1
 ip netns exec ns-ol-host-b ip route replace "$VN_A" via 192.168.2.1
+
+# 等待两侧数据面掌握对端路由（renew/sync 周期下发；避免拒绝探针在路由就绪前发出）
+for _ in $(seq 1 60); do
+  grep -q "peer_routes\":\[\"$VN_B\"" "$WORK/gw-a.log" 2>/dev/null \
+    && grep -q "peer_routes\":\[\"$VN_A\"" "$WORK/gw-b.log" 2>/dev/null && break
+  sleep 0.5
+done
 
 echo "== ACL：默认拒绝验证（A -> B:9999 未授权） =="
 ip netns exec ns-ol-host-b sh -c 'nc -l -p 9999 > /tmp/overlink-netns-dp/acl-test.txt' &

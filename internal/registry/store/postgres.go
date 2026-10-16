@@ -452,9 +452,17 @@ func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
 }
 
 func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
+	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
+		n.DefaultConfig = SystemDefaultConfig()
+	}
+	cfgJSON, err := json.Marshal(n.DefaultConfig)
+	if err != nil {
+		return err
+	}
 	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_networks (id, name, created_at) VALUES ($1, $2, $3)
-		ON CONFLICT (id) DO NOTHING`, n.ID, n.Name, n.CreatedAt)
+		INSERT INTO overlink_networks (id, name, created_at, default_config, config_revision)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (id) DO NOTHING`, n.ID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision)
 	if err != nil {
 		return fmt.Errorf("create network: %w", err)
 	}
@@ -469,22 +477,28 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 }
 
 func (p *Postgres) GetNetwork(ctx context.Context, id string) (Network, error) {
-	var n Network
+	var (
+		n      Network
+		cfgRaw []byte
+	)
 	err := p.db.QueryRowContext(ctx,
-		`SELECT id, name, created_at FROM overlink_networks WHERE id = $1`, id).
-		Scan(&n.ID, &n.Name, &n.CreatedAt)
+		`SELECT id, name, created_at, default_config, config_revision FROM overlink_networks WHERE id = $1`, id).
+		Scan(&n.ID, &n.Name, &n.CreatedAt, &cfgRaw, &n.ConfigRevision)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Network{}, ErrNotFound
 	}
 	if err != nil {
 		return Network{}, err
 	}
+	if err := json.Unmarshal(cfgRaw, &n.DefaultConfig); err != nil {
+		return Network{}, fmt.Errorf("decode default_config: %w", err)
+	}
 	return n, nil
 }
 
 func (p *Postgres) ListNetworks(ctx context.Context) ([]Network, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, name, created_at FROM overlink_networks ORDER BY id`)
+		`SELECT id, name, created_at, default_config, config_revision FROM overlink_networks ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -492,13 +506,147 @@ func (p *Postgres) ListNetworks(ctx context.Context) ([]Network, error) {
 
 	var out []Network
 	for rows.Next() {
-		var n Network
-		if err := rows.Scan(&n.ID, &n.Name, &n.CreatedAt); err != nil {
+		var (
+			n      Network
+			cfgRaw []byte
+		)
+		if err := rows.Scan(&n.ID, &n.Name, &n.CreatedAt, &cfgRaw, &n.ConfigRevision); err != nil {
 			return nil, err
+		}
+		if err := json.Unmarshal(cfgRaw, &n.DefaultConfig); err != nil {
+			return nil, fmt.Errorf("decode default_config: %w", err)
 		}
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+func (p *Postgres) UpdateNetworkConfig(ctx context.Context, network string, cfg NodeConfig) (uint64, error) {
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var rev uint64
+	err = tx.QueryRowContext(ctx, `
+		UPDATE overlink_networks SET default_config = $2, config_revision = config_revision + 1
+		WHERE id = $1 RETURNING config_revision`, network, cfgJSON).Scan(&rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("update network config: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
+
+func (p *Postgres) GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error) {
+	var (
+		cfgRaw []byte
+		rev    uint64
+	)
+	err := p.db.QueryRowContext(ctx,
+		`SELECT config, config_revision FROM overlink_node_config WHERE peer_id = $1`, peerID).
+		Scan(&cfgRaw, &rev)
+	if errors.Is(err, sql.ErrNoRows) {
+		return NodeConfigOverride{}, 0, ErrNotFound
+	}
+	if err != nil {
+		return NodeConfigOverride{}, 0, err
+	}
+	var ov NodeConfigOverride
+	if err := json.Unmarshal(cfgRaw, &ov); err != nil {
+		return NodeConfigOverride{}, 0, fmt.Errorf("decode node config: %w", err)
+	}
+	return ov, rev, nil
+}
+
+func (p *Postgres) PutNodeConfig(ctx context.Context, peerID, network string, override NodeConfigOverride) (uint64, error) {
+	cfgJSON, err := json.Marshal(override)
+	if err != nil {
+		return 0, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var rev uint64
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO overlink_node_config (peer_id, network_id, config, config_revision)
+		VALUES ($1, $2, $3, 1)
+		ON CONFLICT (peer_id) DO UPDATE SET
+			network_id = EXCLUDED.network_id,
+			config = EXCLUDED.config,
+			config_revision = overlink_node_config.config_revision + 1
+		RETURNING config_revision`, peerID, network, cfgJSON).Scan(&rev)
+	if err != nil {
+		return 0, fmt.Errorf("put node config: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return rev, nil
+}
+
+func (p *Postgres) DeleteNodeConfig(ctx context.Context, peerID string) error {
+	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_node_config WHERE peer_id = $1`, peerID)
+	if err != nil {
+		return fmt.Errorf("delete node config: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) GetRelayConfig(ctx context.Context) (RelayConfig, error) {
+	var cfgRaw []byte
+	err := p.db.QueryRowContext(ctx, `SELECT config FROM overlink_relay_config WHERE id = 1`).Scan(&cfgRaw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return SystemDefaultRelayConfig(), nil
+	}
+	if err != nil {
+		return RelayConfig{}, err
+	}
+	var cfg RelayConfig
+	if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
+		return RelayConfig{}, fmt.Errorf("decode relay config: %w", err)
+	}
+	return cfg, nil
+}
+
+func (p *Postgres) UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error {
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return err
+	}
+	_, err = p.db.ExecContext(ctx, `
+		INSERT INTO overlink_relay_config (id, config) VALUES (1, $1)
+		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`, cfgJSON)
+	if err != nil {
+		return fmt.Errorf("update relay config: %w", err)
+	}
+	return nil
 }
 
 func (p *Postgres) DeleteNetwork(ctx context.Context, id string) error {

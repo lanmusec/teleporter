@@ -322,6 +322,151 @@ func TestNetworksAPI(t *testing.T) {
 	}
 }
 
+func TestConfigAPI(t *testing.T) {
+	st := store.NewMem()
+	ctx := context.Background()
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-a"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-1", Network: "net-a", FirstEnrolledAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	srv := newTestServer(t, st, AuthConfig{})
+	defer srv.Close()
+
+	do := func(method, path, body string) (int, map[string]any) {
+		t.Helper()
+		var rd io.Reader
+		if body != "" {
+			rd = strings.NewReader(body)
+		}
+		req, _ := http.NewRequest(method, srv.URL+path, rd)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		var m map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&m)
+		return resp.StatusCode, m
+	}
+
+	// 网络默认配置：建网种子
+	code, body := do("GET", "/v1/networks/net-a/config", "")
+	if code != http.StatusOK {
+		t.Fatalf("get network config = %d", code)
+	}
+	cfg := body["config"].(map[string]any)
+	if cfg["renew_interval_sec"].(float64) != 20 || cfg["tun_mtu"].(float64) != 1350 ||
+		cfg["mss_clamp"] != true || cfg["datapath_enabled"] != true || body["config_revision"].(float64) != 0 {
+		t.Fatalf("种子配置 = %v", body)
+	}
+	if code, _ := do("GET", "/v1/networks/ghost/config", ""); code != http.StatusNotFound {
+		t.Fatalf("ghost config = %d, want 404", code)
+	}
+
+	// PUT 网络默认配置：校验与生效
+	bad := []string{
+		`{"renew_interval_sec":0,"tun_mtu":1400,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1}`,
+		`{"renew_interval_sec":5,"tun_mtu":100,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1}`,
+		`{"renew_interval_sec":5,"tun_mtu":1400,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1,"reachable_subnets":["nope"]}`,
+	}
+	for _, b := range bad {
+		if code, _ := do("PUT", "/v1/networks/net-a/config", b); code != http.StatusBadRequest {
+			t.Fatalf("invalid config %s = %d, want 400", b, code)
+		}
+	}
+	valid := `{"renew_interval_sec":5,"tun_mtu":1400,"mss_clamp":false,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`
+	code, body = do("PUT", "/v1/networks/net-a/config", valid)
+	if code != http.StatusOK || body["config_revision"].(float64) != 1 {
+		t.Fatalf("put network config = %d %v", code, body)
+	}
+	if code, _ := do("PUT", "/v1/networks/ghost/config", valid); code != http.StatusNotFound {
+		t.Fatalf("put ghost config = %d, want 404", code)
+	}
+
+	// 节点配置：known-only 生效值 = 网络默认；跨网 404
+	code, body = do("GET", "/v1/networks/net-a/nodes/peer-1/config", "")
+	if code != http.StatusOK {
+		t.Fatalf("get node config = %d", code)
+	}
+	eff := body["effective"].(map[string]any)
+	if eff["renew_interval_sec"].(float64) != 5 || eff["tun_mtu"].(float64) != 1400 || eff["mss_clamp"] != false {
+		t.Fatalf("effective = %v", eff)
+	}
+	if ov, _ := body["override"].(map[string]any); len(ov) != 0 {
+		t.Fatalf("override 应为空: %v", ov)
+	}
+	if body["config_revision"].(float64) != 1 {
+		t.Fatalf("config_revision = %v, want 1", body["config_revision"])
+	}
+	if code, _ := do("GET", "/v1/networks/net-b/nodes/peer-1/config", ""); code != http.StatusNotFound {
+		t.Fatalf("cross-network node config = %d, want 404", code)
+	}
+	if code, _ := do("GET", "/v1/networks/net-a/nodes/ghost/config", ""); code != http.StatusNotFound {
+		t.Fatalf("ghost node config = %d, want 404", code)
+	}
+
+	// PUT 节点覆盖：只改指定项，revision 独立递增；非法值 400
+	code, body = do("PUT", "/v1/networks/net-a/nodes/peer-1/config", `{"renew_interval_sec":33,"mss_clamp":true}`)
+	if code != http.StatusOK || body["config_revision"].(float64) != 1 {
+		t.Fatalf("put node config = %d %v", code, body)
+	}
+	if code, _ := do("PUT", "/v1/networks/net-a/nodes/peer-1/config", `{"tun_mtu":100}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid override = %d, want 400", code)
+	}
+	code, body = do("GET", "/v1/networks/net-a/nodes/peer-1/config", "")
+	eff = body["effective"].(map[string]any)
+	if eff["renew_interval_sec"].(float64) != 33 || eff["mss_clamp"] != true || eff["tun_mtu"].(float64) != 1400 {
+		t.Fatalf("effective after override = %v", eff)
+	}
+	if body["config_revision"].(float64) != 2 {
+		t.Fatalf("config_revision after override = %v, want 2", body["config_revision"])
+	}
+
+	// 节点列表带 config_revision（网络 1 + 覆盖 1）
+	if _, err := st.PutNode(ctx, store.Node{PeerID: "peer-1", Network: "net-a", LastSeen: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = do("GET", "/v1/networks/net-a/nodes", "")
+	if code != http.StatusOK {
+		t.Fatalf("nodes = %d", code)
+	}
+	nodes := body["nodes"].([]any)
+	if len(nodes) != 1 || nodes[0].(map[string]any)["config_revision"].(float64) != 2 {
+		t.Fatalf("nodes view = %v", body["nodes"])
+	}
+
+	// 吊销：节点配置一并清除
+	if code, _ := do("POST", "/v1/networks/net-a/nodes/peer-1/revoke", ""); code != http.StatusOK {
+		t.Fatalf("revoke = %d", code)
+	}
+	if _, _, err := st.GetNodeConfig(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("node config after revoke = %v, want ErrNotFound", err)
+	}
+
+	// 中继配置：GET 默认 → PUT → GET 生效；非法 400
+	code, body = do("GET", "/v1/relays/config", "")
+	if code != http.StatusOK || body["config"].(map[string]any)["region"] != "default" {
+		t.Fatalf("relay config default = %d %v", code, body)
+	}
+	code, body = do("PUT", "/v1/relays/config", `{"region":"sh-1","max_reservations":8,"circuit_duration_sec":60,"circuit_data_bytes":1048576}`)
+	if code != http.StatusOK {
+		t.Fatalf("put relay config = %d %v", code, body)
+	}
+	code, body = do("GET", "/v1/relays/config", "")
+	rcfg := body["config"].(map[string]any)
+	if rcfg["region"] != "sh-1" || rcfg["max_reservations"].(float64) != 8 {
+		t.Fatalf("relay config = %v", rcfg)
+	}
+	if code, _ := do("PUT", "/v1/relays/config", `{"region":"","max_reservations":8,"circuit_duration_sec":60,"circuit_data_bytes":1}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid relay config = %d, want 400", code)
+	}
+}
+
 func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Server {
 	t.Helper()
 	h, err := Handler(st, slog.New(slog.NewTextHandler(io.Discard, nil)), auth)

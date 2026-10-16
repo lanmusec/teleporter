@@ -37,13 +37,14 @@ func (e *RegistryError) Error() string {
 	return fmt.Sprintf("registry error %s: %s", e.Code, e.Message)
 }
 
-// State 是注册中心下发状态的本地快照：虚拟段分配、路由表、ACL、revision。
+// State 是注册中心下发状态的本地快照：虚拟段分配、路由表、ACL、业务配置、revision。
 // 由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
 type State struct {
 	Network  string
 	Vnets    []*protocol.VnetAssignment
 	Routes   []*protocol.Route
 	ACL      []*protocol.AclRule
+	Config   *protocol.NodeConfig
 	Revision uint64
 }
 
@@ -161,7 +162,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 		return nil, errors.New("unexpected response type for register")
 	}
 	c.mu.Lock()
-	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision}
+	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision}
 	c.mu.Unlock()
 
 	c.log.Info("registered with olreg",
@@ -215,7 +216,7 @@ func (c *Client) Sync(ctx context.Context) (bool, error) {
 	if c.state == nil || c.state.Revision == r.Revision {
 		return false, nil
 	}
-	next := &State{Network: r.Network, Routes: r.Routes, ACL: r.Acl, Revision: r.Revision, Vnets: c.state.Vnets}
+	next := &State{Network: r.Network, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision, Vnets: c.state.Vnets}
 	c.state = next
 	return true, nil
 }
@@ -245,28 +246,48 @@ func (c *Client) State() *State {
 	return c.state
 }
 
-type RelayParams struct {
-	Region          string
-	MaxReservations uint32
+// SetRenewEvery 热更续约间隔（中心 NodeConfig 驱动）；立即触发一轮续约/同步
+// 使新间隔即时生效。
+func (c *Client) SetRenewEvery(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	c.mu.Lock()
+	changed := c.renewEvery != d
+	c.renewEvery = d
+	c.mu.Unlock()
+	if changed {
+		select {
+		case c.kick <- struct{}{}:
+		default:
+		}
+	}
 }
 
-func (c *Client) RegisterRelay(ctx context.Context, p RelayParams) error {
+func (c *Client) renewInterval() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.renewEvery
+}
+
+// RegisterRelay 上报可达地址（region/配额由中心配置，不再自报），
+// 返回中心下发的中继业务配置。
+func (c *Client) RegisterRelay(ctx context.Context) (*protocol.NodeConfig, error) {
 	req := &protocol.Request{
 		Kind: &protocol.Request_RegisterRelay{RegisterRelay: &protocol.RegisterRelayReq{
-			PeerId:          []byte(c.host.ID()),
-			Addrs:           p2p.AddrStrings(c.host.Addrs()),
-			Region:          p.Region,
-			MaxReservations: p.MaxReservations,
+			PeerId: []byte(c.host.ID()),
+			Addrs:  p2p.AddrStrings(c.host.Addrs()),
 		}},
 	}
 	resp, err := c.Call(ctx, req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if resp.GetRegisterRelay() == nil {
-		return errors.New("unexpected response type for register_relay")
+	r := resp.GetRegisterRelay()
+	if r == nil {
+		return nil, errors.New("unexpected response type for register_relay")
 	}
-	return nil
+	return r.Config, nil
 }
 
 func (c *Client) ListRelays(ctx context.Context) ([]*protocol.Relay, error) {
@@ -324,7 +345,7 @@ func (c *Client) Run(ctx context.Context, params Params) error {
 		case <-ctx.Done():
 			return nil
 		case <-c.kick:
-		case <-time.After(c.renewEvery):
+		case <-time.After(c.renewInterval()):
 		}
 
 		if err := c.Renew(ctx); err != nil {

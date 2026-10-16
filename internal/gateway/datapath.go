@@ -13,6 +13,7 @@ import (
 
 	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/p2p"
+	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/vnet"
 )
@@ -179,14 +180,28 @@ type Datapath struct {
 	aclEngine atomic.Pointer[acl.Engine]
 	tunnels   tunnelSender
 	audit     *auditLogger
-	mssLimit  uint16
+	mssLimit  atomic.Uint32 // 0 = 不夹紧；中心配置热更
 	stats     datapathStats
 }
 
 func newDatapath(log *slog.Logger, dev packetIO, table *routeTable, tunnels tunnelSender, mssLimit uint16) *Datapath {
-	d := &Datapath{log: log, dev: dev, tunnels: tunnels, mssLimit: mssLimit, audit: newAuditLogger(log)}
+	d := &Datapath{log: log, dev: dev, tunnels: tunnels, audit: newAuditLogger(log)}
+	d.mssLimit.Store(uint32(mssLimit))
 	d.table.Store(table)
 	return d
+}
+
+// setMSSLimit 原子更新 MSS 夹紧上限（中心配置热更）。
+func (d *Datapath) setMSSLimit(v uint16) {
+	d.mssLimit.Store(uint32(v))
+}
+
+// mssLimitFor 按中心配置推导 MSS 夹紧上限（MTU - 40；关闭或无意义时 0）。
+func mssLimitFor(conf *protocol.NodeConfig) uint16 {
+	if conf != nil && conf.MssClamp && conf.TunMtu > 40 {
+		return uint16(conf.TunMtu - 40)
+	}
+	return 0
 }
 
 // setTable 原子替换路由表（注册快照更新时由数据面重建）。
@@ -250,8 +265,8 @@ func (d *Datapath) handleFromLAN(ctx context.Context, pkt []byte) {
 		d.stats.dropACL.Add(1)
 		return
 	}
-	if d.mssLimit > 0 {
-		_, _ = clampTCPMSS(pkt, d.mssLimit)
+	if lim := uint16(d.mssLimit.Load()); lim > 0 {
+		_, _ = clampTCPMSS(pkt, lim)
 	}
 	if err := rewriteAddrs(pkt, newSrc, dst); err != nil {
 		d.stats.dropLAN.Add(1)
@@ -290,8 +305,8 @@ func (d *Datapath) handleFromTunnel(from peer.ID, pkt []byte) {
 		return
 	}
 	d.stats.rxFromTunnel.Add(1)
-	if d.mssLimit > 0 {
-		_, _ = clampTCPMSS(pkt, d.mssLimit)
+	if lim := uint16(d.mssLimit.Load()); lim > 0 {
+		_, _ = clampTCPMSS(pkt, lim)
 	}
 	if err := rewriteAddrs(pkt, src, newDst); err != nil {
 		d.stats.dropTunnel.Add(1)
@@ -306,9 +321,10 @@ func (d *Datapath) handleFromTunnel(from peer.ID, pkt []byte) {
 	d.stats.txToLAN.Add(1)
 }
 
-// runDatapath 等待首次注册后打开 TUN、配置虚拟地址与路由、启动数据循环；
-// ACL 默认拒绝并周期跟随注册快照更新（本地缓存供 olreg 不可用时降级）。
-func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, cfg *Config, log *slog.Logger, metricsReg *prometheus.Registry) error {
+// runDatapath 按中心 NodeConfig（MTU/MSS 开关）打开 TUN、配置虚拟地址与路由、
+// 启动数据循环；ACL 默认拒绝并周期跟随注册快照更新（state_cache 供降级）；
+// 配置热更（MSS）在快照 revision 变化时应用。
+func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, cfg *Config, conf *protocol.NodeConfig, log *slog.Logger, metricsReg *prometheus.Registry) error {
 	var live *regclient.State
 	for live == nil || len(live.Vnets) == 0 {
 		select {
@@ -320,7 +336,7 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 	}
 
 	st := live
-	if cache := loadStateCache(cfg.ACLFile); cache != nil && cache.Revision >= live.Revision {
+	if cache := loadStateCache(cfg.StateCache); cache != nil && cache.Revision >= live.Revision {
 		log.Info("using cached control-plane state", "cache_revision", cache.Revision, "live_revision", live.Revision)
 		st = cache
 	}
@@ -334,16 +350,13 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 		return err
 	}
 
-	dev, err := OpenTUN(cfg.TUN, log)
+	dev, err := OpenTUN(cfg.TUN.Name, int(conf.TunMtu), log)
 	if err != nil {
 		return err
 	}
 	defer dev.Close()
 
-	mssLimit := uint16(0)
-	if cfg.Datapath.MSSClamp && cfg.TUN.MTU > 40 {
-		mssLimit = uint16(cfg.TUN.MTU - 40)
-	}
+	mssLimit := mssLimitFor(conf)
 
 	tunnels := newTunnelManager(node.Host, client, log)
 	d := newDatapath(log, dev, table, tunnels, mssLimit)
@@ -366,7 +379,7 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 	if err := dev.Configure(ctx, vipCIDR, peerRoutes); err != nil {
 		return err
 	}
-	if err := saveStateCache(cfg.ACLFile, st); err != nil {
+	if err := saveStateCache(cfg.StateCache, st); err != nil {
 		log.Warn("save state cache failed", "err", err)
 	}
 	log.Info("datapath ready",
@@ -375,6 +388,7 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 		"peer_routes", peerRoutes,
 		"acl_rules", engine.RuleCount(),
 		"mss_limit", mssLimit,
+		"config_revision", conf.ConfigRevision,
 	)
 
 	// 跟踪注册快照：路由/ACL/对端变化时重建并落缓存
@@ -418,7 +432,7 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 							}
 							installed[r] = true
 						}
-						if err := saveStateCache(cfg.ACLFile, cur); err != nil {
+						if err := saveStateCache(cfg.StateCache, cur); err != nil {
 							log.Warn("save state cache failed", "err", err)
 						}
 						log.Info("state updated",
@@ -426,6 +440,15 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 							"peer_routes", newTable.peerRoutes(),
 							"acl_rules", newEngine.RuleCount(),
 						)
+					}
+					// 配置热更：MSS 夹紧即时生效（MTU/开关类变更由 watchConfig 提示重启）
+					if cur.Config != nil {
+						if newMSS := mssLimitFor(cur.Config); newMSS != uint16(d.mssLimit.Load()) {
+							d.setMSSLimit(newMSS)
+							log.Info("config applied: mss limit",
+								"mss_limit", newMSS,
+								"config_revision", cur.Config.ConfigRevision)
+						}
 					}
 				}
 			}

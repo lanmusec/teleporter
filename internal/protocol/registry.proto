@@ -67,6 +67,25 @@ message RegisterResp {
   repeated Route routes = 3;
   repeated AclRule acl = 4;
   string network = 5;
+  // 中心下发的完整业务配置（网络默认 ⊕ 节点覆盖）；网关直接采用，本地无业务兜底。
+  NodeConfig config = 6;
+}
+
+// NodeConfig 是中心下发的节点/中继业务配置（始终为合成后的完整值）。
+// config_revision 单调递增（网络默认与节点覆盖任一变更即变化），供"是否落后"指示。
+message NodeConfig {
+  uint64 config_revision = 1;      // 变更递增
+  string network = 2;
+  repeated string reachable_subnets = 3; // 网关可达网段（中心权威）
+  uint32 renew_interval_sec = 4;
+  uint32 tun_mtu = 5;
+  bool mss_clamp = 6;
+  bool datapath_enabled = 7;
+  // 中继参数（对网关无意义；中继经 register_relay 响应获取）
+  string region = 8;
+  uint32 max_reservations = 9;
+  uint32 circuit_duration_sec = 10;
+  uint64 circuit_data_bytes = 11;
 }
 
 // ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
@@ -88,6 +107,8 @@ message SyncResp {
   repeated Route routes = 2;
   repeated AclRule acl = 3;
   string network = 4;
+  // 运行期热更：与路由/ACL 共用既有 revision 同步通道。
+  NodeConfig config = 5;
 }
 
 message RenewReq {
@@ -120,12 +141,14 @@ message Relay {
 message RegisterRelayReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
-  string region = 3;
-  uint32 max_reservations = 4;
+  // 职责收敛为上报可达地址：region 与配额由中心配置下发（不再自报）。
+  reserved 3, 4;
 }
 
 message RegisterRelayResp {
   uint64 revision = 1;
+  // 中继业务配置（region / 预留与电路配额），中心权威。
+  NodeConfig config = 2;
 }
 
 message ListRelaysReq {}

@@ -7,7 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -150,16 +152,31 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		if !ok {
 			return
 		}
+		netw, err := s.GetNetwork(r.Context(), network)
+		if err != nil {
+			storeErr(w, log, "get network", err)
+			return
+		}
 		nodes, err := s.ListNodes(r.Context())
 		if err != nil {
 			storeErr(w, log, "list nodes", err)
 			return
 		}
-		out := make([]store.Node, 0, len(nodes))
+		type nodeView struct {
+			store.Node
+			ConfigRevision uint64 `json:"config_revision"`
+		}
+		out := make([]nodeView, 0, len(nodes))
 		for _, n := range nodes {
-			if n.Network == network {
-				out = append(out, n)
+			if n.Network != network {
+				continue
 			}
+			_, ovRev, err := s.GetNodeConfig(r.Context(), n.PeerID)
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				storeErr(w, log, "get node config", err)
+				return
+			}
+			out = append(out, nodeView{Node: n, ConfigRevision: netw.ConfigRevision + ovRev})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	}
@@ -434,6 +451,11 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 				return
 			}
 		}
+		// 节点配置随吊销清除（C2）
+		if err := s.DeleteNodeConfig(r.Context(), peerID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			storeErr(w, log, "delete node config", err)
+			return
+		}
 		log.Info("peer revoked", "network", network, "peer", peerID, "node", inNode, "known", inKnown)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": peerID})
 	})
@@ -469,7 +491,227 @@ func Handler(s store.Store, log *slog.Logger, auth AuthConfig) (http.Handler, er
 		writeJSON(w, http.StatusOK, map[string]any{"pending": out})
 	})
 
+	// —— 配置管理（C2：网络默认 ⊕ 节点覆盖；中继全局配置）——
+
+	mux.HandleFunc("GET /v1/networks/{network}/config", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		netw, err := s.GetNetwork(r.Context(), network)
+		if err != nil {
+			storeErr(w, log, "get network", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"config": netw.DefaultConfig, "config_revision": netw.ConfigRevision})
+	})
+
+	mux.HandleFunc("PUT /v1/networks/{network}/config", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		var cfg store.NodeConfig
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if err := validateNodeConfig(cfg); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		rev, err := s.UpdateNetworkConfig(r.Context(), network, cfg)
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
+			return
+		}
+		if err != nil {
+			storeErr(w, log, "update network config", err)
+			return
+		}
+		log.Info("network config updated",
+			"network", network, "config_revision", rev,
+			"renew_interval_sec", cfg.RenewIntervalSec, "tun_mtu", cfg.TunMTU,
+			"mss_clamp", cfg.MSSClamp, "datapath_enabled", cfg.DatapathEnabled)
+		writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "config_revision": rev})
+	})
+
+	mux.HandleFunc("GET /v1/networks/{network}/nodes/{peer}/config", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		peerID := r.PathValue("peer")
+		if !peerInNetwork(w, r, s, network, peerID) {
+			return
+		}
+		netw, err := s.GetNetwork(r.Context(), network)
+		if err != nil {
+			storeErr(w, log, "get network", err)
+			return
+		}
+		ov, ovRev, err := s.GetNodeConfig(r.Context(), peerID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			storeErr(w, log, "get node config", err)
+			return
+		}
+		var recordSubnets []string
+		if node, nerr := s.GetNode(r.Context(), peerID); nerr == nil && node.Network == network {
+			recordSubnets = node.ReachableSubnets
+		}
+		eff := store.MergeNodeConfig(netw.DefaultConfig, ov, recordSubnets)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"effective":       eff,
+			"override":        ov,
+			"config_revision": netw.ConfigRevision + ovRev,
+		})
+	})
+
+	mux.HandleFunc("PUT /v1/networks/{network}/nodes/{peer}/config", func(w http.ResponseWriter, r *http.Request) {
+		network, ok := resolveNetwork(w, r, s)
+		if !ok {
+			return
+		}
+		peerID := r.PathValue("peer")
+		if !peerInNetwork(w, r, s, network, peerID) {
+			return
+		}
+		var ov store.NodeConfigOverride
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&ov); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if err := validateNodeConfigOverride(ov); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		rev, err := s.PutNodeConfig(r.Context(), peerID, network, ov)
+		if err != nil {
+			storeErr(w, log, "put node config", err)
+			return
+		}
+		log.Info("node config updated", "network", network, "peer", peerID, "config_revision", rev)
+		writeJSON(w, http.StatusOK, map[string]any{"override": ov, "config_revision": rev})
+	})
+
+	mux.HandleFunc("GET /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
+		rc, err := s.GetRelayConfig(r.Context())
+		if err != nil {
+			storeErr(w, log, "get relay config", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
+	})
+
+	mux.HandleFunc("PUT /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
+		var rc store.RelayConfig
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&rc); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if err := validateRelayConfig(rc); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.UpdateRelayConfig(r.Context(), rc); err != nil {
+			storeErr(w, log, "update relay config", err)
+			return
+		}
+		log.Info("relay config updated",
+			"region", rc.Region, "max_reservations", rc.MaxReservations,
+			"circuit_duration_sec", rc.CircuitDurationSec, "circuit_data_bytes", rc.CircuitDataBytes)
+		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
+	})
+
 	return authState.wrap(mux), nil
+}
+
+// peerInNetwork 校验 peer 属于该网络（节点记录或 known_peers 任一命中）；否则 404。
+func peerInNetwork(w http.ResponseWriter, r *http.Request, s store.Store, network, peerID string) bool {
+	node, err := s.GetNode(r.Context(), peerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+		return false
+	}
+	if err == nil && node.Network == network {
+		return true
+	}
+	known, err := s.GetKnownPeer(r.Context(), peerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+		return false
+	}
+	if err == nil && known.Network == network {
+		return true
+	}
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "peer not found in network"})
+	return false
+}
+
+func validateNodeConfig(c store.NodeConfig) error {
+	if c.RenewIntervalSec == 0 || c.RenewIntervalSec > 3600 {
+		return errors.New("renew_interval_sec: must be in [1, 3600]")
+	}
+	if c.TunMTU < 576 || c.TunMTU > 9000 {
+		return errors.New("tun_mtu: must be in [576, 9000]")
+	}
+	if c.MaxReservations == 0 {
+		return errors.New("max_reservations: must be positive")
+	}
+	if c.CircuitDurationSec == 0 {
+		return errors.New("circuit_duration_sec: must be positive")
+	}
+	if c.CircuitDataBytes == 0 {
+		return errors.New("circuit_data_bytes: must be positive")
+	}
+	return validateSubnets(c.ReachableSubnets)
+}
+
+func validateNodeConfigOverride(ov store.NodeConfigOverride) error {
+	if err := validateSubnets(ov.ReachableSubnets); err != nil {
+		return err
+	}
+	if ov.RenewIntervalSec != nil && (*ov.RenewIntervalSec == 0 || *ov.RenewIntervalSec > 3600) {
+		return errors.New("renew_interval_sec: must be in [1, 3600]")
+	}
+	if ov.TunMTU != nil && (*ov.TunMTU < 576 || *ov.TunMTU > 9000) {
+		return errors.New("tun_mtu: must be in [576, 9000]")
+	}
+	if ov.MaxReservations != nil && *ov.MaxReservations == 0 {
+		return errors.New("max_reservations: must be positive")
+	}
+	if ov.CircuitDurationSec != nil && *ov.CircuitDurationSec == 0 {
+		return errors.New("circuit_duration_sec: must be positive")
+	}
+	if ov.CircuitDataBytes != nil && *ov.CircuitDataBytes == 0 {
+		return errors.New("circuit_data_bytes: must be positive")
+	}
+	return nil
+}
+
+func validateSubnets(list []string) error {
+	for _, sstr := range list {
+		if _, _, err := net.ParseCIDR(sstr); err != nil {
+			return fmt.Errorf("reachable_subnets: invalid CIDR %q", sstr)
+		}
+	}
+	return nil
+}
+
+func validateRelayConfig(rc store.RelayConfig) error {
+	if rc.Region == "" {
+		return errors.New("region: required")
+	}
+	if rc.MaxReservations == 0 {
+		return errors.New("max_reservations: must be positive")
+	}
+	if rc.CircuitDurationSec == 0 {
+		return errors.New("circuit_duration_sec: must be positive")
+	}
+	if rc.CircuitDataBytes == 0 {
+		return errors.New("circuit_data_bytes: must be positive")
+	}
+	return nil
 }
 
 // newEnrollToken 生成明文入网令牌（ol-enr- 前缀 + 48 hex 字符，192 bit 熵）。

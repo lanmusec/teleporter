@@ -132,14 +132,18 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		metricsReg = metrics.NewRegistry()
 	}
 
-	srv, err := server.New(server.Options{
-		Host:    node.Host,
-		Store:   st,
-		Pool:    pool,
-		TTL:     cfg.LeaseTTL.D(),
-		Metrics: metricsReg,
-		Log:     log,
-	})
+	// Metrics 是接口字段：仅在确有 registry 时传入（typed-nil 会被判为非 nil 而 panic）
+	opts := server.Options{
+		Host:  node.Host,
+		Store: st,
+		Pool:  pool,
+		TTL:   cfg.LeaseTTL.D(),
+		Log:   log,
+	}
+	if metricsReg != nil {
+		opts.Metrics = metricsReg
+	}
+	srv, err := server.New(opts)
 	if err != nil {
 		return err
 	}

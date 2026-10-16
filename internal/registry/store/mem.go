@@ -21,6 +21,9 @@ type Mem struct {
 	tokens   map[string]*memToken // id → token
 	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
 	known    map[string]KnownPeer
+
+	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
+	relayConfig *RelayConfig             // nil = 系统默认
 }
 
 type memToken struct {
@@ -28,15 +31,22 @@ type memToken struct {
 	hash string
 }
 
+type memNodeConfig struct {
+	override NodeConfigOverride
+	network  string
+	revision uint64
+}
+
 func NewMem() *Mem {
 	return &Mem{
-		networks: make(map[string]Network),
-		nodes:    make(map[string]Node),
-		relays:   make(map[string]Relay),
-		nextACL:  1,
-		tokens:   make(map[string]*memToken),
-		tokenIdx: make(map[string]*memToken),
-		known:    make(map[string]KnownPeer),
+		networks:    make(map[string]Network),
+		nodes:       make(map[string]Node),
+		relays:      make(map[string]Relay),
+		nextACL:     1,
+		tokens:      make(map[string]*memToken),
+		tokenIdx:    make(map[string]*memToken),
+		known:       make(map[string]KnownPeer),
+		nodeConfigs: make(map[string]memNodeConfig),
 	}
 }
 
@@ -48,6 +58,9 @@ func (m *Mem) CreateNetwork(_ context.Context, n Network) error {
 	}
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
+	}
+	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
+		n.DefaultConfig = SystemDefaultConfig()
 	}
 	m.networks[n.ID] = n
 	return nil
@@ -368,4 +381,76 @@ func (m *Mem) ListKnownPeers(_ context.Context) ([]KnownPeer, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
 	return out, nil
+}
+
+func (m *Mem) UpdateNetworkConfig(_ context.Context, network string, cfg NodeConfig) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.networks[network]
+	if !ok {
+		return 0, ErrNotFound
+	}
+	cfg.ReachableSubnets = append([]string(nil), cfg.ReachableSubnets...)
+	n.DefaultConfig = cfg
+	n.ConfigRevision++
+	m.networks[network] = n
+	m.revision++ // 配置变更走既有 revision 同步通道
+	return n.ConfigRevision, nil
+}
+
+func (m *Mem) GetNodeConfig(_ context.Context, peerID string) (NodeConfigOverride, uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	c, ok := m.nodeConfigs[peerID]
+	if !ok {
+		return NodeConfigOverride{}, 0, ErrNotFound
+	}
+	return cloneOverride(c.override), c.revision, nil
+}
+
+func (m *Mem) PutNodeConfig(_ context.Context, peerID, network string, override NodeConfigOverride) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	rev := m.nodeConfigs[peerID].revision + 1
+	m.nodeConfigs[peerID] = memNodeConfig{override: cloneOverride(override), network: network, revision: rev}
+	m.revision++ // 配置变更走既有 revision 同步通道
+	return rev, nil
+}
+
+func (m *Mem) DeleteNodeConfig(_ context.Context, peerID string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.nodeConfigs[peerID]; !ok {
+		return ErrNotFound
+	}
+	delete(m.nodeConfigs, peerID)
+	return nil
+}
+
+func (m *Mem) GetRelayConfig(_ context.Context) (RelayConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.relayConfig == nil {
+		return SystemDefaultRelayConfig(), nil
+	}
+	return *m.relayConfig, nil
+}
+
+func (m *Mem) UpdateRelayConfig(_ context.Context, cfg RelayConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	c := cfg
+	m.relayConfig = &c
+	return nil
+}
+
+// cloneOverride 复制覆盖结构（切片与字符串指针深拷贝；数值指针不可变共享）。
+func cloneOverride(o NodeConfigOverride) NodeConfigOverride {
+	out := o
+	out.ReachableSubnets = append([]string(nil), o.ReachableSubnets...)
+	if o.Region != nil {
+		r := *o.Region
+		out.Region = &r
+	}
+	return out
 }

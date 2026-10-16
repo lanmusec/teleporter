@@ -240,9 +240,26 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	// 网段以中心为准：首次入网采纳声明值；已有记录时忽略声明漂移（仅告警）。
+	// 网段以中心为准，三级权威：节点覆盖 > 中心既有记录 > 首次声明值。
 	subnets, authoritative := declaredNets, declared
-	if hasExisting {
+	override, _, ovErr := s.store.GetNodeConfig(ctx, remote.String())
+	hasOverride := ovErr == nil
+	if ovErr != nil && !errors.Is(ovErr, store.ErrNotFound) {
+		s.log.Error("load node config", "peer", remote.String(), "err", ovErr)
+		return errResp("internal", "store failure")
+	}
+	if hasOverride && len(override.ReachableSubnets) > 0 {
+		authoritative = override.ReachableSubnets
+		subnets, err = parseSubnets(authoritative)
+		if err != nil {
+			s.log.Error("node config reachable_subnets invalid", "peer", remote.String(), "err", err)
+			return errResp("internal", "store failure")
+		}
+		if !equalStrings(declared, authoritative) {
+			s.log.Info("reachable_subnets overridden by node config",
+				"peer", remote.String(), "declared", declared, "center", authoritative)
+		}
+	} else if hasExisting {
 		if !equalStrings(declared, existing.ReachableSubnets) {
 			s.log.Warn("reachable_subnets drift: keeping center value",
 				"peer", remote.String(), "declared", declared, "center", existing.ReachableSubnets)
@@ -337,14 +354,64 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
 
+	cfgP, err := s.effectiveNodeConfig(ctx, rec)
+	if err != nil {
+		s.log.Error("build effective config", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	resp.Config = cfgP
+
 	s.log.Info("node registered",
 		"peer", remote.String(),
 		"network", network,
 		"subnets", authoritative,
 		"vnets", vnetStrings(assignments),
+		"config_revision", cfgP.ConfigRevision,
 		"revision", rev,
 	)
 	return &protocol.Response{Kind: &protocol.Response_Register{Register: resp}}
+}
+
+// effectiveNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（完整下发）。
+// 网段三级权威：节点覆盖 > 节点记录 > 空。config_revision = 网络默认 revision
+// + 节点覆盖 revision（任一变更即递增，供"是否落后"指示与热更判定；
+// 注：两层配置变更同时会递增全局 revision，走既有 Sync 通道即时下发）。
+func (s *Server) effectiveNodeConfig(ctx context.Context, node store.Node) (*protocol.NodeConfig, error) {
+	net, err := s.store.GetNetwork(ctx, node.Network)
+	if err != nil {
+		return nil, fmt.Errorf("load network %s: %w", node.Network, err)
+	}
+	ov, ovRev, err := s.store.GetNodeConfig(ctx, node.PeerID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
+		return nil, fmt.Errorf("load node config %s: %w", node.PeerID, err)
+	}
+	merged := store.MergeNodeConfig(net.DefaultConfig, ov, node.ReachableSubnets)
+	return nodeConfigToProto(merged, node.Network, net.ConfigRevision+ovRev), nil
+}
+
+func nodeConfigToProto(c store.NodeConfig, network string, revision uint64) *protocol.NodeConfig {
+	return &protocol.NodeConfig{
+		ConfigRevision:     revision,
+		Network:            network,
+		ReachableSubnets:   c.ReachableSubnets,
+		RenewIntervalSec:   c.RenewIntervalSec,
+		TunMtu:             c.TunMTU,
+		MssClamp:           c.MSSClamp,
+		DatapathEnabled:    c.DatapathEnabled,
+		Region:             c.Region,
+		MaxReservations:    c.MaxReservations,
+		CircuitDurationSec: c.CircuitDurationSec,
+		CircuitDataBytes:   c.CircuitDataBytes,
+	}
+}
+
+func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {
+	return &protocol.NodeConfig{
+		Region:             rc.Region,
+		MaxReservations:    rc.MaxReservations,
+		CircuitDurationSec: rc.CircuitDurationSec,
+		CircuitDataBytes:   rc.CircuitDataBytes,
+	}
 }
 
 // resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭 enroll token
@@ -503,11 +570,17 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 		}
 	}
 
+	// region 与配额由中心配置填写（登记职责收敛为上报可达地址）
+	rc, err := s.store.GetRelayConfig(ctx)
+	if err != nil {
+		s.log.Error("load relay config", "err", err)
+		return errResp("internal", "store failure")
+	}
 	rec := store.Relay{
 		PeerID:          remote.String(),
 		Addrs:           req.Addrs,
-		Region:          req.Region,
-		MaxReservations: req.MaxReservations,
+		Region:          rc.Region,
+		MaxReservations: rc.MaxReservations,
 		LastSeen:        time.Now(),
 	}
 	if err := s.store.PutRelay(ctx, rec); err != nil {
@@ -516,8 +589,8 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 	}
 	s.log.Info("relay registered",
 		"peer", remote.String(),
-		"region", req.Region,
-		"max_reservations", req.MaxReservations,
+		"region", rc.Region,
+		"max_reservations", rc.MaxReservations,
 		"addrs", len(req.Addrs),
 	)
 
@@ -527,7 +600,7 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 		return errResp("internal", "store failure")
 	}
 	return &protocol.Response{Kind: &protocol.Response_RegisterRelay{
-		RegisterRelay: &protocol.RegisterRelayResp{Revision: rev},
+		RegisterRelay: &protocol.RegisterRelayResp{Revision: rev, Config: relayConfigToProto(rc)},
 	}}
 }
 
@@ -579,6 +652,12 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		return errResp("internal", "store failure")
 	}
 	resp := &protocol.SyncResp{Revision: rev, Network: network}
+	cfgP, err := s.effectiveNodeConfig(ctx, requester)
+	if err != nil {
+		s.log.Error("build effective config", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	resp.Config = cfgP
 	routeCount := 0
 	for _, r := range routes {
 		if r.Network != network {

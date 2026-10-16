@@ -6,33 +6,31 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/host"
 	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 
 	"github.com/njarr/overlink/internal/config"
 	"github.com/njarr/overlink/internal/p2p"
+	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 )
 
+// LimitsConfig 是本地资源类参数；region 与配额（MaxReservations、电路限额）
+// 由中心配置下发（NodeConfig），不再本地配置、不再自报。
 type LimitsConfig struct {
-	// MaxReservations 是全网预留槽位上限；MaxCircuits 是每个对等体的并发电路数上限。
-	MaxReservations int             `yaml:"max_reservations"`
-	MaxCircuits     int             `yaml:"max_circuits"`
-	ReservationTTL  config.Duration `yaml:"reservation_ttl"`
-	// CircuitDuration / CircuitDataBytes 是单条电路的重置限额（时长、每方向字节数）。
-	CircuitDuration  config.Duration `yaml:"circuit_duration"`
-	CircuitDataBytes int64           `yaml:"circuit_data_bytes"`
-	BufferSize       int             `yaml:"buffer_size"`
+	MaxCircuits    int             `yaml:"max_circuits"`
+	ReservationTTL config.Duration `yaml:"reservation_ttl"`
+	BufferSize     int             `yaml:"buffer_size"`
 }
 
 type Config struct {
-	Listen            []string     `yaml:"listen"`
-	IdentityKey       string       `yaml:"identity_key"`
-	PrivateNetworkKey string       `yaml:"private_network_key"`
-	OlregEndpoints    []string     `yaml:"olreg_endpoints"`
-	Region            string       `yaml:"region"`
+	Listen            []string        `yaml:"listen"`
+	IdentityKey       string          `yaml:"identity_key"`
+	PrivateNetworkKey string          `yaml:"private_network_key"`
+	OlregEndpoints    []string        `yaml:"olreg_endpoints"`
 	RegisterInterval  config.Duration `yaml:"register_interval"`
-	Limits            LimitsConfig `yaml:"limits"`
-	Log               config.Log   `yaml:"log"`
+	Limits            LimitsConfig    `yaml:"limits"`
+	Log               config.Log      `yaml:"log"`
 }
 
 type file struct {
@@ -44,12 +42,9 @@ func DefaultConfig() *Config {
 		Listen:           []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
 		RegisterInterval: config.Duration(30 * time.Second),
 		Limits: LimitsConfig{
-			MaxReservations:  4096,
-			MaxCircuits:      16,
-			ReservationTTL:   config.Duration(time.Hour),
-			CircuitDuration:  config.Duration(2 * time.Minute),
-			CircuitDataBytes: 128 << 20,
-			BufferSize:       2048,
+			MaxCircuits:    16,
+			ReservationTTL: config.Duration(time.Hour),
+			BufferSize:     2048,
 		},
 		Log: config.Log{Level: "info"},
 	}
@@ -76,20 +71,14 @@ func (c *Config) Validate() error {
 	if c.RegisterInterval.D() <= 0 {
 		return errors.New("register_interval: must be positive")
 	}
-	if c.Limits.MaxReservations <= 0 {
-		return errors.New("limits.max_reservations: must be positive")
-	}
 	if c.Limits.MaxCircuits <= 0 {
 		return errors.New("limits.max_circuits: must be positive")
 	}
 	if c.Limits.ReservationTTL.D() <= 0 {
 		return errors.New("limits.reservation_ttl: must be positive")
 	}
-	if c.Limits.CircuitDuration.D() <= 0 {
-		return errors.New("limits.circuit_duration: must be positive")
-	}
-	if c.Limits.CircuitDataBytes <= 0 {
-		return errors.New("limits.circuit_data_bytes: must be positive")
+	if c.Limits.BufferSize <= 0 {
+		return errors.New("limits.buffer_size: must be positive")
 	}
 	return nil
 }
@@ -106,56 +95,99 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer node.Close()
 
-	// 直接构造 relay 服务（不经 libp2p.EnableRelayService 的"公网可达"门控：
-	// 是否对外服务由部署决定，NAT 后的测试/内网环境也需要能跑）。
-	// 从 DefaultResources 出发覆盖：WithResources 是整体替换，未显式设置
-	// 的约束字段会变成 0 值（如 MaxReservationsPerIP=0 将拒绝一切预留）。
-	res := relayv2.DefaultResources()
-	res.MaxReservations = cfg.Limits.MaxReservations
-	res.MaxCircuits = cfg.Limits.MaxCircuits
-	res.ReservationTTL = cfg.Limits.ReservationTTL.D()
-	res.BufferSize = cfg.Limits.BufferSize
-	res.Limit = &relayv2.RelayLimit{
-		Duration: cfg.Limits.CircuitDuration.D(),
-		Data:     cfg.Limits.CircuitDataBytes,
-	}
-	relaySvc, err := relayv2.New(node.Host, relayv2.WithResources(res))
-	if err != nil {
-		return err
-	}
-	defer relaySvc.Close()
-
 	log.Info("olrel host ready",
 		"peer_id", node.Host.ID().String(),
 		"addrs", node.AddrStrings(),
-		"region", cfg.Region,
-		"max_reservations", cfg.Limits.MaxReservations,
 	)
 
 	if err := node.DialAndPing(ctx, log, connect); err != nil {
 		return err
 	}
 
+	// 中继配置中心权威且不可自举：先向 olreg 登记（仅上报地址）拿到配置，
+	// 再按配置构造 relay 服务。中心不可达则启动失败（不静默走本地值）。
 	client, err := regclient.New(node.Host, cfg.OlregEndpoints, cfg.RegisterInterval.D(), log)
 	if err != nil {
 		return err
 	}
-	go registerLoop(ctx, client, cfg, log)
+	rc, err := firstRegister(ctx, client, log)
+	if err != nil {
+		return err
+	}
+	log.Info("relay config adopted from olreg",
+		"region", rc.Region,
+		"max_reservations", rc.MaxReservations,
+		"circuit_duration_sec", rc.CircuitDurationSec,
+		"circuit_data_bytes", rc.CircuitDataBytes,
+	)
+
+	relaySvc, err := newRelayService(node.Host, rc, cfg.Limits)
+	if err != nil {
+		return err
+	}
+	defer relaySvc.Close()
+
+	log.Info("olrel relay service ready", "region", rc.Region, "max_reservations", rc.MaxReservations)
+
+	go registerLoop(ctx, client, cfg, rc, log)
 
 	<-ctx.Done()
 	log.Info("olrel shutting down")
 	return nil
 }
 
-// registerLoop 周期向注册中心登记（登记即续期；失败退避重试）。
-func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, log *slog.Logger) {
-	params := regclient.RelayParams{
-		Region:          cfg.Region,
-		MaxReservations: uint32(cfg.Limits.MaxReservations),
-	}
+// firstRegister 阻塞直至首次登记成功或 ctx 结束。
+func firstRegister(ctx context.Context, client *regclient.Client, log *slog.Logger) (*protocol.NodeConfig, error) {
 	backoff := time.Second
 	for ctx.Err() == nil {
-		if err := client.RegisterRelay(ctx, params); err != nil {
+		rc, err := client.RegisterRelay(ctx)
+		if err == nil {
+			return rc, nil
+		}
+		log.Warn("relay register failed", "err", err, "retry_in", backoff.String())
+		if !sleepCtx(ctx, backoff) {
+			break
+		}
+		backoff = min(backoff*2, 30*time.Second)
+	}
+	return nil, ctx.Err()
+}
+
+// newRelayService 按中心配置（配额/电路限额）+ 本地资源参数构造 relay 服务。
+// 直接构造（不经 libp2p.EnableRelayService 的"公网可达"门控：是否对外服务由
+// 部署决定，NAT 后的测试/内网环境也需要能跑）。WithResources 是整体替换，须
+// 从 DefaultResources 出发覆盖（未设置字段取 0 会拒绝一切预留）。
+func newRelayService(h host.Host, rc *protocol.NodeConfig, lim LimitsConfig) (*relayv2.Relay, error) {
+	if rc.MaxReservations == 0 {
+		return nil, errors.New("center relay config invalid: max_reservations is 0")
+	}
+	res := relayv2.DefaultResources()
+	res.MaxReservations = int(rc.MaxReservations)
+	res.MaxCircuits = lim.MaxCircuits
+	res.ReservationTTL = lim.ReservationTTL.D()
+	res.BufferSize = lim.BufferSize
+	res.Limit = &relayv2.RelayLimit{
+		Duration: time.Duration(rc.CircuitDurationSec) * time.Second,
+		Data:     int64(rc.CircuitDataBytes),
+	}
+	return relayv2.New(h, relayv2.WithResources(res))
+}
+
+// registerLoop 周期向注册中心登记（登记即续期；失败退避重试），
+// 并响应中心配置变更：region 由中心存储即时生效（登记值），
+// 配额（预留/电路限额）作用于 relay 服务构造参数 → 变更提示重启。
+func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, first *protocol.NodeConfig, log *slog.Logger) {
+	current := first
+	backoff := time.Second
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(cfg.RegisterInterval.D()):
+		}
+
+		rc, err := client.RegisterRelay(ctx)
+		if err != nil {
 			log.Warn("relay register failed", "err", err, "retry_in", backoff.String())
 			if !sleepCtx(ctx, backoff) {
 				return
@@ -163,14 +195,20 @@ func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, lo
 			backoff = min(backoff*2, 30*time.Second)
 			continue
 		}
-		log.Info("relay registered with olreg", "region", cfg.Region)
 		backoff = time.Second
 
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(cfg.RegisterInterval.D()):
+		if rc.Region != current.Region {
+			log.Info("relay region updated by center", "old", current.Region, "new", rc.Region)
 		}
+		if rc.MaxReservations != current.MaxReservations ||
+			rc.CircuitDurationSec != current.CircuitDurationSec ||
+			rc.CircuitDataBytes != current.CircuitDataBytes {
+			log.Warn("relay quota changed by center: restart required to apply",
+				"old_max_reservations", current.MaxReservations, "new_max_reservations", rc.MaxReservations,
+				"old_circuit_duration_sec", current.CircuitDurationSec, "new_circuit_duration_sec", rc.CircuitDurationSec,
+				"old_circuit_data_bytes", current.CircuitDataBytes, "new_circuit_data_bytes", rc.CircuitDataBytes)
+		}
+		current = rc
 	}
 }
 

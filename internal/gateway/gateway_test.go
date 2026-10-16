@@ -28,7 +28,7 @@ olgw:
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.TUN.Name != "tun0" || cfg.TUN.MTU != 1350 {
+	if cfg.TUN.Name != "tun0" {
 		t.Fatalf("tun defaults not applied: %+v", cfg.TUN)
 	}
 	if len(cfg.Listen) == 0 {
@@ -51,13 +51,13 @@ func TestValidateEnrollmentGate(t *testing.T) {
 
 	// 无 token 且无缓存 → 拒绝
 	c := base()
-	c.ACLFile = filepath.Join(t.TempDir(), "state.json")
+	c.StateCache = filepath.Join(t.TempDir(), "state.json")
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "enroll_token") {
 		t.Fatalf("validate = %v, want enroll_token error", err)
 	}
 
 	// 无 token 但有缓存（曾入网）→ 放行（重启凭 known_peers 免 token）
-	if err := saveStateCache(c.ACLFile, &regclient.State{Revision: 1}); err != nil {
+	if err := saveStateCache(c.StateCache, &regclient.State{Revision: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Validate(); err != nil {

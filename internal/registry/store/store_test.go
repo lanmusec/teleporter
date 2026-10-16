@@ -32,6 +32,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if got, err := s.GetNetwork(ctx, "net-a"); err != nil || got.Name != "厂区A" || !got.CreatedAt.Equal(now) {
 		t.Fatalf("GetNetwork = %+v, %v", got, err)
+	} else if got.DefaultConfig.RenewIntervalSec != 20 || !got.DefaultConfig.MSSClamp || !got.DefaultConfig.DatapathEnabled || got.ConfigRevision != 0 {
+		t.Fatalf("建网应种子系统默认配置: %+v", got)
 	}
 	if _, err := s.GetNetwork(ctx, "ghost"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetNetwork(absent) err = %v, want ErrNotFound", err)
@@ -330,6 +332,69 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if err := s.DeleteNode(ctx, "peerA"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteNode(again) err = %v, want ErrNotFound", err)
+	}
+
+	// —— C2 配置：网络默认 / 节点覆盖 / 中继 ——
+
+	if err := s.CreateNetwork(ctx, Network{ID: "net-cfg"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.UpdateNetworkConfig(ctx, "ghost", SystemDefaultConfig()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateNetworkConfig(ghost) err = %v, want ErrNotFound", err)
+	}
+	cfg := SystemDefaultConfig()
+	cfg.RenewIntervalSec = 7
+	cfg.ReachableSubnets = []string{"10.9.0.0/16"}
+	revCfg, err := s.UpdateNetworkConfig(ctx, "net-cfg", cfg)
+	if err != nil || revCfg != 1 {
+		t.Fatalf("UpdateNetworkConfig = %d, %v", revCfg, err)
+	}
+	revCfg2, err := s.UpdateNetworkConfig(ctx, "net-cfg", cfg)
+	if err != nil || revCfg2 != 2 {
+		t.Fatalf("UpdateNetworkConfig#2 = %d, %v", revCfg2, err)
+	}
+	gotNet, err := s.GetNetwork(ctx, "net-cfg")
+	if err != nil || gotNet.DefaultConfig.RenewIntervalSec != 7 || gotNet.ConfigRevision != 2 || len(gotNet.DefaultConfig.ReachableSubnets) != 1 {
+		t.Fatalf("GetNetwork cfg = %+v, %v", gotNet, err)
+	}
+
+	if _, _, err := s.GetNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNodeConfig(absent) err = %v, want ErrNotFound", err)
+	}
+	irt := uint32(33)
+	ov := NodeConfigOverride{ReachableSubnets: []string{"172.16.0.0/24"}, RenewIntervalSec: &irt}
+	revN, err := s.PutNodeConfig(ctx, "peer-cfg", "net-cfg", ov)
+	if err != nil || revN != 1 {
+		t.Fatalf("PutNodeConfig = %d, %v", revN, err)
+	}
+	revN2, err := s.PutNodeConfig(ctx, "peer-cfg", "net-cfg", ov)
+	if err != nil || revN2 != 2 {
+		t.Fatalf("PutNodeConfig#2 = %d, %v", revN2, err)
+	}
+	gotOv, gotRev, err := s.GetNodeConfig(ctx, "peer-cfg")
+	if err != nil || gotRev != 2 || gotOv.RenewIntervalSec == nil || *gotOv.RenewIntervalSec != 33 || len(gotOv.ReachableSubnets) != 1 {
+		t.Fatalf("GetNodeConfig = %+v %d, %v", gotOv, gotRev, err)
+	}
+	if err := s.DeleteNodeConfig(ctx, "peer-cfg"); err != nil {
+		t.Fatalf("DeleteNodeConfig: %v", err)
+	}
+	if _, _, err := s.GetNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNodeConfig(after delete) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteNodeConfig(again) err = %v, want ErrNotFound", err)
+	}
+
+	rc, err := s.GetRelayConfig(ctx)
+	if err != nil || rc.MaxReservations != 4096 || rc.Region != "default" {
+		t.Fatalf("GetRelayConfig default = %+v, %v", rc, err)
+	}
+	if err := s.UpdateRelayConfig(ctx, RelayConfig{Region: "sh-1", MaxReservations: 8, CircuitDurationSec: 60, CircuitDataBytes: 1 << 20}); err != nil {
+		t.Fatalf("UpdateRelayConfig: %v", err)
+	}
+	rc, err = s.GetRelayConfig(ctx)
+	if err != nil || rc.Region != "sh-1" || rc.MaxReservations != 8 || rc.CircuitDurationSec != 60 {
+		t.Fatalf("GetRelayConfig = %+v, %v", rc, err)
 	}
 }
 

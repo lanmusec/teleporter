@@ -323,8 +323,19 @@ func TestRegisterAndListRelays(t *testing.T) {
 	cli, node := newTestClient(t, env)
 	ctx := context.Background()
 
-	if err := cli.RegisterRelay(ctx, regclient.RelayParams{Region: "test", MaxReservations: 7}); err != nil {
+	// 中心配置中继 region/配额（登记方不再自报）
+	if err := env.store.UpdateRelayConfig(ctx, store.RelayConfig{
+		Region: "test", MaxReservations: 7, CircuitDurationSec: 60, CircuitDataBytes: 1 << 20,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rc, err := cli.RegisterRelay(ctx)
+	if err != nil {
 		t.Fatalf("register relay: %v", err)
+	}
+	if rc == nil || rc.Region != "test" || rc.MaxReservations != 7 || rc.CircuitDurationSec != 60 {
+		t.Fatalf("relay config resp = %+v", rc)
 	}
 	relays, err := cli.ListRelays(ctx)
 	if err != nil {
@@ -335,7 +346,7 @@ func TestRegisterAndListRelays(t *testing.T) {
 	}
 	r := relays[0]
 	if peer.ID(r.PeerId) != node.Host.ID() || r.Region != "test" || r.MaxReservations != 7 || len(r.Addrs) == 0 {
-		t.Fatalf("relay = %+v", r)
+		t.Fatalf("relay = %+v（region/配额应来自中心配置）", r)
 	}
 
 	_, err = cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_RegisterRelay{
@@ -344,6 +355,83 @@ func TestRegisterAndListRelays(t *testing.T) {
 	var regErr *regclient.RegistryError
 	if !errors.As(err, &regErr) || regErr.Code != "peer_mismatch" {
 		t.Fatalf("register relay with wrong peer: err = %v, want peer_mismatch", err)
+	}
+}
+
+// TestNodeConfigDelivery 覆盖 C2 验收：网络默认 ⊕ 节点覆盖合成下发；
+// 配置变更走 revision 同步通道（Sync 携带新配置）。
+func TestNodeConfigDelivery(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, cliNode := newTestClient(t, env)
+	ctx := context.Background()
+
+	// 首次注册：系统默认配置（种子）+ 声明网段
+	resp, err := cli.Register(ctx, regclient.Params{
+		EnrollToken:      env.mintToken(t, "net-a"),
+		ReachableSubnets: []string{"192.168.1.0/24"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := resp.Config
+	if cfg == nil {
+		t.Fatal("RegisterResp 应携带完整 NodeConfig")
+	}
+	if cfg.RenewIntervalSec != 20 || cfg.TunMtu != 1350 || !cfg.MssClamp || !cfg.DatapathEnabled {
+		t.Fatalf("系统默认配置 = %+v", cfg)
+	}
+	if len(cfg.ReachableSubnets) != 1 || cfg.ReachableSubnets[0] != "192.168.1.0/24" || cfg.Network != "net-a" {
+		t.Fatalf("config 网段/归属 = %+v", cfg)
+	}
+
+	// 网络默认配置调整 → 重注册（免 token）即生效
+	nc := store.SystemDefaultConfig()
+	nc.RenewIntervalSec = 5
+	nc.MSSClamp = false
+	if _, err := env.store.UpdateNetworkConfig(ctx, "net-a", nc); err != nil {
+		t.Fatal(err)
+	}
+	resp2, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Config.RenewIntervalSec != 5 || resp2.Config.MssClamp {
+		t.Fatalf("网络默认配置未生效: %+v", resp2.Config)
+	}
+	if resp2.Config.ConfigRevision == 0 {
+		t.Fatal("config_revision 应随配置变更递增")
+	}
+
+	// 节点覆盖：只改指定项（tun_mtu + mss 回开），网段纠偏（override 网段成为权威）
+	mtu := uint32(1400)
+	mss := true
+	ov := store.NodeConfigOverride{TunMTU: &mtu, MSSClamp: &mss, ReachableSubnets: []string{"192.168.9.0/24"}}
+	if _, err := env.store.PutNodeConfig(ctx, cliNode.Host.ID().String(), "net-a", ov); err != nil {
+		t.Fatal(err)
+	}
+	resp3, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c3 := resp3.Config
+	if c3.TunMtu != 1400 || !c3.MssClamp || c3.RenewIntervalSec != 5 {
+		t.Fatalf("节点覆盖合成错误: %+v", c3)
+	}
+	if len(c3.ReachableSubnets) != 1 || c3.ReachableSubnets[0] != "192.168.9.0/24" {
+		t.Fatalf("override 网段应成为权威: %+v", c3)
+	}
+	if len(resp3.Vnets) != 1 || resp3.Vnets[0].RealSubnet != "192.168.9.0/24" {
+		t.Fatalf("虚拟段应按 override 网段分配: %+v", resp3.Vnets)
+	}
+
+	// Sync 也携带最新配置
+	syncResp, err := cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := syncResp.GetSync().Config
+	if sc == nil || sc.TunMtu != 1400 || sc.ConfigRevision != c3.ConfigRevision {
+		t.Fatalf("Sync 配置 = %+v，want 与注册一致", sc)
 	}
 }
 

@@ -13,37 +13,31 @@ import (
 	"github.com/njarr/overlink/internal/config"
 	"github.com/njarr/overlink/internal/metrics"
 	"github.com/njarr/overlink/internal/p2p"
+	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/version"
 )
 
+// TUNConfig 仅保留设备名（资源类）；MTU 由中心 NodeConfig 下发。
 type TUNConfig struct {
 	Name string `yaml:"name"`
-	MTU  int    `yaml:"mtu"`
-}
-
-type DatapathConfig struct {
-	// Enabled 打开 TUN 数据面（需 CAP_NET_ADMIN）；关闭时网关仅提供控制面。
-	Enabled bool `yaml:"enabled"`
-	// MSSClamp 在 TCP SYN 上夹紧 MSS，避免经 1350 MTU 隧道时产生分片。
-	MSSClamp bool `yaml:"mss_clamp"`
 }
 
 type Config struct {
 	// EnrollToken 是首次入网令牌（ol-enr-...，控制台签发）；首次注册后可从本地移除
 	// （重启凭状态缓存 + 中心 known_peers 免 token）。
-	EnrollToken       string          `yaml:"enroll_token"`
-	Listen            []string        `yaml:"listen"`
-	IdentityKey       string          `yaml:"identity_key"`
-	PrivateNetworkKey string          `yaml:"private_network_key"`
-	OlregEndpoints    []string        `yaml:"olreg_endpoints"`
-	ReachableSubnets  []string        `yaml:"reachable_subnets"`
-	RenewInterval     config.Duration `yaml:"renew_interval"`
-	TUN               TUNConfig       `yaml:"tun"`
-	Datapath          DatapathConfig  `yaml:"datapath"`
-	ACLFile           string          `yaml:"acl_file"`
-	MetricsListen     string          `yaml:"metrics_listen"`
-	Log               config.Log      `yaml:"log"`
+	EnrollToken       string   `yaml:"enroll_token"`
+	Listen            []string `yaml:"listen"`
+	IdentityKey       string   `yaml:"identity_key"`
+	PrivateNetworkKey string   `yaml:"private_network_key"`
+	OlregEndpoints    []string `yaml:"olreg_endpoints"`
+	// ReachableSubnets 是首次注册的网段声明值；此后中心权威（NodeConfig 下发）。
+	ReachableSubnets []string `yaml:"reachable_subnets"`
+	// StateCache 持久化控制面快照（配置+路由+ACL），兼作降级与"曾入网"凭据。
+	StateCache    string     `yaml:"state_cache"`
+	MetricsListen string     `yaml:"metrics_listen"`
+	TUN           TUNConfig  `yaml:"tun"`
+	Log           config.Log `yaml:"log"`
 }
 
 type file struct {
@@ -52,11 +46,9 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		Listen:        []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		RenewInterval: config.Duration(20 * time.Second),
-		TUN:           TUNConfig{Name: "tun0", MTU: 1350},
-		Datapath:      DatapathConfig{Enabled: true, MSSClamp: true},
-		Log:           config.Log{Level: "info"},
+		Listen: []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		TUN:    TUNConfig{Name: "tun0"},
+		Log:    config.Log{Level: "info"},
 	}
 }
 
@@ -79,11 +71,8 @@ func (c *Config) Validate() error {
 		return errors.New("olreg_endpoints: at least one endpoint is required")
 	}
 	// 无 token 且无本地入网凭据（状态缓存）→ 拒绝启动，不静默绕过准入。
-	if c.EnrollToken == "" && loadStateCache(c.ACLFile) == nil {
+	if c.EnrollToken == "" && loadStateCache(c.StateCache) == nil {
 		return errors.New("enroll_token: required for first enrollment (no cached state found); issue a token via the olreg admin API")
-	}
-	if c.RenewInterval.D() <= 0 {
-		return errors.New("renew_interval: must be positive")
 	}
 	if len(c.ReachableSubnets) == 0 {
 		return errors.New("reachable_subnets: at least one subnet is required")
@@ -95,9 +84,6 @@ func (c *Config) Validate() error {
 	}
 	if c.TUN.Name == "" {
 		return errors.New("tun.name: required")
-	}
-	if c.TUN.MTU <= 0 {
-		return errors.New("tun.mtu: must be positive")
 	}
 	return nil
 }
@@ -131,7 +117,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 
 	// 先启动注册与中继预留（产生首个经中继观测的公网地址，DCUtR 服务由此激活），
 	// 再做调试连接——避免对端在打洞处理器就绪前触发。
-	client, err := regclient.New(node.Host, cfg.OlregEndpoints, cfg.RenewInterval.D(), log)
+	// 续约间隔先以 bootstrap 值启动，NodeConfig 到达后热更为中心值。
+	client, err := regclient.New(node.Host, cfg.OlregEndpoints, bootstrapRenewEvery, log)
 	if err != nil {
 		return err
 	}
@@ -151,20 +138,28 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}()
 	// 入网凭据：注册成功即落一次状态缓存（之后 token 可从配置移除；
 	// 重启凭缓存 + 中心 known_peers 免 token，并作为 olreg 不可达时的降级依据）。
-	go saveFirstStateCache(ctx, client, cfg.ACLFile, log)
+	go saveFirstStateCache(ctx, client, cfg.StateCache, log)
 	go runRelayManager(ctx, node, client, log, relayMetrics)
+	go watchConfig(ctx, client, log)
 
+	// 数据面参数（开关/MTU/MSS）全部来自中心 NodeConfig：等待首个配置
+	// （中心暂不可达时回退状态缓存），关闭或取不到配置则不启动数据面。
 	dpDone := make(chan struct{})
-	if cfg.Datapath.Enabled {
-		go func() {
-			defer close(dpDone)
-			if err := runDatapath(ctx, node, client, cfg, log, metricsReg); err != nil {
-				log.Error("datapath exited", "err", err)
-			}
-		}()
-	} else {
-		close(dpDone)
-	}
+	go func() {
+		defer close(dpDone)
+		conf := waitConfig(ctx, client, cfg.StateCache, log)
+		if conf == nil {
+			log.Warn("no node config available, datapath not started")
+			return
+		}
+		if !conf.DatapathEnabled {
+			log.Info("datapath disabled by center config", "config_revision", conf.ConfigRevision)
+			return
+		}
+		if err := runDatapath(ctx, node, client, cfg, conf, log, metricsReg); err != nil {
+			log.Error("datapath exited", "err", err)
+		}
+	}()
 
 	if len(connect) > 0 {
 		if connectDelay > 0 {
@@ -223,5 +218,87 @@ func saveFirstStateCache(ctx context.Context, client *regclient.Client, path str
 			}
 			return
 		}
+	}
+}
+
+// bootstrapRenewEvery 是 NodeConfig 到达前的续约间隔引导值（随后热更为中心值）。
+const bootstrapRenewEvery = 20 * time.Second
+
+// waitConfig 等待首个完整 NodeConfig：先等实时配置（3s），超时回退状态缓存
+// （降级自洽），两者都无则继续等待实时配置到达。
+func waitConfig(ctx context.Context, client *regclient.Client, stateCachePath string, log *slog.Logger) *protocol.NodeConfig {
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if st := client.State(); st != nil && st.Config != nil {
+			return st.Config
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	if st := loadStateCache(stateCachePath); st != nil && st.Config != nil {
+		log.Info("using cached node config (center unreachable)", "config_revision", st.Config.ConfigRevision)
+		return st.Config
+	}
+	for {
+		if st := client.State(); st != nil && st.Config != nil {
+			return st.Config
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
+// watchConfig 应用中心配置的网关侧热更：续约间隔即时生效；tun_mtu / 数据面
+// 开关变更仅日志提示"待重启生效"（MSS 热更由数据面循环跟随 revision 处理）。
+func watchConfig(ctx context.Context, client *regclient.Client, log *slog.Logger) {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	var last *protocol.NodeConfig
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		st := client.State()
+		if st == nil || st.Config == nil {
+			continue
+		}
+		conf := st.Config
+		if last == nil {
+			client.SetRenewEvery(time.Duration(conf.RenewIntervalSec) * time.Second)
+			log.Info("node config adopted",
+				"network", conf.Network,
+				"config_revision", conf.ConfigRevision,
+				"renew_interval_sec", conf.RenewIntervalSec,
+				"tun_mtu", conf.TunMtu,
+				"mss_clamp", conf.MssClamp,
+				"datapath_enabled", conf.DatapathEnabled,
+			)
+			last = conf
+			continue
+		}
+		if conf.ConfigRevision == last.ConfigRevision {
+			continue
+		}
+		if conf.RenewIntervalSec != last.RenewIntervalSec {
+			client.SetRenewEvery(time.Duration(conf.RenewIntervalSec) * time.Second)
+			log.Info("config applied: renew interval",
+				"renew_interval_sec", conf.RenewIntervalSec,
+				"config_revision", conf.ConfigRevision)
+		}
+		if conf.TunMtu != last.TunMtu {
+			log.Warn("config change requires restart: tun_mtu", "old", last.TunMtu, "new", conf.TunMtu)
+		}
+		if conf.DatapathEnabled != last.DatapathEnabled {
+			log.Warn("config change requires restart: datapath_enabled", "old", last.DatapathEnabled, "new", conf.DatapathEnabled)
+		}
+		last = conf
 	}
 }

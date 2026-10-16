@@ -4,7 +4,7 @@ olrel:
   identity_key: /var/lib/overlink/olrel.key
   olreg_endpoints:
     - /dns4/olreg/udp/4001/quic-v1/p2p/__OLREG_PEER__
-  region: default
   register_interval: 30s
+  # region 与配额由中心下发（PUT /v1/relays/config），本地不再配置
   log:
     level: info

@@ -16,10 +16,111 @@ type Vnet struct {
 }
 
 // Network 是组网（多租户隔离单元）；网关单归属，跨网不可发现/不可路由。
+// DefaultConfig 是网络默认业务配置（建网时种子化为系统默认），对网内所有
+// 未被节点覆盖的项生效；ConfigRevision 随默认配置变更递增。
 type Network struct {
-	ID        string    `json:"id"`
-	Name      string    `json:"name"`
-	CreatedAt time.Time `json:"created_at"`
+	ID             string     `json:"id"`
+	Name           string     `json:"name"`
+	CreatedAt      time.Time  `json:"created_at"`
+	DefaultConfig  NodeConfig `json:"default_config"`
+	ConfigRevision uint64     `json:"config_revision"`
+}
+
+// NodeConfig 是中心下发的完整业务配置（网络默认配置与节点生效配置共用此形状）。
+// 字段与注册协议 NodeConfig 对齐；中继字段对网关无意义（反之亦然）。
+type NodeConfig struct {
+	ReachableSubnets   []string `json:"reachable_subnets"`
+	RenewIntervalSec   uint32   `json:"renew_interval_sec"`
+	TunMTU             uint32   `json:"tun_mtu"`
+	MSSClamp           bool     `json:"mss_clamp"`
+	DatapathEnabled    bool     `json:"datapath_enabled"`
+	Region             string   `json:"region"`
+	MaxReservations    uint32   `json:"max_reservations"`
+	CircuitDurationSec uint32   `json:"circuit_duration_sec"`
+	CircuitDataBytes   uint64   `json:"circuit_data_bytes"`
+}
+
+// SystemDefaultConfig 是系统默认业务配置（建网种子与中继种子同源）。
+func SystemDefaultConfig() NodeConfig {
+	return NodeConfig{
+		RenewIntervalSec:   20,
+		TunMTU:             1350,
+		MSSClamp:           true,
+		DatapathEnabled:    true,
+		MaxReservations:    4096,
+		CircuitDurationSec: 120,
+		CircuitDataBytes:   128 << 20,
+	}
+}
+
+// NodeConfigOverride 是节点级覆盖：nil 指针 = 未覆盖（沿用网络默认/节点记录），
+// 支持"只改某一项"。ReachableSubnets 非空时同样覆盖（预置/纠偏场景）。
+type NodeConfigOverride struct {
+	ReachableSubnets   []string `json:"reachable_subnets,omitempty"`
+	RenewIntervalSec   *uint32  `json:"renew_interval_sec,omitempty"`
+	TunMTU             *uint32  `json:"tun_mtu,omitempty"`
+	MSSClamp           *bool    `json:"mss_clamp,omitempty"`
+	DatapathEnabled    *bool    `json:"datapath_enabled,omitempty"`
+	Region             *string  `json:"region,omitempty"`
+	MaxReservations    *uint32  `json:"max_reservations,omitempty"`
+	CircuitDurationSec *uint32  `json:"circuit_duration_sec,omitempty"`
+	CircuitDataBytes   *uint64  `json:"circuit_data_bytes,omitempty"`
+}
+
+// RelayConfig 是中继业务配置（中心权威；中继不再自报 region/配额）。
+type RelayConfig struct {
+	Region             string `json:"region"`
+	MaxReservations    uint32 `json:"max_reservations"`
+	CircuitDurationSec uint32 `json:"circuit_duration_sec"`
+	CircuitDataBytes   uint64 `json:"circuit_data_bytes"`
+}
+
+func SystemDefaultRelayConfig() RelayConfig {
+	return RelayConfig{
+		Region:             "default",
+		MaxReservations:    4096,
+		CircuitDurationSec: 120,
+		CircuitDataBytes:   128 << 20,
+	}
+}
+
+// MergeNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（nil = 未覆盖）。
+// 网段三级来源：节点覆盖 > 节点记录（recordSubnets）> 空。
+func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordSubnets []string) NodeConfig {
+	out := base
+	if ov.RenewIntervalSec != nil {
+		out.RenewIntervalSec = *ov.RenewIntervalSec
+	}
+	if ov.TunMTU != nil {
+		out.TunMTU = *ov.TunMTU
+	}
+	if ov.MSSClamp != nil {
+		out.MSSClamp = *ov.MSSClamp
+	}
+	if ov.DatapathEnabled != nil {
+		out.DatapathEnabled = *ov.DatapathEnabled
+	}
+	if ov.Region != nil {
+		out.Region = *ov.Region
+	}
+	if ov.MaxReservations != nil {
+		out.MaxReservations = *ov.MaxReservations
+	}
+	if ov.CircuitDurationSec != nil {
+		out.CircuitDurationSec = *ov.CircuitDurationSec
+	}
+	if ov.CircuitDataBytes != nil {
+		out.CircuitDataBytes = *ov.CircuitDataBytes
+	}
+	subnets := recordSubnets
+	if len(ov.ReachableSubnets) > 0 {
+		subnets = ov.ReachableSubnets
+	}
+	if subnets == nil {
+		subnets = []string{}
+	}
+	out.ReachableSubnets = append([]string(nil), subnets...)
+	return out
 }
 
 type Node struct {
@@ -81,11 +182,25 @@ var (
 
 type Store interface {
 	// CreateNetwork 创建组网；ID 已存在返回 ErrExists。
+	// DefaultConfig 为零值时种子化为 SystemDefaultConfig。
 	CreateNetwork(ctx context.Context, n Network) error
 	GetNetwork(ctx context.Context, id string) (Network, error)
 	ListNetworks(ctx context.Context) ([]Network, error)
 	// DeleteNetwork 删除组网（是否允许删除由调用方按节点占用判断）；不存在返回 ErrNotFound。
 	DeleteNetwork(ctx context.Context, id string) error
+	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
+	UpdateNetworkConfig(ctx context.Context, network string, cfg NodeConfig) (uint64, error)
+
+	// GetNodeConfig 读取节点覆盖与其 revision；无覆盖返回 ErrNotFound。
+	GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error)
+	// PutNodeConfig 写入/替换节点覆盖并递增该节点 config_revision，返回新 revision。
+	PutNodeConfig(ctx context.Context, peerID, network string, override NodeConfigOverride) (uint64, error)
+	// DeleteNodeConfig 删除节点覆盖（吊销时随删）；不存在返回 ErrNotFound。
+	DeleteNodeConfig(ctx context.Context, peerID string) error
+
+	// GetRelayConfig 返回中心中继业务配置（未设置时回退系统默认）。
+	GetRelayConfig(ctx context.Context) (RelayConfig, error)
+	UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error
 
 	// PutNode 写入/替换节点记录并递增 revision，返回新 revision。
 	PutNode(ctx context.Context, n Node) (uint64, error)

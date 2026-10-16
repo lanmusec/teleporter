@@ -99,7 +99,6 @@ olrel:
   listen: [/ip4/203.0.114.2/udp/14072/quic-v1]
   identity_key: /tmp/overlink-matrix/olrel.key
   olreg_endpoints: [__OLREG__]
-  region: matrix
   register_interval: 10s
 EOF
 
@@ -140,6 +139,9 @@ run_mode() {
   PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
   # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 olreg 内存态全新）
   ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+  # 业务参数中心下发（C2）：加快续约；数据面/MTU/MSS 用系统默认
+  ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18097/v1/networks/main/config \
+    -d '{"renew_interval_sec":5,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null
   ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/tokens \
     -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
   [ -n "$ENROLL_TOKEN" ] || { echo "[$MODE] FAIL：未取到 enroll token"; exit 1; }
@@ -156,9 +158,7 @@ olgw:
   identity_key: /tmp/overlink-matrix/gw-$side.key
   olreg_endpoints: [/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_OLREG]
   reachable_subnets: [192.168.$lan.0/24]
-  renew_interval: 5s
   metrics_listen: 127.0.0.1:920$([ "$side" = a ] && echo 2 || echo 3)
-  datapath: {enabled: true, mss_clamp: true}
   log: {level: debug}
 EOF
     ip netns exec "ns-ol-gw-$side" ./bin/olgw -c "$WORK/olgw-$side.yaml" 2>"$WORK/gw-$side.log" & PIDS+=($!)
@@ -178,6 +178,13 @@ EOF
   HOST_A_VIRT=$(echo "$VN_A" | sed 's|\.0/[0-9]*$|.10|')
   ip netns exec ns-ol-host-a ip route replace "$VN_B" via 192.168.1.1
   ip netns exec ns-ol-host-b ip route replace "$VN_A" via 192.168.2.1
+
+  # 等待两侧数据面掌握对端路由（renew/sync 周期下发）
+  for _ in $(seq 1 60); do
+    grep -q "peer_routes\":\[\"$VN_B\"" "$WORK/gw-a.log" 2>/dev/null \
+      && grep -q "peer_routes\":\[\"$VN_A\"" "$WORK/gw-b.log" 2>/dev/null && break
+    sleep 0.5
+  done
 
   acl_post() {
     ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18097/v1/networks/main/acl \

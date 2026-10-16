@@ -21,6 +21,17 @@ sudo deploy/up.sh
   无预置 `default` 网络；网关配置 `enroll_token: "ol-enr-..."` 首次入网（归属由令牌决定，
   不再自报 network），首次注册后可移除该字段（重启凭 known_peers 免 token）；无 token 且
   从未入网的网关拒绝启动。不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
+- 配置下发（C2）：网关/中继业务参数（续约间隔、TUN MTU/MSS、数据面开关、中继
+  region/配额）全部由中心下发；可热更项随 Sync 即时生效，需重启项日志提示——
+  ```bash
+  curl -X PUT localhost:8090/v1/networks/net-a/config \
+    -d '{"renew_interval_sec":10,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
+  curl localhost:8090/v1/networks/net-a/nodes/<peerID>/config          # 生效配置 + 节点覆盖
+  curl -X PUT localhost:8090/v1/networks/net-a/nodes/<peerID>/config \
+    -d '{"mss_clamp":false}'                                           # 节点覆盖（只写要改的项）
+  curl -X PUT localhost:8090/v1/relays/config \
+    -d '{"region":"sh-1","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
+  ```
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
   确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080 暴露，见下节）。
 
@@ -68,6 +79,9 @@ systemctl daemon-reload && systemctl enable --now olgw
   需确保 `/dev/net/tun` 存在（`modprobe tun`）。
 - olgw 需要能访问 olreg：`olreg_endpoints` 填 `<地址>/udp/<端口>/quic-v1/p2p/<PeerID>`；
   首次入网需 `enroll_token`（控制台/管理 API 签发，见控制面一节）。
+- 业务参数中心下发（C2）：本地仅引导与资源类项（enroll_token/listen/identity_key/
+  olreg_endpoints/reachable_subnets 声明值/tun.name/state_cache）；`state_cache`
+  持久化控制面快照（含配置），中心不可达时按缓存降级运行。
 - 网内设备访问对端虚拟段的两种方式：网关做主路由时设备默认网关指向它；
   旁路由时为设备/DHCP 下发 `对端虚拟段 → 网关` 静态路由（见设计文档 §3.3）。
 - ACL 默认拒绝：用管理 API 逐条放行（源/目标虚拟段、协议、端口），网关数秒内

@@ -116,6 +116,9 @@ PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
 ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
+# 中继 region/配额中心下发（C2）
+ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18095/v1/relays/config \
+  -d '{"region":"netns-hp","max_reservations":16,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null
 ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18095/v1/tokens \
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
@@ -125,10 +128,7 @@ olrel:
   listen: [/ip4/203.0.114.2/udp/14052/quic-v1]
   identity_key: /tmp/overlink-netns-hp/olrel.key
   olreg_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_OLREG]
-  region: netns-hp
   register_interval: 10s
-  limits:
-    max_reservations: 16
 EOF
 ip netns exec ns-ol-relay ./bin/olrel -c "$WORK/olrel.yaml" 2>"$WORK/olrel.log" &
 PIDS+=($!)
@@ -145,7 +145,6 @@ olgw:
   identity_key: /tmp/overlink-netns-hp/gw-$side.key
   olreg_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_OLREG]
   reachable_subnets: [192.168.$sub.0/24]
-  renew_interval: 10s
 EOF
 done
 ip netns exec ns-ol-b ./bin/olgw -c "$WORK/olgw-b.yaml" 2>"$WORK/gw-b.log" &
