@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Badge, Button, Card, Col, Row, Spin, Statistic, Table, Tag, Typography } from 'antd'
+import { Alert, Badge, Button, Card, Col, Row, Spin, Statistic, Table, Typography } from 'antd'
 import { api, enc } from '../api'
+import { useAuth } from '../auth'
+import { canOperate } from '../auth-utils'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import type { AclRule, GwNode, Healthz, Network, Route } from '../types'
 import { fmtTime, isOnline } from '../utils'
 
 export default function Overview() {
+  const { role } = useAuth()
+  const writable = canOperate(role)
   const [networks, setNetworks] = useState<Network[]>([])
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [routeCount, setRouteCount] = useState(0)
@@ -130,9 +134,11 @@ export default function Overview() {
         size="small"
         title="组网一览"
         extra={
-          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-            创建组网
-          </Button>
+          writable ? (
+            <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+              创建组网
+            </Button>
+          ) : undefined
         }
       >
         <Table<Network>
@@ -143,11 +149,6 @@ export default function Overview() {
           columns={[
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
             { title: '名称', dataIndex: 'name' },
-            {
-              title: '虚拟段',
-              dataIndex: 'vnet_segment',
-              render: (v?: string) => (v ? <Tag className="mono">{v}</Tag> : <span className="kicker">—</span>),
-            },
             { title: '网关数', dataIndex: 'nodes' },
             {
               title: '创建时间',
@@ -165,7 +166,9 @@ export default function Overview() {
       </Card>
       </Spin>
 
-      <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+      {writable && (
+        <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+      )}
     </>
   )
 }

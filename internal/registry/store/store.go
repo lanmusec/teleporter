@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/njarr/overlink/internal/acl"
@@ -15,11 +16,15 @@ type Vnet struct {
 	GatewayVIP string `json:"gateway_vip"`
 }
 
-// Network 是组网（多租户隔离单元）；网关单归属，跨网不可发现/不可路由。
-// DefaultConfig 是网络默认业务配置（建网时种子化为系统默认），对网内所有
-// 未被节点覆盖的项生效；ConfigRevision 随默认配置变更递增。
+// Network 是组网（团队内的资源隔离单元）；网关单归属，跨网不可发现/不可路由。
+// UID 是内部唯一标识（所有内部引用一律用 UID）；ID（slug）仅在团队内唯一，
+// 只用于 URL/API 展示与团队内寻址。DefaultConfig 是网络默认业务配置（建网时
+// 种子化为系统默认），对网内所有未被节点覆盖的项生效；ConfigRevision 随默认
+// 配置变更递增。
 type Network struct {
+	UID            uint64     `json:"-"` // 内部标识，不出现在 API 响应
 	ID             string     `json:"id"`
+	TeamID         uint64     `json:"-"` // 取自 active_team，API 不暴露
 	Name           string     `json:"name"`
 	CreatedAt      time.Time  `json:"created_at"`
 	DefaultConfig  NodeConfig `json:"default_config"`
@@ -125,7 +130,7 @@ func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordSubnets []str
 
 type Node struct {
 	PeerID           string    `json:"peer_id"`
-	Network          string    `json:"network"`
+	NetworkUID       uint64    `json:"network_uid"`
 	Addrs            []string  `json:"addrs"`
 	RelayAddrs       []string  `json:"relay_addrs"`
 	ReachableSubnets []string  `json:"reachable_subnets"`
@@ -138,12 +143,13 @@ type Node struct {
 	RestartPending        bool   `json:"restart_pending"`
 }
 
-// Route 以虚拟段为路由目标（vnet_cidr 全局唯一；不同组网可以存在相同的真实网段）。
+// Route 以虚拟段为路由目标（UNIQUE(network_uid, vnet_cidr)；不同网络可以
+// 复用相同虚拟段与真实网段）。
 type Route struct {
-	VnetCIDR string `json:"vnet_cidr"`
-	Subnet   string `json:"real_subnet"`
-	PeerID   string `json:"peer_id"`
-	Network  string `json:"network"`
+	VnetCIDR   string `json:"vnet_cidr"`
+	Subnet     string `json:"real_subnet"`
+	PeerID     string `json:"peer_id"`
+	NetworkUID uint64 `json:"network_uid"`
 }
 
 // Relay 是中继节点的登记记录。
@@ -156,38 +162,152 @@ type Relay struct {
 }
 
 // Token 是入网令牌（enroll token）。明文仅生成时返回一次，服务端只存 sha256。
+// CreatedBy 是签发者用户 ID；0 表示未知（存量令牌）。
 type Token struct {
-	ID        string    `json:"id"`
-	Network   string    `json:"network"`
-	ExpiresAt time.Time `json:"expires_at"`
-	UsesLeft  int       `json:"uses_left"`
-	UsedBy    []string  `json:"used_by"` // 使用过该令牌的 PeerID（按使用顺序）
-	CreatedAt time.Time `json:"created_at"`
-}
-
-// VnetSegment 是虚拟地址空间的一段分配。owner 当前为网络
-// （owner_type="network"、owner_id=网络 ID）；owner_type/owner_id 的间接化与
-// parent_id 层级为多用户/多租户预留——未来"池 → 租户段 → 网络段"仅增数据不改结构。
-type VnetSegment struct {
-	ID        uint64    `json:"id"`
-	Cidr      string    `json:"cidr"`
-	ParentID  *uint64   `json:"parent_id,omitempty"`
-	OwnerType string    `json:"owner_type"`
-	OwnerID   string    `json:"owner_id"`
-	CreatedAt time.Time `json:"created_at"`
+	ID         string    `json:"id"`
+	NetworkUID uint64    `json:"network_uid"`
+	CreatedBy  uint64    `json:"created_by,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	UsesLeft   int       `json:"uses_left"`
+	UsedBy     []string  `json:"used_by"` // 使用过该令牌的 PeerID（按使用顺序）
+	CreatedAt  time.Time `json:"created_at"`
 }
 
 // KnownPeer 是"曾入网"凭据：首次入网时由中心绑定身份与归属；
 // 删除即吊销（再入网须新 token）。不随租约过期。
 type KnownPeer struct {
 	PeerID          string    `json:"peer_id"`
-	Network         string    `json:"network"`
+	NetworkUID      uint64    `json:"network_uid"`
 	FirstEnrolledAt time.Time `json:"first_enrolled_at"`
+}
+
+// —— 用户 ——
+
+type User struct {
+	ID                 uint64    `json:"id"`
+	Username           string    `json:"username"`
+	Email              string    `json:"email"`
+	DisplayName        string    `json:"display_name"`
+	PasswordHash       string    `json:"-"`
+	EmailVerified      bool      `json:"email_verified"`
+	MustChangePassword bool      `json:"must_change_password"`
+	TOTPEnabled        bool      `json:"totp_enabled"`
+	TOTPSecret         string    `json:"-"`
+	Disabled           bool      `json:"disabled"`
+	CreatedAt          time.Time `json:"created_at"`
+	UpdatedAt          time.Time `json:"updated_at"`
+	LastLoginAt        time.Time `json:"last_login_at"`
+}
+
+type UserTokenKind string
+
+const (
+	UserTokenVerifyEmail   UserTokenKind = "verify_email"
+	UserTokenResetPassword UserTokenKind = "reset_password"
+)
+
+func (k UserTokenKind) valid() bool {
+	return k == UserTokenVerifyEmail || k == UserTokenResetPassword
+}
+
+// UserToken 是邮箱验证/密码重置令牌（哈希存储、TTL、单次）。
+type UserToken struct {
+	ID        uint64        `json:"id"`
+	UserID    uint64        `json:"user_id"`
+	Kind      UserTokenKind `json:"kind"`
+	ExpiresAt time.Time     `json:"expires_at"`
+	UsedAt    *time.Time    `json:"used_at,omitempty"`
+	CreatedAt time.Time     `json:"created_at"`
+}
+
+// —— 团队（租户）——
+
+type TeamKind string
+
+const (
+	TeamPersonal TeamKind = "personal"
+	TeamOrg      TeamKind = "org"
+)
+
+type TeamRole string
+
+const (
+	RoleOwner    TeamRole = "owner"
+	RoleAdmin    TeamRole = "admin"
+	RoleOperator TeamRole = "operator"
+	RoleViewer   TeamRole = "viewer"
+)
+
+func (r TeamRole) valid() bool {
+	switch r {
+	case RoleOwner, RoleAdmin, RoleOperator, RoleViewer:
+		return true
+	}
+	return false
+}
+
+// memberRoleValid 用于邀请/成员设置：owner 只能通过 transfer-owner 产生。
+func memberRoleValid(r TeamRole) bool {
+	return r == RoleAdmin || r == RoleOperator || r == RoleViewer
+}
+
+type Team struct {
+	ID        uint64    `json:"id"`
+	Slug      string    `json:"slug"`
+	Name      string    `json:"name"`
+	Kind      TeamKind  `json:"kind"`
+	CreatedBy uint64    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type TeamMember struct {
+	TeamID   uint64    `json:"team_id"`
+	UserID   uint64    `json:"user_id"`
+	Role     TeamRole  `json:"role"`
+	JoinedAt time.Time `json:"joined_at"`
+}
+
+// TeamInvite 是邀请链接记录（T2 接入 store 方法；表已在 0010 建立）。
+type TeamInvite struct {
+	ID        uint64    `json:"id"`
+	TeamID    uint64    `json:"team_id"`
+	Role      TeamRole  `json:"role"` // 仅 admin/operator/viewer
+	UsesLeft  int       `json:"uses_left"`
+	ExpiresAt time.Time `json:"expires_at"`
+	CreatedBy uint64    `json:"created_by,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// APIToken 是机器凭据（user + team；角色每次请求实时解析）。
+// T2 接入 store 方法；表已在 0010 建立。
+type APIToken struct {
+	ID         uint64     `json:"id"`
+	UserID     uint64     `json:"user_id"`
+	TeamID     uint64     `json:"team_id"`
+	Name       string     `json:"name"`
+	ExpiresAt  *time.Time `json:"expires_at,omitempty"`
+	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
+	CreatedAt  time.Time  `json:"created_at"`
+}
+
+// AuditEvent 是一条 append-only 审计记录（T1 由恢复 CLI 写入；HTTP 审计为 T2）。
+// TeamID=0 表示账户级事件。
+type AuditEvent struct {
+	At          time.Time      `json:"at"`
+	TeamID      uint64         `json:"team_id,omitempty"`
+	ActorUserID uint64         `json:"actor_user_id,omitempty"`
+	Actor       string         `json:"actor"`
+	Roles       []string       `json:"roles"`
+	Method      string         `json:"method"`
+	Action      string         `json:"action"`
+	Target      string         `json:"target"`
+	Detail      map[string]any `json:"detail,omitempty"`
+	IP          string         `json:"ip"`
 }
 
 var ErrNotFound = errors.New("store: not found")
 
-// ErrExists 表示目标（如组网 ID）已存在。
+// ErrExists 表示目标（如组网 ID、用户名、团队 slug）已存在。
 var ErrExists = errors.New("store: already exists")
 
 // ErrTokenExpired / ErrTokenExhausted 是令牌校验失败的分类结果。
@@ -196,38 +316,59 @@ var (
 	ErrTokenExhausted = errors.New("store: token exhausted")
 )
 
+// ErrInvalidArgument 表示必填字段缺失或取值非法（如网络 team_id 为空）。
+var ErrInvalidArgument = errors.New("store: invalid argument")
+
+// ErrOwnerImmutable 表示试图移除/降级/直接设置团队 owner；
+// owner 变更只能通过 TransferTeamOwner（先降后升）。
+var ErrOwnerImmutable = errors.New("store: team owner cannot be modified")
+
+// ErrNotEmpty 表示目标仍被引用（如删除仍有网络的团队）。
+var ErrNotEmpty = errors.New("store: not empty")
+
+// ErrUserDisabled 表示目标用户已被禁用（如不能成为团队 owner）。
+var ErrUserDisabled = errors.New("store: user is disabled")
+
+// ErrLimit 表示已达到硬上限（团队/成员/网络/enroll token 等）。
+// 上限检查与写入在同一事务/锁内完成，调用方直接返回该错误即可。
+var ErrLimit = errors.New("store: limit exceeded")
+
+// normalizeEmail 统一小写并去空白；空值表示未设置邮箱。
+func normalizeEmail(email string) string {
+	return strings.ToLower(strings.TrimSpace(email))
+}
+
 type Store interface {
-	// CreateNetwork 创建组网；ID 已存在返回 ErrExists。
-	// DefaultConfig 为零值时种子化为 SystemDefaultConfig。
+	// —— 网络 ——
+	// CreateNetwork 创建组网（TeamID 必填）；同团队内 ID 已存在返回 ErrExists。
+	// DefaultConfig 为零值时种子化为 SystemDefaultConfig；UID 由存储分配。
 	CreateNetwork(ctx context.Context, n Network) error
-	GetNetwork(ctx context.Context, id string) (Network, error)
+	// CreateNetworkCapped 在团队行锁 + 事务内校验网络数上限后创建（saas）。
+	// 超过 max 返回 ErrLimit；重复 slug 返回 ErrExists。
+	CreateNetworkCapped(ctx context.Context, n Network, max int) error
+	GetNetworkByUID(ctx context.Context, uid uint64) (Network, error)
+	// GetNetworkByTeamAndID 按（团队, slug）定位网络；slug 禁止全局解析。
+	GetNetworkByTeamAndID(ctx context.Context, teamID uint64, id string) (Network, error)
+	ListNetworksByTeam(ctx context.Context, teamID uint64) ([]Network, error)
+	// ListNetworks 返回全部团队的网络（启动校验/后台任务用；管理 API 禁止
+	// 用它做跨团队可见性判断）。
 	ListNetworks(ctx context.Context) ([]Network, error)
-	// DeleteNetwork 删除组网（是否允许删除由调用方按节点占用判断）；不存在返回 ErrNotFound。
-	DeleteNetwork(ctx context.Context, id string) error
+	// DeleteNetwork 按 UID 删除组网；级联删除 nodes/tokens/routes/acl/
+	// known_peers/node_config 并递增 revision。
+	DeleteNetwork(ctx context.Context, uid uint64) error
 	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
-	UpdateNetworkConfig(ctx context.Context, network string, cfg NodeConfig) (uint64, error)
+	UpdateNetworkConfig(ctx context.Context, networkUID uint64, cfg NodeConfig) (uint64, error)
 
 	// GetAdminPasswordHash 返回运行时修改的管理员密码 hash（空 = 未设置，回退配置）。
+	// 仅供首启 bootstrap 使用；用户上线后该值应被清空（T2 删除列）。
 	GetAdminPasswordHash(ctx context.Context) (string, error)
 	// SetAdminPasswordHash 持久化管理员密码 hash（覆盖配置文件中的初始值）。
 	SetAdminPasswordHash(ctx context.Context, hash string) error
 
-	// —— 虚拟段分配（owner 间接化与 parent 层级为多用户/多租户预留）——
-
-	// CreateVnetSegment 写入段分配；同 owner 已存在返回 ErrExists。
-	CreateVnetSegment(ctx context.Context, seg VnetSegment) error
-	// GetVnetSegmentByOwner 按 owner 读取段；不存在返回 ErrNotFound。
-	GetVnetSegmentByOwner(ctx context.Context, ownerType, ownerID string) (VnetSegment, error)
-	ListVnetSegments(ctx context.Context) ([]VnetSegment, error)
-	// UpdateVnetSegment 调整该 owner 的段 CIDR；不存在返回 ErrNotFound。
-	UpdateVnetSegment(ctx context.Context, ownerType, ownerID, cidr string) error
-	// DeleteVnetSegment 删除段分配；不存在返回 ErrNotFound。
-	DeleteVnetSegment(ctx context.Context, ownerType, ownerID string) error
-
 	// GetNodeConfig 读取节点覆盖与其 revision；无覆盖返回 ErrNotFound。
 	GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error)
 	// PutNodeConfig 写入/替换节点覆盖并递增该节点 config_revision，返回新 revision。
-	PutNodeConfig(ctx context.Context, peerID, network string, override NodeConfigOverride) (uint64, error)
+	PutNodeConfig(ctx context.Context, peerID string, networkUID uint64, override NodeConfigOverride) (uint64, error)
 	// DeleteNodeConfig 删除节点覆盖（吊销时随删）；不存在返回 ErrNotFound。
 	DeleteNodeConfig(ctx context.Context, peerID string) error
 
@@ -258,6 +399,9 @@ type Store interface {
 
 	// CreateToken 写入令牌记录；tokenHash 为明文令牌的 sha256。
 	CreateToken(ctx context.Context, t Token, tokenHash []byte) error
+	// CreateTokenCapped 在团队行锁 + 事务内校验该团队 enroll token 总数上限后写入
+	// （saas）。网络必须属于 teamID；超过 max 返回 ErrLimit。
+	CreateTokenCapped(ctx context.Context, teamID uint64, t Token, tokenHash []byte, max int) error
 	// ListTokens 返回全部令牌（不含 hash 与明文）。
 	ListTokens(ctx context.Context) ([]Token, error)
 	// ConsumeToken 按 hash 原子扣减一次使用并追加使用 PeerID。
@@ -279,6 +423,89 @@ type Store interface {
 	// DeleteACL 删除规则并递增 revision；不存在返回 ErrNotFound。
 	DeleteACL(ctx context.Context, id uint64) (uint64, error)
 	ListACL(ctx context.Context) ([]acl.Rule, error)
+
+	// —— 用户（全局个人身份）——
+
+	// CreateUser 创建用户并分配 ID；用户名/邮箱（小写归一）重复返回 ErrExists。
+	CreateUser(ctx context.Context, u User) (uint64, error)
+	// CreateUserWithTeamOwner 在同一事务内创建用户 + 团队 + owner 成员关系
+	// （首启 bootstrap / saas 注册个人空间）。返回 userID, teamID。
+	CreateUserWithTeamOwner(ctx context.Context, u User, team Team) (uint64, uint64, error)
+	// CreateUserAsTeamOwner 在同一事务内创建用户并把其设为既有团队的 owner
+	// （bootstrap 归入迁移生成的默认团队）。团队须尚未有 owner。
+	CreateUserAsTeamOwner(ctx context.Context, u User, teamID uint64) (uint64, error)
+	// CreateUserWithTeamMember 在同一事务内创建用户并加入既有团队（私有建号）。
+	// role 仅 admin/operator/viewer。
+	CreateUserWithTeamMember(ctx context.Context, u User, teamID uint64, role TeamRole) (uint64, error)
+	GetUserByID(ctx context.Context, id uint64) (User, error)
+	// GetUserByUsernameOrEmail 按用户名（精确）或邮箱（小写）登录查找。
+	GetUserByUsernameOrEmail(ctx context.Context, login string) (User, error)
+	SetUserPasswordHash(ctx context.Context, id uint64, hash string) error
+	SetUserEmailVerified(ctx context.Context, id uint64, verified bool) error
+	SetUserDisabled(ctx context.Context, id uint64, disabled bool) error
+	// DisableUserIfNotOwner 原子禁用用户：若该用户仍是任一团队 owner 则返回
+	// ErrOwnerImmutable（与 TransferTeamOwner 通过用户/团队行锁串行化）。
+	DisableUserIfNotOwner(ctx context.Context, id uint64) error
+	SetUserMustChangePassword(ctx context.Context, id uint64, must bool) error
+	SetUserTOTP(ctx context.Context, id uint64, enabled bool, secret string) error
+	ListUsers(ctx context.Context) ([]User, error)
+	TouchUserLogin(ctx context.Context, id uint64, at time.Time) error
+
+	// —— 用户令牌（邮箱验证/密码重置）——
+
+	// CreateUserToken 在同一事务内先失效该用户同 kind 的旧令牌，再写入新令牌。
+	CreateUserToken(ctx context.Context, t UserToken, tokenHash []byte) error
+	// ConsumeUserToken 原子单次消费，返回 user id；未知/已用/过期 → ErrNotFound。
+	ConsumeUserToken(ctx context.Context, kind UserTokenKind, tokenHash []byte, now time.Time) (uint64, error)
+	// DeleteUserTokens 删除该用户某类全部令牌（幂等）。
+	DeleteUserTokens(ctx context.Context, userID uint64, kind UserTokenKind) error
+
+	// —— 团队（租户）——
+
+	// CreateTeamWithOwner 原子创建团队与 owner 成员关系，返回团队 ID。
+	CreateTeamWithOwner(ctx context.Context, team Team, ownerID uint64) (uint64, error)
+	// CreateTeamWithOwnerCapped 在用户行锁 + 事务内校验该用户团队数（含个人团队）
+	// 上限后创建（saas）。超过 maxTeamsPerUser 返回 ErrLimit。
+	CreateTeamWithOwnerCapped(ctx context.Context, team Team, ownerID uint64, maxTeamsPerUser int) (uint64, error)
+	GetTeam(ctx context.Context, id uint64) (Team, error)
+	ListTeamsForUser(ctx context.Context, userID uint64) ([]Team, error)
+	UpdateTeam(ctx context.Context, id uint64, name string) error
+	// DeleteTeam 删除团队（须无网络、无未使用的邀请）；成员/邀请/API Token 级联删除。
+	DeleteTeam(ctx context.Context, id uint64) error
+	// CreateTeamInvite 写入邀请记录（tokenHash 为明文邀请令牌的 sha256）。
+	// T1 仅用于离职回收与测试；邀请 HTTP 端点为 T2。
+	CreateTeamInvite(ctx context.Context, inv TeamInvite, tokenHash []byte) (uint64, error)
+	// CountTeamInvites 返回团队中仍可用（uses_left > 0）的邀请数。
+	CountTeamInvites(ctx context.Context, teamID uint64) (int, error)
+	ListTeamMembers(ctx context.Context, teamID uint64) ([]TeamMember, error)
+	GetTeamMember(ctx context.Context, teamID, userID uint64) (TeamMember, error)
+	// AddTeamMember 添加成员（role 仅 admin/operator/viewer；owner 不可直接授予）。
+	AddTeamMember(ctx context.Context, teamID, userID uint64, role TeamRole) error
+	// AddTeamMemberCapped 在团队行锁 + 事务内校验成员数上限后添加（saas）。
+	// 超过 maxMembers 返回 ErrLimit。
+	AddTeamMemberCapped(ctx context.Context, teamID, userID uint64, role TeamRole, maxMembers int) error
+	// SetTeamMemberRole 修改成员角色；不能设置或修改 owner（返回 ErrOwnerImmutable）。
+	SetTeamMemberRole(ctx context.Context, teamID, userID uint64, role TeamRole) error
+	// RemoveTeamMember 移除成员；owner 不可被移除（返回 ErrOwnerImmutable）。
+	RemoveTeamMember(ctx context.Context, teamID, userID uint64) error
+	// TransferTeamOwner 在团队行锁/事务内先降旧 owner 为 admin、再升目标为 owner，
+	// 保证任意时刻恰有一个 owner（目标须为团队成员）。
+	TransferTeamOwner(ctx context.Context, teamID, newOwnerID uint64) error
+	CountUserTeams(ctx context.Context, userID uint64) (int, error)
+	CountTeamMembers(ctx context.Context, teamID uint64) (int, error)
+	// ListTeams 返回全部团队（启动 owner 校验用）。
+	ListTeams(ctx context.Context) ([]Team, error)
+	// ListTeamOwners 返回全部团队的 owner 成员关系（启动校验用）。
+	ListTeamOwners(ctx context.Context) ([]TeamMember, error)
+
+	// DeleteTokensCreatedBy 撤销该用户在团队各网络创建的 enroll token（离职回收）。
+	// 返回删除条数。
+	DeleteTokensCreatedBy(ctx context.Context, teamID, userID uint64) (int, error)
+	// DeleteTeamInvitesCreatedBy 撤销该用户在团队创建的邀请（离职回收/T2 预留）。
+	DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userID uint64) (int, error)
+
+	// AppendAudit 追加一条审计记录（append-only；失败不应阻断业务，由调用方记录）。
+	AppendAudit(ctx context.Context, ev AuditEvent) error
 
 	Close() error
 }

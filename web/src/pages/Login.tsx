@@ -1,68 +1,125 @@
 import { useState } from 'react'
-import { Navigate, useNavigate } from 'react-router-dom'
-import { Alert, Button, Card, Form, Input } from 'antd'
-import { api } from '../api'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
+import { Alert, Button, Form, Input } from 'antd'
+import { ApiError } from '../api'
 import { useAuth } from '../auth'
+import { loginErrorMessage } from '../auth-utils'
+import AuthShell from '../components/AuthShell'
+import type { LoginPayload } from '../types'
 
 interface Fields {
-  username: string
+  email_or_username: string
   password: string
+  totp?: string
+  recovery_code?: string
 }
 
 export default function Login() {
-  const { authed, login } = useAuth()
+  const { authed, login, methods } = useAuth()
   const nav = useNavigate()
+  const location = useLocation()
+  const dest =
+    (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ?? '/'
+
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [needTotp, setNeedTotp] = useState(false)
+  const [recoveryMode, setRecoveryMode] = useState(false)
 
-  if (authed) return <Navigate to="/" replace />
+  if (authed) return <Navigate to={dest} replace />
 
   const onFinish = async (v: Fields) => {
     setBusy(true)
     setErr('')
     try {
-      const res = await api<{ user: string }>('/v1/login', {
-        method: 'POST',
-        body: JSON.stringify(v),
-      })
-      login(res.user)
-      nav('/', { replace: true })
+      const payload: LoginPayload = {
+        email_or_username: v.email_or_username,
+        password: v.password,
+      }
+      if (needTotp) {
+        if (recoveryMode) {
+          if (v.recovery_code) payload.recovery_code = v.recovery_code
+        } else if (v.totp) {
+          payload.totp = v.totp
+        }
+      }
+      await login(payload)
+      nav(dest, { replace: true })
     } catch (e) {
-      const msg = (e as Error).message
-      setErr(msg === 'invalid credentials' ? '用户名或密码错误' : msg)
+      const ae = e as ApiError
+      const code = (ae.code || ae.message || '').toLowerCase()
+      if (code.includes('totp_required') || code.includes('totp required')) {
+        setNeedTotp(true)
+        setErr('该账号已启用双因素认证，请输入动态验证码或恢复码')
+      } else {
+        setErr(loginErrorMessage(ae.code || ae.message))
+      }
     } finally {
       setBusy(false)
     }
   }
 
+  const isPrivate = methods?.deployment_mode === 'private'
+  const signupEnabled = !isPrivate && methods?.signup_enabled === true
+  const resetEnabled = !isPrivate && methods?.reset_enabled === true
+
   return (
-    <div style={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-      <Card style={{ width: 380 }}>
-        <div style={{ fontSize: 18, fontWeight: 700 }}>overlink 控制台</div>
-        <div className="kicker" style={{ marginBottom: 16 }}>
-          注册中心管理面 · 管理员登录
-        </div>
-        {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
-        <Form<Fields>
-          layout="vertical"
-          requiredMark={false}
-          initialValues={{ username: 'admin' }}
-          onFinish={(v) => void onFinish(v)}
+    <AuthShell
+      subtitle="注册中心管理面 · 登录"
+      footer={
+        <>
+          {signupEnabled && <Link to="/signup">注册账号</Link>}
+          {resetEnabled && <Link to="/reset">忘记密码</Link>}
+        </>
+      }
+    >
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
+      <Form<Fields>
+        layout="vertical"
+        requiredMark={false}
+        onFinish={(v) => void onFinish(v)}
+      >
+        <Form.Item
+          label="邮箱或用户名"
+          name="email_or_username"
+          rules={[{ required: true, message: '请输入邮箱或用户名' }]}
         >
-          <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名' }]}>
-            <Input autoComplete="username" />
-          </Form.Item>
-          <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
-            <Input.Password autoComplete="current-password" />
-          </Form.Item>
-          <Button type="primary" htmlType="submit" block loading={busy}>
-            登 录
-          </Button>
-        </Form>
-        <div className="kicker" style={{ marginTop: 14 }}>
-          未配置 admin_password 时认证关闭（http_listen 仅监听 127.0.0.1）。
-        </div>
-      </Card>
-    </div>
+          <Input autoComplete="username" autoFocus />
+        </Form.Item>
+        <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
+          <Input.Password autoComplete="current-password" />
+        </Form.Item>
+
+        {needTotp &&
+          (recoveryMode ? (
+            <Form.Item
+              label="恢复码"
+              name="recovery_code"
+              rules={[{ required: true, message: '请输入恢复码' }]}
+            >
+              <Input className="mono" autoComplete="one-time-code" />
+            </Form.Item>
+          ) : (
+            <Form.Item
+              label="动态验证码（TOTP）"
+              name="totp"
+              rules={[{ required: true, message: '请输入动态验证码' }]}
+            >
+              <Input className="mono" autoComplete="one-time-code" placeholder="6 位动态码" />
+            </Form.Item>
+          ))}
+        {needTotp && (
+          <div style={{ marginTop: -12, marginBottom: 12 }}>
+            <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setRecoveryMode((x) => !x)}>
+              {recoveryMode ? '改用动态验证码' : '使用恢复码登录'}
+            </Button>
+          </div>
+        )}
+
+        <Button type="primary" htmlType="submit" block loading={busy}>
+          登 录
+        </Button>
+      </Form>
+    </AuthShell>
   )
 }

@@ -5,15 +5,30 @@ olreg:
   http_listen: 0.0.0.0:8090
   metrics_listen: 0.0.0.0:9101
   lease_ttl: 60s
-  vnet_pool: 10.240.0.0/12
+  vnet_space: 10.240.0.0/12
   # 网关接入公网端点（控制台"安装命令"据此拼接；留空则命令显示占位提示）
   # enroll_endpoints: [/ip4/203.0.113.20/udp/4001/quic-v1]
   store:
     dsn: postgres://overlink:overlink@postgres:5432/overlink?sslmode=disable
-  # —— 管理面认证（控制台）——
-  # 未配置密码 = 认证关闭（仅 127.0.0.1 绑定）。启用见 deploy/README.md：
-  # admin_user: admin
+  # —— 部署模式与认证（控制台）——
+  # deployment_mode 默认 private（单团队；首启必须提供管理员密码来源）。
+  # saas 需同时配置 smtp 与 public_base_url（https）才能开放自助注册。
+  deployment_mode: private
+  # public_base_url: https://console.example.com
+  admin_user: admin
+  # admin_email: ops@example.com
   # admin_password_hash: "$2a$10$..."   # htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
   # admin_cookie_secure: true           # 置于 TLS 之后时开启
+  # smtp:
+  #   host: smtp.example.com
+  #   port: 587
+  #   user: no-reply@example.com
+  #   pass: "smtp-password"
+  #   from: no-reply@example.com
+  # relay_config:  # 仅 saas：部署配置为权威
+  #   region: cn-east
+  #   max_reservations: 4096
+  #   circuit_duration_sec: 120
+  #   circuit_data_bytes: 134217728
   log:
     level: info

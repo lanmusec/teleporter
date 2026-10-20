@@ -99,6 +99,9 @@ olreg:
   http_listen: 127.0.0.1:18096
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
+  deployment_mode: private
+  admin_user: admin
+  admin_password: netns-admin-pass
 EOF
 ip netns exec ns-ol-relay ./bin/olreg -c "$WORK/olreg.yaml" 2>"$WORK/olreg.log" &
 PIDS+=($!)
@@ -106,12 +109,19 @@ for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/olreg.log" 2
 PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
+echo "== 登录（T1：业务 API 需会话） =="
+COOKIES="$WORK/cookies.txt"
+rm -f "$COOKIES"
+ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/auth/local/login \
+  -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
+  || { echo "管理员登录失败"; cat "$WORK/olreg.log"; exit 1; }
+
 echo "== 建网 + 签发入网令牌（C1 准入） =="
-ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网","vnet_segment":"10.240.0.0/20"}' >/dev/null
+ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
 # 业务参数中心下发（C2）：加快续约以便 ACL 及时同步；数据面/MTU/MSS 用系统默认
-ip netns exec ns-ol-relay curl -s -X PUT http://127.0.0.1:18096/v1/networks/main/config \
+ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X PUT http://127.0.0.1:18096/v1/networks/main/config \
   -d '{"renew_interval_sec":10,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null
-ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/tokens \
+ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/tokens \
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
 
@@ -154,8 +164,8 @@ grep -q "datapath ready" "$WORK/gw-b.log" || { echo "B 数据面未就绪"; tail
 echo "-- A 数据面 --"; grep "datapath ready" "$WORK/gw-a.log"
 
 # 虚拟段：从注册中心取（host 位保持，.10 映射为 .10）
-VN_A=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
-VN_B=$(ip netns exec ns-ol-relay curl -s http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+VN_A=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.1.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
+VN_B=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" http://127.0.0.1:18096/v1/networks/main/nodes | grep -o '"real_subnet":"192.168.2.0/24","vnet_cidr":"[^"]*"' | sed 's/.*vnet_cidr":"//;s/"//')
 [ -n "$VN_A" ] && [ -n "$VN_B" ] || { echo "未取到虚拟段"; exit 1; }
 HOST_A_VIRT=$(echo "$VN_A" | sed 's|\.0/[0-9]*$|.10|')
 HOST_B_VIRT=$(echo "$VN_B" | sed 's|\.0/[0-9]*$|.10|')
@@ -184,7 +194,7 @@ echo "未授权 TCP 9999 被拒绝且有审计记录 ✓"
 
 echo "== ACL：下发放行规则（首次同步前全拒） =="
 acl_post() {
-  ip netns exec ns-ol-relay curl -s -X POST http://127.0.0.1:18096/v1/networks/main/acl \
+  ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/networks/main/acl \
     -d "{\"source_vnet\":\"$1\",\"dest_vnet\":\"$2\",\"protocol\":\"$3\",\"ports\":\"$4\"}"
 }
 acl_post "$VN_A" "$VN_B" icmp "" >/dev/null

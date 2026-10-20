@@ -18,16 +18,11 @@ import (
 	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/registry/store"
 	"github.com/njarr/overlink/internal/version"
-	"github.com/njarr/overlink/internal/vnet"
 )
-
-// segmentSuggestMask 是"建议虚拟段"的默认掩码（/20 足以容纳典型 /24 网段组）。
-const segmentSuggestMask = 20
 
 // Options 是管理 API 的构造参数。
 type Options struct {
 	Store           store.Store
-	Pool            *vnet.Pool
 	Log             *slog.Logger
 	Auth            AuthConfig
 	PeerID          string
@@ -36,17 +31,14 @@ type Options struct {
 
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// Handler 提供管理 API：组网 CRUD（/v1/networks，建网须显式规划 vnet_segment）、
-// 虚拟段视图（/v1/vnet-pool）、网络维度视图（/v1/networks/{network}/…）与准入
-// 管理（/v1/tokens、revoke、pending），以及登录/登出。归属不由网关自报：首次注册
-// 凭 enroll token、此后凭 known_peers；无前缀旧端点与 default 兜底已移除。
-// 认证开启时保护全部 /v1/*（仅 GET /v1/healthz 与 POST /v1/login 豁免）。
+// Handler 提供管理 API：用户/团队/认证、组网 CRUD、网络维度视图与准入管理
+// （/v1/tokens、revoke、pending）、配置管理。归属不由网关自报：首次注册凭
+// enroll token、此后凭 known_peers；虚拟段规划端点已随 vnet_space（每网络
+// 独立命名空间）移除。除 GET /v1/healthz 与公开认证端点外，全部 /v1/* 均
+// 要求 Cookie 会话，并按 active_team + 团队角色强制隔离。
 func Handler(opts Options) (http.Handler, error) {
 	if opts.Store == nil {
 		return nil, errors.New("store: required")
-	}
-	if opts.Pool == nil {
-		return nil, errors.New("pool: required")
 	}
 	if opts.Log == nil {
 		return nil, errors.New("log: required")
@@ -55,12 +47,8 @@ func Handler(opts Options) (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !authState.enabled {
-		opts.Log.Warn("admin auth DISABLED: configure admin_password_hash to enable; keep http_listen on loopback")
-	}
 
 	s := opts.Store
-	pool := opts.Pool
 	log := opts.Log
 
 	// healthz 公开可配置接入端点：未配置时须编码为 []（而非 null），
@@ -87,11 +75,24 @@ func Handler(opts Options) (http.Handler, error) {
 		})
 	})
 
-	mux.HandleFunc("POST /v1/login", authState.handleLogin)
+	// —— 认证（公开 + 会话管理）——
+	mux.HandleFunc("GET /v1/auth/methods", authState.handleMethods)
+	mux.HandleFunc("POST /v1/auth/signup", authState.handleSignup)
+	mux.HandleFunc("POST /v1/auth/verify-email", authState.handleVerifyEmail)
+	mux.HandleFunc("POST /v1/auth/verify-email/resend", authState.handleResendVerification)
+	mux.HandleFunc("POST /v1/auth/local/login", authState.handleLocalLogin)
+	mux.HandleFunc("GET /v1/auth/me", authState.handleMe)
+	mux.HandleFunc("POST /v1/auth/switch-team", authState.handleSwitchTeam)
+	mux.HandleFunc("PUT /v1/auth/password", authState.handleChangePassword)
 	mux.HandleFunc("POST /v1/logout", authState.handleLogout)
-	mux.HandleFunc("PUT /v1/admin/password", authState.handleChangePassword)
 
+	registerTeamRoutes(mux, authState, log)
+
+	// —— 中继（列表全局只读；配置 saas 禁用）——
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
 		relays, err := s.ListRelays(r.Context())
 		if err != nil {
 			storeErr(w, log, "list relays", err)
@@ -103,10 +104,60 @@ func Handler(opts Options) (http.Handler, error) {
 		writeJSON(w, http.StatusOK, map[string]any{"relays": relays})
 	})
 
+	mux.HandleFunc("GET /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
+		if authState.mode == ModeSaaS {
+			// saas 以部署配置 relay_config 为唯一权威。
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if _, ok := requireActiveRole(w, r, store.RoleAdmin); !ok {
+			return
+		}
+		rc, err := s.GetRelayConfig(r.Context())
+		if err != nil {
+			storeErr(w, log, "get relay config", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
+	})
+
+	mux.HandleFunc("PUT /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
+		if authState.mode == ModeSaaS {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
+		if _, ok := requireActiveRole(w, r, store.RoleAdmin); !ok {
+			return
+		}
+		var rc store.RelayConfig
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&rc); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
+			return
+		}
+		if err := validateRelayConfig(rc); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		if err := s.UpdateRelayConfig(r.Context(), rc); err != nil {
+			storeErr(w, log, "update relay config", err)
+			return
+		}
+		log.Info("relay config updated",
+			"user", userOf(r),
+			"region", rc.Region, "max_reservations", rc.MaxReservations,
+			"circuit_duration_sec", rc.CircuitDurationSec, "circuit_data_bytes", rc.CircuitDataBytes)
+		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
+	})
+
 	// —— 组网管理 ——
 
 	mux.HandleFunc("GET /v1/networks", func(w http.ResponseWriter, r *http.Request) {
-		nets, err := s.ListNetworks(r.Context())
+		si, ok := requireActiveRole(w, r, store.RoleViewer)
+		if !ok {
+			return
+		}
+		teamID := si.Session.ActiveTeamID
+		nets, err := s.ListNetworksByTeam(r.Context(), teamID)
 		if err != nil {
 			storeErr(w, log, "list networks", err)
 			return
@@ -116,38 +167,35 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "list nodes", err)
 			return
 		}
-		segments, err := s.ListVnetSegments(r.Context())
-		if err != nil {
-			storeErr(w, log, "list vnet segments", err)
-			return
+		allowed := make(map[uint64]bool, len(nets))
+		for _, n := range nets {
+			allowed[n.UID] = true
 		}
-		segOf := make(map[string]string, len(segments))
-		for _, seg := range segments {
-			if seg.OwnerType == "network" {
-				segOf[seg.OwnerID] = seg.Cidr
-			}
-		}
-		counts := make(map[string]int)
+		counts := make(map[uint64]int)
 		for _, n := range nodes {
-			counts[n.Network]++
+			if allowed[n.NetworkUID] {
+				counts[n.NetworkUID]++
+			}
 		}
 		type netView struct {
 			store.Network
-			Nodes       int    `json:"nodes"`
-			VnetSegment string `json:"vnet_segment"`
+			Nodes int `json:"nodes"`
 		}
 		out := make([]netView, 0, len(nets))
 		for _, n := range nets {
-			out = append(out, netView{Network: n, Nodes: counts[n.ID], VnetSegment: segOf[n.ID]})
+			out = append(out, netView{Network: n, Nodes: counts[n.UID]})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"networks": out})
 	})
 
 	mux.HandleFunc("POST /v1/networks", func(w http.ResponseWriter, r *http.Request) {
+		si, ok := requireActiveRole(w, r, store.RoleOperator)
+		if !ok {
+			return
+		}
 		var req struct {
-			ID          string `json:"id"`
-			Name        string `json:"name"`
-			VnetSegment string `json:"vnet_segment"`
+			ID   string `json:"id"`
+			Name string `json:"name"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
@@ -157,174 +205,43 @@ func Handler(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "id: must match ^[a-z0-9][a-z0-9_-]{0,31}$"})
 			return
 		}
-		if req.VnetSegment == "" {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "vnet_segment: required（建网须显式规划网络虚拟段；GET /v1/vnet-pool 查看空闲与建议）"})
-			return
+		teamID := si.Session.ActiveTeamID
+		net := store.Network{ID: req.ID, Name: req.Name, TeamID: teamID, CreatedAt: time.Now().UTC()}
+		var err error
+		if authState.mode == ModeSaaS {
+			err = s.CreateNetworkCapped(r.Context(), net, maxNetworksPerTeam)
+		} else {
+			err = s.CreateNetwork(r.Context(), net)
 		}
-		seg, err := vnet.ParseSubnet(req.VnetSegment)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "vnet_segment: invalid CIDR: " + err.Error()})
-			return
-		}
-		if seg.String() != req.VnetSegment {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf(
-				"vnet_segment: 非网络地址（规范写法：%s）", seg.String())})
-			return
-		}
-		if !vnet.Contains(pool.CIDR(), seg) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("vnet_segment: 须落在全局虚拟地址池 %s 内", pool.CIDR())})
-			return
-		}
-		conflict, suggestion, err := segmentConflict(r.Context(), s, pool, seg, "")
-		if err != nil {
-			storeErr(w, log, "check segment conflict", err)
-			return
-		}
-		if conflict != "" {
-			msg := "vnet_segment: " + conflict
-			if suggestion != "" {
-				msg += "；最近可用（同掩码）：" + suggestion
-			}
-			msg += "（GET /v1/vnet-pool 查看全部空闲段）"
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-			return
-		}
-		net := store.Network{ID: req.ID, Name: req.Name, CreatedAt: time.Now().UTC()}
-		if err := s.CreateNetwork(r.Context(), net); errors.Is(err, store.ErrExists) {
+		switch {
+		case errors.Is(err, store.ErrExists):
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "network already exists"})
 			return
-		} else if err != nil {
+		case errors.Is(err, store.ErrLimit):
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error":   "limit_exceeded",
+				"message": "每个团队最多 10 个组网",
+			})
+			return
+		case err != nil:
 			storeErr(w, log, "create network", err)
 			return
 		}
-		if err := s.CreateVnetSegment(r.Context(), store.VnetSegment{
-			Cidr: seg.String(), OwnerType: "network", OwnerID: net.ID, CreatedAt: time.Now().UTC(),
-		}); err != nil {
-			_ = s.DeleteNetwork(r.Context(), net.ID) // 回滚，避免无段网络
-			storeErr(w, log, "create vnet segment", err)
-			return
-		}
-		log.Info("network created", "user", userOf(r), "id", net.ID, "name", net.Name, "vnet_segment", seg.String())
-		writeJSON(w, http.StatusOK, map[string]any{"network": net, "vnet_segment": seg.String()})
-	})
-
-	// —— 虚拟段规划视图（可选未来按租户分组：owner_type 间接层） ——
-
-	mux.HandleFunc("GET /v1/vnet-pool", func(w http.ResponseWriter, r *http.Request) {
-		segments, err := s.ListVnetSegments(r.Context())
+		saved, err := s.GetNetworkByTeamAndID(r.Context(), teamID, req.ID)
 		if err != nil {
-			storeErr(w, log, "list vnet segments", err)
+			storeErr(w, log, "load created network", err)
 			return
 		}
-		allocated, err := poolAllocated(r.Context(), s, pool)
-		if err != nil {
-			storeErr(w, log, "list allocations", err)
-			return
-		}
-		free := vnet.Subtract(pool.CIDR(), allocated)
-		freeStrs := make([]string, 0, len(free))
-		for i, f := range free {
-			if i >= 32 {
-				break
-			}
-			freeStrs = append(freeStrs, f.String())
-		}
-		suggestion := ""
-		if b := vnet.FindBlock(free, segmentSuggestMask); b != nil {
-			suggestion = b.String()
-		}
-		if segments == nil {
-			segments = []store.VnetSegment{}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"pool":       pool.CIDR().String(),
-			"segments":   segments,
-			"free":       freeStrs,
-			"suggestion": suggestion,
-		})
-	})
-
-	mux.HandleFunc("PUT /v1/networks/{network}/segment", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
-		if !ok {
-			return
-		}
-		var req struct {
-			VnetSegment string `json:"vnet_segment"`
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
-			return
-		}
-		seg, err := vnet.ParseSubnet(req.VnetSegment)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "vnet_segment: invalid CIDR: " + err.Error()})
-			return
-		}
-		if seg.String() != req.VnetSegment {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf(
-				"vnet_segment: 非网络地址（规范写法：%s）", seg.String())})
-			return
-		}
-		if !vnet.Contains(pool.CIDR(), seg) {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("vnet_segment: 须落在全局虚拟地址池 %s 内", pool.CIDR())})
-			return
-		}
-		conflict, suggestion, err := segmentConflict(r.Context(), s, pool, seg, network)
-		if err != nil {
-			storeErr(w, log, "check segment conflict", err)
-			return
-		}
-		if conflict != "" {
-			msg := "vnet_segment: " + conflict
-			if suggestion != "" {
-				msg += "；最近可用（同掩码）：" + suggestion
-			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": msg})
-			return
-		}
-		// 新段须包含本网现有全部虚拟段（非空网络只能扩不能挪）
-		nodes, err := s.ListNodes(r.Context())
-		if err != nil {
-			storeErr(w, log, "list nodes", err)
-			return
-		}
-		for _, n := range nodes {
-			if n.Network != network {
-				continue
-			}
-			for _, v := range n.Vnets {
-				cidr, err := vnet.ParseSubnet(v.Cidr)
-				if err == nil && !vnet.Contains(seg, cidr) {
-					writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf(
-						"vnet_segment: 须包含本网现有虚拟段 %s（网关 %s）", v.Cidr, n.PeerID)})
-					return
-				}
-			}
-		}
-		if err := s.UpdateVnetSegment(r.Context(), "network", network, seg.String()); errors.Is(err, store.ErrNotFound) {
-			// 存量兜底：无段网络首次设定
-			if err := s.CreateVnetSegment(r.Context(), store.VnetSegment{
-				Cidr: seg.String(), OwnerType: "network", OwnerID: network, CreatedAt: time.Now().UTC(),
-			}); err != nil {
-				storeErr(w, log, "create vnet segment", err)
-				return
-			}
-		} else if err != nil {
-			storeErr(w, log, "update vnet segment", err)
-			return
-		}
-		log.Info("network vnet segment updated", "user", userOf(r), "network", network, "vnet_segment", seg.String())
-		writeJSON(w, http.StatusOK, map[string]any{"vnet_segment": seg.String()})
+		log.Info("network created", "user", userOf(r), "id", saved.ID, "name", saved.Name, "team_id", teamID)
+		writeJSON(w, http.StatusOK, map[string]any{"network": saved})
 	})
 
 	mux.HandleFunc("DELETE /v1/networks/{network}", func(w http.ResponseWriter, r *http.Request) {
-		network := r.PathValue("network")
-		if _, err := s.GetNetwork(r.Context(), network); errors.Is(err, store.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
 			return
-		} else if err != nil {
-			storeErr(w, log, "get network", err)
+		}
+		net, ok := resolveNetwork(w, r, s)
+		if !ok {
 			return
 		}
 		nodes, err := s.ListNodes(r.Context())
@@ -333,34 +250,31 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		for _, n := range nodes {
-			if n.Network == network {
+			if n.NetworkUID == net.UID {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "network not empty: " + n.PeerID + " still registered"})
 				return
 			}
 		}
-		// 先删段再删网络：段删除失败则中止（保持"有网络必有段"的一致态）
-		if err := s.DeleteVnetSegment(r.Context(), "network", network); err != nil && !errors.Is(err, store.ErrNotFound) {
-			storeErr(w, log, "delete vnet segment", err)
-			return
-		}
-		if err := s.DeleteNetwork(r.Context(), network); err != nil {
+		if err := s.DeleteNetwork(r.Context(), net.UID); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
+				return
+			}
 			storeErr(w, log, "delete network", err)
 			return
 		}
-		log.Info("network deleted", "user", userOf(r), "id", network)
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": network})
+		log.Info("network deleted", "user", userOf(r), "id", net.ID, "network_uid", net.UID)
+		writeJSON(w, http.StatusOK, map[string]any{"deleted": net.ID})
 	})
 
 	// —— 网络维度视图（一律嵌套 /v1/networks/{network}/…）——
 
 	nodesHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
-		if !ok {
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
 			return
 		}
-		netw, err := s.GetNetwork(r.Context(), network)
-		if err != nil {
-			storeErr(w, log, "get network", err)
+		net, ok := resolveNetwork(w, r, s)
+		if !ok {
 			return
 		}
 		nodes, err := s.ListNodes(r.Context())
@@ -374,7 +288,7 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		out := make([]nodeView, 0, len(nodes))
 		for _, n := range nodes {
-			if n.Network != network {
+			if n.NetworkUID != net.UID {
 				continue
 			}
 			_, ovRev, err := s.GetNodeConfig(r.Context(), n.PeerID)
@@ -382,14 +296,17 @@ func Handler(opts Options) (http.Handler, error) {
 				storeErr(w, log, "get node config", err)
 				return
 			}
-			out = append(out, nodeView{Node: n, ConfigRevision: netw.ConfigRevision + ovRev})
+			out = append(out, nodeView{Node: n, ConfigRevision: net.ConfigRevision + ovRev})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	}
 	mux.HandleFunc("GET /v1/networks/{network}/nodes", nodesHandler)
 
 	routesHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -400,7 +317,7 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		out := make([]store.Route, 0, len(routes))
 		for _, rt := range routes {
-			if rt.Network == network {
+			if rt.NetworkUID == net.UID {
 				out = append(out, rt)
 			}
 		}
@@ -409,7 +326,10 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/networks/{network}/routes", routesHandler)
 
 	aclListHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -420,7 +340,7 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		out := make([]acl.Rule, 0, len(rules))
 		for _, rule := range rules {
-			if rule.Network == network {
+			if rule.NetworkUID == net.UID {
 				out = append(out, rule)
 			}
 		}
@@ -429,7 +349,10 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/networks/{network}/acl", aclListHandler)
 
 	aclPutHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -440,12 +363,12 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		if rule.ID != 0 {
 			existing, found := findRule(r.Context(), s, rule.ID)
-			if !found || existing.Network != network {
+			if !found || existing.NetworkUID != net.UID {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
 				return
 			}
 		}
-		rule.Network = network
+		rule.NetworkUID = net.UID
 		if err := rule.Validate(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -459,13 +382,16 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "put acl", err)
 			return
 		}
-		log.Info("acl rule saved", "user", userOf(r), "network", network, "id", saved.ID, "source_vnet", saved.SourceVNet, "dest_vnet", saved.DestVNet, "protocol", saved.Protocol, "ports", saved.Ports, "revision", rev)
+		log.Info("acl rule saved", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", saved.ID, "source_vnet", saved.SourceVNet, "dest_vnet", saved.DestVNet, "protocol", saved.Protocol, "ports", saved.Ports, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"rule": saved, "revision": rev})
 	}
 	mux.HandleFunc("POST /v1/networks/{network}/acl", aclPutHandler)
 
 	aclDeleteHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -475,7 +401,7 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		existing, found := findRule(r.Context(), s, id)
-		if !found || existing.Network != network {
+		if !found || existing.NetworkUID != net.UID {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
 			return
 		}
@@ -484,14 +410,17 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete acl", err)
 			return
 		}
-		log.Info("acl rule deleted", "user", userOf(r), "network", network, "id", id, "revision", rev)
+		log.Info("acl rule deleted", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", id, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "revision": rev})
 	}
 	mux.HandleFunc("DELETE /v1/networks/{network}/acl/{id}", aclDeleteHandler)
 
 	// 互信便捷入口：一次调用生成两个方向的规则；支持通配符 "*"。
 	aclTrustHandler := func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -508,7 +437,7 @@ func Handler(opts Options) (http.Handler, error) {
 		if req.Protocol == "" {
 			req.Protocol = "any"
 		}
-		forward := acl.Rule{Network: network, SourceVNet: req.VnetA, DestVNet: req.VnetB, Protocol: req.Protocol, Ports: req.Ports}
+		forward := acl.Rule{NetworkUID: net.UID, SourceVNet: req.VnetA, DestVNet: req.VnetB, Protocol: req.Protocol, Ports: req.Ports}
 		if err := forward.Validate(); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
@@ -531,7 +460,7 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		log.Info("acl trust saved",
 			"user", userOf(r),
-			"network", network,
+			"network", net.ID, "network_uid", net.UID,
 			"vnet_a", req.VnetA, "vnet_b", req.VnetB,
 			"protocol", req.Protocol, "ports", req.Ports, "rules", len(saved), "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"rules": saved, "revision": rev})
@@ -541,6 +470,10 @@ func Handler(opts Options) (http.Handler, error) {
 	// —— 准入管理（enroll token 与吊销）——
 
 	mux.HandleFunc("POST /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
+		si, ok := requireActiveRole(w, r, store.RoleOperator)
+		if !ok {
+			return
+		}
 		var req struct {
 			Network string `json:"network"`
 			TTLSec  int    `json:"ttl_sec"`
@@ -554,10 +487,13 @@ func Handler(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "network: required"})
 			return
 		}
-		if _, err := s.GetNetwork(r.Context(), req.Network); errors.Is(err, store.ErrNotFound) {
+		teamID := si.Session.ActiveTeamID
+		net, err := lookupNetwork(r.Context(), s, teamID, req.Network)
+		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
 			return
-		} else if err != nil {
+		}
+		if err != nil {
 			storeErr(w, log, "get network", err)
 			return
 		}
@@ -581,38 +517,83 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		sum := sha256.Sum256([]byte(plaintext))
 		tok := store.Token{
-			ID:        idBytes,
-			Network:   req.Network,
-			ExpiresAt: time.Now().Add(time.Duration(req.TTLSec) * time.Second).UTC(),
-			UsesLeft:  req.Uses,
-			CreatedAt: time.Now().UTC(),
+			ID:         idBytes,
+			NetworkUID: net.UID,
+			CreatedBy:  si.User.ID,
+			ExpiresAt:  time.Now().Add(time.Duration(req.TTLSec) * time.Second).UTC(),
+			UsesLeft:   req.Uses,
+			CreatedAt:  time.Now().UTC(),
 		}
-		if err := s.CreateToken(r.Context(), tok, sum[:]); err != nil {
+		if authState.mode == ModeSaaS {
+			err = s.CreateTokenCapped(r.Context(), teamID, tok, sum[:], maxTokensPerTeam)
+		} else {
+			err = s.CreateToken(r.Context(), tok, sum[:])
+		}
+		switch {
+		case errors.Is(err, store.ErrLimit):
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error":   "limit_exceeded",
+				"message": "每个团队最多 20 个 enroll token",
+			})
+			return
+		case err != nil:
 			storeErr(w, log, "create token", err)
 			return
 		}
 		log.Info("enroll token created",
 			"user", userOf(r),
-			"id", tok.ID, "network", tok.Network,
+			"id", tok.ID, "network", net.ID, "network_uid", net.UID,
 			"uses", tok.UsesLeft, "expires_at", tok.ExpiresAt)
-		// 明文仅此一次返回
-		writeJSON(w, http.StatusOK, map[string]any{"token": tok, "plaintext": plaintext})
+		// 明文仅此一次返回；视图含团队内网络 slug 与创建者信息（控制台契约）。
+		view, err := authState.tokenView(r.Context(), tok)
+		if err != nil {
+			storeErr(w, log, "token view", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"token": view, "plaintext": plaintext})
 	})
 
 	mux.HandleFunc("GET /v1/tokens", func(w http.ResponseWriter, r *http.Request) {
+		si, ok := requireActiveRole(w, r, store.RoleViewer)
+		if !ok {
+			return
+		}
 		toks, err := s.ListTokens(r.Context())
 		if err != nil {
 			storeErr(w, log, "list tokens", err)
 			return
 		}
-		if toks == nil {
-			toks = []store.Token{}
+		toks, err = filterTokensByTeam(r.Context(), s, si.Session.ActiveTeamID, toks)
+		if err != nil {
+			storeErr(w, log, "filter tokens", err)
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"tokens": toks})
+		views := make([]tokenView, 0, len(toks))
+		for _, tok := range toks {
+			v, err := authState.tokenView(r.Context(), tok)
+			if err != nil {
+				storeErr(w, log, "token view", err)
+				return
+			}
+			views = append(views, v)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tokens": views})
 	})
 
 	mux.HandleFunc("DELETE /v1/tokens/{id}", func(w http.ResponseWriter, r *http.Request) {
+		si, ok := requireActiveRole(w, r, store.RoleOperator)
+		if !ok {
+			return
+		}
 		id := r.PathValue("id")
+		if _, err := tokenInTeam(r.Context(), s, si.Session.ActiveTeamID, id); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
+				return
+			}
+			storeErr(w, log, "load token", err)
+			return
+		}
 		if err := s.DeleteToken(r.Context(), id); errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "token not found"})
 			return
@@ -626,7 +607,10 @@ func Handler(opts Options) (http.Handler, error) {
 
 	// 吊销：删 known_peers + 节点记录（再入网须新 token）
 	mux.HandleFunc("POST /v1/networks/{network}/nodes/{peer}/revoke", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -641,8 +625,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "get known peer", knownErr)
 			return
 		}
-		inNode := nodeErr == nil && node.Network == network
-		inKnown := knownErr == nil && known.Network == network
+		inNode := nodeErr == nil && node.NetworkUID == net.UID
+		inKnown := knownErr == nil && known.NetworkUID == net.UID
 		if !inNode && !inKnown {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "peer not found in network"})
 			return
@@ -664,13 +648,16 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete node config", err)
 			return
 		}
-		log.Info("peer revoked", "user", userOf(r), "network", network, "peer", peerID, "node", inNode, "known", inKnown)
+		log.Info("peer revoked", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "peer", peerID, "node", inNode, "known", inKnown)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": peerID})
 	})
 
 	// 待上线节点：known_peers 有、节点记录无（已入网但未注册/租约已过期）
 	mux.HandleFunc("GET /v1/networks/{network}/pending", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -686,13 +673,13 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		registered := make(map[string]bool, len(nodes))
 		for _, n := range nodes {
-			if n.Network == network {
+			if n.NetworkUID == net.UID {
 				registered[n.PeerID] = true
 			}
 		}
 		out := make([]store.KnownPeer, 0)
 		for _, k := range known {
-			if k.Network == network && !registered[k.PeerID] {
+			if k.NetworkUID == net.UID && !registered[k.PeerID] {
 				out = append(out, k)
 			}
 		}
@@ -702,20 +689,21 @@ func Handler(opts Options) (http.Handler, error) {
 	// —— 配置管理（C2：网络默认 ⊕ 节点覆盖；中继全局配置）——
 
 	mux.HandleFunc("GET /v1/networks/{network}/config", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
-		netw, err := s.GetNetwork(r.Context(), network)
-		if err != nil {
-			storeErr(w, log, "get network", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"config": netw.DefaultConfig, "config_revision": netw.ConfigRevision})
+		writeJSON(w, http.StatusOK, map[string]any{"config": net.DefaultConfig, "config_revision": net.ConfigRevision})
 	})
 
 	mux.HandleFunc("PUT /v1/networks/{network}/config", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleAdmin); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
@@ -728,7 +716,7 @@ func Handler(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		rev, err := s.UpdateNetworkConfig(r.Context(), network, cfg)
+		rev, err := s.UpdateNetworkConfig(r.Context(), net.UID, cfg)
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
 			return
@@ -739,24 +727,22 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		log.Info("network config updated",
 			"user", userOf(r),
-			"network", network, "config_revision", rev,
+			"network", net.ID, "network_uid", net.UID, "config_revision", rev,
 			"renew_interval_sec", cfg.RenewIntervalSec, "tun_mtu", cfg.TunMTU,
 			"mss_clamp", cfg.MSSClamp, "datapath_enabled", cfg.DatapathEnabled)
 		writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "config_revision": rev})
 	})
 
 	mux.HandleFunc("GET /v1/networks/{network}/nodes/{peer}/config", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleViewer); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
 		peerID := r.PathValue("peer")
-		if !peerInNetwork(w, r, s, network, peerID) {
-			return
-		}
-		netw, err := s.GetNetwork(r.Context(), network)
-		if err != nil {
-			storeErr(w, log, "get network", err)
+		if !peerInNetwork(w, r, s, net, peerID) {
 			return
 		}
 		ov, ovRev, err := s.GetNodeConfig(r.Context(), peerID)
@@ -765,24 +751,27 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		var recordSubnets []string
-		if node, nerr := s.GetNode(r.Context(), peerID); nerr == nil && node.Network == network {
+		if node, nerr := s.GetNode(r.Context(), peerID); nerr == nil && node.NetworkUID == net.UID {
 			recordSubnets = node.ReachableSubnets
 		}
-		eff := store.MergeNodeConfig(netw.DefaultConfig, ov, recordSubnets)
+		eff := store.MergeNodeConfig(net.DefaultConfig, ov, recordSubnets)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"effective":       eff,
 			"override":        ov,
-			"config_revision": netw.ConfigRevision + ovRev,
+			"config_revision": net.ConfigRevision + ovRev,
 		})
 	})
 
 	mux.HandleFunc("PUT /v1/networks/{network}/nodes/{peer}/config", func(w http.ResponseWriter, r *http.Request) {
-		network, ok := resolveNetwork(w, r, s)
+		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+			return
+		}
+		net, ok := resolveNetwork(w, r, s)
 		if !ok {
 			return
 		}
 		peerID := r.PathValue("peer")
-		if !peerInNetwork(w, r, s, network, peerID) {
+		if !peerInNetwork(w, r, s, net, peerID) {
 			return
 		}
 		var ov store.NodeConfigOverride
@@ -794,56 +783,26 @@ func Handler(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		rev, err := s.PutNodeConfig(r.Context(), peerID, network, ov)
+		rev, err := s.PutNodeConfig(r.Context(), peerID, net.UID, ov)
 		if err != nil {
 			storeErr(w, log, "put node config", err)
 			return
 		}
-		log.Info("node config updated", "user", userOf(r), "network", network, "peer", peerID, "config_revision", rev)
+		log.Info("node config updated", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "peer", peerID, "config_revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"override": ov, "config_revision": rev})
-	})
-
-	mux.HandleFunc("GET /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
-		rc, err := s.GetRelayConfig(r.Context())
-		if err != nil {
-			storeErr(w, log, "get relay config", err)
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
-	})
-
-	mux.HandleFunc("PUT /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
-		var rc store.RelayConfig
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&rc); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
-			return
-		}
-		if err := validateRelayConfig(rc); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := s.UpdateRelayConfig(r.Context(), rc); err != nil {
-			storeErr(w, log, "update relay config", err)
-			return
-		}
-		log.Info("relay config updated",
-			"user", userOf(r),
-			"region", rc.Region, "max_reservations", rc.MaxReservations,
-			"circuit_duration_sec", rc.CircuitDurationSec, "circuit_data_bytes", rc.CircuitDataBytes)
-		writeJSON(w, http.StatusOK, map[string]any{"config": rc})
 	})
 
 	return authState.wrap(mux), nil
 }
 
 // peerInNetwork 校验 peer 属于该网络（节点记录或 known_peers 任一命中）；否则 404。
-func peerInNetwork(w http.ResponseWriter, r *http.Request, s store.Store, network, peerID string) bool {
+func peerInNetwork(w http.ResponseWriter, r *http.Request, s store.Store, net store.Network, peerID string) bool {
 	node, err := s.GetNode(r.Context(), peerID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
 		return false
 	}
-	if err == nil && node.Network == network {
+	if err == nil && node.NetworkUID == net.UID {
 		return true
 	}
 	known, err := s.GetKnownPeer(r.Context(), peerID)
@@ -851,7 +810,7 @@ func peerInNetwork(w http.ResponseWriter, r *http.Request, s store.Store, networ
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
 		return false
 	}
-	if err == nil && known.Network == network {
+	if err == nil && known.NetworkUID == net.UID {
 		return true
 	}
 	writeJSON(w, http.StatusNotFound, map[string]string{"error": "peer not found in network"})
@@ -924,90 +883,6 @@ func validateRelayConfig(rc store.RelayConfig) error {
 	return nil
 }
 
-// poolAllocated 汇总池内已占用空间：全部分配段 + 既有节点虚拟段。
-func poolAllocated(ctx context.Context, s store.Store, pool *vnet.Pool) ([]*net.IPNet, error) {
-	segments, err := s.ListVnetSegments(ctx)
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := s.ListNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []*net.IPNet
-	for _, seg := range segments {
-		if n, err := vnet.ParseSubnet(seg.Cidr); err == nil && vnet.Overlaps(n, pool.CIDR()) {
-			out = append(out, n)
-		}
-	}
-	for _, node := range nodes {
-		for _, v := range node.Vnets {
-			if n, err := vnet.ParseSubnet(v.Cidr); err == nil && vnet.Overlaps(n, pool.CIDR()) {
-				out = append(out, n)
-			}
-		}
-	}
-	return out, nil
-}
-
-// segmentConflict 检查候选段与既有占用（其它网络段、存量已分配虚拟段）的冲突；
-// 冲突时返回描述与"同掩码最近可用"建议。excludeOwner 为该网络自身（改段场景排除）。
-func segmentConflict(ctx context.Context, s store.Store, pool *vnet.Pool, cand *net.IPNet, excludeOwner string) (conflict, suggestion string, err error) {
-	segments, err := s.ListVnetSegments(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	nodes, err := s.ListNodes(ctx)
-	if err != nil {
-		return "", "", err
-	}
-	var allocated []*net.IPNet
-	allocated = append(allocated, cand) // 建议计算时排除候选段自身
-	for _, seg := range segments {
-		if seg.OwnerType == "network" && seg.OwnerID == excludeOwner {
-			continue
-		}
-		n, err := vnet.ParseSubnet(seg.Cidr)
-		if err != nil {
-			continue
-		}
-		allocated = append(allocated, n)
-		if conflict == "" && vnet.Overlaps(cand, n) {
-			conflict = fmt.Sprintf("与%s的虚拟段 %s 重叠", ownerDesc(seg), seg.Cidr)
-		}
-	}
-	for _, node := range nodes {
-		if node.Network == excludeOwner {
-			continue
-		}
-		for _, v := range node.Vnets {
-			n, err := vnet.ParseSubnet(v.Cidr)
-			if err != nil {
-				continue
-			}
-			allocated = append(allocated, n)
-			if conflict == "" && vnet.Overlaps(cand, n) {
-				conflict = fmt.Sprintf("与已分配虚拟段 %s（网关 %s）重叠", v.Cidr, node.PeerID)
-			}
-		}
-	}
-	if conflict != "" {
-		if b := vnet.FindBlock(vnet.Subtract(pool.CIDR(), allocated), vnet.MaskSize(cand)); b != nil {
-			suggestion = b.String()
-		}
-	}
-	return conflict, suggestion, nil
-}
-
-func ownerDesc(seg store.VnetSegment) string {
-	switch seg.OwnerType {
-	case "network":
-		return "网络 " + seg.OwnerID
-	default:
-		return seg.OwnerType + " " + seg.OwnerID
-	}
-}
-
 // newEnrollToken 生成明文入网令牌（ol-enr- 前缀 + 48 hex 字符，192 bit 熵）。
 func newEnrollToken() (string, error) {
 	s, err := newRandomHex(24)
@@ -1025,18 +900,102 @@ func newRandomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// resolveNetwork 取嵌套路径的组网并校验存在（旧无前缀端点与 default 兜底已移除）。
-func resolveNetwork(w http.ResponseWriter, r *http.Request, s store.Store) (string, bool) {
-	network := r.PathValue("network")
-	if _, err := s.GetNetwork(r.Context(), network); err != nil {
+// resolveNetwork 取嵌套路径的组网（按 active_team + slug 定位，禁止全局解析）。
+func resolveNetwork(w http.ResponseWriter, r *http.Request, s store.Store) (store.Network, bool) {
+	net, err := lookupNetwork(r.Context(), s, activeTeamID(r), r.PathValue("network"))
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "network not found"})
 		} else {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
 		}
-		return "", false
+		return store.Network{}, false
 	}
-	return network, true
+	return net, true
+}
+
+// lookupNetwork 严格按（团队, slug）解析网络；跨团队/不存在一律 ErrNotFound。
+func lookupNetwork(ctx context.Context, s store.Store, teamID uint64, slug string) (store.Network, error) {
+	if teamID == 0 {
+		return store.Network{}, store.ErrNotFound
+	}
+	return s.GetNetworkByTeamAndID(ctx, teamID, slug)
+}
+
+// tokenView 是 enroll token 的 API 视图：在 store.Token 之上补充团队内网络
+// slug（控制台以 network 字段定位）与创建者用户名。
+type tokenView struct {
+	store.Token
+	Network           string `json:"network"`
+	CreatedBy         uint64 `json:"created_by"`
+	CreatedByUsername string `json:"created_by_username,omitempty"`
+}
+
+// tokenView 组装单个令牌视图；创建者已不存在时省略用户名（存量/已删账号）。
+func (a *authState) tokenView(ctx context.Context, tok store.Token) (tokenView, error) {
+	v := tokenView{Token: tok, CreatedBy: tok.CreatedBy}
+	net, err := a.store.GetNetworkByUID(ctx, tok.NetworkUID)
+	if errors.Is(err, store.ErrNotFound) {
+		// 孤儿令牌（迁移前旧数据）仍可列出，只是没有 slug。
+		return v, nil
+	}
+	if err != nil {
+		return tokenView{}, err
+	}
+	v.Network = net.ID
+	if tok.CreatedBy != 0 {
+		u, err := a.store.GetUserByID(ctx, tok.CreatedBy)
+		if err == nil {
+			v.CreatedByUsername = u.Username
+		} else if !errors.Is(err, store.ErrNotFound) {
+			return tokenView{}, err
+		}
+	}
+	return v, nil
+}
+
+// filterTokensByTeam 按团队网络集合过滤 enroll token（团队作用域列表视图）。
+func filterTokensByTeam(ctx context.Context, s store.Store, teamID uint64, toks []store.Token) ([]store.Token, error) {
+	nets, err := s.ListNetworksByTeam(ctx, teamID)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[uint64]bool, len(nets))
+	for _, n := range nets {
+		allowed[n.UID] = true
+	}
+	out := make([]store.Token, 0, len(toks))
+	for _, t := range toks {
+		if allowed[t.NetworkUID] {
+			out = append(out, t)
+		}
+	}
+	return out, nil
+}
+
+// tokenInTeam 校验 token 属于该团队的网络；否则 ErrNotFound（跨团队 404）。
+func tokenInTeam(ctx context.Context, s store.Store, teamID uint64, id string) (store.Token, error) {
+	toks, err := s.ListTokens(ctx)
+	if err != nil {
+		return store.Token{}, err
+	}
+	for _, t := range toks {
+		if t.ID != id {
+			continue
+		}
+		net, err := s.GetNetworkByUID(ctx, t.NetworkUID)
+		if errors.Is(err, store.ErrNotFound) {
+			return store.Token{}, store.ErrNotFound
+		}
+		if err != nil {
+			return store.Token{}, err
+		}
+		if net.TeamID != teamID {
+			return store.Token{}, store.ErrNotFound
+		}
+		return t, nil
+	}
+	return store.Token{}, store.ErrNotFound
 }
 
 func findRule(ctx context.Context, s store.Store, id uint64) (acl.Rule, bool) {

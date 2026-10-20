@@ -9,14 +9,18 @@ import (
 	"github.com/njarr/overlink/internal/acl"
 )
 
+// Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 唯一性、
+// 令牌原子扣减等）；Postgres 通过外键提供的引用完整性（网络/团队/用户存在性）
+// 在 Mem 中仅对团队 owner 创建/移交做显式校验，其余依赖调用方传入有效引用。
 type Mem struct {
-	mu       sync.RWMutex
-	networks map[string]Network
-	nodes    map[string]Node
-	relays   map[string]Relay
-	acl      []acl.Rule
-	nextACL  uint64
-	revision uint64
+	mu             sync.RWMutex
+	networks       map[uint64]Network // uid → network
+	nextNetworkUID uint64
+	nodes          map[string]Node
+	relays         map[string]Relay
+	acl            []acl.Rule
+	nextACL        uint64
+	revision       uint64
 
 	tokens   map[string]*memToken // id → token
 	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
@@ -25,8 +29,20 @@ type Mem struct {
 	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
 	relayConfig *RelayConfig             // nil = 系统默认
 	adminHash   string                   // 运行时修改的管理员密码 hash
-	segments    map[string]VnetSegment   // ownerType/ownerID → 段分配
-	nextSegID   uint64
+
+	users     map[uint64]User
+	nextUser  uint64
+	userToken map[uint64]*memUserToken
+	nextUT    uint64
+
+	teams    map[uint64]Team
+	nextTeam uint64
+	members  map[uint64]map[uint64]TeamMember // teamID → userID → member
+	invites  map[uint64]*memInvite            // invite id → invite（T2 端点尚未暴露）
+	inviteID map[string]*memInvite            // string(tokenHash) → invite
+	nextInv  uint64
+
+	audit []AuditEvent
 }
 
 type memToken struct {
@@ -34,15 +50,25 @@ type memToken struct {
 	hash string
 }
 
+type memInvite struct {
+	inv  TeamInvite
+	hash string
+}
+
 type memNodeConfig struct {
-	override NodeConfigOverride
-	network  string
-	revision uint64
+	override   NodeConfigOverride
+	networkUID uint64
+	revision   uint64
+}
+
+type memUserToken struct {
+	tok  UserToken
+	hash string
 }
 
 func NewMem() *Mem {
 	return &Mem{
-		networks:    make(map[string]Network),
+		networks:    make(map[uint64]Network),
 		nodes:       make(map[string]Node),
 		relays:      make(map[string]Relay),
 		nextACL:     1,
@@ -50,97 +76,98 @@ func NewMem() *Mem {
 		tokenIdx:    make(map[string]*memToken),
 		known:       make(map[string]KnownPeer),
 		nodeConfigs: make(map[string]memNodeConfig),
-		segments:    make(map[string]VnetSegment),
+		users:       make(map[uint64]User),
+		userToken:   make(map[uint64]*memUserToken),
+		teams:       make(map[uint64]Team),
+		members:     make(map[uint64]map[uint64]TeamMember),
+		invites:     make(map[uint64]*memInvite),
+		inviteID:    make(map[string]*memInvite),
 	}
-}
-
-func segKey(ownerType, ownerID string) string { return ownerType + "/" + ownerID }
-
-func (m *Mem) CreateVnetSegment(_ context.Context, seg VnetSegment) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := segKey(seg.OwnerType, seg.OwnerID)
-	if _, ok := m.segments[key]; ok {
-		return ErrExists
-	}
-	m.nextSegID++
-	seg.ID = m.nextSegID
-	if seg.CreatedAt.IsZero() {
-		seg.CreatedAt = time.Now()
-	}
-	m.segments[key] = seg
-	return nil
-}
-
-func (m *Mem) GetVnetSegmentByOwner(_ context.Context, ownerType, ownerID string) (VnetSegment, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	seg, ok := m.segments[segKey(ownerType, ownerID)]
-	if !ok {
-		return VnetSegment{}, ErrNotFound
-	}
-	return seg, nil
-}
-
-func (m *Mem) ListVnetSegments(_ context.Context) ([]VnetSegment, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]VnetSegment, 0, len(m.segments))
-	for _, seg := range m.segments {
-		out = append(out, seg)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Cidr < out[j].Cidr })
-	return out, nil
-}
-
-func (m *Mem) UpdateVnetSegment(_ context.Context, ownerType, ownerID, cidr string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := segKey(ownerType, ownerID)
-	seg, ok := m.segments[key]
-	if !ok {
-		return ErrNotFound
-	}
-	seg.Cidr = cidr
-	m.segments[key] = seg
-	return nil
-}
-
-func (m *Mem) DeleteVnetSegment(_ context.Context, ownerType, ownerID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	key := segKey(ownerType, ownerID)
-	if _, ok := m.segments[key]; !ok {
-		return ErrNotFound
-	}
-	delete(m.segments, key)
-	return nil
 }
 
 func (m *Mem) CreateNetwork(_ context.Context, n Network) error {
+	if n.TeamID == 0 || n.ID == "" {
+		return ErrInvalidArgument
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.networks[n.ID]; ok {
-		return ErrExists
+	for _, e := range m.networks {
+		if e.TeamID == n.TeamID && e.ID == n.ID {
+			return ErrExists
+		}
 	}
+	return m.insertNetworkLocked(n)
+}
+
+func (m *Mem) CreateNetworkCapped(_ context.Context, n Network, max int) error {
+	if n.TeamID == 0 || n.ID == "" {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[n.TeamID]; !ok {
+		return ErrNotFound
+	}
+	count := 0
+	for _, e := range m.networks {
+		if e.TeamID == n.TeamID {
+			count++
+			if e.ID == n.ID {
+				return ErrExists
+			}
+		}
+	}
+	if max > 0 && count >= max {
+		return ErrLimit
+	}
+	return m.insertNetworkLocked(n)
+}
+
+func (m *Mem) insertNetworkLocked(n Network) error {
+	m.nextNetworkUID++
+	n.UID = m.nextNetworkUID
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
 	}
 	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
 		n.DefaultConfig = SystemDefaultConfig()
 	}
-	m.networks[n.ID] = n
+	m.networks[n.UID] = n
 	return nil
 }
 
-func (m *Mem) GetNetwork(_ context.Context, id string) (Network, error) {
+func (m *Mem) GetNetworkByUID(_ context.Context, uid uint64) (Network, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	n, ok := m.networks[id]
+	n, ok := m.networks[uid]
 	if !ok {
 		return Network{}, ErrNotFound
 	}
 	return n, nil
+}
+
+func (m *Mem) GetNetworkByTeamAndID(_ context.Context, teamID uint64, id string) (Network, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, n := range m.networks {
+		if n.TeamID == teamID && n.ID == id {
+			return n, nil
+		}
+	}
+	return Network{}, ErrNotFound
+}
+
+func (m *Mem) ListNetworksByTeam(_ context.Context, teamID uint64) ([]Network, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Network, 0)
+	for _, n := range m.networks {
+		if n.TeamID == teamID {
+			out = append(out, n)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
+	return out, nil
 }
 
 func (m *Mem) ListNetworks(_ context.Context) ([]Network, error) {
@@ -150,24 +177,53 @@ func (m *Mem) ListNetworks(_ context.Context) ([]Network, error) {
 	for _, n := range m.networks {
 		out = append(out, n)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool { return out[i].UID < out[j].UID })
 	return out, nil
 }
 
-func (m *Mem) DeleteNetwork(_ context.Context, id string) error {
+func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.networks[id]; !ok {
+	if _, ok := m.networks[uid]; !ok {
 		return ErrNotFound
 	}
-	delete(m.networks, id)
+	delete(m.networks, uid)
+	for id, n := range m.nodes {
+		if n.NetworkUID == uid {
+			delete(m.nodes, id)
+		}
+	}
+	for id, mt := range m.tokens {
+		if mt.tok.NetworkUID == uid {
+			delete(m.tokens, id)
+			delete(m.tokenIdx, mt.hash)
+		}
+	}
+	for id, k := range m.known {
+		if k.NetworkUID == uid {
+			delete(m.known, id)
+		}
+	}
+	for id, c := range m.nodeConfigs {
+		if c.networkUID == uid {
+			delete(m.nodeConfigs, id)
+		}
+	}
+	kept := m.acl[:0]
+	for _, r := range m.acl {
+		if r.NetworkUID != uid {
+			kept = append(kept, r)
+		}
+	}
+	m.acl = kept
+	m.revision++
 	return nil
 }
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.nodes[n.PeerID] = n
+	m.nodes[n.PeerID] = cloneNode(n)
 	m.revision++
 	return m.revision, nil
 }
@@ -241,7 +297,7 @@ func (m *Mem) Routes(_ context.Context) ([]Route, error) {
 	var out []Route
 	for id, n := range m.nodes {
 		for _, v := range n.Vnets {
-			out = append(out, Route{VnetCIDR: v.Cidr, Subnet: v.RealSubnet, PeerID: id, Network: n.Network})
+			out = append(out, Route{VnetCIDR: v.Cidr, Subnet: v.RealSubnet, PeerID: id, NetworkUID: n.NetworkUID})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].VnetCIDR < out[j].VnetCIDR })
@@ -363,6 +419,39 @@ func (m *Mem) CreateToken(_ context.Context, t Token, tokenHash []byte) error {
 	return nil
 }
 
+func (m *Mem) CreateTokenCapped(_ context.Context, teamID uint64, t Token, tokenHash []byte, max int) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	net, ok := m.networks[t.NetworkUID]
+	if !ok || net.TeamID != teamID {
+		return ErrNotFound
+	}
+	count := 0
+	for _, mt := range m.tokens {
+		if n, ok := m.networks[mt.tok.NetworkUID]; ok && n.TeamID == teamID {
+			count++
+		}
+	}
+	if max > 0 && count >= max {
+		return ErrLimit
+	}
+	if _, ok := m.tokens[t.ID]; ok {
+		return ErrExists
+	}
+	key := string(tokenHash)
+	if _, ok := m.tokenIdx[key]; ok {
+		return ErrExists
+	}
+	t.UsedBy = append([]string(nil), t.UsedBy...)
+	if t.UsedBy == nil {
+		t.UsedBy = []string{}
+	}
+	mt := &memToken{tok: t, hash: key}
+	m.tokens[t.ID] = mt
+	m.tokenIdx[key] = mt
+	return nil
+}
+
 func (m *Mem) ListTokens(_ context.Context) ([]Token, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -452,17 +541,17 @@ func (m *Mem) ListKnownPeers(_ context.Context) ([]KnownPeer, error) {
 	return out, nil
 }
 
-func (m *Mem) UpdateNetworkConfig(_ context.Context, network string, cfg NodeConfig) (uint64, error) {
+func (m *Mem) UpdateNetworkConfig(_ context.Context, networkUID uint64, cfg NodeConfig) (uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	n, ok := m.networks[network]
+	n, ok := m.networks[networkUID]
 	if !ok {
 		return 0, ErrNotFound
 	}
 	cfg.ReachableSubnets = append([]string(nil), cfg.ReachableSubnets...)
 	n.DefaultConfig = cfg
 	n.ConfigRevision++
-	m.networks[network] = n
+	m.networks[networkUID] = n
 	m.revision++ // 配置变更走既有 revision 同步通道
 	return n.ConfigRevision, nil
 }
@@ -477,11 +566,11 @@ func (m *Mem) GetNodeConfig(_ context.Context, peerID string) (NodeConfigOverrid
 	return cloneOverride(c.override), c.revision, nil
 }
 
-func (m *Mem) PutNodeConfig(_ context.Context, peerID, network string, override NodeConfigOverride) (uint64, error) {
+func (m *Mem) PutNodeConfig(_ context.Context, peerID string, networkUID uint64, override NodeConfigOverride) (uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	rev := m.nodeConfigs[peerID].revision + 1
-	m.nodeConfigs[peerID] = memNodeConfig{override: cloneOverride(override), network: network, revision: rev}
+	m.nodeConfigs[peerID] = memNodeConfig{override: cloneOverride(override), networkUID: networkUID, revision: rev}
 	m.revision++ // 配置变更走既有 revision 同步通道
 	return rev, nil
 }
@@ -535,4 +624,648 @@ func cloneOverride(o NodeConfigOverride) NodeConfigOverride {
 		out.Region = &r
 	}
 	return out
+}
+
+// —— 用户 ——
+
+func (m *Mem) CreateUser(_ context.Context, u User) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.createUserLocked(u)
+}
+
+func (m *Mem) createUserLocked(u User) (uint64, error) {
+	if u.Username == "" {
+		return 0, ErrInvalidArgument
+	}
+	u.Email = normalizeEmail(u.Email)
+	for _, e := range m.users {
+		if e.Username == u.Username {
+			return 0, ErrExists
+		}
+		if u.Email != "" && normalizeEmail(e.Email) == u.Email {
+			return 0, ErrExists
+		}
+	}
+	m.nextUser++
+	u.ID = m.nextUser
+	if u.CreatedAt.IsZero() {
+		u.CreatedAt = time.Now()
+	}
+	if u.UpdatedAt.IsZero() {
+		u.UpdatedAt = u.CreatedAt
+	}
+	m.users[u.ID] = u
+	return u.ID, nil
+}
+
+func (m *Mem) CreateUserWithTeamOwner(_ context.Context, u User, team Team) (uint64, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	userID, err := m.createUserLocked(u)
+	if err != nil {
+		return 0, 0, err
+	}
+	teamID, err := m.createTeamWithOwnerLocked(team, userID)
+	if err != nil {
+		delete(m.users, userID)
+		return 0, 0, err
+	}
+	return userID, teamID, nil
+}
+
+func (m *Mem) CreateUserAsTeamOwner(_ context.Context, u User, teamID uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return 0, ErrNotFound
+	}
+	for _, mem := range m.members[teamID] {
+		if mem.Role == RoleOwner {
+			return 0, ErrOwnerImmutable
+		}
+	}
+	userID, err := m.createUserLocked(u)
+	if err != nil {
+		return 0, err
+	}
+	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: RoleOwner, JoinedAt: time.Now()}
+	return userID, nil
+}
+
+func (m *Mem) CreateUserWithTeamMember(_ context.Context, u User, teamID uint64, role TeamRole) (uint64, error) {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return 0, ErrOwnerImmutable
+		}
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return 0, ErrNotFound
+	}
+	userID, err := m.createUserLocked(u)
+	if err != nil {
+		return 0, err
+	}
+	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: role, JoinedAt: time.Now()}
+	return userID, nil
+}
+
+func (m *Mem) GetUserByID(_ context.Context, id uint64) (User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	u, ok := m.users[id]
+	if !ok {
+		return User{}, ErrNotFound
+	}
+	return u, nil
+}
+
+func (m *Mem) GetUserByUsernameOrEmail(_ context.Context, login string) (User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	email := normalizeEmail(login)
+	for _, u := range m.users {
+		if u.Username == login {
+			return u, nil
+		}
+	}
+	if email != "" {
+		for _, u := range m.users {
+			if u.Email != "" && normalizeEmail(u.Email) == email {
+				return u, nil
+			}
+		}
+	}
+	return User{}, ErrNotFound
+}
+
+func (m *Mem) updateUser(id uint64, fn func(*User)) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	fn(&u)
+	u.UpdatedAt = time.Now()
+	m.users[id] = u
+	return nil
+}
+
+func (m *Mem) SetUserPasswordHash(_ context.Context, id uint64, hash string) error {
+	return m.updateUser(id, func(u *User) { u.PasswordHash = hash })
+}
+
+func (m *Mem) SetUserEmailVerified(_ context.Context, id uint64, verified bool) error {
+	return m.updateUser(id, func(u *User) { u.EmailVerified = verified })
+}
+
+func (m *Mem) SetUserDisabled(_ context.Context, id uint64, disabled bool) error {
+	return m.updateUser(id, func(u *User) { u.Disabled = disabled })
+}
+
+// DisableUserIfNotOwner 在写锁内同时校验 owner membership 并置 disabled，
+// 与 TransferTeamOwner 互斥（Mem 全局锁即事务边界）。
+func (m *Mem) DisableUserIfNotOwner(_ context.Context, id uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	for _, members := range m.members {
+		if mem, ok := members[id]; ok && mem.Role == RoleOwner {
+			return ErrOwnerImmutable
+		}
+	}
+	u.Disabled = true
+	u.UpdatedAt = time.Now()
+	m.users[id] = u
+	return nil
+}
+
+func (m *Mem) SetUserMustChangePassword(_ context.Context, id uint64, must bool) error {
+	return m.updateUser(id, func(u *User) { u.MustChangePassword = must })
+}
+
+func (m *Mem) SetUserTOTP(_ context.Context, id uint64, enabled bool, secret string) error {
+	return m.updateUser(id, func(u *User) {
+		u.TOTPEnabled = enabled
+		u.TOTPSecret = secret
+	})
+}
+
+func (m *Mem) ListUsers(_ context.Context) ([]User, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]User, 0, len(m.users))
+	for _, u := range m.users {
+		out = append(out, u)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) TouchUserLogin(_ context.Context, id uint64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[id]
+	if !ok {
+		return ErrNotFound
+	}
+	u.LastLoginAt = at
+	m.users[id] = u
+	return nil
+}
+
+// —— 用户令牌 ——
+
+func (m *Mem) CreateUserToken(_ context.Context, t UserToken, tokenHash []byte) error {
+	if t.UserID == 0 || !t.Kind.valid() || t.ExpiresAt.IsZero() {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[t.UserID]; !ok {
+		return ErrNotFound
+	}
+	key := string(tokenHash)
+	// 同 kind 旧令牌全部失效（resend/重新申请语义）；同一事务内完成。
+	for id, mt := range m.userToken {
+		if mt.tok.UserID == t.UserID && mt.tok.Kind == t.Kind {
+			delete(m.userToken, id)
+		}
+	}
+	for _, mt := range m.userToken {
+		if mt.hash == key {
+			return ErrExists
+		}
+	}
+	if t.CreatedAt.IsZero() {
+		t.CreatedAt = time.Now()
+	}
+	m.nextUT++
+	t.ID = m.nextUT
+	m.userToken[t.ID] = &memUserToken{tok: t, hash: key}
+	return nil
+}
+
+func (m *Mem) ConsumeUserToken(_ context.Context, kind UserTokenKind, tokenHash []byte, now time.Time) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := string(tokenHash)
+	for _, mt := range m.userToken {
+		if mt.hash != key || mt.tok.Kind != kind {
+			continue
+		}
+		if mt.tok.UsedAt != nil || !now.Before(mt.tok.ExpiresAt) {
+			return 0, ErrNotFound
+		}
+		used := now
+		mt.tok.UsedAt = &used
+		return mt.tok.UserID, nil
+	}
+	return 0, ErrNotFound
+}
+
+func (m *Mem) DeleteUserTokens(_ context.Context, userID uint64, kind UserTokenKind) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, mt := range m.userToken {
+		if mt.tok.UserID == userID && mt.tok.Kind == kind {
+			delete(m.userToken, id)
+		}
+	}
+	return nil
+}
+
+// —— 团队 ——
+
+func (m *Mem) CreateTeamWithOwner(_ context.Context, team Team, ownerID uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.createTeamWithOwnerLocked(team, ownerID)
+}
+
+func (m *Mem) CreateTeamWithOwnerCapped(_ context.Context, team Team, ownerID uint64, maxTeamsPerUser int) (uint64, error) {
+	if ownerID == 0 {
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if maxTeamsPerUser > 0 {
+		n := 0
+		for _, members := range m.members {
+			if _, ok := members[ownerID]; ok {
+				n++
+			}
+		}
+		if n >= maxTeamsPerUser {
+			return 0, ErrLimit
+		}
+	}
+	return m.createTeamWithOwnerLocked(team, ownerID)
+}
+
+func (m *Mem) createTeamWithOwnerLocked(team Team, ownerID uint64) (uint64, error) {
+	if team.Slug == "" || ownerID == 0 {
+		return 0, ErrInvalidArgument
+	}
+	if team.Kind == "" {
+		team.Kind = TeamOrg
+	}
+	if team.Kind != TeamPersonal && team.Kind != TeamOrg {
+		return 0, ErrInvalidArgument
+	}
+	if _, ok := m.users[ownerID]; !ok {
+		return 0, ErrNotFound
+	}
+	if m.users[ownerID].Disabled {
+		return 0, ErrUserDisabled
+	}
+	for _, t := range m.teams {
+		if t.Slug == team.Slug {
+			return 0, ErrExists
+		}
+	}
+	if team.CreatedBy == 0 {
+		team.CreatedBy = ownerID
+	}
+	m.nextTeam++
+	team.ID = m.nextTeam
+	if team.CreatedAt.IsZero() {
+		team.CreatedAt = time.Now()
+	}
+	m.teams[team.ID] = team
+	m.members[team.ID] = map[uint64]TeamMember{
+		ownerID: {TeamID: team.ID, UserID: ownerID, Role: RoleOwner, JoinedAt: team.CreatedAt},
+	}
+	return team.ID, nil
+}
+
+func (m *Mem) GetTeam(_ context.Context, id uint64) (Team, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	t, ok := m.teams[id]
+	if !ok {
+		return Team{}, ErrNotFound
+	}
+	return t, nil
+}
+
+func (m *Mem) ListTeamsForUser(_ context.Context, userID uint64) ([]Team, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Team, 0)
+	for teamID, members := range m.members {
+		if _, ok := members[userID]; ok {
+			out = append(out, m.teams[teamID])
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) UpdateTeam(_ context.Context, id uint64, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.teams[id]
+	if !ok {
+		return ErrNotFound
+	}
+	t.Name = name
+	m.teams[id] = t
+	return nil
+}
+
+func (m *Mem) DeleteTeam(_ context.Context, id uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[id]; !ok {
+		return ErrNotFound
+	}
+	for _, n := range m.networks {
+		if n.TeamID == id {
+			return ErrNotEmpty
+		}
+	}
+	for _, mi := range m.invites {
+		if mi.inv.TeamID == id && mi.inv.UsesLeft > 0 {
+			return ErrNotEmpty
+		}
+	}
+	delete(m.teams, id)
+	delete(m.members, id)
+	for iid, mi := range m.invites {
+		if mi.inv.TeamID == id {
+			delete(m.invites, iid)
+			delete(m.inviteID, mi.hash)
+		}
+	}
+	return nil
+}
+
+func (m *Mem) CreateTeamInvite(_ context.Context, inv TeamInvite, tokenHash []byte) (uint64, error) {
+	if inv.TeamID == 0 || !memberRoleValid(inv.Role) || inv.ExpiresAt.IsZero() {
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[inv.TeamID]; !ok {
+		return 0, ErrNotFound
+	}
+	key := string(tokenHash)
+	if _, ok := m.inviteID[key]; ok {
+		return 0, ErrExists
+	}
+	m.nextInv++
+	inv.ID = m.nextInv
+	if inv.CreatedAt.IsZero() {
+		inv.CreatedAt = time.Now()
+	}
+	mi := &memInvite{inv: inv, hash: key}
+	m.invites[inv.ID] = mi
+	m.inviteID[key] = mi
+	return inv.ID, nil
+}
+
+func (m *Mem) CountTeamInvites(_ context.Context, teamID uint64) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return 0, ErrNotFound
+	}
+	n := 0
+	for _, mi := range m.invites {
+		if mi.inv.TeamID == teamID && mi.inv.UsesLeft > 0 {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) ListTeamMembers(_ context.Context, teamID uint64) ([]TeamMember, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]TeamMember, 0, len(m.members[teamID]))
+	for _, mem := range m.members[teamID] {
+		out = append(out, mem)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out, nil
+}
+
+func (m *Mem) GetTeamMember(_ context.Context, teamID, userID uint64) (TeamMember, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mem, ok := m.members[teamID][userID]
+	if !ok {
+		return TeamMember{}, ErrNotFound
+	}
+	return mem, nil
+}
+
+func (m *Mem) AddTeamMember(_ context.Context, teamID, userID uint64, role TeamRole) error {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return ErrOwnerImmutable
+		}
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return ErrNotFound
+	}
+	if _, ok := m.users[userID]; !ok {
+		return ErrNotFound
+	}
+	if _, ok := m.members[teamID][userID]; ok {
+		return ErrExists
+	}
+	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: role, JoinedAt: time.Now()}
+	return nil
+}
+
+func (m *Mem) AddTeamMemberCapped(_ context.Context, teamID, userID uint64, role TeamRole, maxMembers int) error {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return ErrOwnerImmutable
+		}
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return ErrNotFound
+	}
+	if _, ok := m.users[userID]; !ok {
+		return ErrNotFound
+	}
+	if _, ok := m.members[teamID][userID]; ok {
+		return ErrExists
+	}
+	if maxMembers > 0 && len(m.members[teamID]) >= maxMembers {
+		return ErrLimit
+	}
+	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: role, JoinedAt: time.Now()}
+	return nil
+}
+
+func (m *Mem) SetTeamMemberRole(_ context.Context, teamID, userID uint64, role TeamRole) error {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return ErrOwnerImmutable
+		}
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mem, ok := m.members[teamID][userID]
+	if !ok {
+		return ErrNotFound
+	}
+	if mem.Role == RoleOwner {
+		return ErrOwnerImmutable
+	}
+	mem.Role = role
+	m.members[teamID][userID] = mem
+	return nil
+}
+
+func (m *Mem) RemoveTeamMember(_ context.Context, teamID, userID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mem, ok := m.members[teamID][userID]
+	if !ok {
+		return ErrNotFound
+	}
+	if mem.Role == RoleOwner {
+		return ErrOwnerImmutable
+	}
+	delete(m.members[teamID], userID)
+	return nil
+}
+
+func (m *Mem) TransferTeamOwner(_ context.Context, teamID, newOwnerID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return ErrNotFound
+	}
+	target, ok := m.members[teamID][newOwnerID]
+	if !ok {
+		return ErrNotFound
+	}
+	u, ok := m.users[newOwnerID]
+	if !ok {
+		return ErrNotFound
+	}
+	if u.Disabled {
+		return ErrUserDisabled
+	}
+	// 先降旧 owner，再升目标：任意时刻不存在 0/2 个 owner。
+	for uid, mem := range m.members[teamID] {
+		if mem.Role == RoleOwner && uid != newOwnerID {
+			mem.Role = RoleAdmin
+			m.members[teamID][uid] = mem
+		}
+	}
+	target.Role = RoleOwner
+	m.members[teamID][newOwnerID] = target
+	return nil
+}
+
+func (m *Mem) CountUserTeams(_ context.Context, userID uint64) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, members := range m.members {
+		if _, ok := members[userID]; ok {
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) CountTeamMembers(_ context.Context, teamID uint64) (int, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return len(m.members[teamID]), nil
+}
+
+func (m *Mem) ListTeams(_ context.Context) ([]Team, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]Team, 0, len(m.teams))
+	for _, t := range m.teams {
+		out = append(out, t)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) ListTeamOwners(_ context.Context) ([]TeamMember, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []TeamMember
+	for _, members := range m.members {
+		for _, mem := range members {
+			if mem.Role == RoleOwner {
+				out = append(out, mem)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TeamID < out[j].TeamID })
+	return out, nil
+}
+
+func (m *Mem) DeleteTokensCreatedBy(_ context.Context, teamID, userID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, mt := range m.tokens {
+		if mt.tok.CreatedBy != userID {
+			continue
+		}
+		if net, ok := m.networks[mt.tok.NetworkUID]; ok && net.TeamID == teamID {
+			delete(m.tokens, id)
+			delete(m.tokenIdx, mt.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) DeleteTeamInvitesCreatedBy(_ context.Context, teamID, userID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, mi := range m.invites {
+		if mi.inv.TeamID == teamID && mi.inv.CreatedBy == userID {
+			delete(m.invites, id)
+			delete(m.inviteID, mi.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ev.At.IsZero() {
+		ev.At = time.Now()
+	}
+	if ev.Roles == nil {
+		ev.Roles = []string{}
+	}
+	m.audit = append(m.audit, ev)
+	return nil
 }

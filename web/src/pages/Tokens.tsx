@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
 import { api } from '../api'
+import { useAuth } from '../auth'
+import { canOperate } from '../auth-utils'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import type { Token } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
 
 export default function Tokens() {
+  const { role } = useAuth()
+  const writable = canOperate(role)
   const [tokens, setTokens] = useState<Token[]>([])
   const [err, setErr] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
@@ -52,9 +56,11 @@ export default function Tokens() {
         size="small"
         title="接入令牌"
         extra={
-          <Button type="primary" size="small" onClick={openCreate}>
-            生成令牌
-          </Button>
+          writable ? (
+            <Button type="primary" size="small" onClick={openCreate}>
+              生成令牌
+            </Button>
+          ) : undefined
         }
       >
         <Table<Token>
@@ -74,7 +80,30 @@ export default function Tokens() {
                 </Typography.Text>
               ),
             },
-            { title: '组网', dataIndex: 'network', render: (v: string) => <Tag className="mono">{v}</Tag> },
+            {
+              title: '组网',
+              dataIndex: 'network',
+              render: (_: string | undefined, r: Token) =>
+                r.network ? (
+                  <Tag className="mono">{r.network}</Tag>
+                ) : r.network_uid ? (
+                  <span className="kicker">#{r.network_uid}</span>
+                ) : (
+                  <span className="kicker">—</span>
+                ),
+            },
+            {
+              title: '创建者',
+              dataIndex: 'created_by_username',
+              render: (_: string | undefined, r: Token) =>
+                r.created_by_username ? (
+                  <span>{r.created_by_username}</span>
+                ) : r.created_by ? (
+                  <span className="kicker">用户 #{r.created_by}</span>
+                ) : (
+                  <span className="kicker">—</span>
+                ),
+            },
             {
               title: '剩余次数',
               dataIndex: 'uses_left',
@@ -107,18 +136,19 @@ export default function Tokens() {
               title: '',
               key: 'ops',
               align: 'right',
-              render: (_, r) => (
-                <Popconfirm
-                  title={`吊销令牌 ${shortId(r.id, 12)}？（已入网节点不受影响）`}
-                  okText="吊销"
-                  cancelText="取消"
-                  onConfirm={() => void revoke(r.id)}
-                >
-                  <Button type="link" size="small" danger>
-                    吊销
-                  </Button>
-                </Popconfirm>
-              ),
+              render: (_, r) =>
+                writable ? (
+                  <Popconfirm
+                    title={`吊销令牌 ${shortId(r.id, 12)}？（已入网节点不受影响）`}
+                    okText="吊销"
+                    cancelText="取消"
+                    onConfirm={() => void revoke(r.id)}
+                  >
+                    <Button type="link" size="small" danger>
+                      吊销
+                    </Button>
+                  </Popconfirm>
+                ) : null,
             },
           ]}
         />
@@ -127,11 +157,13 @@ export default function Tokens() {
         网关首启配置 <code>enroll_token: "ol-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
       </div>
 
-      <EnrollCommandModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onCreated={() => void load()}
-      />
+      {writable && (
+        <EnrollCommandModal
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          onCreated={() => void load()}
+        />
+      )}
     </>
   )
 }

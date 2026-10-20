@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/mail"
+	"net/url"
+	"strings"
 	"time"
 
 	ma "github.com/multiformats/go-multiaddr"
@@ -26,6 +28,24 @@ type StoreConfig struct {
 	DSN string `yaml:"dsn"`
 }
 
+// SMTPConfig 是邮件发送配置（saas 注册/验证必需；未配置则关闭注册）。
+type SMTPConfig struct {
+	Host string `yaml:"host"`
+	Port int    `yaml:"port"`
+	User string `yaml:"user"`
+	Pass string `yaml:"pass"`
+	From string `yaml:"from"`
+}
+
+// RelayConfig 是 saas 部署的权威中继配置（启动时同步到 store）；
+// private 以 store/API 为权威。
+type RelayConfig struct {
+	Region             string `yaml:"region"`
+	MaxReservations    uint32 `yaml:"max_reservations"`
+	CircuitDurationSec uint32 `yaml:"circuit_duration_sec"`
+	CircuitDataBytes   uint64 `yaml:"circuit_data_bytes"`
+}
+
 type Config struct {
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
@@ -33,10 +53,17 @@ type Config struct {
 	HTTPListen        string          `yaml:"http_listen"`
 	MetricsListen     string          `yaml:"metrics_listen"`
 	LeaseTTL          config.Duration `yaml:"lease_ttl"`
-	VnetPool          string          `yaml:"vnet_pool"`
+	VnetSpace         string          `yaml:"vnet_space"`
 	EnrollEndpoints   []string        `yaml:"enroll_endpoints"`
 	Store             StoreConfig     `yaml:"store"`
 	Log               config.Log      `yaml:"log"`
+
+	// T1 部署模式与首启种子。deployment_mode 默认 private。
+	DeploymentMode string      `yaml:"deployment_mode"`
+	PublicBaseURL  string      `yaml:"public_base_url"`
+	AdminEmail     string      `yaml:"admin_email"`
+	SMTP           SMTPConfig  `yaml:"smtp"`
+	RelayConfig    RelayConfig `yaml:"relay_config"`
 
 	AdminUser         string `yaml:"admin_user"`
 	AdminPassword     string `yaml:"admin_password"`
@@ -50,12 +77,13 @@ type file struct {
 
 func DefaultConfig() *Config {
 	return &Config{
-		Listen:     []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		HTTPListen: "127.0.0.1:8090",
-		LeaseTTL:   config.Duration(60 * time.Second),
-		VnetPool:   "10.240.0.0/12",
-		AdminUser:  "admin",
-		Log:        config.Log{Level: "info"},
+		Listen:         []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		HTTPListen:     "127.0.0.1:8090",
+		LeaseTTL:       config.Duration(60 * time.Second),
+		VnetSpace:      "10.240.0.0/12",
+		DeploymentMode: "private",
+		AdminUser:      "admin",
+		Log:            config.Log{Level: "info"},
 	}
 }
 
@@ -80,8 +108,8 @@ func (c *Config) Validate() error {
 	if c.LeaseTTL.D() <= 0 {
 		return errors.New("lease_ttl: must be positive")
 	}
-	if _, err := vnet.ParsePool(c.VnetPool); err != nil {
-		return fmt.Errorf("vnet_pool: %w", err)
+	if _, err := vnet.ParsePool(c.VnetSpace); err != nil {
+		return fmt.Errorf("vnet_space: %w", err)
 	}
 	for _, ep := range c.EnrollEndpoints {
 		if _, err := ma.NewMultiaddr(ep); err != nil {
@@ -95,28 +123,82 @@ func (c *Config) Validate() error {
 	} else if len(c.AdminPassword) > 72 {
 		return errors.New("admin_password: exceeds bcrypt 72-byte limit; use admin_password_hash")
 	}
+	if err := c.validateDeployment(); err != nil {
+		return err
+	}
 	return nil
 }
 
+func (c *Config) validateDeployment() error {
+	mode := strings.TrimSpace(c.DeploymentMode)
+	if mode == "" {
+		mode = "private"
+	}
+	switch mode {
+	case "private", "saas":
+	default:
+		return fmt.Errorf("deployment_mode: must be \"private\" or \"saas\", got %q", c.DeploymentMode)
+	}
+	if c.AdminEmail != "" {
+		addr, err := mail.ParseAddress(strings.ToLower(strings.TrimSpace(c.AdminEmail)))
+		if err != nil || !strings.EqualFold(addr.Address, strings.ToLower(strings.TrimSpace(c.AdminEmail))) {
+			return errors.New("admin_email: invalid email")
+		}
+	}
+	// SMTP 完整性：任一字段出现即要求 host/port/from 齐全（fail-closed）。
+	smtpAny := c.SMTP.Host != "" || c.SMTP.Port != 0 || c.SMTP.User != "" || c.SMTP.Pass != "" || c.SMTP.From != ""
+	if smtpAny {
+		if c.SMTP.Host == "" || c.SMTP.Port <= 0 || c.SMTP.Port > 65535 || c.SMTP.From == "" {
+			return errors.New("smtp: host, port (1–65535) and from are required when mail is configured")
+		}
+		from := strings.TrimSpace(c.SMTP.From)
+		if addr, err := mail.ParseAddress(from); err != nil || !strings.EqualFold(addr.Address, from) {
+			return errors.New("smtp.from: invalid email (plain address required)")
+		}
+	}
+	base := strings.TrimSpace(c.PublicBaseURL)
+	if base != "" {
+		u, err := url.Parse(base)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+			return errors.New("public_base_url: must be an absolute http(s) URL")
+		}
+	}
+	// saas 启用邮件时 public_base_url 必填且必须为 https（邮件链接基址）。
+	if mode == "saas" && smtpAny {
+		if base == "" {
+			return errors.New("public_base_url: required when smtp is configured in saas mode")
+		}
+		if !strings.HasPrefix(strings.ToLower(base), "https://") {
+			return errors.New("public_base_url: must use https when mail is enabled in saas mode")
+		}
+	}
+	// relay_config 为 saas 权威配置；出现任一字段即要求完整有效。
+	rc := c.RelayConfig
+	if rc.Region != "" || rc.MaxReservations != 0 || rc.CircuitDurationSec != 0 || rc.CircuitDataBytes != 0 {
+		if mode != "saas" {
+			return errors.New("relay_config: only valid in saas mode (private uses store/API)")
+		}
+		if rc.Region == "" {
+			return errors.New("relay_config.region: required")
+		}
+		if rc.MaxReservations == 0 || rc.CircuitDurationSec == 0 || rc.CircuitDataBytes == 0 {
+			return errors.New("relay_config: max_reservations, circuit_duration_sec and circuit_data_bytes must be positive")
+		}
+	}
+	// private 必须能提供管理员密码来源（config 或 meta 运行时 hash）；meta 无法在
+	// 配置校验阶段读取，由首启 bootstrap 在连接 store 后强制校验。
+	return nil
+}
+
+func (c *Config) deploymentMode() string {
+	if strings.TrimSpace(c.DeploymentMode) == "" {
+		return "private"
+	}
+	return c.DeploymentMode
+}
+
 func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
-	node, err := p2p.New(p2p.Options{
-		IdentityKeyPath:   cfg.IdentityKey,
-		ListenAddrs:       cfg.Listen,
-		PrivateNetworkKey: cfg.PrivateNetworkKey,
-		Logger:            log,
-	})
-	if err != nil {
-		return err
-	}
-	defer node.Close()
-
-	log.Info("olreg host ready", "peer_id", node.Host.ID().String(), "addrs", node.AddrStrings())
-
-	if err := node.DialAndPing(ctx, log, connect); err != nil {
-		return err
-	}
-
-	pool, err := vnet.ParsePool(cfg.VnetPool)
+	pool, err := vnet.ParsePool(cfg.VnetSpace)
 	if err != nil {
 		return err
 	}
@@ -135,9 +217,33 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer st.Close()
 
-	// 存量网络补段：保证"节点虚拟段一律在所属网络段内分配"的单一语义
-	// （不引入"有段/无段"混合模式）。
-	ensureNetworkSegments(ctx, st, pool, log)
+	// 首启 bootstrap 与启动不变量在任何对外服务之前完成（fail-closed）。
+	if err := bootstrap(ctx, st, cfg, log); err != nil {
+		return err
+	}
+	if err := validateStartupState(ctx, st, cfg); err != nil {
+		return err
+	}
+	if err := seedRelayConfig(ctx, st, cfg, log); err != nil {
+		return err
+	}
+
+	node, err := p2p.New(p2p.Options{
+		IdentityKeyPath:   cfg.IdentityKey,
+		ListenAddrs:       cfg.Listen,
+		PrivateNetworkKey: cfg.PrivateNetworkKey,
+		Logger:            log,
+	})
+	if err != nil {
+		return err
+	}
+	defer node.Close()
+
+	log.Info("olreg host ready", "peer_id", node.Host.ID().String(), "addrs", node.AddrStrings())
+
+	if err := node.DialAndPing(ctx, log, connect); err != nil {
+		return err
+	}
 
 	var metricsReg *prometheus.Registry
 	if cfg.MetricsListen != "" {
@@ -146,10 +252,11 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 
 	// Metrics 是接口字段：仅在确有 registry 时传入（typed-nil 会被判为非 nil 而 panic）
 	opts := server.Options{
-		Host:  node.Host,
-		Store: st,
-		TTL:   cfg.LeaseTTL.D(),
-		Log:   log,
+		Host:      node.Host,
+		Store:     st,
+		TTL:       cfg.LeaseTTL.D(),
+		VnetSpace: pool,
+		Log:       log,
 	}
 	if metricsReg != nil {
 		opts.Metrics = metricsReg
@@ -165,18 +272,24 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	go srv.Run(ctx)
 	log.Info("registry protocol serving",
 		"lease_ttl", cfg.LeaseTTL.D().String(),
-		"vnet_pool", pool.CIDR().String(),
+		"vnet_space", pool.CIDR().String(),
+		"deployment_mode", cfg.deploymentMode(),
 	)
 
 	handler, err := httpapi.Handler(httpapi.Options{
 		Store: st,
-		Pool:  pool,
 		Log:   log,
 		Auth: httpapi.AuthConfig{
-			User:         cfg.AdminUser,
-			Password:     cfg.AdminPassword,
-			PasswordHash: cfg.AdminPasswordHash,
-			CookieSecure: cfg.AdminCookieSecure,
+			Mode:          httpapi.DeploymentMode(cfg.deploymentMode()),
+			PublicBaseURL: cfg.PublicBaseURL,
+			CookieSecure:  cfg.AdminCookieSecure,
+			SMTP: httpapi.SMTPConfig{
+				Host: cfg.SMTP.Host,
+				Port: cfg.SMTP.Port,
+				User: cfg.SMTP.User,
+				Pass: cfg.SMTP.Pass,
+				From: cfg.SMTP.From,
+			},
 		},
 		PeerID:          node.Host.ID().String(),
 		EnrollEndpoints: cfg.EnrollEndpoints,
@@ -206,69 +319,4 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	log.Info("olreg shutting down")
 	return nil
-}
-
-// backfillSegmentMask 是存量网络补段的默认掩码（/20 足以容纳典型 /24 网段组）。
-const backfillSegmentMask = 20
-
-// ensureNetworkSegments 为缺失虚拟段的网络补段：落在全局池内，避开已分配段与
-// 既有节点虚拟段；保证此后节点虚拟段一律"段内分配"。
-func ensureNetworkSegments(ctx context.Context, st store.Store, pool *vnet.Pool, log *slog.Logger) {
-	nets, err := st.ListNetworks(ctx)
-	if err != nil {
-		log.Error("ensure segments: list networks", "err", err)
-		return
-	}
-	allocated, err := allocatedCIDRs(ctx, st, pool)
-	if err != nil {
-		log.Error("ensure segments: list allocations", "err", err)
-		return
-	}
-	for _, n := range nets {
-		if _, err := st.GetVnetSegmentByOwner(ctx, "network", n.ID); err == nil {
-			continue
-		} else if !errors.Is(err, store.ErrNotFound) {
-			log.Error("ensure segments: get segment", "network", n.ID, "err", err)
-			continue
-		}
-		block := vnet.FindBlock(vnet.Subtract(pool.CIDR(), allocated), backfillSegmentMask)
-		if block == nil {
-			log.Error("ensure segments: no free block", "network", n.ID, "mask", backfillSegmentMask)
-			continue
-		}
-		if err := st.CreateVnetSegment(ctx, store.VnetSegment{
-			Cidr: block.String(), OwnerType: "network", OwnerID: n.ID, CreatedAt: time.Now(),
-		}); err != nil {
-			log.Error("ensure segments: create", "network", n.ID, "err", err)
-			continue
-		}
-		allocated = append(allocated, block)
-		log.Info("vnet segment backfilled", "network", n.ID, "cidr", block.String())
-	}
-}
-
-// allocatedCIDRs 汇总池内已占用空间：全部分配段 + 既有节点虚拟段。
-func allocatedCIDRs(ctx context.Context, st store.Store, pool *vnet.Pool) ([]*net.IPNet, error) {
-	segs, err := st.ListVnetSegments(ctx)
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := st.ListNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []*net.IPNet
-	for _, s := range segs {
-		if n, err := vnet.ParseSubnet(s.Cidr); err == nil && vnet.Overlaps(n, pool.CIDR()) {
-			out = append(out, n)
-		}
-	}
-	for _, n := range nodes {
-		for _, v := range n.Vnets {
-			if cidr, err := vnet.ParseSubnet(v.Cidr); err == nil && vnet.Overlaps(cidr, pool.CIDR()) {
-				out = append(out, cidr)
-			}
-		}
-	}
-	return out, nil
 }

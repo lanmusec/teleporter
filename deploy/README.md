@@ -10,30 +10,43 @@ sudo deploy/up.sh
   `data/olrel.yaml` 并启动 olrel；数据持久化在 `deploy/data/`（olreg 身份密钥、
   中继密钥、PG 数据卷）。
 - 管理 API：`http://127.0.0.1:8090`；指标：`http://127.0.0.1:9101/metrics`。
-  多组网（多租户）+ 准入（C1）：**先建网（必填虚拟段）→ 签发入网令牌 → 网关凭令牌入网**——
+- **认证（T1 起始终开启）**：默认 `deployment_mode: private`（单团队、关闭自助注册），
+  首启必须提供管理员密码来源（推荐 `admin_password_hash`，见下节），
+  bootstrap 后创建主管理员 + 默认团队。所有业务 API 都需会话，curl 用 cookie jar：
   ```bash
-  curl localhost:8090/v1/vnet-pool    # 池/已用段/空闲段/建议值（建网前查看）
-  curl -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A","vnet_segment":"10.240.0.0/20"}'
-  # 签发令牌（明文仅返回一次，支持多台共用；返回 {"token":{...},"plaintext":"ol-enr-..."}）
-  curl -X POST localhost:8090/v1/tokens -d '{"network":"net-a","ttl_sec":86400,"uses":10}'
-  curl localhost:8090/v1/networks/net-a/nodes      # 按网查看
-  curl -X POST localhost:8090/v1/networks/net-a/acl/trust -d '{"vnet_a":"*","vnet_b":"*"}'
+  curl -c /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X POST localhost:8090/v1/auth/local/login \
+    -d '{"email_or_username":"admin","password":"<初始密码>"}'
+  curl -b /tmp/olreg.cookies localhost:8090/v1/auth/me     # 用户 / 团队 / active_team
   ```
-  虚拟段**建网时显式规划**（段内为节点分配虚拟地址；冲突/越界返回 400 并附最近可用建议）；
+  `saas` 模式设 `deployment_mode: saas` 并配置 `public_base_url` + `smtp{host,port,user,pass,from}`
+  （未配置 SMTP 时注册关闭）；私有模式无团队切换/自助注册，多账号由主管理员
+  `POST /v1/users` 建号（T1；详细流程见 `docs/user-auth-integration-design.md`）。
+- 多组网（多租户）+ 准入（C1）：**先建网（不再填写虚拟段）→ 签发入网令牌 → 网关凭令牌入网**——
+  ```bash
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X POST localhost:8090/v1/networks -d '{"id":"net-a","name":"厂区A"}'
+  # 签发令牌（明文仅返回一次，支持多台共用；返回 {"token":{...},"plaintext":"ol-enr-..."}）
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X POST localhost:8090/v1/tokens -d '{"network":"net-a","ttl_sec":86400,"uses":10}'
+  curl -b /tmp/olreg.cookies localhost:8090/v1/networks/net-a/nodes      # 按网查看
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X POST localhost:8090/v1/networks/net-a/acl/trust -d '{"vnet_a":"*","vnet_b":"*"}'
+  ```
+  虚拟地址由中心按网络独立从 `vnet_space`（默认 `10.240.0.0/12`）自动分配（网络内唯一、
+  同掩码保留 host 位），不同网络可复用相同虚拟段；`/v1/vnet-pool` 与网络虚拟段规划已移除
+  （升级：旧配置键 `vnet_pool` 改名为 `vnet_space`，值不变；配置加载拒绝未知键，旧键会导致启动失败）。
   无预置 `default` 网络；网关配置 `enroll_token: "ol-enr-..."` 首次入网（归属由令牌决定，
   不再自报 network），首次注册后可移除该字段（重启凭 known_peers 免 token）；无 token 且
   从未入网的网关拒绝启动。不同组网之间不可发现、不可路由、不可放行（详见设计文档 §3.5）。
 - 配置下发（C2）：网关/中继业务参数（续约间隔、TUN MTU/MSS、数据面开关、中继
   region/配额）全部由中心下发；可热更项随 Sync 即时生效，需重启项日志提示——
   ```bash
-  curl -X PUT localhost:8090/v1/networks/net-a/config \
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X PUT localhost:8090/v1/networks/net-a/config \
     -d '{"renew_interval_sec":10,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
-  curl localhost:8090/v1/networks/net-a/nodes/<peerID>/config          # 生效配置 + 节点覆盖
-  curl -X PUT localhost:8090/v1/networks/net-a/nodes/<peerID>/config \
+  curl -b /tmp/olreg.cookies localhost:8090/v1/networks/net-a/nodes/<peerID>/config          # 生效配置 + 节点覆盖
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X PUT localhost:8090/v1/networks/net-a/nodes/<peerID>/config \
     -d '{"mss_clamp":false}'                                           # 节点覆盖（只写要改的项）
-  curl -X PUT localhost:8090/v1/relays/config \
+  curl -b /tmp/olreg.cookies -H "Origin: http://localhost:8090" -X PUT localhost:8090/v1/relays/config \
     -d '{"region":"sh-1","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
   ```
+  （saas 模式下 `GET/PUT /v1/relays/config` 返回 404，中继配置以部署配置 `relay_config` 为权威。）
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
   确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080/8443 暴露，见下节）。
 
@@ -49,29 +62,40 @@ sudo deploy/up.sh
   `deploy/certs/server.crt` + `server.key` 后 `docker compose up -d --force-recreate console`。
 - 对公网/内网暴露：在 compose 目录建 `.env`：`CONSOLE_BIND_HTTP=80` 与
   `CONSOLE_BIND_HTTPS=443`，然后 `docker compose up -d console`；
-  **暴露时必须同时开启管理员认证**（见下）。
-- 管理员认证：未配置密码 = 认证关闭（启动日志告警）。启用方式——生成 bcrypt hash 填入
-  `deploy/configs/olreg.compose.yaml`：
-
-  ```bash
-  htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
-  # 本机无 apache2-utils 时：
-  docker run --rm httpd:2-alpine htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
-  ```
+  **暴露前必须完成首启管理员配置**（见下）。
+- 认证始终开启（T1 起不再支持"未配置密码 = 认证关闭"）。默认 `deployment_mode:
+  private`（单团队，关闭自助注册）；首启必须提供管理员密码来源（推荐 bcrypt hash）：
+  - 生成 hash：`htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'`
+    （本机无 apache2-utils 时：`docker run --rm httpd:2-alpine htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'`）
 
   ```yaml
+    deployment_mode: private
     admin_user: admin
     admin_password_hash: "$2y$10$..."
-    admin_cookie_secure: true   # 控制台默认 HTTPS，建议开启
+    # admin_email: ops@example.com   # 可选：置 email_verified=true，供邮件流程使用
+    admin_cookie_secure: true        # 控制台默认 HTTPS，建议开启
   ```
 
-  改动后 `docker compose up -d --force-recreate olreg` 生效；会话存内存（TTL 12h），
-  重启需重新登录。
-- **修改密码**：登录后控制台右上角"修改密码"（`PUT /v1/admin/password`，需旧密码）；
-  新 hash 持久化在中心存储（优先于配置文件初始值），修改成功后其它会话全部失效。
-  配置文件中的 `admin_password_hash` 仅作为初始种子（DB 为空时生效）。
-  忘记密码时恢复：`docker compose exec postgres psql -U overlink -c "UPDATE overlink_meta SET admin_password_hash=''"`，
-  之后以配置文件种子为准（或直接写入新的 bcrypt hash）。
+  saas 模式还需 `public_base_url`（https）与 `smtp{host,port,user,pass,from}`；未配置 SMTP
+  时自助注册/邮件找回关闭（fail-closed）。首启 bootstrap 完成后会清空
+  `overlink_meta.admin_password_hash`。
+  改动后 `docker compose up -d --force-recreate olreg` 生效；会话存内存（空闲 30m /
+  绝对 12h），重启需重新登录。
+- **修改密码**：登录后控制台用户菜单（`PUT /v1/auth/password`，需旧密码）；成功后
+  其它会话与 API Token 失效，当前会话换发。
+- **用户/团队认证（T1 起）主管理员恢复**（T1 上线后取代上面的单管理员说明，详细设计见
+  `docs/user-auth-integration-design.md` §8.1；命令以当前版本 `olreg admin --help` 为准）：
+  - 恢复前备份 PG；CLI 仅限本机/离线执行（需与 olreg 相同的 `--config`/DSN），恢复操作写审计；
+    恢复后重启 olreg 使内存会话失效。compose 部署示例：
+    `docker compose exec olreg olreg admin reset-password -c /etc/overlink/olreg.yaml --user admin`
+  - private owner 忘记密码：`olreg admin reset-password -c <config> --user <username>`
+    （或 SQL 更新 `overlink_users.password_hash` 后重启）；同时撤销该用户会话与 API Token。
+  - owner 丢失 TOTP/恢复码耗尽：`olreg admin reset-totp -c <config> --user <username>`
+    （或清空 `overlink_users.totp_secret`/恢复码后重启）。
+  - owner 被误禁用或团队无 owner：`olreg admin ensure-owner -c <config> --team <id> --user <id>`
+    （事务内先降旧 owner、再升目标，保持每团队恰 1 个 owner）。
+  - saas bootstrap 管理员无 email：首次启动配置 `admin_email` 后走邮件找回；已错过时用
+    CLI/ SQL 补 email 并置 `email_verified=true`，再走邮件找回。
 - 版本一致性：`VERSION` 同时注入前端构建与 olreg 镜像；两版本不一致时控制台顶部显示
   告警横幅。
 - 手工复核清单（浏览器过一遍主流程）：① 令牌页生成 → 复制明文（仅显示一次）→ 列表显示

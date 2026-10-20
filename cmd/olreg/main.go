@@ -48,9 +48,10 @@ func newRootCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
 	cmd.Flags().StringSliceVar(&connectTo, "connect", nil, "debug: dial and ping these multiaddrs (with /p2p/<peer-id>) after start")
-	_ = cmd.MarkFlagRequired("config")
+	cmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
+	_ = cmd.MarkPersistentFlagRequired("config")
+	cmd.AddCommand(newAdminCmd(&configPath))
 
 	return cmd
 }

@@ -18,6 +18,7 @@ import (
 	"github.com/njarr/overlink/internal/protocol"
 	"github.com/njarr/overlink/internal/regclient"
 	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/njarr/overlink/internal/vnet"
 )
 
 func discardLog() *slog.Logger {
@@ -27,8 +28,11 @@ func discardLog() *slog.Logger {
 type testEnv struct {
 	srvNode *p2p.Node
 	store   *store.Mem
-	segSeq  int
 }
+
+// testTeamID 是测试用团队 ID：Mem 不做团队存在性校验，认证关闭的协议测试
+// 只要求 TeamID 非零。
+const testTeamID = 1
 
 func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
 	t.Helper()
@@ -42,11 +46,16 @@ func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
 	}
 	t.Cleanup(func() { node.Close() })
 
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
 	st := store.NewMem()
 	srv, err := New(Options{
 		Host:       node.Host,
 		Store:      st,
 		TTL:        ttl,
+		VnetSpace:  pool,
 		SweepEvery: 50 * time.Millisecond,
 		Log:        discardLog(),
 	})
@@ -66,28 +75,31 @@ func (e *testEnv) endpoint() string {
 	return e.srvNode.Host.Addrs()[0].String() + "/p2p/" + e.srvNode.Host.ID().String()
 }
 
-// ensureNetwork 建网（如不存在）并按 /20 递增补虚拟段（网络虚拟段为必填规划）。
-func (e *testEnv) ensureNetwork(t *testing.T, network string) {
+// network 建网（如不存在）并返回网络记录（含 UID）。
+func (e *testEnv) network(t *testing.T, name string) store.Network {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := e.store.GetNetwork(ctx, network); errors.Is(err, store.ErrNotFound) {
-		if err := e.store.CreateNetwork(ctx, store.Network{ID: network}); err != nil {
-			t.Fatal(err)
-		}
-	} else if err != nil {
+	n, err := e.store.GetNetworkByTeamAndID(ctx, testTeamID, name)
+	if err == nil {
+		return n
+	}
+	if !errors.Is(err, store.ErrNotFound) {
 		t.Fatal(err)
 	}
-	if _, err := e.store.GetVnetSegmentByOwner(ctx, "network", network); errors.Is(err, store.ErrNotFound) {
-		cidr := fmt.Sprintf("10.240.%d.0/20", e.segSeq*16)
-		e.segSeq++
-		if err := e.store.CreateVnetSegment(ctx, store.VnetSegment{
-			Cidr: cidr, OwnerType: "network", OwnerID: network, CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	} else if err != nil {
+	if err := e.store.CreateNetwork(ctx, store.Network{ID: name, TeamID: testTeamID}); err != nil {
 		t.Fatal(err)
 	}
+	n, err = e.store.GetNetworkByTeamAndID(ctx, testTeamID, name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// ensureNetwork 建网（如不存在）；节点虚拟段从 vnet_space 按网络独立分配。
+func (e *testEnv) ensureNetwork(t *testing.T, network string) {
+	t.Helper()
+	e.network(t, network)
 }
 
 // mintToken 确保网络存在并签发一个多次使用的测试 token（直接写 store，绕过管理 API）。
@@ -101,10 +113,11 @@ func (e *testEnv) mintToken(t *testing.T, network string) string {
 func (e *testEnv) mintTokenFor(t *testing.T, network string, uses int, ttl time.Duration) string {
 	t.Helper()
 	ctx := context.Background()
+	net := e.network(t, network)
 	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
 	sum := sha256.Sum256([]byte(plain))
 	if err := e.store.CreateToken(ctx, store.Token{
-		ID: plain, Network: network, ExpiresAt: time.Now().Add(ttl), UsesLeft: uses, CreatedAt: time.Now(),
+		ID: plain, NetworkUID: net.UID, ExpiresAt: time.Now().Add(ttl), UsesLeft: uses, CreatedAt: time.Now(),
 	}, sum[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -210,8 +223,9 @@ func TestDuplicateRealSubnetAcrossNetworks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err) // 跨组网相同真实网段是核心场景，必须允许
 	}
-	if respA.Vnets[0].VnetCidr == respB.Vnets[0].VnetCidr {
-		t.Fatalf("duplicate real subnets must map to distinct vnets: %s == %s",
+	// vnet_space 每网络独立使用：两个网络可以复用相同虚拟段（互不影响）。
+	if respA.Vnets[0].VnetCidr != respB.Vnets[0].VnetCidr {
+		t.Fatalf("each network independently allocates from vnet_space: %s vs %s",
 			respA.Vnets[0].VnetCidr, respB.Vnets[0].VnetCidr)
 	}
 	if len(respB.Routes) != 1 {
@@ -397,10 +411,11 @@ func TestNodeConfigDelivery(t *testing.T) {
 	}
 
 	// 网络默认配置调整 → 重注册（免 token）即生效
+	netA := env.network(t, "net-a")
 	nc := store.SystemDefaultConfig()
 	nc.RenewIntervalSec = 5
 	nc.MSSClamp = false
-	if _, err := env.store.UpdateNetworkConfig(ctx, "net-a", nc); err != nil {
+	if _, err := env.store.UpdateNetworkConfig(ctx, netA.UID, nc); err != nil {
 		t.Fatal(err)
 	}
 	resp2, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
@@ -418,7 +433,7 @@ func TestNodeConfigDelivery(t *testing.T) {
 	mtu := uint32(1400)
 	mss := true
 	ov := store.NodeConfigOverride{TunMTU: &mtu, MSSClamp: &mss, ReachableSubnets: []string{"192.168.9.0/24"}}
-	if _, err := env.store.PutNodeConfig(ctx, cliNode.Host.ID().String(), "net-a", ov); err != nil {
+	if _, err := env.store.PutNodeConfig(ctx, cliNode.Host.ID().String(), netA.UID, ov); err != nil {
 		t.Fatal(err)
 	}
 	resp3, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
@@ -460,8 +475,9 @@ func TestSyncDeliversACL(t *testing.T) {
 		t.Fatalf("expected no acl initially, got %d", len(resp.Acl))
 	}
 
+	netA := env.network(t, "net-a")
 	rule, _, err := env.store.PutACL(ctx, acl.Rule{
-		Network: "net-a", SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
+		NetworkUID: netA.UID, SourceVNet: "10.240.0.0/24", DestVNet: "10.240.1.0/24", Protocol: "tcp", Ports: "8080",
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -511,11 +527,12 @@ func TestRegisterUnknownNetwork(t *testing.T) {
 	cli, _ := newTestClient(t, env)
 	ctx := context.Background()
 
-	// token 指向从未创建的组网（如建网后被删）
+	// token 指向从未创建的组网（如建网后被删）；Mem 不做引用校验，
+	// 注册时解析 network_uid 失败应返回 network_not_found。
 	plain := "ol-enr-ghost"
 	sum := sha256.Sum256([]byte(plain))
 	if err := env.store.CreateToken(ctx, store.Token{
-		ID: "tok-ghost", Network: "ghost", ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
+		ID: "tok-ghost", NetworkUID: 999999, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
 	}, sum[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -644,10 +661,12 @@ func TestNetworkIsolation(t *testing.T) {
 	}
 
 	// ACL 按网下发：net-b 的规则不会出现在 net-a 的同步里，反之亦然
-	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "net-b", SourceVNet: "*", DestVNet: "*", Protocol: "any"}); err != nil {
+	netA := env.network(t, "net-a")
+	netB := env.network(t, "net-b")
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{NetworkUID: netB.UID, SourceVNet: "*", DestVNet: "*", Protocol: "any"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := env.store.PutACL(ctx, acl.Rule{Network: "net-a", SourceVNet: "*", DestVNet: "*", Protocol: "icmp"}); err != nil {
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{NetworkUID: netA.UID, SourceVNet: "*", DestVNet: "*", Protocol: "icmp"}); err != nil {
 		t.Fatal(err)
 	}
 	syncA, err := cliA1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})

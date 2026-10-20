@@ -1,10 +1,12 @@
 import { useState } from 'react'
 import { Alert, Form, Input, Modal, message } from 'antd'
-import { api } from '../api'
+import { api, ApiError } from '../api'
+import { useAuth } from '../auth'
 
 interface Props {
   open: boolean
   onClose: () => void
+  onChanged?: () => void
 }
 
 interface Fields {
@@ -13,7 +15,8 @@ interface Fields {
   confirm: string
 }
 
-export default function ChangePasswordModal({ open, onClose }: Props) {
+export default function ChangePasswordModal({ open, onClose, onChanged }: Props) {
+  const { refresh } = useAuth()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -29,23 +32,43 @@ export default function ChangePasswordModal({ open, onClose }: Props) {
     setBusy(true)
     setErr('')
     try {
-      await api('/v1/admin/password', {
+      await api('/v1/auth/password', {
         method: 'PUT',
         body: JSON.stringify({ old_password: v.old_password, new_password: v.new_password }),
       })
-      message.success('密码已修改，其它登录会话已失效')
+      message.success('密码已修改，其它登录会话与 API Token 已失效')
+      try {
+        await refresh()
+      } catch {
+        // 改密成功后当前会话已重发；刷新失败不阻断。
+      }
+      onChanged?.()
       close()
     } catch (e) {
-      setErr((e as Error).message)
+      const ae = e as ApiError
+      const code = (ae.code || '').trim().toLowerCase().replace(/\s+/g, '_')
+      if (code === 'invalid_credentials' || code === 'invalid_password' || code === 'wrong_password') {
+        setErr('当前密码不正确')
+      } else {
+        setErr(ae.message)
+      }
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <Modal title="修改管理员密码" open={open} onOk={() => void submit()} confirmLoading={busy} onCancel={close} okText="修改" cancelText="取消">
+    <Modal
+      title="修改密码"
+      open={open}
+      onOk={() => void submit()}
+      confirmLoading={busy}
+      onCancel={close}
+      okText="修改"
+      cancelText="取消"
+    >
       <p className="kicker" style={{ marginTop: 0 }}>
-        密码持久化在中心存储（优先于配置文件）；修改成功后其它会话全部退出。
+        修改成功后，其它登录会话与全部 API Token 将失效，当前会话保持登录。
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" requiredMark={false}>
@@ -53,7 +76,7 @@ export default function ChangePasswordModal({ open, onClose }: Props) {
           <Input.Password autoComplete="current-password" />
         </Form.Item>
         <Form.Item
-          label="新密码（8–72 字节）"
+          label="新密码（至少 8 个字符）"
           name="new_password"
           rules={[
             { required: true, message: '请输入新密码' },

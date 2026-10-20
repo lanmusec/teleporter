@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Form, InputNumber, Select, Space, Spin, Switch, Typography, message } from 'antd'
 import { api, enc } from '../api'
+import { useAuth } from '../auth'
 import type { NodeConfig } from '../types'
 
 interface Props {
@@ -18,6 +19,7 @@ interface Fields {
 // NetworkConfigForm 编辑网络默认配置（生效 = 网络默认 ⊕ 节点覆盖）。
 // 中继字段（region/配额）对网关无意义，保存时原样回传保持占位一致。
 export default function NetworkConfigForm({ network }: Props) {
+  const { methods } = useAuth()
   const [form] = Form.useForm<Fields>()
   const [full, setFull] = useState<NodeConfig | null>(null)
   const [revision, setRevision] = useState<number | null>(null)
@@ -128,7 +130,9 @@ export default function NetworkConfigForm({ network }: Props) {
         </Space>
       </Form>
       <Typography.Paragraph className="kicker" style={{ marginTop: 16, marginBottom: 0 }}>
-        中继（olrel）的 region 与配额是全局配置，在"中继"页编辑。
+        {methods?.deployment_mode === 'saas'
+          ? '中继（olrel）的 region 与配额由部署配置下发，控制台只读。'
+          : '中继（olrel）的 region 与配额是全局配置，在“中继”页编辑。'}
       </Typography.Paragraph>
       </Spin>
     </>

@@ -1,35 +1,42 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Badge, Button, Layout, Menu, Space } from 'antd'
-import { ApiOutlined, ClusterOutlined, DashboardOutlined, KeyOutlined } from '@ant-design/icons'
+import { Alert, Button, Dropdown, Layout, Menu, Space, Tag, message } from 'antd'
+import {
+  ApiOutlined,
+  ClusterOutlined,
+  DashboardOutlined,
+  DownOutlined,
+  KeyOutlined,
+  LockOutlined,
+  LogoutOutlined,
+  TeamOutlined,
+  UserOutlined,
+} from '@ant-design/icons'
 import { api } from '../api'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import { useAuth } from '../auth'
+import { roleLabel } from '../auth-utils'
 import type { Healthz } from '../types'
 import { APP_VERSION } from '../version'
 
 const { Sider, Content } = Layout
 
-const navItems = [
-  { key: '/', icon: <DashboardOutlined />, label: '概览' },
-  { key: '/networks', icon: <ClusterOutlined />, label: '组网' },
-  { key: '/tokens', icon: <KeyOutlined />, label: '令牌' },
-  { key: '/relays', icon: <ApiOutlined />, label: '中继' },
-]
-
 function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
   if (pathname.startsWith('/tokens')) return '/tokens'
   if (pathname.startsWith('/relays')) return '/relays'
+  if (pathname.startsWith('/team')) return '/team'
   return '/'
 }
 
 export default function ConsoleLayout() {
   const nav = useNavigate()
   const { pathname } = useLocation()
-  const { user, logout } = useAuth()
+  const { user, role, teams, activeTeam, methods, restrictions, switchTeam, logout } = useAuth()
   const [health, setHealth] = useState<Healthz | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [switching, setSwitching] = useState(false)
+  const forcedPwdRef = useRef(false)
 
   useEffect(() => {
     api<Healthz>('/v1/healthz')
@@ -37,17 +44,57 @@ export default function ConsoleLayout() {
       .catch(() => setHealth(null))
   }, [])
 
-  const doLogout = async () => {
-    try {
-      await api('/v1/logout', { method: 'POST' })
-    } catch {
-      // 会话可能已失效，忽略
+  useEffect(() => {
+    // must_change_password：首次进入控制台强制弹出改密（后端仍然强制）。
+    if (user?.must_change_password && !forcedPwdRef.current) {
+      forcedPwdRef.current = true
+      setPwdOpen(true)
     }
-    logout()
+  }, [user?.must_change_password])
+
+  const doLogout = async () => {
+    await logout()
     nav('/login', { replace: true })
   }
 
+  const onSwitchTeam = async ({ key }: { key: string }) => {
+    const id = Number(key)
+    if (!activeTeam || id === activeTeam.id) return
+    setSwitching(true)
+    try {
+      await switchTeam(id)
+      // 两个团队可能有同名网络 slug：切换后强制回到组网列表，避免旧 URL 串团队。
+      nav('/networks', { replace: true })
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setSwitching(false)
+    }
+  }
+
   const mismatch = health !== null && health.version !== APP_VERSION
+  const isPrivate = methods?.deployment_mode === 'private'
+  const showSwitcher = methods?.deployment_mode === 'saas'
+
+  const navItems = [
+    { key: '/', icon: <DashboardOutlined />, label: '概览' },
+    { key: '/networks', icon: <ClusterOutlined />, label: '组网' },
+    { key: '/tokens', icon: <KeyOutlined />, label: '令牌' },
+    { key: '/relays', icon: <ApiOutlined />, label: '中继' },
+    ...(activeTeam ? [{ key: '/team', icon: <TeamOutlined />, label: '团队' }] : []),
+  ]
+
+  const teamItems = teams.map((t) => ({
+    key: String(t.id),
+    label: (
+      <Space size={6}>
+        <span>{t.name}</span>
+        <Tag>{t.kind === 'personal' ? '个人' : '团队'}</Tag>
+        <span className="kicker">{roleLabel(t.role)}</span>
+      </Space>
+    ),
+    disabled: t.id === activeTeam?.id,
+  }))
 
   return (
     <Layout style={{ minHeight: '100vh' }}>
@@ -65,17 +112,49 @@ export default function ConsoleLayout() {
         />
       </Sider>
       <Layout style={{ background: '#f6f7f9' }}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '14px 28px 0' }}>
-          <div style={{ flex: 1 }} />
-          <Space size={10}>
-            <Badge status="processing" />
-            <span className="kicker">管理员 {user}</span>
-            <Button type="link" size="small" onClick={() => setPwdOpen(true)}>
-              修改密码
-            </Button>
-            <Button type="link" size="small" onClick={() => void doLogout()}>
-              退出
-            </Button>
+        <div style={{ display: 'flex', alignItems: 'center', padding: '14px 28px 0', gap: 12 }}>
+          <div style={{ flex: 1 }}>
+            {showSwitcher ? (
+              <Dropdown
+                menu={{ items: teamItems, onClick: (info) => void onSwitchTeam(info) }}
+                trigger={['click']}
+                disabled={teams.length === 0}
+              >
+                <Button type="text" size="small" icon={<TeamOutlined />} loading={switching}>
+                  {activeTeam?.name ?? '选择团队'}{' '}
+                  <span className="kicker" style={{ marginLeft: 4 }}>
+                    {roleLabel(role)}
+                  </span>{' '}
+                  <DownOutlined style={{ fontSize: 10 }} />
+                </Button>
+              </Dropdown>
+            ) : (
+              <span className="kicker">
+                {isPrivate ? '私有部署' : ''}
+                {activeTeam ? ` · ${activeTeam.name}` : ''}
+              </span>
+            )}
+          </div>
+          <Space size={8}>
+            {role && <Tag>{roleLabel(role)}</Tag>}
+            <Dropdown
+              menu={{
+                items: [
+                  { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
+                  { type: 'divider' },
+                  { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+                ],
+                onClick: ({ key }) => {
+                  if (key === 'pwd') setPwdOpen(true)
+                  if (key === 'logout') void doLogout()
+                },
+              }}
+              trigger={['click']}
+            >
+              <Button type="text" size="small" icon={<UserOutlined />}>
+                {user?.username ?? '账户'} <DownOutlined style={{ fontSize: 10 }} />
+              </Button>
+            </Dropdown>
           </Space>
         </div>
         <Content style={{ padding: '14px 28px 28px', maxWidth: 1180, width: '100%' }}>
@@ -88,7 +167,37 @@ export default function ConsoleLayout() {
               style={{ marginBottom: 16 }}
             />
           )}
-          <Outlet />
+          {restrictions.includes('email_unverified') && (
+            <Alert
+              type="warning"
+              showIcon
+              message="邮箱尚未验证"
+              description="验证邮箱前，业务操作会被拒绝（403 email_unverified）。请查收验证邮件或重发。"
+              action={
+                <Button size="small" onClick={() => nav('/verify')}>
+                  去验证
+                </Button>
+              }
+              style={{ marginBottom: 16 }}
+            />
+          )}
+          {restrictions.includes('password_change_required') && (
+            <Alert
+              type="warning"
+              showIcon
+              message="需要修改初始密码"
+              description="修改密码前，业务操作会被拒绝（403 password_change_required）。"
+              action={
+                <Button size="small" onClick={() => setPwdOpen(true)}>
+                  修改密码
+                </Button>
+              }
+              style={{ marginBottom: 16 }}
+            />
+          )}
+          <div key={activeTeam?.id ?? 'no-team'}>
+            <Outlet />
+          </div>
         </Content>
       </Layout>
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />

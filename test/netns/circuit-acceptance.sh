@@ -63,6 +63,9 @@ olreg:
   identity_key: /tmp/overlink-netns/olreg.key
   http_listen: 127.0.0.1:18094
   lease_ttl: 60s
+  deployment_mode: private
+  admin_user: admin
+  admin_password: netns-admin-pass
 EOF
 ./bin/olreg -c "$WORK/olreg.yaml" 2>"$WORK/olreg.log" &
 PIDS+=($!)
@@ -70,12 +73,19 @@ for _ in $(seq 1 30); do grep -q "registry protocol serving" "$WORK/olreg.log" 2
 PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
 [ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
 
+echo "== 登录（T1：业务 API 需会话） =="
+COOKIES="$WORK/cookies.txt"
+rm -f "$COOKIES"
+curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18094" -X POST http://127.0.0.1:18094/v1/auth/local/login \
+  -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
+  || { echo "管理员登录失败"; cat "$WORK/olreg.log"; exit 1; }
+
 echo "== 建网 + 签发入网令牌（C1 准入） =="
-curl -s -X POST http://127.0.0.1:18094/v1/networks -d '{"id":"main","name":"验收网","vnet_segment":"10.240.0.0/20"}' >/dev/null
+curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18094" -X POST http://127.0.0.1:18094/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
 # 中继 region/配额中心下发（C2）：本用例用小配额验证预留上限
-curl -s -X PUT http://127.0.0.1:18094/v1/relays/config \
+curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18094" -X PUT http://127.0.0.1:18094/v1/relays/config \
   -d '{"region":"netns-test","max_reservations":8,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' >/dev/null
-ENROLL_TOKEN=$(curl -s -X POST http://127.0.0.1:18094/v1/tokens \
+ENROLL_TOKEN=$(curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18094" -X POST http://127.0.0.1:18094/v1/tokens \
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
 
@@ -106,7 +116,7 @@ grep -q "relay reservation established" "$WORK/gw-b.log" || { echo "B 预留失�
 
 B_CIRCUIT=""
 for _ in $(seq 1 40); do
-  B_CIRCUIT=$(curl -s http://127.0.0.1:18094/v1/networks/main/nodes \
+  B_CIRCUIT=$(curl -s -b "$COOKIES" http://127.0.0.1:18094/v1/networks/main/nodes \
     | grep -o '"/ip4/10.11.0.1/[^"]*p2p-circuit/p2p/[^"]*"' | head -1 | tr -d '"' || true)
   [ -n "$B_CIRCUIT" ] && break
   sleep 0.5

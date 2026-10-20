@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,39 +42,42 @@ func newGWEnv(t *testing.T, ctx context.Context, st store.Store, keyName, regAdd
 	return newGWEnvInNetwork(t, ctx, st, keyName, regAddr, "main", subnet)
 }
 
-// mintTestToken 确保网络（含虚拟段）存在并签发一个多次使用的测试 token
+// testTeamID 是测试用团队 ID：Mem 不做团队存在性校验。
+const testTeamID = 1
+
+func testVnetSpace(t *testing.T) *vnet.Pool {
+	t.Helper()
+	p, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// mintTestToken 确保网络存在并签发一个多次使用的测试 token
 // （直接写 store，绕过管理 API）。
 func mintTestToken(t *testing.T, st store.Store, network string) string {
 	t.Helper()
 	tctx := context.Background()
-	if _, err := st.GetNetwork(tctx, network); errors.Is(err, store.ErrNotFound) {
-		if err := st.CreateNetwork(tctx, store.Network{ID: network}); err != nil {
+	net, err := st.GetNetworkByTeamAndID(tctx, testTeamID, network)
+	if errors.Is(err, store.ErrNotFound) {
+		if err := st.CreateNetwork(tctx, store.Network{ID: network, TeamID: testTeamID}); err != nil {
 			t.Fatal(err)
 		}
-	} else if err != nil {
-		t.Fatal(err)
+		net, err = st.GetNetworkByTeamAndID(tctx, testTeamID, network)
 	}
-	if _, err := st.GetVnetSegmentByOwner(tctx, "network", network); errors.Is(err, store.ErrNotFound) {
-		cidr := fmt.Sprintf("10.240.%d.0/20", testSegSeq.Add(1)*16-16)
-		if err := st.CreateVnetSegment(tctx, store.VnetSegment{
-			Cidr: cidr, OwnerType: "network", OwnerID: network, CreatedAt: time.Now(),
-		}); err != nil {
-			t.Fatal(err)
-		}
-	} else if err != nil {
+	if err != nil {
 		t.Fatal(err)
 	}
 	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
 	sum := sha256.Sum256([]byte(plain))
 	if err := st.CreateToken(tctx, store.Token{
-		ID: plain, Network: network, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 100, CreatedAt: time.Now(),
+		ID: plain, NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 100, CreatedAt: time.Now(),
 	}, sum[:]); err != nil {
 		t.Fatal(err)
 	}
 	return plain
 }
-
-var testSegSeq atomic.Uint32
 
 func newGWEnvInNetwork(t *testing.T, ctx context.Context, st store.Store, keyName, regAddr, network, subnet string) *gwEnv {
 	t.Helper()
@@ -142,7 +144,7 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	st := store.NewMem()
 	srv, err := server.New(server.Options{
 		Host: regNode.Host, Store: st,
-		TTL: time.Minute, Log: testLog(),
+		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +239,7 @@ func TestThreeGatewayMesh(t *testing.T) {
 	st := store.NewMem()
 	srv, err := server.New(server.Options{
 		Host: regNode.Host, Store: st,
-		TTL: time.Minute, Log: testLog(),
+		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -348,12 +350,12 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := store.NewMem()
-	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b"}); err != nil {
+	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b", TeamID: testTeamID}); err != nil {
 		t.Fatal(err)
 	}
 	srv, err := server.New(server.Options{
 		Host: regNode.Host, Store: st,
-		TTL: time.Minute, Log: testLog(),
+		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
 	})
 	if err != nil {
 		t.Fatal(err)

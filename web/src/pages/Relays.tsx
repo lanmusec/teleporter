@@ -13,6 +13,8 @@ import {
   message,
 } from 'antd'
 import { api } from '../api'
+import { useAuth } from '../auth'
+import { canAdmin } from '../auth-utils'
 import type { Healthz, Relay, RelayConfig } from '../types'
 import { relTime, shortId } from '../utils'
 
@@ -24,6 +26,9 @@ interface ConfigFields {
 }
 
 export default function Relays() {
+  const { methods, activeTeam } = useAuth()
+  // saas 下中继配置以部署配置为唯一权威（API 404），仅 private 管理员可改。
+  const canConfig = methods?.deployment_mode === 'private' && canAdmin(activeTeam?.role)
   const [relays, setRelays] = useState<Relay[]>([])
   const [err, setErr] = useState('')
   const [cfgOpen, setCfgOpen] = useState(false)
@@ -91,9 +96,11 @@ export default function Relays() {
         size="small"
         title="中继节点"
         extra={
-          <Button size="small" onClick={() => void openConfig()}>
-            中继配置
-          </Button>
+          canConfig ? (
+            <Button size="small" onClick={() => void openConfig()}>
+              中继配置
+            </Button>
+          ) : undefined
         }
       >
         <Table<Relay>
@@ -144,12 +151,17 @@ export default function Relays() {
         />
       </Card>
       <div className="kicker" style={{ marginTop: 12 }}>
-        来源 GET /v1/relays（登记即续期，超租约自动摘除）；region 与配额由中心下发（中继配置），olrel
-        登记仅上报可达地址。
+        来源 GET /v1/relays（登记即续期，超租约自动摘除）。
+        {methods?.deployment_mode === 'saas'
+          ? ' region 与配额由部署配置（relay_config）下发，控制台只读。'
+          : canConfig
+            ? ' region 与配额由中心下发（中继配置），olrel 登记仅上报可达地址。'
+            : ' 中继配置仅管理员可修改。'}
         {health && <span> 控制面版本 {health.version}</span>}
       </div>
 
-      <Drawer
+      {canConfig && (
+        <Drawer
         title="中继配置（全局）"
         width={460}
         open={cfgOpen}
@@ -185,7 +197,8 @@ export default function Relays() {
             <InputNumber min={1} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
-      </Drawer>
+        </Drawer>
+      )}
     </>
   )
 }

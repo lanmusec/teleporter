@@ -3,13 +3,17 @@ package httpapi
 import (
 	"context"
 	"crypto/rand"
-	"crypto/subtle"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/mail"
+	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -21,38 +25,91 @@ import (
 
 const (
 	sessionCookieName = "olreg_session"
-	sessionTTL        = 12 * time.Hour
-	loginDelayStep    = 250 * time.Millisecond
-	maxLoginDelay     = 3 * time.Second
-	failureWindow     = 15 * time.Minute
+
+	// 会话：空闲 30m（请求刷新）/ 绝对 12h / 单用户并发 5（淘汰最旧）。
+	sessionIdleTTL     = 30 * time.Minute
+	sessionAbsoluteTTL = 12 * time.Hour
+	maxSessionsPerUser = 5
+
+	// 登录防护：IP 渐进延时 + 单用户 10 次失败/15m 锁定。
+	loginDelayStep = 250 * time.Millisecond
+	maxLoginDelay  = 3 * time.Second
+	failureWindow  = 15 * time.Minute
+	maxUserFails   = 10
+
+	emailTokenTTL = 24 * time.Hour
+
+	// 公开认证端点按 IP 的简单速率限制（独立桶；窗口内超过即 429）。
+	signupRateLimit = 5
+	resendRateLimit = 5
+	authRateWindow  = time.Minute
+	maxRateBuckets  = 4096 // 超过时清理过期桶，防止无界增长
 )
 
-// AuthConfig 管理面认证配置。Password 与 PasswordHash 均为空时认证关闭。
+// DeploymentMode 是部署模式（同一镜像）：private（默认，单团队）或 saas。
+type DeploymentMode string
+
+const (
+	ModePrivate DeploymentMode = "private"
+	ModeSaaS    DeploymentMode = "saas"
+)
+
+// SMTPConfig 是邮件发送配置。Host/Port/From 均非空视为已启用。
+type SMTPConfig struct {
+	Host string
+	Port int
+	User string
+	Pass string
+	From string
+}
+
+// Enabled 报告邮件通道是否配置完整。
+func (c SMTPConfig) Enabled() bool {
+	return c.Host != "" && c.Port > 0 && c.From != ""
+}
+
+// SendMailFunc 是可注入的邮件发送实现（测试/自定义通道）。
+type SendMailFunc func(to, subject, body string) error
+
+// AuthConfig 是管理面认证配置。认证始终开启；登录以 users 表为准。
 type AuthConfig struct {
-	User         string // 默认 admin
-	Password     string // 明文（开发用）
-	PasswordHash string // bcrypt（推荐）
-	CookieSecure bool   // nginx TLS 之后开启
+	Mode          DeploymentMode
+	PublicBaseURL string // 邮件链接基址（saas 启用邮件时必填）
+	CookieSecure  bool   // 置于 nginx TLS 之后时开启
+	SMTP          SMTPConfig
+	SendMail      SendMailFunc // 非 nil 时替代 SMTP（测试/外部通道）
 }
 
 type authState struct {
-	enabled    bool
-	user       string
-	configHash []byte // 配置文件中的初始密码 hash（可为空）
-	secure     bool
-	log        *slog.Logger
-	store      store.Store // 运行时修改的密码持久化于此（优先于 config）
+	mode          DeploymentMode
+	publicBaseURL string
+	secure        bool
+	smtp          SMTPConfig
+	sendMail      SendMailFunc
+	log           *slog.Logger
+	store         store.Store
 
 	mu       sync.Mutex
-	sessions map[string]session       // token → 会话（多用户预留：记录操作者身份）
-	failures map[string]*loginFailure // 客户端 IP → 失败计数
+	sessions map[string]*session      // token → 会话
+	failures map[string]*loginFailure // "ip:<addr>" / "user:<id>" → 失败计数
+	rates    map[string]*rateBucket   // "signup:ip:<addr>" / "resend:ip:<addr>" → 固定窗口计数
 }
 
-// session 是内存会话记录；未来多用户/角色/租户作用域在 users 表后挂，
-// 会话仅需扩展字段，接口不变。
+type rateBucket struct {
+	count int
+	start time.Time
+}
+
+// session 是内存会话记录；角色每次请求按团队成员关系实时解析。
 type session struct {
-	user    string
-	expires time.Time
+	UserID       uint64
+	Username     string
+	ActiveTeamID uint64
+	Role         store.TeamRole
+	Method       string
+	CreatedAt    time.Time
+	LastSeen     time.Time
+	ExpiresAt    time.Time
 }
 
 type loginFailure struct {
@@ -60,138 +117,334 @@ type loginFailure struct {
 	last  time.Time
 }
 
-// ctxKey 是请求上下文中操作者身份（用户名）的键。
+// sessionInfo 是认证中间件放入请求上下文的信息。
+type sessionInfo struct {
+	Token   string
+	Session session
+	User    store.User
+	Team    store.Team
+}
+
 type ctxKey struct{}
 
-// userOf 返回当前请求的操作者用户名（认证关闭或未建立会话时为空）。
+// sessionFrom 返回当前请求的会话信息（未认证时 ok=false）。
+func sessionFrom(r *http.Request) (sessionInfo, bool) {
+	si, ok := r.Context().Value(ctxKey{}).(sessionInfo)
+	return si, ok
+}
+
+// userOf 返回当前请求的操作者用户名（未认证时为空）。
 func userOf(r *http.Request) string {
-	if v, ok := r.Context().Value(ctxKey{}).(string); ok {
-		return v
+	if si, ok := sessionFrom(r); ok {
+		return si.User.Username
 	}
 	return ""
 }
 
+// activeTeamID 返回请求的活动团队作用域（会话中的 active_team）。
+// 业务路由均在认证中间件之后，正常请求不会返回 0。
+func activeTeamID(r *http.Request) uint64 {
+	if si, ok := sessionFrom(r); ok {
+		return si.Session.ActiveTeamID
+	}
+	return 0
+}
+
 func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState, error) {
+	if st == nil {
+		return nil, errors.New("httpapi: store required")
+	}
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModePrivate
+	}
+	switch mode {
+	case ModePrivate, ModeSaaS:
+	default:
+		return nil, fmt.Errorf("deployment_mode: must be %q or %q", ModePrivate, ModeSaaS)
+	}
 	a := &authState{
-		user:     cfg.User,
-		secure:   cfg.CookieSecure,
-		log:      log,
-		store:    st,
-		sessions: make(map[string]session),
-		failures: make(map[string]*loginFailure),
-	}
-	if a.user == "" {
-		a.user = "admin"
-	}
-	switch {
-	case cfg.PasswordHash != "":
-		if _, err := bcrypt.Cost([]byte(cfg.PasswordHash)); err != nil {
-			return nil, fmt.Errorf("admin_password_hash: %w", err)
-		}
-		a.configHash = []byte(cfg.PasswordHash)
-	case cfg.Password != "":
-		h, err := bcrypt.GenerateFromPassword([]byte(cfg.Password), bcrypt.DefaultCost)
-		if err != nil {
-			return nil, fmt.Errorf("admin_password: %w", err)
-		}
-		a.configHash = h
-	}
-	// 运行时修改过的密码（中心存储）优先，并可独立启用认证。
-	if st != nil {
-		dbHash, err := st.GetAdminPasswordHash(context.Background())
-		if err != nil {
-			return nil, fmt.Errorf("load admin password: %w", err)
-		}
-		if dbHash != "" {
-			if _, err := bcrypt.Cost([]byte(dbHash)); err != nil {
-				log.Error("stored admin password hash invalid; ignored", "err", err)
-			} else {
-				a.enabled = true
-			}
-		}
-	}
-	if a.configHash != nil {
-		a.enabled = true
+		mode:          mode,
+		publicBaseURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
+		secure:        cfg.CookieSecure,
+		smtp:          cfg.SMTP,
+		sendMail:      cfg.SendMail,
+		log:           log,
+		store:         st,
+		sessions:      make(map[string]*session),
+		failures:      make(map[string]*loginFailure),
+		rates:         make(map[string]*rateBucket),
 	}
 	return a, nil
 }
 
-// effectiveHash 取当前生效密码 hash：中心存储（运行时修改）优先，否则配置初始值。
-func (a *authState) effectiveHash(ctx context.Context) ([]byte, error) {
-	if a.store != nil {
-		h, err := a.store.GetAdminPasswordHash(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if h != "" {
-			if _, err := bcrypt.Cost([]byte(h)); err != nil {
-				a.log.Error("stored admin password hash invalid; fallback to config", "err", err)
-			} else {
-				return []byte(h), nil
-			}
-		}
-	}
-	return a.configHash, nil
+func (a *authState) mailEnabled() bool {
+	return a.sendMail != nil || a.smtp.Enabled()
 }
 
-// wrap 保护全部 /v1/*：仅 GET /v1/healthz 与 POST /v1/login 豁免。
-// 认证开启时把会话身份放入请求上下文（操作日志据此记录 user）。
-func (a *authState) wrap(next http.Handler) http.Handler {
-	if !a.enabled {
-		return next
+// signupEnabled 仅 saas 且邮件通道 + public_base_url 就绪时开放（fail-closed）。
+func (a *authState) signupEnabled() bool {
+	return a.mode == ModeSaaS && a.mailEnabled() && a.publicBaseURL != ""
+}
+
+// isPublicPath 报告路径是否无需会话：healthz + 公开认证端点 + 幂等登出。
+func isPublicPath(p string) bool {
+	switch p {
+	case "/v1/healthz",
+		"/v1/logout",
+		"/v1/auth/methods",
+		"/v1/auth/signup",
+		"/v1/auth/verify-email",
+		"/v1/auth/verify-email/resend",
+		"/v1/auth/local/login",
+		"/v1/auth/password/forgot",
+		"/v1/auth/password/reset":
+		return true
 	}
+	return false
+}
+
+// allowedWhileRestricted 定义受限会话可访问的路径。
+func allowedWhileRestricted(path string, mustChange bool) bool {
+	switch path {
+	case "/v1/logout", "/v1/auth/me", "/v1/auth/password":
+		return true
+	case "/v1/auth/verify-email", "/v1/auth/verify-email/resend":
+		return !mustChange // must_change 时要求先改密
+	}
+	return false
+}
+
+// wrap 保护全部非公开路径：解析 Cookie 会话、实时解析团队角色并执行
+// 未验证邮箱 / 必须改密限制。所有非公开路径都必须是已登录会话。
+func (a *authState) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/v1/healthz", "/v1/login":
-			next.ServeHTTP(w, r)
-		default:
-			user, ok := a.validSession(r)
-			if !ok {
-				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, user)))
+		public := isPublicPath(r.URL.Path)
+		// 缺省 Origin/Referer 只允许用于无需会话的公开端点（CLI/测试）；
+		// 一旦请求携带会话 Cookie（含公开端点上的 cookie 认证），写操作必须是同源。
+		cookieAuth := false
+		if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+			cookieAuth = true
 		}
+		if !sameOrigin(r, !public || cookieAuth) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "origin_mismatch"})
+			return
+		}
+		if public {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token, sess, ok := a.loadSession(r)
+		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		ctx := r.Context()
+		user, err := a.store.GetUserByID(ctx, sess.UserID)
+		if err != nil || user.Disabled {
+			a.revokeSession(token)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		// 角色按团队成员关系实时解析：改角色/移交无需撤销会话。
+		member, err := a.store.GetTeamMember(ctx, sess.ActiveTeamID, sess.UserID)
+		if err != nil {
+			a.revokeSession(token)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		team, err := a.store.GetTeam(ctx, sess.ActiveTeamID)
+		if err != nil {
+			a.revokeSession(token)
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		sess.Username = user.Username
+		sess.Role = member.Role
+
+		if user.MustChangePassword && !allowedWhileRestricted(r.URL.Path, true) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":   "password_change_required",
+				"message": "须先修改初始密码",
+			})
+			return
+		}
+		// 邮箱验证仅 saas 强制；private 账号由主管理员创建/种子，无邮箱也可正常使用。
+		if a.mode == ModeSaaS && !user.EmailVerified && !allowedWhileRestricted(r.URL.Path, false) {
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":   "email_unverified",
+				"message": "请先验证邮箱",
+			})
+			return
+		}
+		si := sessionInfo{Token: token, Session: sess, User: user, Team: team}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(ctx, ctxKey{}, si)))
 	})
 }
 
-func (a *authState) handleLogin(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
+// sameOrigin 对写请求做同源校验。requireOrigin=true（受保护端点或携带会话
+// Cookie 的公开端点）时，Origin/Referer 二者皆缺省即拒绝，防止跨站表单/脚本
+// 借 Cookie 发起写操作；无会话的公开认证端点（CLI/测试）允许缺省。
+// 只比较主机名：反向代理常用 `proxy_set_header Host $host`（省略端口），
+// 而浏览器 Origin 含端口；同主机的不同端口不构成跨站请求。
+func sameOrigin(r *http.Request, requireOrigin bool) bool {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
+	src := r.Header.Get("Origin")
+	if src == "" {
+		src = r.Header.Get("Referer")
 	}
-	ip := clientIP(r)
-	if delay := a.failureDelay(ip); delay > 0 {
-		time.Sleep(delay)
+	if src == "" {
+		return !requireOrigin
 	}
-	hash, herr := a.effectiveHash(r.Context())
-	if herr != nil {
-		a.log.Error("load admin password", "err", herr)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
-		return
+	u, err := url.Parse(src)
+	if err != nil || u.Host == "" {
+		return false
 	}
-	userOK := subtle.ConstantTimeCompare([]byte(req.Username), []byte(a.user)) == 1
-	passErr := bcrypt.CompareHashAndPassword(hash, []byte(req.Password))
-	if !userOK || passErr != nil {
-		a.recordFailure(ip)
-		a.log.Warn("admin login failed", "user", req.Username, "ip", ip)
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid credentials"})
-		return
+	return strings.EqualFold(u.Hostname(), requestHostname(r.Host))
+}
+
+// requestHostname 去掉 Host 头中的端口/IPv6 方括号。
+func requestHostname(hostport string) string {
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		return h
 	}
+	return strings.Trim(hostport, "[]")
+}
+
+// —— 会话 ——
+
+func (a *authState) issueSession(w http.ResponseWriter, user store.User, team store.Team, role store.TeamRole, method string) (string, error) {
 	token, err := newSessionToken()
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session token generation failed"})
-		return
+		return "", err
 	}
+	now := time.Now()
 	a.mu.Lock()
-	a.sweepLocked()
-	a.sessions[token] = session{user: a.user, expires: time.Now().Add(sessionTTL)}
+	a.sweepLocked(now)
+	// 单用户并发上限：淘汰最旧会话。
+	type cand struct {
+		token string
+		at    time.Time
+	}
+	var mine []cand
+	for t, s := range a.sessions {
+		if s.UserID == user.ID {
+			mine = append(mine, cand{t, s.CreatedAt})
+		}
+	}
+	sort.Slice(mine, func(i, j int) bool {
+		if mine[i].at.Equal(mine[j].at) {
+			return mine[i].token < mine[j].token
+		}
+		return mine[i].at.Before(mine[j].at)
+	})
+	for len(mine) >= maxSessionsPerUser {
+		delete(a.sessions, mine[0].token)
+		mine = mine[1:]
+	}
+	a.sessions[token] = &session{
+		UserID:       user.ID,
+		Username:     user.Username,
+		ActiveTeamID: team.ID,
+		Role:         role,
+		Method:       method,
+		CreatedAt:    now,
+		LastSeen:     now,
+		ExpiresAt:    now.Add(sessionAbsoluteTTL),
+	}
 	a.mu.Unlock()
-	a.resetFailures(ip)
+	a.setCookie(w, token)
+	return token, nil
+}
+
+// rotateSession 注销旧 token 并以新 token 重发会话（保留绝对过期时间）。
+func (a *authState) rotateSession(w http.ResponseWriter, oldToken string, mutate func(*session)) error {
+	token, err := newSessionToken()
+	if err != nil {
+		return err
+	}
+	now := time.Now()
+	a.mu.Lock()
+	s, ok := a.sessions[oldToken]
+	if !ok {
+		a.mu.Unlock()
+		return store.ErrNotFound
+	}
+	cp := *s
+	delete(a.sessions, oldToken)
+	if mutate != nil {
+		mutate(&cp)
+	}
+	cp.LastSeen = now
+	a.sessions[token] = &cp
+	a.mu.Unlock()
+	a.setCookie(w, token)
+	return nil
+}
+
+func (a *authState) loadSession(r *http.Request) (string, session, bool) {
+	c, err := r.Cookie(sessionCookieName)
+	if err != nil || c.Value == "" {
+		return "", session{}, false
+	}
+	now := time.Now()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s, ok := a.sessions[c.Value]
+	if !ok {
+		return "", session{}, false
+	}
+	if now.After(s.ExpiresAt) || now.Sub(s.LastSeen) > sessionIdleTTL {
+		delete(a.sessions, c.Value)
+		return "", session{}, false
+	}
+	s.LastSeen = now
+	return c.Value, *s, true
+}
+
+func (a *authState) revokeSession(token string) {
+	a.mu.Lock()
+	delete(a.sessions, token)
+	a.mu.Unlock()
+}
+
+// revokeUserSessions 撤销用户的全部会话；exceptToken 非空时保留该会话。
+func (a *authState) revokeUserSessions(userID uint64, exceptToken string) {
+	a.mu.Lock()
+	for t, s := range a.sessions {
+		if s.UserID == userID && t != exceptToken {
+			delete(a.sessions, t)
+		}
+	}
+	a.mu.Unlock()
+}
+
+// revokeTeamSessions 撤销某用户在指定团队的会话（成员移除/降级回收）。
+func (a *authState) revokeTeamSessions(teamID, userID uint64, exceptToken string) {
+	a.mu.Lock()
+	for t, s := range a.sessions {
+		if s.ActiveTeamID == teamID && s.UserID == userID && t != exceptToken {
+			delete(a.sessions, t)
+		}
+	}
+	a.mu.Unlock()
+}
+
+// revokeAllTeamSessions 撤销 active_team=teamID 的全部会话（团队删除）。
+func (a *authState) revokeAllTeamSessions(teamID uint64) {
+	a.mu.Lock()
+	for t, s := range a.sessions {
+		if s.ActiveTeamID == teamID {
+			delete(a.sessions, t)
+		}
+	}
+	a.mu.Unlock()
+}
+
+func (a *authState) setCookie(w http.ResponseWriter, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    token,
@@ -199,119 +452,41 @@ func (a *authState) handleLogin(w http.ResponseWriter, r *http.Request) {
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
 		Secure:   a.secure,
-		MaxAge:   int(sessionTTL / time.Second),
+		MaxAge:   int(sessionAbsoluteTTL / time.Second),
 	})
-	a.log.Info("admin login ok", "user", a.user, "ip", ip)
-	writeJSON(w, http.StatusOK, map[string]string{"user": a.user})
 }
 
-func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
-	if c, err := r.Cookie(sessionCookieName); err == nil {
-		a.mu.Lock()
-		if sess, ok := a.sessions[c.Value]; ok {
-			a.log.Info("admin logout", "user", sess.user)
-		}
-		delete(a.sessions, c.Value)
-		a.mu.Unlock()
-	}
+func clearSessionCookie(w http.ResponseWriter, secure bool) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     sessionCookieName,
 		Value:    "",
 		Path:     "/",
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-		Secure:   a.secure,
+		Secure:   secure,
 		MaxAge:   -1,
 	})
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// handleChangePassword 修改管理员密码：校验旧密码 → bcrypt 新 hash 持久化到
-// 中心存储（优先于配置）→ 轮换全部会话（当前会话换发新 Cookie）。
-func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request) {
-	if !a.enabled || a.store == nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "认证未开启：请先在配置中设置 admin_password_hash"})
-		return
+func (a *authState) sweepLocked(now time.Time) {
+	for t, s := range a.sessions {
+		if now.After(s.ExpiresAt) || now.Sub(s.LastSeen) > sessionIdleTTL {
+			delete(a.sessions, t)
+		}
 	}
-	var req struct {
-		OldPassword string `json:"old_password"`
-		NewPassword string `json:"new_password"`
+	for k, f := range a.failures {
+		if now.Sub(f.last) > failureWindow {
+			delete(a.failures, k)
+		}
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
-		return
-	}
-	if len(req.NewPassword) < 8 || len(req.NewPassword) > 72 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "new_password: 长度需在 8–72 字节"})
-		return
-	}
-	cur, err := a.effectiveHash(r.Context())
-	if err != nil {
-		a.log.Error("load admin password", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
-		return
-	}
-	if cur == nil || bcrypt.CompareHashAndPassword(cur, []byte(req.OldPassword)) != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "旧密码不正确"})
-		return
-	}
-	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密码处理失败"})
-		return
-	}
-	if err := a.store.SetAdminPasswordHash(r.Context(), string(newHash)); err != nil {
-		a.log.Error("store admin password", "err", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
-		return
-	}
-	token, err := newSessionToken()
-	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session token generation failed"})
-		return
-	}
-	a.mu.Lock()
-	for k := range a.sessions {
-		delete(a.sessions, k) // 轮换：其它会话全部失效
-	}
-	a.sessions[token] = session{user: a.user, expires: time.Now().Add(sessionTTL)}
-	a.mu.Unlock()
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    token,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   a.secure,
-		MaxAge:   int(sessionTTL / time.Second),
-	})
-	a.log.Info("admin password changed; all sessions rotated", "user", a.user)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// validSession 校验会话并返回操作者身份（多用户预留：会话即携带用户）。
-func (a *authState) validSession(r *http.Request) (string, bool) {
-	c, err := r.Cookie(sessionCookieName)
-	if err != nil || c.Value == "" {
-		return "", false
-	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	sess, ok := a.sessions[c.Value]
-	if !ok {
-		return "", false
-	}
-	if time.Now().After(sess.expires) {
-		delete(a.sessions, c.Value)
-		return "", false
-	}
-	return sess.user, true
-}
+// —— 登录防护 ——
 
 func (a *authState) failureDelay(ip string) time.Duration {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f, ok := a.failures[ip]
+	f, ok := a.failures["ip:"+ip]
 	if !ok || time.Since(f.last) > failureWindow {
 		return 0
 	}
@@ -322,40 +497,543 @@ func (a *authState) failureDelay(ip string) time.Duration {
 	return d
 }
 
-func (a *authState) recordFailure(ip string) {
+func (a *authState) recordFailure(key string) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	f, ok := a.failures[ip]
+	f, ok := a.failures[key]
 	if !ok || time.Since(f.last) > failureWindow {
-		a.failures[ip] = &loginFailure{count: 1, last: time.Now()}
+		a.failures[key] = &loginFailure{count: 1, last: time.Now()}
 		return
 	}
 	f.count++
 	f.last = time.Now()
 }
 
-func (a *authState) resetFailures(ip string) {
+func (a *authState) userLocked(userID uint64) bool {
 	a.mu.Lock()
-	delete(a.failures, ip)
+	defer a.mu.Unlock()
+	f, ok := a.failures["user:"+fmt.Sprint(userID)]
+	return ok && f.count >= maxUserFails && time.Since(f.last) <= failureWindow
+}
+
+func (a *authState) resetFailures(keys ...string) {
+	a.mu.Lock()
+	for _, k := range keys {
+		delete(a.failures, k)
+	}
 	a.mu.Unlock()
 }
 
-// sweepLocked 清理过期会话与过期失败记录（惰性，登录时顺带执行）。
-func (a *authState) sweepLocked() {
+// allowRate 是固定窗口的按 IP 限流（与登录失败追踪共用 authState 锁）。
+// 超过 limit 返回 false；窗口过期自动重置。桶表超过阈值时顺手清理过期项。
+func (a *authState) allowRate(key string, limit int, window time.Duration) bool {
 	now := time.Now()
-	for t, sess := range a.sessions {
-		if now.After(sess.expires) {
-			delete(a.sessions, t)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if b, ok := a.rates[key]; ok {
+		if now.Sub(b.start) < window {
+			if b.count >= limit {
+				return false
+			}
+			b.count++
+			return true
 		}
 	}
-	for ip, f := range a.failures {
-		if now.Sub(f.last) > failureWindow {
-			delete(a.failures, ip)
+	if len(a.rates) >= maxRateBuckets {
+		for k, b := range a.rates {
+			if now.Sub(b.start) >= window {
+				delete(a.rates, k)
+			}
 		}
+	}
+	a.rates[key] = &rateBucket{count: 1, start: now}
+	return true
+}
+
+// —— 视图 ——
+
+type authUserView struct {
+	ID                 uint64 `json:"id"`
+	Username           string `json:"username"`
+	Email              string `json:"email,omitempty"`
+	EmailVerified      bool   `json:"email_verified"`
+	MustChangePassword bool   `json:"must_change_password"`
+}
+
+type teamView struct {
+	ID   uint64         `json:"id"`
+	Name string         `json:"name"`
+	Kind store.TeamKind `json:"kind"`
+	Role store.TeamRole `json:"role"`
+}
+
+func userView(u store.User) authUserView {
+	return authUserView{
+		ID:                 u.ID,
+		Username:           u.Username,
+		Email:              u.Email,
+		EmailVerified:      u.EmailVerified,
+		MustChangePassword: u.MustChangePassword,
 	}
 }
 
-func newSessionToken() (string, error) {
+func (a *authState) teamsForUser(ctx context.Context, userID uint64) ([]teamView, error) {
+	teams, err := a.store.ListTeamsForUser(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]teamView, 0, len(teams))
+	for _, t := range teams {
+		m, err := a.store.GetTeamMember(ctx, t.ID, userID)
+		if err != nil {
+			continue
+		}
+		out = append(out, teamView{ID: t.ID, Name: t.Name, Kind: t.Kind, Role: m.Role})
+	}
+	return out, nil
+}
+
+func (a *authState) authPayload(ctx context.Context, u store.User, activeTeamID uint64) (map[string]any, error) {
+	teams, err := a.teamsForUser(ctx, u.ID)
+	if err != nil {
+		return nil, err
+	}
+	var active *teamView
+	for i := range teams {
+		if teams[i].ID == activeTeamID {
+			active = &teams[i]
+			break
+		}
+	}
+	if active == nil {
+		return nil, store.ErrNotFound
+	}
+	return map[string]any{"user": userView(u), "teams": teams, "active_team": active}, nil
+}
+
+// pickActiveTeam 选择登录后的默认团队：saas 优先个人团队，否则首个团队。
+func (a *authState) pickActiveTeam(ctx context.Context, userID uint64) (teamView, error) {
+	teams, err := a.teamsForUser(ctx, userID)
+	if err != nil {
+		return teamView{}, err
+	}
+	if len(teams) == 0 {
+		return teamView{}, store.ErrNotFound
+	}
+	if a.mode == ModeSaaS {
+		for _, t := range teams {
+			if t.Kind == store.TeamPersonal {
+				return t, nil
+			}
+		}
+	}
+	return teams[0], nil
+}
+
+// —— 公开认证端点 ——
+
+func (a *authState) handleMethods(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"methods":         []string{"local"},
+		"signup_enabled":  a.signupEnabled(),
+		"mail_enabled":    a.mailEnabled(),
+		"reset_enabled":   false, // T2：邮件找回
+		"deployment_mode": string(a.mode),
+	})
+}
+
+func (a *authState) handleSignup(w http.ResponseWriter, r *http.Request) {
+	if a.mode != ModeSaaS {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	if !a.signupEnabled() {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error":   "signup_disabled",
+			"message": "自助注册未开放（未配置邮件通道）",
+		})
+		return
+	}
+	// 按客户端 IP 限流（注册会发信 + 建号，防止批量滥用/邮件轰炸）。
+	if !a.allowRate("signup:ip:"+clientIP(r), signupRateLimit, authRateWindow) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error":   "rate_limited",
+			"message": "请求过于频繁，请稍后重试",
+		})
+		return
+	}
+	var req struct {
+		Email    string `json:"email"`
+		Password string `json:"password"`
+		Username string `json:"username"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "email", "message": "邮箱格式不正确"})
+		return
+	}
+	if len(req.Password) < 8 || len(req.Password) > 72 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password", "message": "密码长度需在 8–72 字节"})
+		return
+	}
+	username := strings.TrimSpace(req.Username)
+	autoUsername := username == ""
+	if !autoUsername {
+		if err := validateUsername(username); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "username", "message": err.Error()})
+			return
+		}
+	}
+	ctx := r.Context()
+
+	// 邮箱已存在：恒返回同一 202（不泄露），未验证则补发验证邮件。
+	if existing, err := a.store.GetUserByUsernameOrEmail(ctx, email); err == nil {
+		if existing.Email != "" && strings.EqualFold(existing.Email, email) && !existing.EmailVerified && !existing.Disabled {
+			a.sendVerification(ctx, existing)
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	base := username
+	if autoUsername {
+		base = deriveUsername(email)
+	}
+	attempts := 1
+	if autoUsername {
+		attempts = 5
+	}
+	var created store.User
+	for i := 0; i < attempts; i++ {
+		candidate := base
+		if i > 0 {
+			candidate = fmt.Sprintf("%s%d", base, i+1)
+		}
+		u := store.User{
+			Username:      candidate,
+			Email:         email,
+			PasswordHash:  string(hash),
+			EmailVerified: false,
+		}
+		team := store.Team{Slug: newTeamSlug(candidate, 4), Name: candidate, Kind: store.TeamPersonal}
+		uid, _, cerr := a.store.CreateUserWithTeamOwner(ctx, u, team)
+		if cerr == nil {
+			u.ID = uid
+			created = u
+			break
+		}
+		if errors.Is(cerr, store.ErrExists) {
+			// 可能是邮箱并发注册或团队 slug 冲突：邮箱命中按既有账号处理。
+			if existing, err := a.store.GetUserByUsernameOrEmail(ctx, email); err == nil &&
+				existing.Email != "" && strings.EqualFold(existing.Email, email) {
+				a.sendVerification(ctx, existing)
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+				return
+			}
+			if !autoUsername {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "username_taken", "message": "用户名已被占用"})
+				return
+			}
+			continue // slug 冲突：换后缀重试
+		}
+		a.log.Error("signup create user failed", "err", cerr)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	if created.ID == 0 {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "signup_conflict", "message": "无法分配用户名，请显式指定"})
+		return
+	}
+	a.log.Info("signup created", "user", created.Username, "email", created.Email, "ip", clientIP(r))
+	a.sendVerification(ctx, created)
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+}
+
+func (a *authState) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.Token == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_token", "message": "验证链接无效或已过期"})
+		return
+	}
+	sum := sha256.Sum256([]byte(req.Token))
+	uid, err := a.store.ConsumeUserToken(r.Context(), store.UserTokenVerifyEmail, sum[:], time.Now())
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_token", "message": "验证链接无效或已过期"})
+		return
+	}
+	if err := a.store.SetUserEmailVerified(r.Context(), uid, true); err != nil {
+		a.log.Error("set email verified", "user_id", uid, "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	a.log.Info("email verified", "user_id", uid)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (a *authState) handleResendVerification(w http.ResponseWriter, r *http.Request) {
+	if a.mode != ModeSaaS || !a.mailEnabled() {
+		// 非 saas/未配置邮件：保持恒 202（不泄露部署/账号状态），也不做限流。
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+		return
+	}
+	// 重发邮件同样按 IP 限流；仍恒 202 以免邮箱枚举（429 不含账号信息）。
+	if !a.allowRate("resend:ip:"+clientIP(r), resendRateLimit, authRateWindow) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error":   "rate_limited",
+			"message": "请求过于频繁，请稍后重试",
+		})
+		return
+	}
+	// 恒 202，避免邮箱枚举；同时使该用户旧验证令牌失效（CreateUserToken 语义）。
+	defer writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
+	var req struct {
+		Email string `json:"email"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		return
+	}
+	email, err := normalizeEmail(req.Email)
+	if err != nil {
+		return
+	}
+	u, err := a.store.GetUserByUsernameOrEmail(r.Context(), email)
+	if err != nil || u.Disabled || u.EmailVerified || u.Email == "" || !strings.EqualFold(u.Email, email) {
+		return
+	}
+	a.sendVerification(r.Context(), u)
+}
+
+func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		EmailOrUsername string `json:"email_or_username"`
+		Password        string `json:"password"`
+		TOTP            string `json:"totp"`
+		RecoveryCode    string `json:"recovery_code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	login := strings.TrimSpace(req.EmailOrUsername)
+	ip := clientIP(r)
+	if delay := a.failureDelay(ip); delay > 0 {
+		time.Sleep(delay)
+	}
+	generic := func(status int, code, msg string) {
+		writeJSON(w, status, map[string]string{"error": code, "message": msg})
+	}
+	if login == "" || req.Password == "" {
+		a.recordFailure("ip:" + ip)
+		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
+		return
+	}
+	ctx := r.Context()
+	u, err := a.store.GetUserByUsernameOrEmail(ctx, login)
+	if err != nil {
+		// 未知账号也执行一次 bcrypt，收敛时间侧信道。
+		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y5Z5Y5Z5"), []byte(req.Password))
+		a.recordFailure("ip:" + ip)
+		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
+		return
+	}
+	if a.userLocked(u.ID) {
+		generic(http.StatusTooManyRequests, "locked", "尝试次数过多，请稍后重试")
+		return
+	}
+	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
+		a.recordFailure("ip:" + ip)
+		a.recordFailure("user:" + fmt.Sprint(u.ID))
+		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
+		return
+	}
+	if u.Disabled {
+		generic(http.StatusUnauthorized, "account_disabled", "账号已被禁用，请联系管理员")
+		return
+	}
+	if u.TOTPEnabled {
+		// T1 仅保留字段与登录分支；TOTP 校验/恢复码为 T2，CLI reset-totp 可解锁。
+		if req.TOTP == "" && req.RecoveryCode == "" {
+			generic(http.StatusUnauthorized, "totp_required", "需要动态验证码")
+			return
+		}
+		generic(http.StatusUnauthorized, "invalid_totp", "动态验证码不正确")
+		return
+	}
+	team, err := a.pickActiveTeam(ctx, u.ID)
+	if err != nil {
+		a.log.Warn("login: user has no team", "user_id", u.ID, "err", err)
+		generic(http.StatusForbidden, "no_team", "账号未归属任何团队，请联系管理员")
+		return
+	}
+	if _, err := a.issueSession(w, u, store.Team{ID: team.ID}, team.Role, "local"); err != nil {
+		a.log.Error("issue session", "err", err)
+		generic(http.StatusInternalServerError, "internal", "会话创建失败")
+		return
+	}
+	a.resetFailures("ip:"+ip, "user:"+fmt.Sprint(u.ID))
+	_ = a.store.TouchUserLogin(ctx, u.ID, time.Now())
+	a.log.Info("login ok", "user", u.Username, "team_id", team.ID, "ip", ip)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"user":        userView(u),
+		"active_team": team,
+	})
+}
+
+func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
+	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
+		a.revokeSession(c.Value)
+	}
+	clearSessionCookie(w, a.secure)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// —— 已认证端点 ——
+
+func (a *authState) handleMe(w http.ResponseWriter, r *http.Request) {
+	si, ok := sessionFrom(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	payload, err := a.authPayload(r.Context(), si.User, si.Session.ActiveTeamID)
+	if err != nil {
+		a.log.Error("auth me", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *authState) handleSwitchTeam(w http.ResponseWriter, r *http.Request) {
+	if a.mode == ModePrivate {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	si, ok := sessionFrom(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var req struct {
+		TeamID uint64 `json:"team_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil || req.TeamID == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "team_id: required"})
+		return
+	}
+	member, err := a.store.GetTeamMember(r.Context(), req.TeamID, si.User.ID)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "team not found"})
+		return
+	}
+	if _, err := a.store.GetTeam(r.Context(), req.TeamID); err != nil {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "team not found"})
+		return
+	}
+	err = a.rotateSession(w, si.Token, func(s *session) {
+		s.ActiveTeamID = req.TeamID
+		s.Role = member.Role
+	})
+	if err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	payload, err := a.authPayload(r.Context(), si.User, req.TeamID)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	a.log.Info("team switched", "user", si.User.Username, "team_id", req.TeamID)
+	writeJSON(w, http.StatusOK, payload)
+}
+
+func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	si, ok := sessionFrom(r)
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	var req struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	if len(req.NewPassword) < 8 || len(req.NewPassword) > 72 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "password", "message": "新密码长度需在 8–72 字节"})
+		return
+	}
+	u := si.User
+	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.OldPassword)) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_password", "message": "旧密码不正确"})
+		return
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	if err := a.store.SetUserPasswordHash(r.Context(), u.ID, string(hash)); err != nil {
+		a.log.Error("set password", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+		return
+	}
+	if err := a.store.SetUserMustChangePassword(r.Context(), u.ID, false); err != nil {
+		a.log.Error("clear must_change_password", "err", err)
+	}
+	// 撤销其它会话（API Token 为 T2）；当前会话换发新 token。
+	a.revokeUserSessions(u.ID, si.Token)
+	if err := a.rotateSession(w, si.Token, nil); err != nil {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	a.log.Info("password changed", "user", u.Username)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// —— 邮箱验证 ——
+
+// sendVerification 生成 32B 单次令牌（sha256 存库，TTL 24h）并发送链接。
+// 发送失败只记录错误，不影响注册响应（避免泄露账号状态）。
+func (a *authState) sendVerification(ctx context.Context, u store.User) {
+	if u.Email == "" {
+		return
+	}
+	raw, err := newRandomToken()
+	if err != nil {
+		a.log.Error("generate verify token", "err", err)
+		return
+	}
+	sum := sha256.Sum256([]byte(raw))
+	if err := a.store.CreateUserToken(ctx, store.UserToken{
+		UserID:    u.ID,
+		Kind:      store.UserTokenVerifyEmail,
+		ExpiresAt: time.Now().Add(emailTokenTTL),
+	}, sum[:]); err != nil {
+		a.log.Error("store verify token", "user_id", u.ID, "err", err)
+		return
+	}
+	link := a.publicBaseURL + "/verify#" + raw
+	body := "请点击以下链接验证你的 overlink 账号（24 小时内有效，仅可使用一次）：\n\n" +
+		link + "\n\n如果这不是你本人的操作，请忽略本邮件。\n"
+	if err := a.deliver(u.Email, "验证你的 overlink 账号", body); err != nil {
+		a.log.Error("send verification email", "user_id", u.ID, "err", err)
+	}
+}
+
+func newRandomToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
 		return "", err
@@ -363,14 +1041,100 @@ func newSessionToken() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
-// clientIP 取客户端真实 IP：olreg 仅经 nginx/本机可达（http_listen 绑回环），
-// 因此信任 X-Forwarded-For 首值。
+func newSessionToken() (string, error) {
+	return newRandomToken()
+}
+
+// —— 输入归一化 ——
+
+func normalizeEmail(raw string) (string, error) {
+	email := strings.ToLower(strings.TrimSpace(raw))
+	if email == "" {
+		return "", errors.New("email required")
+	}
+	addr, err := mail.ParseAddress(email)
+	if err != nil || !strings.EqualFold(addr.Address, email) || !strings.Contains(addr.Address, "@") {
+		return "", errors.New("invalid email")
+	}
+	return email, nil
+}
+
+func validateUsername(name string) error {
+	if len(name) < 3 || len(name) > 32 {
+		return errors.New("用户名长度需在 3–32 字符")
+	}
+	for _, r := range name {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+		default:
+			return errors.New("用户名仅允许字母、数字、点、下划线与连字符")
+		}
+	}
+	return nil
+}
+
+// deriveUsername 由邮箱 local part 生成用户名（小写、保留 [a-z0-9._-]）。
+func deriveUsername(email string) string {
+	local := email
+	if i := strings.IndexByte(email, '@'); i >= 0 {
+		local = email[:i]
+	}
+	local = strings.ToLower(local)
+	var b strings.Builder
+	for _, r := range local {
+		switch {
+		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
+			b.WriteRune(r)
+		}
+	}
+	s := strings.Trim(b.String(), "._-")
+	if len(s) < 3 {
+		s = "user-" + s
+	}
+	if len(s) > 24 {
+		s = s[:24]
+	}
+	return s
+}
+
+// newTeamSlug 生成团队内部 slug（不对外暴露）：名称清洗 + 随机后缀，冲突重试。
+func newTeamSlug(name string, suffixBytes int) string {
+	var b strings.Builder
+	prevDash := false
+	for _, r := range strings.ToLower(name) {
+		ok := (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9')
+		if ok {
+			b.WriteRune(r)
+			prevDash = false
+			continue
+		}
+		if !prevDash {
+			b.WriteByte('-')
+			prevDash = true
+		}
+	}
+	base := strings.Trim(b.String(), "-")
+	if base == "" {
+		base = "team"
+	}
+	if len(base) > 24 {
+		base = strings.TrimRight(base[:24], "-")
+	}
+	suffix, err := newRandomHex(suffixBytes)
+	if err != nil {
+		suffix = fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	return base + "-" + suffix
+}
+
+// clientIP 取客户端真实 IP：olreg 仅经 nginx/本机可达（http_listen 绑回环）。
+// nginx 以 `X-Forwarded-For $remote_addr` 覆盖该头（不追加）；若部署在多级
+// 代理后仍收到多值，取最右（最后一个受信代理追加）值——左侧条目可由客户端
+// 伪造，不能用于信任判断或限流键。缺失时回退 RemoteAddr。
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			xff = xff[:i]
-		}
-		if ip := strings.TrimSpace(xff); ip != "" {
+		parts := strings.Split(xff, ",")
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
 			return ip
 		}
 	}

@@ -3,23 +3,6 @@ export interface Network {
   name: string
   nodes: number
   created_at: string
-  vnet_segment?: string
-}
-
-export interface VnetSegment {
-  id: number
-  cidr: string
-  owner_type: string
-  owner_id: string
-  parent_id?: number
-  created_at: string
-}
-
-export interface VnetPool {
-  pool: string
-  segments: VnetSegment[]
-  free: string[]
-  suggestion: string
 }
 
 export interface Vnet {
@@ -76,10 +59,15 @@ export interface Healthz {
 
 export interface Token {
   id: string
-  network: string
+  // 新契约：network 为组网 slug，created_by_username 为签发者用户名。
+  // 旧后端可能只返回 network_uid/created_by，前端降级展示。
+  network?: string
+  network_uid?: number
   expires_at: string
   uses_left: number
   used_by: string[] | null
+  created_by?: number
+  created_by_username?: string
   created_at: string
 }
 
@@ -118,4 +106,67 @@ export interface RelayConfig {
   max_reservations: number
   circuit_duration_sec: number
   circuit_data_bytes: number
+}
+
+// ---- Auth / teams (T1) ----
+
+export type TeamRole = 'owner' | 'admin' | 'operator' | 'viewer'
+export type DeploymentMode = 'saas' | 'private'
+export type TeamKind = 'personal' | 'org'
+export type Restriction = 'email_unverified' | 'password_change_required'
+
+export interface AuthMethods {
+  methods: string[]
+  signup_enabled: boolean
+  mail_enabled: boolean
+  reset_enabled: boolean
+  deployment_mode: DeploymentMode
+}
+
+export interface AuthUser {
+  id: number
+  username: string
+  email?: string
+  email_verified: boolean
+  must_change_password: boolean
+}
+
+export interface Team {
+  id: number
+  name: string
+  kind: TeamKind
+  role: TeamRole
+}
+
+// login 返回 {user, active_team}；me 额外返回 teams；switch-team 与 me 同形。
+export interface AuthResponse {
+  user: AuthUser
+  teams?: Team[]
+  active_team: Team
+}
+
+export interface LoginPayload {
+  email_or_username: string
+  password: string
+  totp?: string
+  recovery_code?: string
+}
+
+export interface TeamMember {
+  user_id: number
+  username: string
+  email?: string
+  role: TeamRole
+  joined_at?: string
+  disabled?: boolean
+}
+
+export interface PrivateUser {
+  id: number
+  username: string
+  email?: string
+  role: TeamRole
+  disabled: boolean
+  email_verified?: boolean
+  must_change_password?: boolean
 }

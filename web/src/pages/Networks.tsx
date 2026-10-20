@@ -1,12 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
+import { Alert, Button, Card, Popconfirm, Table, Typography, message } from 'antd'
 import { api, enc } from '../api'
+import { useAuth } from '../auth'
+import { canOperate } from '../auth-utils'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import type { Network } from '../types'
 import { fmtTime } from '../utils'
 
 export default function Networks() {
+  const { role } = useAuth()
+  const writable = canOperate(role)
   const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
@@ -50,9 +54,11 @@ export default function Networks() {
         size="small"
         title="组网列表"
         extra={
-          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-            创建组网
-          </Button>
+          writable ? (
+            <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+              创建组网
+            </Button>
+          ) : undefined
         }
       >
         <Table<Network>
@@ -64,11 +70,6 @@ export default function Networks() {
           columns={[
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
             { title: '名称', dataIndex: 'name' },
-            {
-              title: '虚拟段',
-              dataIndex: 'vnet_segment',
-              render: (v?: string) => (v ? <Tag className="mono">{v}</Tag> : <span className="kicker">—</span>),
-            },
             { title: '网关数', dataIndex: 'nodes' },
             {
               title: '创建时间',
@@ -82,16 +83,18 @@ export default function Networks() {
               render: (_, r) => (
                 <>
                   <Link to={`/networks/${enc(r.id)}`}>查看</Link>
-                  <Popconfirm
-                    title={`删除组网 ${r.id}？（仅允许删除空网）`}
-                    okText="删除"
-                    cancelText="取消"
-                    onConfirm={() => void del(r.id)}
-                  >
-                    <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
-                      删除
-                    </Button>
-                  </Popconfirm>
+                  {writable && (
+                    <Popconfirm
+                      title={`删除组网 ${r.id}？（仅允许删除空网）`}
+                      okText="删除"
+                      cancelText="取消"
+                      onConfirm={() => void del(r.id)}
+                    >
+                      <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  )}
                 </>
               ),
             },
@@ -103,7 +106,9 @@ export default function Networks() {
         先建网，网关以 network 归属；跨网不可发现 / 不可路由 / 不可放行。
       </div>
 
-      <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+      {writable && (
+        <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
+      )}
     </>
   )
 }

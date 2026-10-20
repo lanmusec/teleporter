@@ -28,6 +28,9 @@ type Options struct {
 	Store store.Store
 	TTL   time.Duration
 
+	// VnetSpace 是每网络独立使用的虚拟地址命名空间（配置 vnet_space）。
+	VnetSpace *vnet.Pool
+
 	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
 	SweepEvery time.Duration
 
@@ -47,6 +50,7 @@ type Server struct {
 	store      store.Store
 	ttl        time.Duration
 	sweepEvery time.Duration
+	vnetSpace  *vnet.Pool
 	log        *slog.Logger
 	metrics    *rpcMetrics
 }
@@ -54,6 +58,9 @@ type Server struct {
 func New(opts Options) (*Server, error) {
 	if opts.Host == nil || opts.Store == nil || opts.Log == nil {
 		return nil, errors.New("server: host, store and logger are required")
+	}
+	if opts.VnetSpace == nil {
+		return nil, errors.New("server: vnet space is required")
 	}
 	if opts.TTL <= 0 {
 		return nil, errors.New("server: ttl must be positive")
@@ -67,6 +74,7 @@ func New(opts Options) (*Server, error) {
 		store:      opts.Store,
 		ttl:        opts.TTL,
 		sweepEvery: every,
+		vnetSpace:  opts.VnetSpace,
 		log:        opts.Log,
 	}
 	if opts.Metrics != nil {
@@ -218,15 +226,16 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("bad_request", err.Error())
 	}
 
-	network, enrErr := s.resolveEnrollment(ctx, remote, req.EnrollToken)
+	networkUID, enrErr := s.resolveEnrollment(ctx, remote, req.EnrollToken)
 	if enrErr != nil {
 		return enrErr
 	}
-	if _, err := s.store.GetNetwork(ctx, network); err != nil {
+	network, err := s.store.GetNetworkByUID(ctx, networkUID)
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return errResp("network_not_found", fmt.Sprintf("network %q does not exist", network))
+			return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
 		}
-		s.log.Error("load network", "network", network, "err", err)
+		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
 
@@ -268,30 +277,15 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 			return errResp("internal", "store failure")
 		}
 	}
-	if err := s.checkSubnetOverlap(ctx, network, remote.String(), subnets); err != nil {
+	if err := s.checkSubnetOverlap(ctx, networkUID, remote.String(), subnets); err != nil {
 		return errResp("subnet_overlap", err.Error())
 	}
 
-	// 节点虚拟段一律在所属网络段内按同掩码分配（单一分配路径；
-	// 段在建网时显式规划，缺段视为中心侧配置异常）。
-	seg, err := s.store.GetVnetSegmentByOwner(ctx, "network", network)
-	if errors.Is(err, store.ErrNotFound) {
-		s.log.Error("network has no vnet segment", "network", network)
-		return errResp("network_not_found", fmt.Sprintf("network %q has no vnet segment (misconfigured)", network))
-	}
+	// 节点虚拟段从每网络独立的 vnet_space 中按同掩码分配；
+	// 只与"本网络"已用虚拟段比较（不同网络可复用相同虚拟段）。
+	used, err := s.allocatedVnets(ctx, networkUID)
 	if err != nil {
-		s.log.Error("load vnet segment", "network", network, "err", err)
-		return errResp("internal", "store failure")
-	}
-	segPool, err := vnet.ParsePool(seg.Cidr)
-	if err != nil {
-		s.log.Error("network vnet segment invalid", "network", network, "cidr", seg.Cidr, "err", err)
-		return errResp("internal", "store failure")
-	}
-
-	used, err := s.allocatedVnets(ctx)
-	if err != nil {
-		s.log.Error("list allocated vnets", "err", err)
+		s.log.Error("list allocated vnets", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
 
@@ -304,9 +298,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 				continue
 			}
 		}
-		vn, err := segPool.Allocate(sub, used)
+		vn, err := s.vnetSpace.Allocate(sub, used)
 		if err != nil {
-			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（网络虚拟段 %s）", err, seg.Cidr))
+			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（vnet_space %s）", err, s.vnetSpace.CIDR()))
 		}
 		used = append(used, vn)
 		assignments = append(assignments, store.Vnet{
@@ -318,7 +312,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 
 	rec := store.Node{
 		PeerID:           remote.String(),
-		Network:          network,
+		NetworkUID:       networkUID,
 		Addrs:            req.Addrs,
 		RelayAddrs:       req.RelayAddrs,
 		ReachableSubnets: authoritative,
@@ -348,7 +342,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	resp := &protocol.RegisterResp{Revision: rev, Network: network}
+	resp := &protocol.RegisterResp{Revision: rev, Network: network.ID}
 	for _, v := range assignments {
 		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
 			RealSubnet: v.RealSubnet,
@@ -357,7 +351,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		})
 	}
 	for _, r := range routes {
-		if r.Network != network {
+		if r.NetworkUID != networkUID {
 			continue
 		}
 		resp.Routes = append(resp.Routes, &protocol.Route{
@@ -367,7 +361,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		})
 	}
 	for _, r := range aclRules {
-		if r.Network != network {
+		if r.NetworkUID != networkUID {
 			continue
 		}
 		resp.Acl = append(resp.Acl, aclToProto(r))
@@ -382,7 +376,8 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 
 	s.log.Info("node registered",
 		"peer", remote.String(),
-		"network", network,
+		"network", network.ID,
+		"network_uid", networkUID,
 		"subnets", authoritative,
 		"vnets", vnetStrings(assignments),
 		"config_revision", cfgP.ConfigRevision,
@@ -396,16 +391,16 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 // + 节点覆盖 revision（任一变更即递增，供"是否落后"指示与热更判定；
 // 注：两层配置变更同时会递增全局 revision，走既有 Sync 通道即时下发）。
 func (s *Server) effectiveNodeConfig(ctx context.Context, node store.Node) (*protocol.NodeConfig, error) {
-	net, err := s.store.GetNetwork(ctx, node.Network)
+	net, err := s.store.GetNetworkByUID(ctx, node.NetworkUID)
 	if err != nil {
-		return nil, fmt.Errorf("load network %s: %w", node.Network, err)
+		return nil, fmt.Errorf("load network %d: %w", node.NetworkUID, err)
 	}
 	ov, ovRev, err := s.store.GetNodeConfig(ctx, node.PeerID)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("load node config %s: %w", node.PeerID, err)
 	}
 	merged := store.MergeNodeConfig(net.DefaultConfig, ov, node.ReachableSubnets)
-	return nodeConfigToProto(merged, node.Network, net.ConfigRevision+ovRev), nil
+	return nodeConfigToProto(merged, net.ID, net.ConfigRevision+ovRev), nil
 }
 
 func nodeConfigToProto(c store.NodeConfig, network string, revision uint64) *protocol.NodeConfig {
@@ -435,52 +430,53 @@ func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {
 
 // resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭 enroll token
 // （校验并原子扣减、绑定 known_peers）；此后一律凭 known_peers 免 token 重注册。
-// 两者皆无 → 拒绝（不静默绕过准入）。
-func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token string) (string, *protocol.Response) {
+// 两者皆无 → 拒绝（不静默绕过准入）。返回网络内部标识（network_uid）。
+func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token string) (uint64, *protocol.Response) {
 	known, err := s.store.GetKnownPeer(ctx, remote.String())
 	if err == nil {
 		if token != "" {
 			// 已入网节点携 token 重注册：不重复消耗（支持配置中保留 token 的部署）
-			s.log.Debug("enroll token ignored: peer already enrolled", "peer", remote.String(), "network", known.Network)
+			s.log.Debug("enroll token ignored: peer already enrolled",
+				"peer", remote.String(), "network_uid", known.NetworkUID)
 		}
-		return known.Network, nil
+		return known.NetworkUID, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
 		s.log.Error("load known peer", "peer", remote.String(), "err", err)
-		return "", errResp("internal", "store failure")
+		return 0, errResp("internal", "store failure")
 	}
 	if token == "" {
-		return "", errResp("not_enrolled", "peer is not enrolled; provide an enroll token issued via the admin API")
+		return 0, errResp("not_enrolled", "peer is not enrolled; provide an enroll token issued via the admin API")
 	}
 
 	sum := sha256.Sum256([]byte(token))
 	consumed, err := s.store.ConsumeToken(ctx, sum[:], remote.String(), time.Now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return "", errResp("token_invalid", "enroll token is invalid or revoked")
+		return 0, errResp("token_invalid", "enroll token is invalid or revoked")
 	case errors.Is(err, store.ErrTokenExpired):
-		return "", errResp("token_expired", "enroll token has expired")
+		return 0, errResp("token_expired", "enroll token has expired")
 	case errors.Is(err, store.ErrTokenExhausted):
-		return "", errResp("token_exhausted", "enroll token has no uses left")
+		return 0, errResp("token_exhausted", "enroll token has no uses left")
 	case err != nil:
 		s.log.Error("consume token", "peer", remote.String(), "err", err)
-		return "", errResp("internal", "store failure")
+		return 0, errResp("internal", "store failure")
 	}
 	if err := s.store.PutKnownPeer(ctx, store.KnownPeer{
 		PeerID:          remote.String(),
-		Network:         consumed.Network,
+		NetworkUID:      consumed.NetworkUID,
 		FirstEnrolledAt: time.Now(),
 	}); err != nil {
 		s.log.Error("bind known peer", "peer", remote.String(), "err", err)
-		return "", errResp("internal", "store failure")
+		return 0, errResp("internal", "store failure")
 	}
 	s.log.Info("peer enrolled",
 		"peer", remote.String(),
-		"network", consumed.Network,
+		"network_uid", consumed.NetworkUID,
 		"token", consumed.ID,
 		"uses_left", consumed.UsesLeft,
 	)
-	return consumed.Network, nil
+	return consumed.NetworkUID, nil
 }
 
 // parseSubnets 解析并去重校验网段列表。
@@ -550,7 +546,7 @@ func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol
 
 	target := peer.ID(req.PeerId)
 	node, err := s.store.GetNode(ctx, target.String())
-	if errors.Is(err, store.ErrNotFound) || (err == nil && node.Network != requester.Network) {
+	if errors.Is(err, store.ErrNotFound) || (err == nil && node.NetworkUID != requester.NetworkUID) {
 		// 跨组网不可见：与"不存在"同一响应，避免探测出其它组网的成员
 		return errResp("not_found", "peer not registered")
 	}
@@ -653,7 +649,15 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		s.log.Error("load requester", "peer", remote.String(), "err", err)
 		return errResp("internal", "store failure")
 	}
-	network := requester.Network
+	networkUID := requester.NetworkUID
+	network, err := s.store.GetNetworkByUID(ctx, networkUID)
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
+	}
+	if err != nil {
+		s.log.Error("load network", "network_uid", networkUID, "err", err)
+		return errResp("internal", "store failure")
+	}
 
 	routes, err := s.store.Routes(ctx)
 	if err != nil {
@@ -670,7 +674,7 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		s.log.Error("read revision", "err", err)
 		return errResp("internal", "store failure")
 	}
-	resp := &protocol.SyncResp{Revision: rev, Network: network}
+	resp := &protocol.SyncResp{Revision: rev, Network: network.ID}
 	cfgP, err := s.effectiveNodeConfig(ctx, requester)
 	if err != nil {
 		s.log.Error("build effective config", "peer", remote.String(), "err", err)
@@ -679,7 +683,7 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 	resp.Config = cfgP
 	routeCount := 0
 	for _, r := range routes {
-		if r.Network != network {
+		if r.NetworkUID != networkUID {
 			continue
 		}
 		routeCount++
@@ -691,13 +695,13 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 	}
 	aclCount := 0
 	for _, r := range aclRules {
-		if r.Network != network {
+		if r.NetworkUID != networkUID {
 			continue
 		}
 		aclCount++
 		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
-	s.log.Debug("sync served", "from", remote.String(), "network", network, "revision", rev, "routes", routeCount, "acl", aclCount)
+	s.log.Debug("sync served", "from", remote.String(), "network", network.ID, "network_uid", networkUID, "revision", rev, "routes", routeCount, "acl", aclCount)
 	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
 }
 
@@ -732,13 +736,13 @@ func peerIDBytes(s string) []byte {
 
 // checkSubnetOverlap 校验同组网内真实网段不与其它网关注册的网段重叠；
 // 跨组网允许重叠——这正是虚拟段寻址要解决的场景。
-func (s *Server) checkSubnetOverlap(ctx context.Context, network, self string, subnets []*net.IPNet) error {
+func (s *Server) checkSubnetOverlap(ctx context.Context, networkUID uint64, self string, subnets []*net.IPNet) error {
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		return fmt.Errorf("list nodes: %w", err)
 	}
 	for _, n := range nodes {
-		if n.PeerID == self || n.Network != network {
+		if n.PeerID == self || n.NetworkUID != networkUID {
 			continue
 		}
 		for _, sstr := range n.ReachableSubnets {
@@ -748,7 +752,7 @@ func (s *Server) checkSubnetOverlap(ctx context.Context, network, self string, s
 			}
 			for _, sub := range subnets {
 				if vnet.Overlaps(sub, other) {
-					return fmt.Errorf("subnet %s overlaps %s of peer %s in network %q", sub, sstr, n.PeerID, network)
+					return fmt.Errorf("subnet %s overlaps %s of peer %s in network %d", sub, sstr, n.PeerID, networkUID)
 				}
 			}
 		}
@@ -756,13 +760,16 @@ func (s *Server) checkSubnetOverlap(ctx context.Context, network, self string, s
 	return nil
 }
 
-func (s *Server) allocatedVnets(ctx context.Context) ([]*net.IPNet, error) {
+func (s *Server) allocatedVnets(ctx context.Context, networkUID uint64) ([]*net.IPNet, error) {
 	nodes, err := s.store.ListNodes(ctx)
 	if err != nil {
 		return nil, err
 	}
 	var out []*net.IPNet
 	for _, n := range nodes {
+		if n.NetworkUID != networkUID {
+			continue
+		}
 		for _, v := range n.Vnets {
 			vn, err := vnet.ParseSubnet(v.Cidr)
 			if err != nil {

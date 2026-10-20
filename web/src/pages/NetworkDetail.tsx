@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Alert, Breadcrumb, Button, Card, Input, Modal, Popconfirm, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Alert, Breadcrumb, Button, Card, Popconfirm, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
+import { useAuth } from '../auth'
+import { canAdmin, canOperate } from '../auth-utils'
 import AddRuleModal from '../components/AddRuleModal'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
 import NodeConfigDrawer from '../components/NodeConfigDrawer'
 import TrustModal from '../components/TrustModal'
-import type { AclRule, GwNode, KnownPeer, Route, VnetPool } from '../types'
+import type { AclRule, GwNode, KnownPeer, Route } from '../types'
 import { relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
@@ -41,90 +43,16 @@ function ConfigRevisionCell({ n }: { n: GwNode }) {
   )
 }
 
-// SegmentCard 展示与调整本网虚拟段（新段须包含现有虚拟段；非空网络只能扩不能挪）。
-function SegmentCard({ network, pool, onChanged }: { network: string; pool: VnetPool | null; onChanged: () => void }) {
-  const current = pool?.segments.find((s) => s.owner_id === network)?.cidr ?? ''
-  const [open, setOpen] = useState(false)
-  const [val, setVal] = useState('')
-  const [busy, setBusy] = useState(false)
-
-  const save = async () => {
-    setBusy(true)
-    try {
-      await api(`/v1/networks/${enc(network)}/segment`, {
-        method: 'PUT',
-        body: JSON.stringify({ vnet_segment: val }),
-      })
-      message.success('虚拟段已调整')
-      setOpen(false)
-      onChanged()
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div
-      style={{
-        marginBottom: 16,
-        padding: '10px 12px',
-        border: '1px solid #e4e7ec',
-        borderRadius: 8,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 8,
-        flexWrap: 'wrap',
-      }}
-    >
-      <span className="kicker">虚拟段</span>
-      <Tag className="mono">{current || '—'}</Tag>
-      <Button
-        type="link"
-        size="small"
-        onClick={() => {
-          setVal(current)
-          setOpen(true)
-        }}
-      >
-        调整
-      </Button>
-      {pool && (
-        <span className="kicker">
-          已用：{pool.segments.map((s) => `${s.owner_id} ${s.cidr}`).join('，') || '无'}；空闲：
-          {pool.free.slice(0, 4).join('，')}
-          {pool.free.length > 4 ? '…' : ''}
-        </span>
-      )}
-      <Modal
-        title="调整网络虚拟段"
-        open={open}
-        onCancel={() => setOpen(false)}
-        onOk={() => void save()}
-        okText="保存"
-        confirmLoading={busy}
-      >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 12 }}
-          message="新段须包含本网全部现有虚拟段（非空网络只能扩不能挪），且与其它网络段不重叠。"
-        />
-        <Input className="mono" value={val} onChange={(e) => setVal(e.target.value)} placeholder="10.240.16.0/20" />
-      </Modal>
-    </div>
-  )
-}
-
 export default function NetworkDetail() {
   const { id = '' } = useParams()
+  const { role } = useAuth()
+  const writable = canOperate(role)
+  const admin = canAdmin(role)
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [routes, setRoutes] = useState<Route[]>([])
   const [rules, setRules] = useState<AclRule[]>([])
   const [pending, setPending] = useState<KnownPeer[]>([])
-  const [pool, setPool] = useState<VnetPool | null>(null)
   const [err, setErr] = useState('')
   const [trustOpen, setTrustOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
@@ -135,18 +63,16 @@ export default function NetworkDetail() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [nd, rt, ac, pd, vp] = await Promise.all([
+      const [nd, rt, ac, pd] = await Promise.all([
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
         api<{ routes: Route[] }>(`/v1/networks/${enc(id)}/routes`),
         api<{ rules: AclRule[] }>(`/v1/networks/${enc(id)}/acl`),
         api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
-        api<VnetPool>('/v1/vnet-pool'),
       ])
       setNodes(nd.nodes ?? [])
       setRoutes(rt.routes ?? [])
       setRules(ac.rules ?? [])
       setPending(pd.pending ?? [])
-      setPool(vp)
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -192,9 +118,11 @@ export default function NetworkDetail() {
         }}
       >
         <span className="kicker">签发一次性令牌并复制安装命令；网关离线包目录内执行即可入网</span>
-        <Button type="primary" size="small" onClick={() => setEnrollOpen(true)}>
-          添加网关
-        </Button>
+        {writable && (
+          <Button type="primary" size="small" onClick={() => setEnrollOpen(true)}>
+            添加网关
+          </Button>
+        )}
       </div>
       <Table<GwNode>
         rowKey="peer_id"
@@ -254,23 +182,24 @@ export default function NetworkDetail() {
             title: '',
             key: 'ops',
             align: 'right',
-            render: (_, r) => (
-              <>
-                <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
-                  配置
-                </Button>
-                <Popconfirm
-                  title={`吊销 ${shortId(r.peer_id, 12)}？（删除节点与入网凭据，再入网须新令牌）`}
-                  okText="吊销"
-                  cancelText="取消"
-                  onConfirm={() => void revoke(r.peer_id)}
-                >
-                  <Button type="link" size="small" danger>
-                    吊销
+            render: (_, r) =>
+              writable ? (
+                <>
+                  <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
+                    配置
                   </Button>
-                </Popconfirm>
-              </>
-            ),
+                  <Popconfirm
+                    title={`吊销 ${shortId(r.peer_id, 12)}？（删除节点与入网凭据，再入网须新令牌）`}
+                    okText="吊销"
+                    cancelText="取消"
+                    onConfirm={() => void revoke(r.peer_id)}
+                  >
+                    <Button type="link" size="small" danger>
+                      吊销
+                    </Button>
+                  </Popconfirm>
+                </>
+              ) : null,
           },
         ]}
       />
@@ -307,18 +236,19 @@ export default function NetworkDetail() {
                 title: '',
                 key: 'ops',
                 align: 'right',
-                render: (_, r) => (
-                  <Popconfirm
-                    title={`吊销 ${shortId(r.peer_id, 12)}？（再入网须新令牌）`}
-                    okText="吊销"
-                    cancelText="取消"
-                    onConfirm={() => void revoke(r.peer_id)}
-                  >
-                    <Button type="link" size="small" danger>
-                      吊销
-                    </Button>
-                  </Popconfirm>
-                ),
+                render: (_, r) =>
+                  writable ? (
+                    <Popconfirm
+                      title={`吊销 ${shortId(r.peer_id, 12)}？（再入网须新令牌）`}
+                      okText="吊销"
+                      cancelText="取消"
+                      onConfirm={() => void revoke(r.peer_id)}
+                    >
+                      <Button type="link" size="small" danger>
+                        吊销
+                      </Button>
+                    </Popconfirm>
+                  ) : null,
               },
             ]}
           />
@@ -392,28 +322,31 @@ export default function NetworkDetail() {
             title: '',
             key: 'ops',
             align: 'right',
-            render: (_, r) => (
-              <Popconfirm
-                title={`删除规则 #${r.id}？`}
-                okText="删除"
-                cancelText="取消"
-                onConfirm={() => void delRule(r.id)}
-              >
-                <Button type="link" size="small" danger>
-                  删除
-                </Button>
-              </Popconfirm>
-            ),
+            render: (_, r) =>
+              writable ? (
+                <Popconfirm
+                  title={`删除规则 #${r.id}？`}
+                  okText="删除"
+                  cancelText="取消"
+                  onConfirm={() => void delRule(r.id)}
+                >
+                  <Button type="link" size="small" danger>
+                    删除
+                  </Button>
+                </Popconfirm>
+              ) : null,
           },
         ]}
       />
-      <div style={{ display: 'flex', gap: 8, paddingTop: 12, alignItems: 'center' }}>
-        <Button onClick={() => setTrustOpen(true)}>一键互信（生成双向规则）</Button>
-        <Button type="primary" onClick={() => setAddOpen(true)}>
-          新增规则
-        </Button>
-        <span className="kicker">支持通配符 *（如 * → * any 全网互信）</span>
-      </div>
+      {writable && (
+        <div style={{ display: 'flex', gap: 8, paddingTop: 12, alignItems: 'center' }}>
+          <Button onClick={() => setTrustOpen(true)}>一键互信（生成双向规则）</Button>
+          <Button type="primary" onClick={() => setAddOpen(true)}>
+            新增规则
+          </Button>
+          <span className="kicker">支持通配符 *（如 * → * any 全网互信）</span>
+        </div>
+      )}
     </>
   )
 
@@ -432,16 +365,9 @@ export default function NetworkDetail() {
             { key: 'nodes', label: '网关', children: nodesTable },
             { key: 'routes', label: '路由', children: routesTable },
             { key: 'acl', label: 'ACL 规则', children: aclTable },
-            {
-              key: 'config',
-              label: '配置',
-              children: (
-                <>
-                  <SegmentCard network={id} pool={pool} onChanged={() => void load()} />
-                  <NetworkConfigForm network={id} />
-                </>
-              ),
-            },
+            ...(admin
+              ? [{ key: 'config', label: '配置', children: <NetworkConfigForm network={id} /> }]
+              : []),
           ]}
         />
       </Card>

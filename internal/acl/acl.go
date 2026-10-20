@@ -16,7 +16,7 @@ const Wildcard = "*"
 
 type Rule struct {
 	ID         uint64 `json:"id"`
-	Network    string `json:"network"`     // 所属组网（网关侧匹配忽略；注册中心按网下发与过滤）
+	NetworkUID uint64 `json:"network_uid"` // 所属组网内部标识（网关侧匹配忽略；注册中心按网下发与过滤）
 	SourceVNet string `json:"source_vnet"` // CIDR 或 "*"
 	DestVNet   string `json:"dest_vnet"`   // CIDR 或 "*"
 	Protocol   string `json:"protocol"`    // tcp | udp | icmp | any
@@ -48,7 +48,7 @@ func (r Rule) Validate() error {
 
 // Reversed 返回方向互换的副本（ID 清零，用于互信配对创建）。
 func (r Rule) Reversed() Rule {
-	return Rule{Network: r.Network, SourceVNet: r.DestVNet, DestVNet: r.SourceVNet, Protocol: r.Protocol, Ports: r.Ports}
+	return Rule{NetworkUID: r.NetworkUID, SourceVNet: r.DestVNet, DestVNet: r.SourceVNet, Protocol: r.Protocol, Ports: r.Ports}
 }
 
 // parseVNet 解析虚拟段；"*" 表示任意（返回 any=true 与 nil 网段）。
