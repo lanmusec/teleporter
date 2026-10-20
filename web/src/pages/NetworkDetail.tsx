@@ -128,8 +128,10 @@ export default function NetworkDetail() {
   const [trustOpen, setTrustOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [drawerNode, setDrawerNode] = useState<GwNode | null>(null)
+  const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const [nd, rt, ac, pd, vp] = await Promise.all([
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
@@ -146,6 +148,8 @@ export default function NetworkDetail() {
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [id])
 
@@ -180,6 +184,7 @@ export default function NetworkDetail() {
         rowKey="peer_id"
         size="small"
         pagination={false}
+        loading={loading}
         dataSource={nodes}
         locale={{
           emptyText: <div className="kicker">该组网暂无网关注册（网关配置 enroll_token 后启动即出现）</div>,
@@ -265,6 +270,7 @@ export default function NetworkDetail() {
             rowKey="peer_id"
             size="small"
             pagination={false}
+            loading={loading}
             dataSource={pending}
             columns={[
               {
@@ -310,6 +316,7 @@ export default function NetworkDetail() {
       rowKey="vnet_cidr"
       size="small"
       pagination={false}
+      loading={loading}
       dataSource={routes}
       locale={{ emptyText: <div className="kicker">暂无路由</div> }}
       columns={[
@@ -338,6 +345,7 @@ export default function NetworkDetail() {
         rowKey="id"
         size="small"
         pagination={false}
+        loading={loading}
         dataSource={rules}
         locale={{
           emptyText: (

@@ -9,15 +9,19 @@ import { fmtTime } from '../utils'
 export default function Networks() {
   const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
+  const [loading, setLoading] = useState(true)
   const [createOpen, setCreateOpen] = useState(false)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const res = await api<{ networks: Network[] }>('/v1/networks')
       setNetworks(res.networks ?? [])
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [])
 
@@ -55,6 +59,7 @@ export default function Networks() {
           rowKey="id"
           size="small"
           pagination={false}
+          loading={loading}
           dataSource={networks}
           columns={[
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },

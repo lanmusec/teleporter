@@ -39,9 +39,11 @@ export default function Tokens() {
   const [createOpen, setCreateOpen] = useState(false)
   const [plaintext, setPlaintext] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [form] = Form.useForm<{ network: string; ttl_sec: number; uses: number }>()
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const [toks, nets] = await Promise.all([
         api<{ tokens: Token[] }>('/v1/tokens'),
@@ -52,6 +54,8 @@ export default function Tokens() {
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [])
 
@@ -111,6 +115,7 @@ export default function Tokens() {
           rowKey="id"
           size="small"
           pagination={false}
+          loading={loading}
           dataSource={tokens}
           locale={{ emptyText: <div className="kicker">暂无令牌——生成后交网关现场配置 enroll_token</div> }}
           columns={[

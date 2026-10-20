@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Form, InputNumber, Select, Space, Switch, Typography, message } from 'antd'
+import { Alert, Button, Form, InputNumber, Select, Space, Spin, Switch, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import type { NodeConfig } from '../types'
 
@@ -23,8 +23,10 @@ export default function NetworkConfigForm({ network }: Props) {
   const [revision, setRevision] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const res = await api<{ config: NodeConfig; config_revision: number }>(
         `/v1/networks/${enc(network)}/config`,
@@ -41,6 +43,8 @@ export default function NetworkConfigForm({ network }: Props) {
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [network, form])
 
@@ -78,6 +82,7 @@ export default function NetworkConfigForm({ network }: Props) {
 
   return (
     <>
+      <Spin spinning={loading} tip="加载中…">
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Alert
         type="info"
@@ -125,6 +130,7 @@ export default function NetworkConfigForm({ network }: Props) {
       <Typography.Paragraph className="kicker" style={{ marginTop: 16, marginBottom: 0 }}>
         中继（olrel）的 region 与配额是全局配置，在"中继"页编辑。
       </Typography.Paragraph>
+      </Spin>
     </>
   )
 }

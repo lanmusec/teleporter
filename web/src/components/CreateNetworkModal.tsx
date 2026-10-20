@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Form, Input, Modal, Tag, message } from 'antd'
+import { Alert, Form, Input, Modal, Spin, Tag, message } from 'antd'
 import { api } from '../api'
 import type { VnetPool } from '../types'
 
@@ -63,6 +63,11 @@ export default function CreateNetworkModal({ open, onClose, onCreated }: Props) 
         先建网再接入网关；虚拟段为必填规划——段内为节点分配虚拟地址（不重叠、可见方可规划）。
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
+      {!pool && !err && (
+        <div style={{ marginBottom: 12 }}>
+          <Spin size="small" /> <span className="kicker">加载虚拟段视图…</span>
+        </div>
+      )}
       {pool && (
         <div style={{ marginBottom: 12 }}>
           <div className="kicker">

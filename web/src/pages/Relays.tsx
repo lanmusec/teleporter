@@ -29,11 +29,13 @@ export default function Relays() {
   const [cfgOpen, setCfgOpen] = useState(false)
   const [cfg, setCfg] = useState<RelayConfig | null>(null)
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(true)
   const [form] = Form.useForm<ConfigFields>()
 
   const [health, setHealth] = useState<Healthz | null>(null)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const [res, hz] = await Promise.all([
         api<{ relays: Relay[] }>('/v1/relays'),
@@ -44,6 +46,8 @@ export default function Relays() {
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [])
 
@@ -96,6 +100,7 @@ export default function Relays() {
           rowKey="peer_id"
           size="small"
           pagination={false}
+          loading={loading}
           dataSource={relays}
           locale={{ emptyText: <div className="kicker">暂无中继登记</div> }}
           columns={[

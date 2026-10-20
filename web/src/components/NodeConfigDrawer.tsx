@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Descriptions, Drawer, Form, InputNumber, Select, Space, Tag, Typography, message } from 'antd'
+import { Alert, Button, Descriptions, Drawer, Form, InputNumber, Select, Space, Spin, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import type { GwNode, NodeConfig, NodeConfigOverride } from '../types'
 import { shortId } from '../utils'
@@ -36,11 +36,13 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
   const [effective, setEffective] = useState<NodeConfig | null>(null)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  const [loading, setLoading] = useState(false)
 
   useEffect(() => {
     if (!open || !node) return
     setErr('')
     setEffective(null)
+    setLoading(true)
     api<{ effective: NodeConfig; override: NodeConfigOverride | null }>(
       `/v1/networks/${enc(network)}/nodes/${enc(node.peer_id)}/config`,
     )
@@ -56,6 +58,7 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
         })
       })
       .catch((e) => setErr((e as Error).message))
+      .finally(() => setLoading(false))
   }, [open, node, network, form])
 
   const save = async () => {
@@ -113,6 +116,7 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
       }
     >
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
+      <Spin spinning={loading} tip="加载中…">
       <Descriptions
         column={1}
         size="small"
@@ -184,6 +188,7 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
           <Select options={[{ value: 'inherit', label: '继承' }, { value: 'on', label: '启用' }, { value: 'off', label: '关闭' }]} />
         </Form.Item>
       </Form>
+      </Spin>
     </Drawer>
   )
 }

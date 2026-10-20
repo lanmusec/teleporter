@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Badge, Button, Layout, Menu, Space } from 'antd'
-import { ApiOutlined, ClusterOutlined, DashboardOutlined, KeyOutlined, LineChartOutlined } from '@ant-design/icons'
+import { ApiOutlined, ClusterOutlined, DashboardOutlined, KeyOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import type { Healthz } from '../types'
@@ -14,14 +14,12 @@ const navItems = [
   { key: '/networks', icon: <ClusterOutlined />, label: '组网' },
   { key: '/tokens', icon: <KeyOutlined />, label: '令牌' },
   { key: '/relays', icon: <ApiOutlined />, label: '中继' },
-  { key: '/metrics', icon: <LineChartOutlined />, label: '指标' },
 ]
 
 function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
   if (pathname.startsWith('/tokens')) return '/tokens'
   if (pathname.startsWith('/relays')) return '/relays'
-  if (pathname.startsWith('/metrics')) return '/metrics'
   return '/'
 }
 

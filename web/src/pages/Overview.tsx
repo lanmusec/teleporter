@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Badge, Button, Card, Col, Row, Statistic, Table, Tag, Typography } from 'antd'
+import { Alert, Badge, Button, Card, Col, Row, Spin, Statistic, Table, Tag, Typography } from 'antd'
 import { api, enc } from '../api'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import type { AclRule, GwNode, Healthz, Network, Route } from '../types'
@@ -15,8 +15,10 @@ export default function Overview() {
   const [health, setHealth] = useState<Healthz | null>(null)
   const [err, setErr] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
+  const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
+    setLoading(true)
     try {
       const [nets, hz] = await Promise.all([
         api<{ networks: Network[] }>('/v1/networks'),
@@ -43,6 +45,8 @@ export default function Overview() {
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
+    } finally {
+      setLoading(false)
     }
   }, [])
 
@@ -58,6 +62,7 @@ export default function Overview() {
       <Typography.Title level={4} style={{ marginTop: 0 }}>
         概览
       </Typography.Title>
+      <Spin spinning={loading} tip="加载中…">
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
 
       <Row gutter={[12, 12]} style={{ marginBottom: 16 }}>
@@ -158,6 +163,7 @@ export default function Overview() {
           ]}
         />
       </Card>
+      </Spin>
 
       <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
     </>
