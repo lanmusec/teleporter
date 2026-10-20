@@ -7,6 +7,19 @@ mkdir -p data/olreg data/olrel
 VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
 export VERSION
 
+# 控制台 HTTPS 证书：certs/ 无证书时自动生成自签（可放自备证书覆盖）
+mkdir -p certs
+if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
+  echo "未指定证书：生成自签证书（certs/server.crt，SAN 含本机 IP）…"
+  command -v openssl >/dev/null || { echo "需要 openssl 生成自签证书，或放置证书到 certs/"; exit 1; }
+  SAN="DNS:localhost,IP:127.0.0.1"
+  for ip in $(hostname -I 2>/dev/null) ${CERT_EXTRA_IPS:-}; do SAN="$SAN,IP:$ip"; done
+  openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+    -keyout certs/server.key -out certs/server.crt \
+    -subj "/CN=overlink-console" -addext "subjectAltName=$SAN" >/dev/null 2>&1
+  chmod 600 certs/server.key
+fi
+
 # 构建控制台静态产物（web/dist，由 nginx 容器挂载；版本与 olreg 镜像同源）
 if [ ! -f ../web/dist/index.html ]; then
   echo "构建控制台前端（web/dist，VERSION=$VERSION）…"
@@ -32,7 +45,7 @@ docker compose up -d console
 echo
 echo "控制面已启动。"
 echo "  olreg PeerID : $PEER"
-echo "  控制台       : http://127.0.0.1:8080（未配置 admin_password 时认证关闭，见 README）"
+echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
 echo "  管理 API     : http://127.0.0.1:8090（控制台经 nginx /v1 同源代理）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
 echo "  网关接入     : olreg_endpoints 指向 <本机公网IP>:4001/udp/.../p2p/$PEER"

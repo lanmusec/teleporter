@@ -20,6 +20,19 @@ load_image images/overlink-image.tar.gz "overlink:__VERSION__"
 load_image images/postgres-16-alpine.tar.gz "postgres:16-alpine"
 load_image images/nginx-1.27-alpine.tar.gz "nginx:1.27-alpine"
 
+# 控制台 HTTPS 证书：certs/ 无证书时自动生成自签（可放自备证书 server.crt/server.key 覆盖）
+mkdir -p certs
+if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
+  echo "== 未指定证书：生成自签证书（certs/server.crt，SAN 含本机 IP） =="
+  command -v openssl >/dev/null || { echo "需要 openssl 生成自签证书，或放置证书到 certs/"; exit 1; }
+  SAN="DNS:localhost,IP:127.0.0.1"
+  for ip in $(hostname -I 2>/dev/null) ${CERT_EXTRA_IPS:-}; do SAN="$SAN,IP:$ip"; done
+  openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
+    -keyout certs/server.key -out certs/server.crt \
+    -subj "/CN=overlink-console" -addext "subjectAltName=$SAN" >/dev/null 2>&1
+  chmod 600 certs/server.key
+fi
+
 echo "== 启动 postgres / olreg =="
 docker compose up -d postgres
 docker compose up -d olreg
@@ -40,8 +53,9 @@ PUBIP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
 echo "控制面已启动。"
 echo "  olreg PeerID : $PEER"
-echo "  控制台       : http://127.0.0.1:8080（默认仅本机；远端经 ssh 隧道：ssh -L 8080:127.0.0.1:8080 root@<本机IP>）"
+echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
 echo "  管理 API     : http://127.0.0.1:8090（同上经隧道访问）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
 echo "  网关接入     : olreg_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
-echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；控制台置于 TLS 后开启 admin_cookie_secure"
+echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；自备证书放 certs/server.crt+server.key"
+echo "                 （或重新运行以 CERT_EXTRA_IPS=<公网IP> 生成含该 IP SAN 的自签证书）"

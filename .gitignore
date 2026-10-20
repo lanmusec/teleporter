@@ -2,3 +2,4 @@
 deploy/data/
 /dist/
 TESTENV.md
+deploy/certs/

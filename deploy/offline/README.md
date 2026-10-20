@@ -27,15 +27,19 @@ cd overlink-control-*
 - 端口（默认仅本机绑定，见 docker-compose.yml）：
   - `4001/udp` olreg（对公网开放给网关接入）
   - `4002/udp` olrel（对公网开放给中继兜底）
-  - `127.0.0.1:8090` 管理 API、`127.0.0.1:8080` 控制台、`127.0.0.1:9101` 指标
-- 远端访问控制台/API：`ssh -L 8080:127.0.0.1:8080 -L 8090:127.0.0.1:8090 root@<主机>`
-  后浏览器打开 `http://127.0.0.1:8080`。
-  如需直接对公网/内网暴露控制台：在本目录建 `.env` 写 `CONSOLE_BIND=80`（或 `0.0.0.0:80`），
-  `docker compose up -d console`，即监听 `http://<主机公网IP>/`；**暴露时必须同时开启管理员
-  认证**（见下），生产环境更建议前置 TLS 反代。
+  - `127.0.0.1:8090` 管理 API、`127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
+- **HTTPS 证书**：`up.sh` 在 `certs/` 无证书时自动生成**自签证书**
+  （`certs/server.crt` + `server.key`，SAN 含本机 IP；可加 `CERT_EXTRA_IPS=<公网IP>`
+  使 SAN 包含公网地址）。生产可放置自备证书（同名文件覆盖）后
+  `docker compose up -d --force-recreate console`。自签证书浏览器首次访问需手动信任例外。
+- 远端访问控制台/API：`ssh -L 8443:127.0.0.1:8443 -L 8090:127.0.0.1:8090 root@<主机>`
+  后浏览器打开 `https://127.0.0.1:8443`。
+  如需直接对公网/内网暴露控制台：在本目录建 `.env` 写 `CONSOLE_BIND_HTTP=80` 与
+  `CONSOLE_BIND_HTTPS=443`，`docker compose up -d console`，即监听
+  `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露时必须同时开启管理员认证**（见下）。
 - 管控鉴权默认关闭（仅 loopback 可达）。若经隧道长期使用或对外暴露，请在
-  `configs/olreg.compose.yaml` 配置 `admin_password_hash`（生成方式见仓库 deploy/README.md），
-  然后 `docker compose up -d --force-recreate olreg`。
+  `configs/olreg.compose.yaml` 配置 `admin_password_hash` 与 `admin_cookie_secure: true`
+  （生成方式见仓库 deploy/README.md），然后 `docker compose up -d --force-recreate olreg`。
 - 网关接入：olgw 的 `olreg_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
   （`./up.sh` 输出中带完整示例），首次入网需控制台/API 签发 `enroll_token`。
 
@@ -45,8 +49,9 @@ cd overlink-control-*
 覆盖新包的 `data/`，或直接在新包目录解包并保留 `data/`），再
 `FORCE_LOAD=1 ./up.sh`——同版本 tag 的镜像需要强制刷新（`FORCE_LOAD=1`），
 不同版本 tag 可直接 `./up.sh`；compose 会以新镜像重建容器，PG 迁移自动执行。
-注意保留本目录的 `.env`（如 `CONSOLE_BIND`）与 `configs/olreg.compose.yaml`
-中的人工配置（如 `admin_password_hash`）——重新解包会覆盖这两个文件。
+注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/olreg.compose.yaml`
+中的人工配置（如 `admin_password_hash`、`admin_cookie_secure`）与 `certs/`（自签或自备
+证书；不在包内，勿删除）；重新解包会覆盖前两个文件（升级前先备份、解包后还原）。
 
 ## 卸载
 

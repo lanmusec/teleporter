@@ -35,7 +35,7 @@ sudo deploy/up.sh
     -d '{"region":"sh-1","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
   ```
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
-  确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080 暴露，见下节）。
+  确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080/8443 暴露，见下节）。
 
 ## 控制台（olreg 管理面 Web UI）
 
@@ -43,9 +43,13 @@ sudo deploy/up.sh
 `up.sh` 在 `web/dist` 缺失时自动构建（`make web` 亦可），nginx 容器静态托管 dist
 并把 `/v1` 同源反代到 olreg（会话 Cookie 直接可用，无需 CORS 调整）。
 
-- 入口：`http://127.0.0.1:8080`（默认仅绑定本机；远端访问请经 ssh 隧道或自行加 TLS 反代）。
-  需直接对公网/内网暴露时，在 compose 目录建 `.env`：`CONSOLE_BIND=80`（或 `0.0.0.0:80`），
-  然后 `docker compose up -d console`；**暴露时必须同时开启管理员认证**（见下）。
+- 入口：`https://127.0.0.1:8443`（HTTP `:8080` 301 跳 HTTPS）。证书：`up.sh` 在
+  `deploy/certs/` 无证书时**自动生成自签证书**（SAN 含本机 IP，可用
+  `CERT_EXTRA_IPS=<公网IP>` 追加）；生产建议放置自备证书到
+  `deploy/certs/server.crt` + `server.key` 后 `docker compose up -d --force-recreate console`。
+- 对公网/内网暴露：在 compose 目录建 `.env`：`CONSOLE_BIND_HTTP=80` 与
+  `CONSOLE_BIND_HTTPS=443`，然后 `docker compose up -d console`；
+  **暴露时必须同时开启管理员认证**（见下）。
 - 管理员认证：未配置密码 = 认证关闭（启动日志告警）。启用方式——生成 bcrypt hash 填入
   `deploy/configs/olreg.compose.yaml`：
 
@@ -58,13 +62,11 @@ sudo deploy/up.sh
   ```yaml
     admin_user: admin
     admin_password_hash: "$2y$10$..."
-    # admin_cookie_secure: true   # 置于 TLS 之后时开启
+    admin_cookie_secure: true   # 控制台默认 HTTPS，建议开启
   ```
 
   改动后 `docker compose up -d --force-recreate olreg` 生效；会话存内存（TTL 12h），
   重启需重新登录。
-- TLS：生产请在最外层（宿主机 nginx/Caddy 等）终结 TLS，反代到 `127.0.0.1:8080`，
-  并开启 `admin_cookie_secure`。
 - 版本一致性：`VERSION` 同时注入前端构建与 olreg 镜像；两版本不一致时控制台顶部显示
   告警横幅。
 - 手工复核清单（浏览器过一遍主流程）：① 令牌页生成 → 复制明文（仅显示一次）→ 列表显示
