@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/njarr/overlink/internal/registry/store"
 )
 
 const (
@@ -34,11 +36,12 @@ type AuthConfig struct {
 }
 
 type authState struct {
-	enabled bool
-	user    string
-	hash    []byte
-	secure  bool
-	log     *slog.Logger
+	enabled    bool
+	user       string
+	configHash []byte // 配置文件中的初始密码 hash（可为空）
+	secure     bool
+	log        *slog.Logger
+	store      store.Store // 运行时修改的密码持久化于此（优先于 config）
 
 	mu       sync.Mutex
 	sessions map[string]session       // token → 会话（多用户预留：记录操作者身份）
@@ -68,11 +71,12 @@ func userOf(r *http.Request) string {
 	return ""
 }
 
-func newAuthState(cfg AuthConfig, log *slog.Logger) (*authState, error) {
+func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState, error) {
 	a := &authState{
 		user:     cfg.User,
 		secure:   cfg.CookieSecure,
 		log:      log,
+		store:    st,
 		sessions: make(map[string]session),
 		failures: make(map[string]*loginFailure),
 	}
@@ -84,17 +88,50 @@ func newAuthState(cfg AuthConfig, log *slog.Logger) (*authState, error) {
 		if _, err := bcrypt.Cost([]byte(cfg.PasswordHash)); err != nil {
 			return nil, fmt.Errorf("admin_password_hash: %w", err)
 		}
-		a.hash = []byte(cfg.PasswordHash)
-		a.enabled = true
+		a.configHash = []byte(cfg.PasswordHash)
 	case cfg.Password != "":
 		h, err := bcrypt.GenerateFromPassword([]byte(cfg.Password), bcrypt.DefaultCost)
 		if err != nil {
 			return nil, fmt.Errorf("admin_password: %w", err)
 		}
-		a.hash = h
+		a.configHash = h
+	}
+	// 运行时修改过的密码（中心存储）优先，并可独立启用认证。
+	if st != nil {
+		dbHash, err := st.GetAdminPasswordHash(context.Background())
+		if err != nil {
+			return nil, fmt.Errorf("load admin password: %w", err)
+		}
+		if dbHash != "" {
+			if _, err := bcrypt.Cost([]byte(dbHash)); err != nil {
+				log.Error("stored admin password hash invalid; ignored", "err", err)
+			} else {
+				a.enabled = true
+			}
+		}
+	}
+	if a.configHash != nil {
 		a.enabled = true
 	}
 	return a, nil
+}
+
+// effectiveHash 取当前生效密码 hash：中心存储（运行时修改）优先，否则配置初始值。
+func (a *authState) effectiveHash(ctx context.Context) ([]byte, error) {
+	if a.store != nil {
+		h, err := a.store.GetAdminPasswordHash(ctx)
+		if err != nil {
+			return nil, err
+		}
+		if h != "" {
+			if _, err := bcrypt.Cost([]byte(h)); err != nil {
+				a.log.Error("stored admin password hash invalid; fallback to config", "err", err)
+			} else {
+				return []byte(h), nil
+			}
+		}
+	}
+	return a.configHash, nil
 }
 
 // wrap 保护全部 /v1/*：仅 GET /v1/healthz 与 POST /v1/login 豁免。
@@ -131,8 +168,14 @@ func (a *authState) handleLogin(w http.ResponseWriter, r *http.Request) {
 	if delay := a.failureDelay(ip); delay > 0 {
 		time.Sleep(delay)
 	}
+	hash, herr := a.effectiveHash(r.Context())
+	if herr != nil {
+		a.log.Error("load admin password", "err", herr)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+		return
+	}
 	userOK := subtle.ConstantTimeCompare([]byte(req.Username), []byte(a.user)) == 1
-	passErr := bcrypt.CompareHashAndPassword(a.hash, []byte(req.Password))
+	passErr := bcrypt.CompareHashAndPassword(hash, []byte(req.Password))
 	if !userOK || passErr != nil {
 		a.recordFailure(ip)
 		a.log.Warn("admin login failed", "user", req.Username, "ip", ip)
@@ -180,6 +223,69 @@ func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 		Secure:   a.secure,
 		MaxAge:   -1,
 	})
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// handleChangePassword 修改管理员密码：校验旧密码 → bcrypt 新 hash 持久化到
+// 中心存储（优先于配置）→ 轮换全部会话（当前会话换发新 Cookie）。
+func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request) {
+	if !a.enabled || a.store == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "认证未开启：请先在配置中设置 admin_password_hash"})
+		return
+	}
+	var req struct {
+		OldPassword string `json:"old_password"`
+		NewPassword string `json:"new_password"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON"})
+		return
+	}
+	if len(req.NewPassword) < 8 || len(req.NewPassword) > 72 {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "new_password: 长度需在 8–72 字节"})
+		return
+	}
+	cur, err := a.effectiveHash(r.Context())
+	if err != nil {
+		a.log.Error("load admin password", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+		return
+	}
+	if cur == nil || bcrypt.CompareHashAndPassword(cur, []byte(req.OldPassword)) != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "旧密码不正确"})
+		return
+	}
+	newHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "密码处理失败"})
+		return
+	}
+	if err := a.store.SetAdminPasswordHash(r.Context(), string(newHash)); err != nil {
+		a.log.Error("store admin password", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "store failure"})
+		return
+	}
+	token, err := newSessionToken()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "session token generation failed"})
+		return
+	}
+	a.mu.Lock()
+	for k := range a.sessions {
+		delete(a.sessions, k) // 轮换：其它会话全部失效
+	}
+	a.sessions[token] = session{user: a.user, expires: time.Now().Add(sessionTTL)}
+	a.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookieName,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   a.secure,
+		MaxAge:   int(sessionTTL / time.Second),
+	})
+	a.log.Info("admin password changed; all sessions rotated", "user", a.user)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 

@@ -70,6 +70,8 @@ export interface Healthz {
   status: string
   version: string
   revision: number
+  peer_id?: string
+  enroll_endpoints?: string[]
 }
 
 export interface Token {

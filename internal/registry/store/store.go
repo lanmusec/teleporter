@@ -207,6 +207,11 @@ type Store interface {
 	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
 	UpdateNetworkConfig(ctx context.Context, network string, cfg NodeConfig) (uint64, error)
 
+	// GetAdminPasswordHash 返回运行时修改的管理员密码 hash（空 = 未设置，回退配置）。
+	GetAdminPasswordHash(ctx context.Context) (string, error)
+	// SetAdminPasswordHash 持久化管理员密码 hash（覆盖配置文件中的初始值）。
+	SetAdminPasswordHash(ctx context.Context, hash string) error
+
 	// —— 虚拟段分配（owner 间接化与 parent 层级为多用户/多租户预留）——
 
 	// CreateVnetSegment 写入段分配；同 owner 已存在返回 ErrExists。

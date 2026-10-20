@@ -59,6 +59,13 @@ func TestHandler(t *testing.T) {
 	if body["version"] != version.Version {
 		t.Fatalf("healthz version = %v, want %q", body["version"], version.Version)
 	}
+	if body["peer_id"] != "test-peer" {
+		t.Fatalf("healthz peer_id = %v, want %q", body["peer_id"], "test-peer")
+	}
+	eps, ok := body["enroll_endpoints"].([]any)
+	if !ok || eps == nil || len(eps) != 0 {
+		t.Fatalf("healthz enroll_endpoints = %#v, want empty array (not null)", body["enroll_endpoints"])
+	}
 
 	code, body = get("/v1/networks/main/nodes")
 	if code != http.StatusOK {
@@ -86,6 +93,39 @@ func TestHandler(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusNotFound {
 		t.Fatalf("legacy /v1/nodes = %d, want 404", resp.StatusCode)
+	}
+}
+
+func TestHealthzEnrollEndpoints(t *testing.T) {
+	pool, err := vnet.ParsePool("10.240.0.0/12")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, err := Handler(Options{
+		Store:           store.NewMem(),
+		Pool:            pool,
+		Log:             slog.New(slog.NewTextHandler(io.Discard, nil)),
+		PeerID:          "peer-x",
+		EnrollEndpoints: []string{"/ip4/203.0.113.20/udp/4001/quic-v1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL + "/v1/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var body map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	eps, ok := body["enroll_endpoints"].([]any)
+	if !ok || len(eps) != 1 || eps[0] != "/ip4/203.0.113.20/udp/4001/quic-v1" {
+		t.Fatalf("healthz enroll_endpoints = %#v", body["enroll_endpoints"])
 	}
 }
 
@@ -515,7 +555,13 @@ func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
-	h, err := Handler(st, pool, slog.New(slog.NewTextHandler(io.Discard, nil)), auth)
+	h, err := Handler(Options{
+		Store:  st,
+		Pool:   pool,
+		Log:    slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Auth:   auth,
+		PeerID: "test-peer",
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

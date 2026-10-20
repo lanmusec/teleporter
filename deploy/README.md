@@ -67,6 +67,11 @@ sudo deploy/up.sh
 
   改动后 `docker compose up -d --force-recreate olreg` 生效；会话存内存（TTL 12h），
   重启需重新登录。
+- **修改密码**：登录后控制台右上角"修改密码"（`PUT /v1/admin/password`，需旧密码）；
+  新 hash 持久化在中心存储（优先于配置文件初始值），修改成功后其它会话全部失效。
+  配置文件中的 `admin_password_hash` 仅作为初始种子（DB 为空时生效）。
+  忘记密码时恢复：`docker compose exec postgres psql -U overlink -c "UPDATE overlink_meta SET admin_password_hash=''"`，
+  之后以配置文件种子为准（或直接写入新的 bcrypt hash）。
 - 版本一致性：`VERSION` 同时注入前端构建与 olreg 镜像；两版本不一致时控制台顶部显示
   告警横幅。
 - 手工复核清单（浏览器过一遍主流程）：① 令牌页生成 → 复制明文（仅显示一次）→ 列表显示
@@ -92,6 +97,12 @@ tar xzf overlink-control-*.tar.gz && cd overlink-control-* && ./up.sh
 细节（端口/ssh 隧道访问/鉴权开启/升级保留 data/、卸载）见包内 README.md。
 
 ## 网关（olgw，systemd，需 Linux）
+
+- **一键部署（推荐）**：网关离线包（`make gw-pkg` 产出）内解包后执行
+  `sudo ./install.sh --registry <olreg multiaddr> --token <ol-enr-…>`；命令可直接在控制台
+  "令牌"页生成令牌时复制（含 `--token-stdin` 安全变体）。脚本自动探测 LAN 网段/端口/TUN、
+  安装 systemd、验证上线并在成功后清洗 token。详见
+  [网关一键部署设计](gateway-deploy-simplification.md) 与包内 README。以下为手工部署方式。
 
 ```bash
 install -m0755 bin/olgw /usr/local/bin/olgw

@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/internal/version.Version=$(VERSION) -X $(MODULE)/internal/version.Commit=$(COMMIT) -X $(MODULE)/internal/version.Date=$(DATE)
 
-.PHONY: build build-all vet test web clean control-pkg
+.PHONY: build build-all vet test web clean control-pkg gw-pkg
 
 build:
 	@mkdir -p bin
@@ -35,6 +35,10 @@ web:
 # 打控制面离线包（镜像+dist+部署文件 → dist/overlink-control-<version>.tar.gz）
 control-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
+
+# 打网关离线包（linux/amd64 + linux/arm64 交叉编译 → dist/overlink-gateway-<version>-linux-<arch>.tar.gz）
+gw-pkg:
+	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack-gateway.sh
 
 clean:
 	rm -rf bin web/dist dist

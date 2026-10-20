@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	ma "github.com/multiformats/go-multiaddr"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 
@@ -33,6 +34,7 @@ type Config struct {
 	MetricsListen     string          `yaml:"metrics_listen"`
 	LeaseTTL          config.Duration `yaml:"lease_ttl"`
 	VnetPool          string          `yaml:"vnet_pool"`
+	EnrollEndpoints   []string        `yaml:"enroll_endpoints"`
 	Store             StoreConfig     `yaml:"store"`
 	Log               config.Log      `yaml:"log"`
 
@@ -80,6 +82,11 @@ func (c *Config) Validate() error {
 	}
 	if _, err := vnet.ParsePool(c.VnetPool); err != nil {
 		return fmt.Errorf("vnet_pool: %w", err)
+	}
+	for _, ep := range c.EnrollEndpoints {
+		if _, err := ma.NewMultiaddr(ep); err != nil {
+			return fmt.Errorf("enroll_endpoints: invalid multiaddr %q: %w", ep, err)
+		}
 	}
 	if c.AdminPasswordHash != "" {
 		if _, err := bcrypt.Cost([]byte(c.AdminPasswordHash)); err != nil {
@@ -161,11 +168,18 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		"vnet_pool", pool.CIDR().String(),
 	)
 
-	handler, err := httpapi.Handler(st, pool, log, httpapi.AuthConfig{
-		User:         cfg.AdminUser,
-		Password:     cfg.AdminPassword,
-		PasswordHash: cfg.AdminPasswordHash,
-		CookieSecure: cfg.AdminCookieSecure,
+	handler, err := httpapi.Handler(httpapi.Options{
+		Store: st,
+		Pool:  pool,
+		Log:   log,
+		Auth: httpapi.AuthConfig{
+			User:         cfg.AdminUser,
+			Password:     cfg.AdminPassword,
+			PasswordHash: cfg.AdminPasswordHash,
+			CookieSecure: cfg.AdminCookieSecure,
+		},
+		PeerID:          node.Host.ID().String(),
+		EnrollEndpoints: cfg.EnrollEndpoints,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)

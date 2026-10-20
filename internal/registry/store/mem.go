@@ -24,6 +24,7 @@ type Mem struct {
 
 	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
 	relayConfig *RelayConfig             // nil = 系统默认
+	adminHash   string                   // 运行时修改的管理员密码 hash
 	segments    map[string]VnetSegment   // ownerType/ownerID → 段分配
 	nextSegID   uint64
 }
@@ -492,6 +493,19 @@ func (m *Mem) DeleteNodeConfig(_ context.Context, peerID string) error {
 		return ErrNotFound
 	}
 	delete(m.nodeConfigs, peerID)
+	return nil
+}
+
+func (m *Mem) GetAdminPasswordHash(_ context.Context) (string, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.adminHash, nil
+}
+
+func (m *Mem) SetAdminPasswordHash(_ context.Context, hash string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.adminHash = hash
 	return nil
 }
 

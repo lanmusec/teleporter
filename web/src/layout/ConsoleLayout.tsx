@@ -3,6 +3,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Badge, Button, Layout, Menu, Space } from 'antd'
 import { ApiOutlined, ClusterOutlined, DashboardOutlined, KeyOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import ChangePasswordModal from '../components/ChangePasswordModal'
 import { useAuth } from '../auth'
 import type { Healthz } from '../types'
 import { APP_VERSION } from '../version'
@@ -28,6 +29,7 @@ export default function ConsoleLayout() {
   const { pathname } = useLocation()
   const { user, logout } = useAuth()
   const [health, setHealth] = useState<Healthz | null>(null)
+  const [pwdOpen, setPwdOpen] = useState(false)
 
   useEffect(() => {
     api<Healthz>('/v1/healthz')
@@ -68,6 +70,9 @@ export default function ConsoleLayout() {
           <Space size={10}>
             <Badge status="processing" />
             <span className="kicker">管理员 {user}</span>
+            <Button type="link" size="small" onClick={() => setPwdOpen(true)}>
+              修改密码
+            </Button>
             <Button type="link" size="small" onClick={() => void doLogout()}>
               退出
             </Button>
@@ -86,6 +91,7 @@ export default function ConsoleLayout() {
           <Outlet />
         </Content>
       </Layout>
+      <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
     </Layout>
   )
 }

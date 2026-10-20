@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { Alert, Breadcrumb, Button, Card, Input, Modal, Popconfirm, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import AddRuleModal from '../components/AddRuleModal'
+import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
 import NodeConfigDrawer from '../components/NodeConfigDrawer'
 import TrustModal from '../components/TrustModal'
@@ -127,6 +128,7 @@ export default function NetworkDetail() {
   const [err, setErr] = useState('')
   const [trustOpen, setTrustOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
+  const [enrollOpen, setEnrollOpen] = useState(false)
   const [drawerNode, setDrawerNode] = useState<GwNode | null>(null)
   const [loading, setLoading] = useState(true)
 
@@ -180,6 +182,20 @@ export default function NetworkDetail() {
 
   const nodesTable = (
     <>
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 8,
+          marginBottom: 8,
+        }}
+      >
+        <span className="kicker">签发一次性令牌并复制安装命令；网关离线包目录内执行即可入网</span>
+        <Button type="primary" size="small" onClick={() => setEnrollOpen(true)}>
+          添加网关
+        </Button>
+      </div>
       <Table<GwNode>
         rowKey="peer_id"
         size="small"
@@ -438,6 +454,12 @@ export default function NetworkDetail() {
         onDone={() => void load()}
       />
       <AddRuleModal network={id} open={addOpen} onClose={() => setAddOpen(false)} onDone={() => void load()} />
+      <EnrollCommandModal
+        open={enrollOpen}
+        network={id}
+        onClose={() => setEnrollOpen(false)}
+        onCreated={() => void load()}
+      />
       <NodeConfigDrawer
         network={id}
         node={drawerNode}

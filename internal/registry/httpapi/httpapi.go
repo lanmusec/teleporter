@@ -24,6 +24,16 @@ import (
 // segmentSuggestMask 是"建议虚拟段"的默认掩码（/20 足以容纳典型 /24 网段组）。
 const segmentSuggestMask = 20
 
+// Options 是管理 API 的构造参数。
+type Options struct {
+	Store           store.Store
+	Pool            *vnet.Pool
+	Log             *slog.Logger
+	Auth            AuthConfig
+	PeerID          string
+	EnrollEndpoints []string
+}
+
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
 // Handler 提供管理 API：组网 CRUD（/v1/networks，建网须显式规划 vnet_segment）、
@@ -31,13 +41,33 @@ var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // 管理（/v1/tokens、revoke、pending），以及登录/登出。归属不由网关自报：首次注册
 // 凭 enroll token、此后凭 known_peers；无前缀旧端点与 default 兜底已移除。
 // 认证开启时保护全部 /v1/*（仅 GET /v1/healthz 与 POST /v1/login 豁免）。
-func Handler(s store.Store, pool *vnet.Pool, log *slog.Logger, auth AuthConfig) (http.Handler, error) {
-	authState, err := newAuthState(auth, log)
+func Handler(opts Options) (http.Handler, error) {
+	if opts.Store == nil {
+		return nil, errors.New("store: required")
+	}
+	if opts.Pool == nil {
+		return nil, errors.New("pool: required")
+	}
+	if opts.Log == nil {
+		return nil, errors.New("log: required")
+	}
+	authState, err := newAuthState(opts.Auth, opts.Store, opts.Log)
 	if err != nil {
 		return nil, err
 	}
 	if !authState.enabled {
-		log.Warn("admin auth DISABLED: configure admin_password_hash to enable; keep http_listen on loopback")
+		opts.Log.Warn("admin auth DISABLED: configure admin_password_hash to enable; keep http_listen on loopback")
+	}
+
+	s := opts.Store
+	pool := opts.Pool
+	log := opts.Log
+
+	// healthz 公开可配置接入端点：未配置时须编码为 []（而非 null），
+	// 控制台据此判断是否可拼接安装命令。
+	enrollEndpoints := opts.EnrollEndpoints
+	if enrollEndpoints == nil {
+		enrollEndpoints = []string{}
 	}
 
 	mux := http.NewServeMux()
@@ -48,11 +78,18 @@ func Handler(s store.Store, pool *vnet.Pool, log *slog.Logger, auth AuthConfig) 
 			storeErr(w, log, "healthz revision", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": version.Version, "revision": rev})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":           "ok",
+			"version":          version.Version,
+			"revision":         rev,
+			"peer_id":          opts.PeerID,
+			"enroll_endpoints": enrollEndpoints,
+		})
 	})
 
 	mux.HandleFunc("POST /v1/login", authState.handleLogin)
 	mux.HandleFunc("POST /v1/logout", authState.handleLogout)
+	mux.HandleFunc("PUT /v1/admin/password", authState.handleChangePassword)
 
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
 		relays, err := s.ListRelays(r.Context())

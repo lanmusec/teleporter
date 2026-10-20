@@ -1,56 +1,21 @@
 import { useCallback, useEffect, useState } from 'react'
-import {
-  Alert,
-  Button,
-  Card,
-  Col,
-  Form,
-  Input,
-  InputNumber,
-  Modal,
-  Popconfirm,
-  Row,
-  Select,
-  Table,
-  Tag,
-  Typography,
-  message,
-} from 'antd'
-import { CopyOutlined } from '@ant-design/icons'
+import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
 import { api } from '../api'
-import type { Network, Token } from '../types'
+import EnrollCommandModal from '../components/EnrollCommandModal'
+import type { Token } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
-
-const TTL_OPTIONS = [
-  { value: 3600, label: '1 小时' },
-  { value: 86400, label: '24 小时' },
-  { value: 604800, label: '7 天' },
-]
-
-interface CreateResp {
-  token: Token
-  plaintext: string
-}
 
 export default function Tokens() {
   const [tokens, setTokens] = useState<Token[]>([])
-  const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
-  const [plaintext, setPlaintext] = useState<string | null>(null)
-  const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
-  const [form] = Form.useForm<{ network: string; ttl_sec: number; uses: number }>()
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [toks, nets] = await Promise.all([
-        api<{ tokens: Token[] }>('/v1/tokens'),
-        api<{ networks: Network[] }>('/v1/networks'),
-      ])
+      const toks = await api<{ tokens: Token[] }>('/v1/tokens')
       setTokens(toks.tokens ?? [])
-      setNetworks(nets.networks ?? [])
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -64,26 +29,7 @@ export default function Tokens() {
   }, [load])
 
   const openCreate = () => {
-    form.resetFields()
-    setPlaintext(null)
     setCreateOpen(true)
-  }
-
-  const submit = async () => {
-    const v = await form.validateFields()
-    setBusy(true)
-    try {
-      const res = await api<CreateResp>('/v1/tokens', {
-        method: 'POST',
-        body: JSON.stringify(v),
-      })
-      setPlaintext(res.plaintext)
-      void load()
-    } catch (e) {
-      message.error((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
   }
 
   const revoke = async (id: string) => {
@@ -181,63 +127,11 @@ export default function Tokens() {
         网关首启配置 <code>enroll_token: "ol-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
       </div>
 
-      <Modal
-        title={plaintext ? '令牌已生成（明文仅显示一次）' : '生成接入令牌'}
+      <EnrollCommandModal
         open={createOpen}
-        onOk={() => (plaintext ? setCreateOpen(false) : void submit())}
-        confirmLoading={busy}
-        onCancel={() => setCreateOpen(false)}
-        okText={plaintext ? '我已保存' : '生成'}
-        cancelText={plaintext ? '关闭' : '取消'}
-        cancelButtonProps={plaintext ? { style: { display: 'none' } } : undefined}
-      >
-        {plaintext ? (
-          <>
-            <Alert
-              type="warning"
-              showIcon
-              message="请立即复制保存——关闭后将无法再次查看明文"
-              style={{ marginBottom: 12 }}
-            />
-            <Row gutter={8}>
-              <Col flex="auto">
-                <Input readOnly value={plaintext} className="mono" onFocus={(e) => e.target.select()} />
-              </Col>
-              <Col>
-                <Button
-                  icon={<CopyOutlined />}
-                  onClick={() => {
-                    void navigator.clipboard.writeText(plaintext).then(() => message.success('已复制'))
-                  }}
-                >
-                  复制
-                </Button>
-              </Col>
-            </Row>
-          </>
-        ) : (
-          <Form form={form} layout="vertical" requiredMark={false} initialValues={{ ttl_sec: 86400, uses: 1 }}>
-            <Form.Item label="组网" name="network" rules={[{ required: true, message: '请选择组网' }]}>
-              <Select
-                placeholder="选择入网归属"
-                options={networks.map((n) => ({ value: n.id, label: `${n.id}（${n.name || '未命名'}）` }))}
-              />
-            </Form.Item>
-            <Row gutter={12}>
-              <Col span={12}>
-                <Form.Item label="有效期" name="ttl_sec">
-                  <Select options={TTL_OPTIONS} />
-                </Form.Item>
-              </Col>
-              <Col span={12}>
-                <Form.Item label="可用次数（批量部署可共用）" name="uses">
-                  <InputNumber min={1} max={100000} style={{ width: '100%' }} />
-                </Form.Item>
-              </Col>
-            </Row>
-          </Form>
-        )}
-      </Modal>
+        onClose={() => setCreateOpen(false)}
+        onCreated={() => void load()}
+      />
     </>
   )
 }

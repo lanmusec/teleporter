@@ -944,3 +944,28 @@ func (p *Postgres) DeleteVnetSegment(ctx context.Context, ownerType, ownerID str
 	}
 	return nil
 }
+
+func (p *Postgres) GetAdminPasswordHash(ctx context.Context) (string, error) {
+	var h string
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT admin_password_hash FROM overlink_meta`).Scan(&h); err != nil {
+		return "", fmt.Errorf("get admin password hash: %w", err)
+	}
+	return h, nil
+}
+
+func (p *Postgres) SetAdminPasswordHash(ctx context.Context, hash string) error {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE overlink_meta SET admin_password_hash = $1`, hash)
+	if err != nil {
+		return fmt.Errorf("set admin password hash: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return fmt.Errorf("set admin password hash: meta row missing")
+	}
+	return nil
+}
