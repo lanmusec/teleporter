@@ -193,7 +193,7 @@ type mailCapture struct {
 	msgs []sentMail
 }
 
-func (m *mailCapture) send(to, subject, body string) error {
+func (m *mailCapture) send(_ context.Context, to, subject, body string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.msgs = append(m.msgs, sentMail{To: to, Subject: subject, Body: body})

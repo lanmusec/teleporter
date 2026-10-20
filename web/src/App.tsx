@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, RequireAuth } from './auth'
 import ConsoleLayout from './layout/ConsoleLayout'
+import ApiTokens from './pages/ApiTokens'
 import Invite from './pages/Invite'
 import Login from './pages/Login'
 import NetworkDetail from './pages/NetworkDetail'
@@ -35,6 +36,7 @@ export default function App() {
           <Route path="/tokens" element={<Tokens />} />
           <Route path="/relays" element={<Relays />} />
           <Route path="/team" element={<TeamSettings />} />
+          <Route path="/api-tokens" element={<ApiTokens />} />
         </Route>
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

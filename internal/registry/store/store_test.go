@@ -744,7 +744,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteNetwork(again) err = %v, want ErrNotFound", err)
 	}
 
-	// —— 团队删除：有网络时拒绝；删网后级联成员 ——
+	// —— 团队删除：有网络或非 owner 成员时拒绝；清理后方可级联删除 ——
 	if err := s.DeleteTeam(ctx, teamAID); !errors.Is(err, ErrNotEmpty) {
 		t.Fatalf("DeleteTeam(with networks) err = %v, want ErrNotEmpty", err)
 	}
@@ -753,6 +753,22 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if toks, _ := s.ListTokens(ctx); len(toks) != 0 {
 		t.Fatalf("tokens after net-a delete = %+v", toks)
+	}
+	if err := s.DeleteTeam(ctx, teamAID); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("DeleteTeam(with other members) err = %v, want ErrNotEmpty", err)
+	}
+	// owner 可能是 bob 或 carol（并发移交）；移除其余非 owner 成员后方可删除。
+	members, err = s.ListTeamMembers(ctx, teamAID)
+	if err != nil {
+		t.Fatalf("ListTeamMembers: %v", err)
+	}
+	for _, m := range members {
+		if m.Role == RoleOwner {
+			continue
+		}
+		if err := s.RemoveTeamMember(ctx, teamAID, m.UserID); err != nil {
+			t.Fatalf("RemoveTeamMember(%d): %v", m.UserID, err)
+		}
 	}
 	if err := s.DeleteTeam(ctx, teamAID); err != nil {
 		t.Fatalf("DeleteTeam: %v", err)
@@ -920,7 +936,425 @@ func testCappedLimits(t *testing.T, s Store) {
 	}
 }
 
-// TestTokenConsumeAtomic 并发扣减不允许超发（uses 上限是硬约束）。
+// testT2Behavior 覆盖 T2 数据层：邀请（创建/列表/接受/上限/幂等/过期/次数）、
+// API Token（创建/列表/哈希解析/删除/上限）、审计查询、恢复码单次消费与清理。
+func testT2Behavior(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	newUser := func(name string) uint64 {
+		t.Helper()
+		id, err := s.CreateUser(ctx, User{Username: name, Email: name + "@example.com"})
+		if err != nil {
+			t.Fatalf("CreateUser(%s): %v", name, err)
+		}
+		return id
+	}
+
+	ownerID := newUser("t2-owner")
+	aliceID := newUser("t2-alice")
+	bobID := newUser("t2-bob")
+	carolID := newUser("t2-carol")
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "t2-team", Name: "T2", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatalf("CreateTeamWithOwner: %v", err)
+	}
+	team2ID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "t2-team-2", Name: "T2-2", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatalf("CreateTeamWithOwner(2): %v", err)
+	}
+
+	// —— 邀请创建 / 列表 / 上限 / 吊销 ——
+	inv1Hash := sha256.Sum256([]byte("t2-invite-1"))
+	inv1ID, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleOperator, UsesLeft: 2,
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now, CreatedBy: ownerID,
+	}, inv1Hash[:], 2)
+	if err != nil || inv1ID == 0 {
+		t.Fatalf("CreateTeamInviteCapped = %d, %v", inv1ID, err)
+	}
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, inv1Hash[:], 2); !errors.Is(err, ErrExists) {
+		t.Fatalf("invite dup hash err = %v, want ErrExists", err)
+	}
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleOwner, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, []byte("t2-invite-owner"), 2); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("invite owner role err = %v, want ErrInvalidArgument", err)
+	}
+	inv2Hash := sha256.Sum256([]byte("t2-invite-2"))
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, inv2Hash[:], 2); err != nil {
+		t.Fatalf("second invite: %v", err)
+	}
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, []byte("t2-invite-3"), 2); !errors.Is(err, ErrLimit) {
+		t.Fatalf("third pending invite err = %v, want ErrLimit", err)
+	}
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: 9999, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, []byte("t2-invite-ghost"), 2); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("invite ghost team err = %v, want ErrNotFound", err)
+	}
+	invs, err := s.ListTeamInvites(ctx, teamID)
+	if err != nil || len(invs) != 2 {
+		t.Fatalf("ListTeamInvites = %+v, %v", invs, err)
+	}
+	if invs[0].ID != inv1ID || invs[0].Role != RoleOperator || invs[0].UsesLeft != 2 ||
+		!invs[0].ExpiresAt.Equal(now.Add(time.Hour)) || invs[0].CreatedBy != ownerID {
+		t.Fatalf("invite fields = %+v", invs[0])
+	}
+	if _, err := s.ListTeamInvites(ctx, 9999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ListTeamInvites(absent) err = %v, want ErrNotFound", err)
+	}
+	// 团队作用域：用其他团队 ID 吊销应 NotFound 且不生效。
+	if err := s.DeleteTeamInvite(ctx, team2ID, inv2ID(invs)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteTeamInvite(wrong team) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteTeamInvite(ctx, teamID, inv2ID(invs)); err != nil {
+		t.Fatalf("DeleteTeamInvite: %v", err)
+	}
+	if err := s.DeleteTeamInvite(ctx, teamID, inv2ID(invs)); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteTeamInvite(again) err = %v, want ErrNotFound", err)
+	}
+	if invs, _ := s.ListTeamInvites(ctx, teamID); len(invs) != 1 {
+		t.Fatalf("invites after delete = %+v", invs)
+	}
+
+	// —— 接受邀请：次数扣减 + 幂等（不重复扣减）——
+	inv, already, err := s.AcceptTeamInvite(ctx, inv1Hash[:], aliceID, now, 20, 3, true)
+	if err != nil || already || inv.TeamID != teamID || inv.Role != RoleOperator || inv.UsesLeft != 1 {
+		t.Fatalf("AcceptTeamInvite(alice) = %+v, %v, %v", inv, already, err)
+	}
+	if m, err := s.GetTeamMember(ctx, teamID, aliceID); err != nil || m.Role != RoleOperator {
+		t.Fatalf("alice member = %+v, %v", m, err)
+	}
+	if inv, already, err := s.AcceptTeamInvite(ctx, inv1Hash[:], aliceID, now, 20, 3, true); err != nil || !already || inv.UsesLeft != 1 {
+		t.Fatalf("AcceptTeamInvite idempotent = %+v, %v, %v (uses must not decrement)", inv, already, err)
+	}
+	if inv, already, err := s.AcceptTeamInvite(ctx, inv1Hash[:], bobID, now, 20, 3, true); err != nil || already || inv.UsesLeft != 0 {
+		t.Fatalf("AcceptTeamInvite(bob) = %+v, %v, %v", inv, already, err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, inv1Hash[:], carolID, now, 20, 3, true); !errors.Is(err, ErrTokenExhausted) {
+		t.Fatalf("exhausted invite err = %v, want ErrTokenExhausted", err)
+	}
+	// 已用尽的邀请对已是成员者仍幂等成功。
+	if _, already, err := s.AcceptTeamInvite(ctx, inv1Hash[:], bobID, now, 20, 3, true); err != nil || !already {
+		t.Fatalf("exhausted invite for member = %v, %v", already, err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, []byte("t2-unknown"), carolID, now, 20, 3, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown invite err = %v, want ErrNotFound", err)
+	}
+	// 过期邀请
+	expiredHash := sha256.Sum256([]byte("t2-invite-expired"))
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(-time.Minute),
+	}, expiredHash[:], 0); err != nil {
+		t.Fatalf("create expired invite: %v", err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, expiredHash[:], carolID, now, 20, 3, true); !errors.Is(err, ErrTokenExpired) {
+		t.Fatalf("expired invite err = %v, want ErrTokenExpired", err)
+	}
+	// 禁用用户
+	disID := newUser("t2-disabled")
+	if err := s.SetUserDisabled(ctx, disID, true); err != nil {
+		t.Fatal(err)
+	}
+	disHash := sha256.Sum256([]byte("t2-invite-disabled"))
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, disHash[:], 0); err != nil {
+		t.Fatalf("create disabled invite: %v", err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, disHash[:], disID, now, 20, 3, true); !errors.Is(err, ErrUserDisabled) {
+		t.Fatalf("disabled user invite err = %v, want ErrUserDisabled", err)
+	}
+
+	// —— 接受邀请：团队数 / 成员数上限（capped）——
+	team3ID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "t2-team-3", Name: "T2-3", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	capHash := sha256.Sum256([]byte("t2-invite-cap"))
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: team2ID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, capHash[:], 20); err != nil {
+		t.Fatal(err)
+	}
+	// bob 当前仅在 teamID（1 个团队）；上限 2 可加入 team2。
+	if _, _, err := s.AcceptTeamInvite(ctx, capHash[:], bobID, now, 20, 2, true); err != nil {
+		t.Fatalf("accept under team cap: %v", err)
+	}
+	cap3Hash := sha256.Sum256([]byte("t2-invite-cap-3"))
+	if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+		TeamID: team3ID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+	}, cap3Hash[:], 20); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, cap3Hash[:], bobID, now, 20, 2, true); !errors.Is(err, ErrLimit) {
+		t.Fatalf("team-count cap err = %v, want ErrLimit", err)
+	}
+	// private（capped=false）忽略上限。
+	if _, _, err := s.AcceptTeamInvite(ctx, cap3Hash[:], bobID, now, 0, 0, false); err != nil {
+		t.Fatalf("uncapped accept: %v", err)
+	}
+	// 成员数上限：team4 已有 owner，maxMembers=2 允许 1 人加入，下一人 ErrLimit。
+	team4ID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "t2-team-4", Name: "T2-4", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mHashA := sha256.Sum256([]byte("t2-invite-member-a"))
+	mHashB := sha256.Sum256([]byte("t2-invite-member-b"))
+	for _, h := range [][32]byte{mHashA, mHashB} {
+		if _, err := s.CreateTeamInviteCapped(ctx, TeamInvite{
+			TeamID: team4ID, Role: RoleViewer, UsesLeft: 1, ExpiresAt: now.Add(time.Hour),
+		}, h[:], 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, mHashA[:], carolID, now, 2, 0, true); err != nil {
+		t.Fatalf("accept under member cap: %v", err)
+	}
+	if _, _, err := s.AcceptTeamInvite(ctx, mHashB[:], aliceID, now, 2, 0, true); !errors.Is(err, ErrLimit) {
+		t.Fatalf("member cap err = %v, want ErrLimit", err)
+	}
+
+	// —— API Token ——
+	tokExp := now.Add(24 * time.Hour)
+	tokHash1 := sha256.Sum256([]byte("ol-api-1"))
+	tok1ID, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: aliceID, TeamID: teamID, Name: "ci", ExpiresAt: &tokExp, CreatedAt: now,
+	}, tokHash1[:], 2)
+	if err != nil || tok1ID == 0 {
+		t.Fatalf("CreateAPITokenCapped = %d, %v", tok1ID, err)
+	}
+	tokHash2 := sha256.Sum256([]byte("ol-api-2"))
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: aliceID, TeamID: teamID, Name: "cd", CreatedAt: now,
+	}, tokHash2[:], 2); err != nil {
+		t.Fatalf("api token #2: %v", err)
+	}
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: aliceID, TeamID: teamID, Name: "third", CreatedAt: now,
+	}, []byte("ol-api-3"), 2); !errors.Is(err, ErrLimit) {
+		t.Fatalf("api token cap err = %v, want ErrLimit", err)
+	}
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: aliceID, TeamID: teamID, Name: "dup", CreatedAt: now,
+	}, tokHash1[:], 0); !errors.Is(err, ErrExists) {
+		t.Fatalf("api token dup hash err = %v, want ErrExists", err)
+	}
+	// 上限按 (user, team) 计：同用户另一团队不受影响。
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: aliceID, TeamID: team2ID, Name: "team2", CreatedAt: now,
+	}, []byte("ol-api-team2"), 2); err != nil {
+		t.Fatalf("api token other team: %v", err)
+	}
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{
+		UserID: 9999, TeamID: teamID, Name: "ghost",
+	}, []byte("ol-api-ghost"), 2); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("api token ghost user err = %v, want ErrNotFound", err)
+	}
+	toks, err := s.ListAPITokens(ctx, aliceID, teamID)
+	if err != nil || len(toks) != 2 {
+		t.Fatalf("ListAPITokens = %+v, %v", toks, err)
+	}
+	if toks[0].ID != tok1ID || toks[0].Name != "ci" || toks[0].ExpiresAt == nil || !toks[0].ExpiresAt.Equal(tokExp) {
+		t.Fatalf("api token fields = %+v", toks[0])
+	}
+	if toks[1].ExpiresAt != nil {
+		t.Fatalf("second token expiry = %v, want nil", toks[1].ExpiresAt)
+	}
+	gotTok, err := s.GetAPITokenByHash(ctx, tokHash1[:])
+	if err != nil || gotTok.ID != tok1ID || gotTok.UserID != aliceID || gotTok.TeamID != teamID || gotTok.Name != "ci" {
+		t.Fatalf("GetAPITokenByHash = %+v, %v", gotTok, err)
+	}
+	if _, err := s.GetAPITokenByHash(ctx, []byte("ol-api-unknown")); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetAPITokenByHash(unknown) err = %v, want ErrNotFound", err)
+	}
+	touchAt := now.Add(time.Minute)
+	if err := s.TouchAPIToken(ctx, tok1ID, touchAt); err != nil {
+		t.Fatalf("TouchAPIToken: %v", err)
+	}
+	if gotTok, _ := s.GetAPITokenByHash(ctx, tokHash1[:]); gotTok.LastUsedAt == nil || !gotTok.LastUsedAt.Equal(touchAt) {
+		t.Fatalf("api token last_used = %+v", gotTok.LastUsedAt)
+	}
+	if err := s.TouchAPIToken(ctx, 9999, touchAt); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TouchAPIToken(absent) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteAPIToken(ctx, aliceID, team2ID, tok1ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteAPIToken(wrong team) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteAPIToken(ctx, aliceID, teamID, tok1ID); err != nil {
+		t.Fatalf("DeleteAPIToken: %v", err)
+	}
+	if _, err := s.GetAPITokenByHash(ctx, tokHash1[:]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("api token after delete err = %v, want ErrNotFound", err)
+	}
+	if n, err := s.DeleteAPITokensForUserTeam(ctx, aliceID, teamID); err != nil || n != 1 {
+		t.Fatalf("DeleteAPITokensForUserTeam = %d, %v, want 1", n, err)
+	}
+	if n, err := s.DeleteAPITokensForUser(ctx, aliceID); err != nil || n != 1 {
+		t.Fatalf("DeleteAPITokensForUser = %d, %v, want 1", n, err)
+	}
+	if toks, _ := s.ListAPITokens(ctx, aliceID, team2ID); len(toks) != 0 {
+		t.Fatalf("api tokens after delete all = %+v", toks)
+	}
+
+	// —— TOTP 恢复码：全量替换 + 单次消费 ——
+	code1 := sha256.Sum256([]byte("recovery-1"))
+	code2 := sha256.Sum256([]byte("recovery-2"))
+	if err := s.SetUserRecoveryCodes(ctx, carolID, [][]byte{code1[:], code2[:]}); err != nil {
+		t.Fatalf("SetUserRecoveryCodes: %v", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, code1[:], now); err != nil {
+		t.Fatalf("ConsumeRecoveryCode: %v", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, code1[:], now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ConsumeRecoveryCode(reuse) err = %v, want ErrNotFound", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, []byte("recovery-unknown"), now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("ConsumeRecoveryCode(unknown) err = %v, want ErrNotFound", err)
+	}
+	// 全量替换：旧码失效，新码可用。
+	if err := s.SetUserRecoveryCodes(ctx, carolID, [][]byte{code2[:]}); err != nil {
+		t.Fatalf("SetUserRecoveryCodes(replace): %v", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, code1[:], now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("replaced code err = %v, want ErrNotFound", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, code2[:], now); err != nil {
+		t.Fatalf("new code after replace: %v", err)
+	}
+	if err := s.SetUserRecoveryCodes(ctx, 9999, [][]byte{code1[:]}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetUserRecoveryCodes(absent user) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteUserRecoveryCodes(ctx, carolID); err != nil {
+		t.Fatalf("DeleteUserRecoveryCodes: %v", err)
+	}
+	if err := s.ConsumeRecoveryCode(ctx, carolID, code2[:], now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("code after delete err = %v, want ErrNotFound", err)
+	}
+
+	// —— 审计：团队作用域、降序、limit/beforeID、排除账户级 ——
+	for i := 0; i < 3; i++ {
+		if err := s.AppendAudit(ctx, AuditEvent{
+			TeamID: teamID, Actor: "t2", Action: "team-action",
+		}); err != nil {
+			t.Fatalf("AppendAudit(team): %v", err)
+		}
+	}
+	if err := s.AppendAudit(ctx, AuditEvent{TeamID: team2ID, Actor: "t2", Action: "other-team"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AppendAudit(ctx, AuditEvent{Actor: "t2", Action: "account-level"}); err != nil {
+		t.Fatal(err)
+	}
+	evs, err := s.ListTeamAudit(ctx, teamID, 0, 0)
+	if err != nil || len(evs) != 3 {
+		t.Fatalf("ListTeamAudit = %+v, %v", evs, err)
+	}
+	if evs[0].ID == 0 || evs[0].ID <= evs[1].ID || evs[1].ID <= evs[2].ID {
+		t.Fatalf("audit order/ids = %+v", evs)
+	}
+	for _, ev := range evs {
+		if ev.TeamID != teamID || ev.Action != "team-action" || ev.At.IsZero() {
+			t.Fatalf("audit row = %+v", ev)
+		}
+	}
+	limited, err := s.ListTeamAudit(ctx, teamID, 2, 0)
+	if err != nil || len(limited) != 2 || limited[0].ID != evs[0].ID || limited[1].ID != evs[1].ID {
+		t.Fatalf("ListTeamAudit(limit=2) = %+v, %v", limited, err)
+	}
+	older, err := s.ListTeamAudit(ctx, teamID, 10, evs[1].ID)
+	if err != nil || len(older) != 1 || older[0].ID != evs[2].ID {
+		t.Fatalf("ListTeamAudit(beforeID) = %+v, %v", older, err)
+	}
+	if other, _ := s.ListTeamAudit(ctx, team2ID, 10, 0); len(other) != 1 || other[0].Action != "other-team" {
+		t.Fatalf("team audit scoping = %+v", other)
+	}
+
+	// —— 未验证账号清理 ——
+	old := now.Add(-10 * 24 * time.Hour)
+	unverifiedID, personalTeamID, err := s.CreateUserWithTeamOwner(ctx, User{
+		Username: "t2-stale", Email: "t2-stale@example.com", CreatedAt: old,
+	}, Team{Slug: "t2-stale-personal", Kind: TeamPersonal, CreatedAt: old})
+	if err != nil {
+		t.Fatalf("create stale user: %v", err)
+	}
+	// 审计保留：团队删除后仍可查询（无 team FK）。
+	if err := s.AppendAudit(ctx, AuditEvent{TeamID: personalTeamID, Actor: "t2", Action: "stale-team-audit"}); err != nil {
+		t.Fatal(err)
+	}
+	verifiedID, err := s.CreateUser(ctx, User{Username: "t2-verified", EmailVerified: true, CreatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recentID, err := s.CreateUser(ctx, User{Username: "t2-recent", CreatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 老而未验证、但仍是组织团队 owner：跳过（避免产生无 owner 团队）。
+	orgOwnerID := newUser("t2-stale-org-owner")
+	if err := s.SetUserEmailVerified(ctx, orgOwnerID, false); err != nil {
+		t.Fatal(err)
+	}
+	if sn, ok := s.(*Mem); ok {
+		sn.mu.Lock()
+		u := sn.users[orgOwnerID]
+		u.CreatedAt = old
+		sn.users[orgOwnerID] = u
+		sn.mu.Unlock()
+	} else if pg, ok := s.(*Postgres); ok {
+		if _, err := pg.db.ExecContext(ctx,
+			`UPDATE overlink_users SET created_at = $2, email_verified = FALSE WHERE id = $1`,
+			orgOwnerID, old); err != nil {
+			t.Fatalf("backdate org owner: %v", err)
+		}
+	}
+	orgTeamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "t2-org-owned", Kind: TeamOrg}, orgOwnerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.DeleteUnverifiedUsersBefore(ctx, now.Add(-7*24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteUnverifiedUsersBefore = %d, %v, want 1", n, err)
+	}
+	if _, err := s.GetUserByID(ctx, unverifiedID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale user still present: %v", err)
+	}
+	if _, err := s.GetTeam(ctx, personalTeamID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale personal team still present: %v", err)
+	}
+	if _, err := s.GetUserByID(ctx, verifiedID); err != nil {
+		t.Fatalf("verified user removed: %v", err)
+	}
+	if _, err := s.GetUserByID(ctx, recentID); err != nil {
+		t.Fatalf("recent user removed: %v", err)
+	}
+	if _, err := s.GetUserByID(ctx, orgOwnerID); err != nil {
+		t.Fatalf("org owner must be skipped, got %v", err)
+	}
+	if _, err := s.GetTeam(ctx, orgTeamID); err != nil {
+		t.Fatalf("org team removed: %v", err)
+	}
+	if evs, err := s.ListTeamAudit(ctx, personalTeamID, 10, 0); err != nil || len(evs) != 1 || evs[0].Action != "stale-team-audit" {
+		t.Fatalf("audit must survive team deletion: %+v, %v", evs, err)
+	}
+}
+
+// inv2ID 返回列表中第二个邀请的 ID（测试辅助）。
+func inv2ID(invs []TeamInvite) uint64 {
+	if len(invs) < 2 {
+		return 0
+	}
+	return invs[1].ID
+}
 func TestTokenConsumeAtomic(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()

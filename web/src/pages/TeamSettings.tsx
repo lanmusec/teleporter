@@ -11,6 +11,7 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
   Typography,
@@ -19,7 +20,9 @@ import {
 import { PlusOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { isCurrentMember, normalizeMember, roleLabel, type RawTeamMember } from '../auth-utils'
+import { canAdmin, isCurrentMember, normalizeMember, roleLabel, type RawTeamMember } from '../auth-utils'
+import TeamAudit from '../components/TeamAudit'
+import TeamInvites from '../components/TeamInvites'
 import { fmtTime } from '../utils'
 import type { AuthResponse, PrivateUser, Team, TeamMember, TeamRole } from '../types'
 
@@ -50,6 +53,7 @@ export default function TeamSettings() {
   const nav = useNavigate()
   const teamId = activeTeam?.id
   const isOwner = role === 'owner'
+  const isAdmin = canAdmin(role)
   const isPrivateMode = methods?.deployment_mode === 'private'
   const isSaaS = methods?.deployment_mode === 'saas'
   const teamLimitReached = teams.length >= MAX_TEAMS
@@ -290,6 +294,17 @@ export default function TeamSettings() {
     }
   }
 
+  // 私有部署兜底：关闭目标用户 TOTP、清空恢复码并撤销其全部会话。
+  const resetTOTP = async (u: PrivateUser) => {
+    try {
+      await api(`/v1/users/${u.id}/totp`, { method: 'PUT', body: JSON.stringify({}) })
+      message.success(`已重置 ${u.username} 的 TOTP；恢复码已清空，其全部会话已撤销`)
+      void loadUsers()
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
   const transferCandidates = members.filter(
     (m) => !isCurrentMember(m, user) && m.role !== 'owner' && !m.disabled,
   )
@@ -492,6 +507,16 @@ export default function TeamSettings() {
                         重置密码
                       </Button>
                       <Popconfirm
+                        title={`重置 ${u.username} 的 TOTP？将关闭其双因素认证、清空恢复码并撤销其全部会话`}
+                        okText="重置"
+                        cancelText="取消"
+                        onConfirm={() => void resetTOTP(u)}
+                      >
+                        <Button type="link" size="small">
+                          重置 TOTP
+                        </Button>
+                      </Popconfirm>
+                      <Popconfirm
                         title={u.disabled ? `启用 ${u.username}？` : `禁用 ${u.username}？其全部会话与 API Token 将立即失效`}
                         okText={u.disabled ? '启用' : '禁用'}
                         cancelText="取消"
@@ -510,10 +535,23 @@ export default function TeamSettings() {
         </Card>
       )}
 
-      {!isPrivateMode && (
-        <div className="kicker" style={{ marginTop: 12 }}>
-          邀请链接与审计将在 T2 版本提供。
-        </div>
+      {isAdmin && teamId && (
+        <Tabs
+          defaultActiveKey="invites"
+          style={{ marginTop: 16 }}
+          items={[
+            {
+              key: 'invites',
+              label: '邀请',
+              children: <TeamInvites teamId={teamId} role={role} />,
+            },
+            {
+              key: 'audit',
+              label: '审计',
+              children: <TeamAudit teamId={teamId} />,
+            },
+          ]}
+        />
       )}
 
       <Modal

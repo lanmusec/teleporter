@@ -9,11 +9,13 @@ import {
   KeyOutlined,
   LockOutlined,
   LogoutOutlined,
+  SafetyOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
 import ChangePasswordModal from '../components/ChangePasswordModal'
+import TOTPSettingsModal from '../components/TOTPSettingsModal'
 import { useAuth } from '../auth'
 import { roleLabel } from '../auth-utils'
 import type { Healthz } from '../types'
@@ -26,6 +28,7 @@ function selectedKey(pathname: string): string {
   if (pathname.startsWith('/tokens')) return '/tokens'
   if (pathname.startsWith('/relays')) return '/relays'
   if (pathname.startsWith('/team')) return '/team'
+  if (pathname.startsWith('/api-tokens')) return '/api-tokens'
   return '/'
 }
 
@@ -35,6 +38,7 @@ export default function ConsoleLayout() {
   const { user, role, teams, activeTeam, methods, restrictions, switchTeam, logout } = useAuth()
   const [health, setHealth] = useState<Healthz | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [totpOpen, setTotpOpen] = useState(false)
   const [switching, setSwitching] = useState(false)
   const forcedPwdRef = useRef(false)
 
@@ -141,11 +145,15 @@ export default function ConsoleLayout() {
               menu={{
                 items: [
                   { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
+                  { key: 'totp', icon: <SafetyOutlined />, label: '双因素认证' },
+                  { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
                   { type: 'divider' },
                   { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
                 ],
                 onClick: ({ key }) => {
                   if (key === 'pwd') setPwdOpen(true)
+                  if (key === 'totp') setTotpOpen(true)
+                  if (key === 'api-tokens') nav('/api-tokens')
                   if (key === 'logout') void doLogout()
                 },
               }}
@@ -201,6 +209,7 @@ export default function ConsoleLayout() {
         </Content>
       </Layout>
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
+      <TOTPSettingsModal open={totpOpen} onClose={() => setTotpOpen(false)} />
     </Layout>
   )
 }

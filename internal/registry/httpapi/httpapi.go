@@ -35,7 +35,8 @@ var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 // （/v1/tokens、revoke、pending）、配置管理。归属不由网关自报：首次注册凭
 // enroll token、此后凭 known_peers；虚拟段规划端点已随 vnet_space（每网络
 // 独立命名空间）移除。除 GET /v1/healthz 与公开认证端点外，全部 /v1/* 均
-// 要求 Cookie 会话，并按 active_team + 团队角色强制隔离。
+// 要求会话：Cookie（账户/团队/审计）或 API Token Bearer（业务资源白名单），
+// 并按 active_team + 团队角色强制隔离。
 func Handler(opts Options) (http.Handler, error) {
 	if opts.Store == nil {
 		return nil, errors.New("store: required")
@@ -84,9 +85,15 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/auth/me", authState.handleMe)
 	mux.HandleFunc("POST /v1/auth/switch-team", authState.handleSwitchTeam)
 	mux.HandleFunc("PUT /v1/auth/password", authState.handleChangePassword)
+	mux.HandleFunc("POST /v1/auth/accept-invite", authState.handleAcceptInvite)
 	mux.HandleFunc("POST /v1/logout", authState.handleLogout)
 
 	registerTeamRoutes(mux, authState, log)
+	registerInviteRoutes(mux, authState, log)
+	registerAuditRoutes(mux, authState, log)
+	registerAPITokenRoutes(mux, authState, log)
+	registerTOTPRoutes(mux, authState, log)
+	registerPasswordResetRoutes(mux, authState, log)
 
 	// —— 中继（列表全局只读；配置 saas 禁用）——
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +133,8 @@ func Handler(opts Options) (http.Handler, error) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		if _, ok := requireActiveRole(w, r, store.RoleAdmin); !ok {
+		si, ok := requireActiveRole(w, r, store.RoleAdmin)
+		if !ok {
 			return
 		}
 		var rc store.RelayConfig
@@ -142,6 +150,10 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "update relay config", err)
 			return
 		}
+		authState.audit(r, si.Session.ActiveTeamID, "relay.config", "relay-config", map[string]any{
+			"region": rc.Region, "max_reservations": rc.MaxReservations,
+			"circuit_duration_sec": rc.CircuitDurationSec, "circuit_data_bytes": rc.CircuitDataBytes,
+		})
 		log.Info("relay config updated",
 			"user", userOf(r),
 			"region", rc.Region, "max_reservations", rc.MaxReservations,
@@ -232,12 +244,15 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "load created network", err)
 			return
 		}
+		authState.audit(r, teamID, "network.create", "network:"+saved.ID,
+			map[string]any{"name": saved.Name, "network_uid": saved.UID})
 		log.Info("network created", "user", userOf(r), "id", saved.ID, "name", saved.Name, "team_id", teamID)
 		writeJSON(w, http.StatusOK, map[string]any{"network": saved})
 	})
 
 	mux.HandleFunc("DELETE /v1/networks/{network}", func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := requireActiveRole(w, r, store.RoleOperator); !ok {
+		si, ok := requireActiveRole(w, r, store.RoleOperator)
+		if !ok {
 			return
 		}
 		net, ok := resolveNetwork(w, r, s)
@@ -263,6 +278,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete network", err)
 			return
 		}
+		authState.audit(r, si.Session.ActiveTeamID, "network.delete", "network:"+net.ID,
+			map[string]any{"network_uid": net.UID})
 		log.Info("network deleted", "user", userOf(r), "id", net.ID, "network_uid", net.UID)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": net.ID})
 	})
@@ -382,6 +399,11 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "put acl", err)
 			return
 		}
+		authState.audit(r, activeTeamID(r), "acl.put", fmt.Sprintf("acl:%d", saved.ID), map[string]any{
+			"network": net.ID, "network_uid": net.UID,
+			"source_vnet": saved.SourceVNet, "dest_vnet": saved.DestVNet,
+			"protocol": saved.Protocol, "ports": saved.Ports, "revision": rev,
+		})
 		log.Info("acl rule saved", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", saved.ID, "source_vnet", saved.SourceVNet, "dest_vnet", saved.DestVNet, "protocol", saved.Protocol, "ports", saved.Ports, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"rule": saved, "revision": rev})
 	}
@@ -410,6 +432,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete acl", err)
 			return
 		}
+		authState.audit(r, activeTeamID(r), "acl.delete", fmt.Sprintf("acl:%d", id),
+			map[string]any{"network": net.ID, "network_uid": net.UID, "revision": rev})
 		log.Info("acl rule deleted", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", id, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "revision": rev})
 	}
@@ -458,6 +482,10 @@ func Handler(opts Options) (http.Handler, error) {
 			saved = append(saved, s2)
 			rev = r2
 		}
+		authState.audit(r, activeTeamID(r), "acl.trust", "network:"+net.ID, map[string]any{
+			"network_uid": net.UID, "vnet_a": req.VnetA, "vnet_b": req.VnetB,
+			"protocol": req.Protocol, "ports": req.Ports, "rules": len(saved),
+		})
 		log.Info("acl trust saved",
 			"user", userOf(r),
 			"network", net.ID, "network_uid", net.UID,
@@ -550,6 +578,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "token view", err)
 			return
 		}
+		authState.audit(r, teamID, "enroll_token.create", "token:"+tok.ID,
+			map[string]any{"network": net.ID, "uses": tok.UsesLeft, "expires_at": tok.ExpiresAt})
 		writeJSON(w, http.StatusOK, map[string]any{"token": view, "plaintext": plaintext})
 	})
 
@@ -601,6 +631,7 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete token", err)
 			return
 		}
+		authState.audit(r, si.Session.ActiveTeamID, "enroll_token.delete", "token:"+id, nil)
 		log.Info("enroll token revoked", "user", userOf(r), "id", id)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 	})
@@ -648,6 +679,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "delete node config", err)
 			return
 		}
+		authState.audit(r, activeTeamID(r), "node.revoke", "peer:"+peerID,
+			map[string]any{"network": net.ID, "network_uid": net.UID, "node": inNode, "known_peer": inKnown})
 		log.Info("peer revoked", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "peer", peerID, "node", inNode, "known", inKnown)
 		writeJSON(w, http.StatusOK, map[string]any{"revoked": peerID})
 	})
@@ -725,6 +758,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "update network config", err)
 			return
 		}
+		authState.audit(r, activeTeamID(r), "network.config", "network:"+net.ID,
+			map[string]any{"network_uid": net.UID, "config_revision": rev})
 		log.Info("network config updated",
 			"user", userOf(r),
 			"network", net.ID, "network_uid", net.UID, "config_revision", rev,
@@ -788,6 +823,8 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "put node config", err)
 			return
 		}
+		authState.audit(r, activeTeamID(r), "node.config", "peer:"+peerID,
+			map[string]any{"network": net.ID, "network_uid": net.UID, "config_revision": rev})
 		log.Info("node config updated", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "peer", peerID, "config_revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"override": ov, "config_revision": rev})
 	})

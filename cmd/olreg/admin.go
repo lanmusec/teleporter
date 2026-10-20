@@ -121,6 +121,8 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 				return err
 			}
 			_ = st.DeleteUserTokens(ctx, u.ID, store.UserTokenResetPassword)
+			// T2：管理员重置等同密码重置，撤销该用户全部 API Token。
+			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
 			writeRecoveryAudit(ctx, st, store.AuditEvent{
 				Actor:  "cli",
 				Method: "cli",
@@ -171,6 +173,9 @@ Example:
 			if err := st.SetUserTOTP(ctx, u.ID, false, ""); err != nil {
 				return err
 			}
+			// T2：恢复码随 secret 一并清除；撤销 API Token（会话靠重启失效）。
+			_ = st.DeleteUserRecoveryCodes(ctx, u.ID)
+			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
 			writeRecoveryAudit(ctx, st, store.AuditEvent{
 				Actor:  "cli",
 				Method: "cli",

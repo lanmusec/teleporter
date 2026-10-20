@@ -75,6 +75,12 @@ type file struct {
 	Olreg Config `yaml:"olreg"`
 }
 
+// 未验证账号保留期与清理周期（设计 §8：默认 7 天）。
+const (
+	unverifiedUserTTL     = 7 * 24 * time.Hour
+	unverifiedCleanupTick = 24 * time.Hour
+)
+
 func DefaultConfig() *Config {
 	return &Config{
 		Listen:         []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
@@ -227,6 +233,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err := seedRelayConfig(ctx, st, cfg, log); err != nil {
 		return err
 	}
+	// 后台清理超期未验证账号（启动即执行一次，此后每日；失败不阻断服务）。
+	go runUnverifiedCleanup(ctx, st, log)
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:   cfg.IdentityKey,
@@ -319,4 +327,31 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	log.Info("olreg shutting down")
 	return nil
+}
+
+// cleanupUnverifiedUsers 删除超过保留期仍未验证邮箱的账号（含个人团队与
+// 未用令牌；仍为非个人团队 owner 的用户由 store 跳过）。返回删除数量。
+func cleanupUnverifiedUsers(ctx context.Context, st store.Store, log *slog.Logger) (int, error) {
+	n, err := st.DeleteUnverifiedUsersBefore(ctx, time.Now().UTC().Add(-unverifiedUserTTL))
+	if err != nil {
+		log.Error("cleanup unverified users failed", "err", err)
+		return 0, err
+	}
+	log.Info("unverified users cleaned", "count", n)
+	return n, nil
+}
+
+// runUnverifiedCleanup 启动即清理一次，之后每日执行，随 ctx 退出。
+func runUnverifiedCleanup(ctx context.Context, st store.Store, log *slog.Logger) {
+	_, _ = cleanupUnverifiedUsers(ctx, st, log)
+	t := time.NewTicker(unverifiedCleanupTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			_, _ = cleanupUnverifiedUsers(ctx, st, log)
+		}
+	}
 }

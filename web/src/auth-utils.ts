@@ -110,9 +110,70 @@ export function isCurrentMember(
   return Boolean(member.username && member.username === user.username)
 }
 
-// T2 端点尚未实现时后端通常返回 404/405/501，前端给出明确提示而非误报失败。
-export function isT2Unavailable(err: unknown): boolean {
-  return err instanceof ApiError && (err.status === 404 || err.status === 405 || err.status === 501)
+export const MAX_PENDING_INVITES = 20
+export const MAX_INVITE_USES = 20
+export const MAX_API_TOKENS = 5
+
+export function apiErrorCode(err: unknown): string {
+  if (!(err instanceof ApiError)) return ''
+  return (err.code || '').trim().toLowerCase().replace(/\s+/g, '_')
+}
+
+// 邀请角色上限：owner 可授 admin/operator/viewer，admin 仅可授 operator/viewer；永不授 owner。
+export function inviteRoleOptions(role?: TeamRole | null): TeamRole[] {
+  if (role === 'owner') return ['admin', 'operator', 'viewer']
+  if (role === 'admin') return ['operator', 'viewer']
+  return []
+}
+
+// 邀请明文链接：令牌放 fragment，避免进入 nginx 日志/Referrer。
+export function inviteLink(token: string, origin = ''): string {
+  return `${origin}/invite#${token}`
+}
+
+const INVITE_CREATE_ERROR_TEXT: Record<string, string> = {
+  limit_exceeded: `邀请创建失败：待用邀请已达上限（每团队最多 ${MAX_PENDING_INVITES} 个）`,
+  forbidden: '仅主管理员或管理员可创建邀请',
+  invalid_role: '不能邀请该角色；admin 仅可授 operator/viewer，且不可授 owner',
+}
+
+export function inviteCreateErrorMessage(err: unknown): string {
+  const mapped = INVITE_CREATE_ERROR_TEXT[apiErrorCode(err)]
+  if (mapped) return mapped
+  return (err as Error)?.message || '创建邀请失败'
+}
+
+const INVITE_ACCEPT_ERROR_TEXT: Record<string, string> = {
+  invalid_token: '邀请链接无效或已被撤销',
+  invalid_invite: '邀请链接无效或已被撤销',
+  invite_invalid: '邀请链接无效或已被撤销',
+  expired: '邀请链接已过期',
+  invite_expired: '邀请链接已过期',
+  token_expired: '邀请链接已过期',
+  exhausted: '邀请使用次数已用尽',
+  invite_exhausted: '邀请使用次数已用尽',
+  token_exhausted: '邀请使用次数已用尽',
+  uses_exhausted: '邀请使用次数已用尽',
+  limit_exceeded: '无法加入：团队成员数或你加入的团队数已达上限',
+  already_member: '你已是该团队成员',
+}
+
+export function inviteAcceptErrorMessage(err: unknown): string {
+  const mapped = INVITE_ACCEPT_ERROR_TEXT[apiErrorCode(err)]
+  if (mapped) return mapped
+  return (err as Error)?.message || '邀请链接无效或已过期'
+}
+
+export function recoveryCodesText(codes: string[], username?: string): string {
+  const who = username ? `（${username}）` : ''
+  return [
+    `overlink 双因素认证恢复码${who}`,
+    '每个恢复码仅可使用一次，请离线妥善保存。',
+    '恢复码为 32 字节随机生成的长字符串（含连字符），请完整复制。',
+    '',
+    ...codes,
+    '',
+  ].join('\n')
 }
 
 export function saveInviteToken(token: string): void {

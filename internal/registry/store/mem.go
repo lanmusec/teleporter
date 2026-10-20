@@ -38,11 +38,23 @@ type Mem struct {
 	teams    map[uint64]Team
 	nextTeam uint64
 	members  map[uint64]map[uint64]TeamMember // teamID → userID → member
-	invites  map[uint64]*memInvite            // invite id → invite（T2 端点尚未暴露）
+	invites  map[uint64]*memInvite            // invite id → invite
 	inviteID map[string]*memInvite            // string(tokenHash) → invite
 	nextInv  uint64
 
-	audit []AuditEvent
+	apiTokens   map[uint64]*memAPIToken // id → token
+	apiTokenIdx map[string]*memAPIToken // string(tokenHash) → token
+	nextAPITok  uint64
+
+	recovery map[uint64]map[string]*time.Time // userID → string(codeHash) → used_at (nil=unused)
+
+	audit     []AuditEvent
+	nextAudit uint64
+}
+
+type memAPIToken struct {
+	tok  APIToken
+	hash string
 }
 
 type memToken struct {
@@ -82,6 +94,9 @@ func NewMem() *Mem {
 		members:     make(map[uint64]map[uint64]TeamMember),
 		invites:     make(map[uint64]*memInvite),
 		inviteID:    make(map[string]*memInvite),
+		apiTokens:   make(map[uint64]*memAPIToken),
+		apiTokenIdx: make(map[string]*memAPIToken),
+		recovery:    make(map[uint64]map[string]*time.Time),
 	}
 }
 
@@ -187,6 +202,12 @@ func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	if _, ok := m.networks[uid]; !ok {
 		return ErrNotFound
 	}
+	m.deleteNetworkLocked(uid)
+	return nil
+}
+
+// deleteNetworkLocked 删除网络及其节点/令牌/known_peers/节点配置/ACL（调用方持写锁）。
+func (m *Mem) deleteNetworkLocked(uid uint64) {
 	delete(m.networks, uid)
 	for id, n := range m.nodes {
 		if n.NetworkUID == uid {
@@ -217,7 +238,6 @@ func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	}
 	m.acl = kept
 	m.revision++
-	return nil
 }
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
@@ -997,6 +1017,13 @@ func (m *Mem) DeleteTeam(_ context.Context, id uint64) error {
 			return ErrNotEmpty
 		}
 	}
+	// 仅允许删除"除 owner 外无其他成员"的团队（与 PG 行锁语义一致：整个
+	// 检查与删除都在 m.mu 内完成）。
+	for _, mem := range m.members[id] {
+		if mem.Role != RoleOwner {
+			return ErrNotEmpty
+		}
+	}
 	delete(m.teams, id)
 	delete(m.members, id)
 	for iid, mi := range m.invites {
@@ -1009,7 +1036,7 @@ func (m *Mem) DeleteTeam(_ context.Context, id uint64) error {
 }
 
 func (m *Mem) CreateTeamInvite(_ context.Context, inv TeamInvite, tokenHash []byte) (uint64, error) {
-	if inv.TeamID == 0 || !memberRoleValid(inv.Role) || inv.ExpiresAt.IsZero() {
+	if inv.TeamID == 0 || !memberRoleValid(inv.Role) || inv.ExpiresAt.IsZero() || inv.UsesLeft <= 0 {
 		return 0, ErrInvalidArgument
 	}
 	m.mu.Lock()
@@ -1017,6 +1044,10 @@ func (m *Mem) CreateTeamInvite(_ context.Context, inv TeamInvite, tokenHash []by
 	if _, ok := m.teams[inv.TeamID]; !ok {
 		return 0, ErrNotFound
 	}
+	return m.insertInviteLocked(inv, tokenHash)
+}
+
+func (m *Mem) insertInviteLocked(inv TeamInvite, tokenHash []byte) (uint64, error) {
 	key := string(tokenHash)
 	if _, ok := m.inviteID[key]; ok {
 		return 0, ErrExists
@@ -1030,6 +1061,108 @@ func (m *Mem) CreateTeamInvite(_ context.Context, inv TeamInvite, tokenHash []by
 	m.invites[inv.ID] = mi
 	m.inviteID[key] = mi
 	return inv.ID, nil
+}
+
+func (m *Mem) CreateTeamInviteCapped(_ context.Context, inv TeamInvite, tokenHash []byte, maxPending int) (uint64, error) {
+	if inv.TeamID == 0 || !memberRoleValid(inv.Role) || inv.ExpiresAt.IsZero() || inv.UsesLeft <= 0 {
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[inv.TeamID]; !ok {
+		return 0, ErrNotFound
+	}
+	if key := string(tokenHash); m.inviteID[key] != nil {
+		return 0, ErrExists
+	}
+	if maxPending > 0 {
+		n := 0
+		for _, mi := range m.invites {
+			if mi.inv.TeamID == inv.TeamID && mi.inv.UsesLeft > 0 {
+				n++
+			}
+		}
+		if n >= maxPending {
+			return 0, ErrLimit
+		}
+	}
+	return m.insertInviteLocked(inv, tokenHash)
+}
+
+func (m *Mem) ListTeamInvites(_ context.Context, teamID uint64) ([]TeamInvite, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return nil, ErrNotFound
+	}
+	out := make([]TeamInvite, 0)
+	for _, mi := range m.invites {
+		if mi.inv.TeamID == teamID {
+			out = append(out, mi.inv)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) DeleteTeamInvite(_ context.Context, teamID, inviteID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mi, ok := m.invites[inviteID]
+	if !ok || mi.inv.TeamID != teamID {
+		return ErrNotFound
+	}
+	delete(m.invites, inviteID)
+	delete(m.inviteID, mi.hash)
+	return nil
+}
+
+func (m *Mem) AcceptTeamInvite(_ context.Context, tokenHash []byte, userID uint64, now time.Time,
+	maxMembers, maxTeams int, capped bool) (TeamInvite, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mi, ok := m.inviteID[string(tokenHash)]
+	if !ok {
+		return TeamInvite{}, false, ErrNotFound
+	}
+	u, ok := m.users[userID]
+	if !ok {
+		return TeamInvite{}, false, ErrNotFound
+	}
+	if u.Disabled {
+		return TeamInvite{}, false, ErrUserDisabled
+	}
+	inv := mi.inv
+	if !now.Before(inv.ExpiresAt) {
+		return TeamInvite{}, false, ErrTokenExpired
+	}
+	// 已是成员：幂等成功，不扣减 uses（即使邀请已被他人用尽）。
+	if _, member := m.members[inv.TeamID][userID]; member {
+		return inv, true, nil
+	}
+	if capped && maxTeams > 0 {
+		n := 0
+		for _, members := range m.members {
+			if _, ok := members[userID]; ok {
+				n++
+			}
+		}
+		if n >= maxTeams {
+			return TeamInvite{}, false, ErrLimit
+		}
+	}
+	if capped && maxMembers > 0 && len(m.members[inv.TeamID]) >= maxMembers {
+		return TeamInvite{}, false, ErrLimit
+	}
+	if inv.UsesLeft <= 0 {
+		return TeamInvite{}, false, ErrTokenExhausted
+	}
+	m.members[inv.TeamID][userID] = TeamMember{
+		TeamID: inv.TeamID, UserID: userID, Role: inv.Role, JoinedAt: now,
+	}
+	mi.inv.UsesLeft--
+	inv.UsesLeft--
+	return inv, false, nil
 }
 
 func (m *Mem) CountTeamInvites(_ context.Context, teamID uint64) (int, error) {
@@ -1257,6 +1390,282 @@ func (m *Mem) DeleteTeamInvitesCreatedBy(_ context.Context, teamID, userID uint6
 	return n, nil
 }
 
+// —— API Token ——
+
+func (m *Mem) CreateAPITokenCapped(_ context.Context, tok APIToken, tokenHash []byte, maxPerUserTeam int) (uint64, error) {
+	if tok.UserID == 0 || tok.TeamID == 0 {
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[tok.UserID]; !ok {
+		return 0, ErrNotFound
+	}
+	if _, ok := m.teams[tok.TeamID]; !ok {
+		return 0, ErrNotFound
+	}
+	if maxPerUserTeam > 0 {
+		n := 0
+		for _, at := range m.apiTokens {
+			if at.tok.UserID == tok.UserID && at.tok.TeamID == tok.TeamID {
+				n++
+			}
+		}
+		if n >= maxPerUserTeam {
+			return 0, ErrLimit
+		}
+	}
+	key := string(tokenHash)
+	if _, ok := m.apiTokenIdx[key]; ok {
+		return 0, ErrExists
+	}
+	m.nextAPITok++
+	tok.ID = m.nextAPITok
+	if tok.CreatedAt.IsZero() {
+		tok.CreatedAt = time.Now()
+	}
+	if tok.ExpiresAt != nil {
+		t := *tok.ExpiresAt
+		tok.ExpiresAt = &t
+	}
+	if tok.LastUsedAt != nil {
+		t := *tok.LastUsedAt
+		tok.LastUsedAt = &t
+	}
+	mat := &memAPIToken{tok: tok, hash: key}
+	m.apiTokens[tok.ID] = mat
+	m.apiTokenIdx[key] = mat
+	return tok.ID, nil
+}
+
+func (m *Mem) ListAPITokens(_ context.Context, userID, teamID uint64) ([]APIToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]APIToken, 0)
+	for _, at := range m.apiTokens {
+		if at.tok.UserID == userID && at.tok.TeamID == teamID {
+			out = append(out, cloneAPIToken(at.tok))
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) DeleteAPIToken(_ context.Context, userID, teamID, id uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	at, ok := m.apiTokens[id]
+	if !ok || at.tok.UserID != userID || at.tok.TeamID != teamID {
+		return ErrNotFound
+	}
+	delete(m.apiTokens, id)
+	delete(m.apiTokenIdx, at.hash)
+	return nil
+}
+
+func (m *Mem) GetAPITokenByHash(_ context.Context, tokenHash []byte) (APIToken, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	at, ok := m.apiTokenIdx[string(tokenHash)]
+	if !ok {
+		return APIToken{}, ErrNotFound
+	}
+	return cloneAPIToken(at.tok), nil
+}
+
+func (m *Mem) TouchAPIToken(_ context.Context, id uint64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mat, ok := m.apiTokens[id]
+	if !ok {
+		return ErrNotFound
+	}
+	t := at
+	mat.tok.LastUsedAt = &t
+	return nil
+}
+
+func (m *Mem) DeleteAPITokensForUser(_ context.Context, userID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, at := range m.apiTokens {
+		if at.tok.UserID == userID {
+			delete(m.apiTokens, id)
+			delete(m.apiTokenIdx, at.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) DeleteAPITokensForUserTeam(_ context.Context, userID, teamID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, at := range m.apiTokens {
+		if at.tok.UserID == userID && at.tok.TeamID == teamID {
+			delete(m.apiTokens, id)
+			delete(m.apiTokenIdx, at.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func cloneAPIToken(t APIToken) APIToken {
+	if t.ExpiresAt != nil {
+		v := *t.ExpiresAt
+		t.ExpiresAt = &v
+	}
+	if t.LastUsedAt != nil {
+		v := *t.LastUsedAt
+		t.LastUsedAt = &v
+	}
+	return t
+}
+
+// —— TOTP 恢复码 ——
+
+func (m *Mem) SetUserRecoveryCodes(_ context.Context, userID uint64, codeHashes [][]byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[userID]; !ok {
+		return ErrNotFound
+	}
+	codes := make(map[string]*time.Time, len(codeHashes))
+	for _, h := range codeHashes {
+		codes[string(h)] = nil
+	}
+	m.recovery[userID] = codes
+	return nil
+}
+
+func (m *Mem) ConsumeRecoveryCode(_ context.Context, userID uint64, codeHash []byte, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	codes := m.recovery[userID]
+	used, ok := codes[string(codeHash)]
+	if !ok || used != nil {
+		return ErrNotFound
+	}
+	t := now
+	codes[string(codeHash)] = &t
+	return nil
+}
+
+func (m *Mem) DeleteUserRecoveryCodes(_ context.Context, userID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.recovery, userID)
+	return nil
+}
+
+// —— 未验证账号清理 ——
+
+// DeleteUnverifiedUsersBefore 删除 email_verified=false 且 created_at<before 的用户。
+// 决策：
+//   - 仍是任一非个人团队 owner 的用户跳过（删除会产生无 owner 团队，破坏启动
+//     不变量；这类用户交由人工/平台处理）。
+//   - 其拥有的个人团队（连同网络与级联资源）一并删除：个人团队按设计单成员，
+//     未验证用户也无法通过业务 API 邀请他人，因此不会踢出其他成员。
+//   - 其余团队成员关系/FK 引用按 PG 语义级联或置空（created_by → 0）。
+//   - 审计保留（不随用户删除）。
+func (m *Mem) DeleteUnverifiedUsersBefore(_ context.Context, before time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var candidates []uint64
+	for id, u := range m.users {
+		if u.EmailVerified || !u.CreatedAt.Before(before) {
+			continue
+		}
+		ownsOrg := false
+		for teamID, members := range m.members {
+			if mem, ok := members[id]; ok && mem.Role == RoleOwner && m.teams[teamID].Kind != TeamPersonal {
+				ownsOrg = true
+				break
+			}
+		}
+		if !ownsOrg {
+			candidates = append(candidates, id)
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i] < candidates[j] })
+
+	for _, id := range candidates {
+		// 删除该用户拥有的个人团队（连同其网络；个人团队正常情况下无网络，
+		// 这里为防御不一致数据而级联清理）。
+		for teamID, members := range m.members {
+			mem, ok := members[id]
+			if !ok || mem.Role != RoleOwner || m.teams[teamID].Kind != TeamPersonal {
+				continue
+			}
+			var netUIDs []uint64
+			for uid, n := range m.networks {
+				if n.TeamID == teamID {
+					netUIDs = append(netUIDs, uid)
+				}
+			}
+			for _, uid := range netUIDs {
+				m.deleteNetworkLocked(uid)
+			}
+			m.deleteTeamCascadeLocked(teamID)
+		}
+		delete(m.users, id)
+		for tid, mt := range m.userToken {
+			if mt.tok.UserID == id {
+				delete(m.userToken, tid)
+			}
+		}
+		delete(m.recovery, id)
+		for tid, at := range m.apiTokens {
+			if at.tok.UserID == id {
+				delete(m.apiTokens, tid)
+				delete(m.apiTokenIdx, at.hash)
+			}
+		}
+		for _, members := range m.members {
+			delete(members, id)
+		}
+		// PG 外键为 ON DELETE SET NULL：与用户关联的创建者引用置 0。
+		for _, mt := range m.tokens {
+			if mt.tok.CreatedBy == id {
+				mt.tok.CreatedBy = 0
+			}
+		}
+		for _, mi := range m.invites {
+			if mi.inv.CreatedBy == id {
+				mi.inv.CreatedBy = 0
+			}
+		}
+		for tid, t := range m.teams {
+			if t.CreatedBy == id {
+				t.CreatedBy = 0
+				m.teams[tid] = t
+			}
+		}
+	}
+	return len(candidates), nil
+}
+
+// deleteTeamCascadeLocked 删除团队及其成员/邀请/API Token（调用方持写锁）。
+func (m *Mem) deleteTeamCascadeLocked(teamID uint64) {
+	delete(m.teams, teamID)
+	delete(m.members, teamID)
+	for iid, mi := range m.invites {
+		if mi.inv.TeamID == teamID {
+			delete(m.invites, iid)
+			delete(m.inviteID, mi.hash)
+		}
+	}
+	for tid, at := range m.apiTokens {
+		if at.tok.TeamID == teamID {
+			delete(m.apiTokens, tid)
+			delete(m.apiTokenIdx, at.hash)
+		}
+	}
+}
+
 func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1266,6 +1675,29 @@ func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	if ev.Roles == nil {
 		ev.Roles = []string{}
 	}
+	m.nextAudit++
+	ev.ID = m.nextAudit
 	m.audit = append(m.audit, ev)
 	return nil
+}
+
+func (m *Mem) ListTeamAudit(_ context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error) {
+	limit = clampAuditLimit(limit)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]AuditEvent, 0)
+	for _, ev := range m.audit {
+		if ev.TeamID != teamID || teamID == 0 { // teamID=0 为账户级，团队查询不得返回
+			continue
+		}
+		if beforeID > 0 && ev.ID >= beforeID {
+			continue
+		}
+		out = append(out, ev)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
 }

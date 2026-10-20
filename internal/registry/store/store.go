@@ -291,8 +291,9 @@ type APIToken struct {
 }
 
 // AuditEvent 是一条 append-only 审计记录（T1 由恢复 CLI 写入；HTTP 审计为 T2）。
-// TeamID=0 表示账户级事件。
+// TeamID=0 表示账户级事件。ID 由存储分配（单调递增），用于团队审计分页。
 type AuditEvent struct {
+	ID          uint64         `json:"id"`
 	At          time.Time      `json:"at"`
 	TeamID      uint64         `json:"team_id,omitempty"`
 	ActorUserID uint64         `json:"actor_user_id,omitempty"`
@@ -336,6 +337,22 @@ var ErrLimit = errors.New("store: limit exceeded")
 // normalizeEmail 统一小写并去空白；空值表示未设置邮箱。
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// 审计查询分页：limit 缺省 100，硬上限 500（防止一次拉取过多）。
+const (
+	defaultAuditLimit = 100
+	maxAuditLimit     = 500
+)
+
+func clampAuditLimit(limit int) int {
+	if limit <= 0 {
+		return defaultAuditLimit
+	}
+	if limit > maxAuditLimit {
+		return maxAuditLimit
+	}
+	return limit
 }
 
 type Store interface {
@@ -470,11 +487,26 @@ type Store interface {
 	GetTeam(ctx context.Context, id uint64) (Team, error)
 	ListTeamsForUser(ctx context.Context, userID uint64) ([]Team, error)
 	UpdateTeam(ctx context.Context, id uint64, name string) error
-	// DeleteTeam 删除团队（须无网络、无未使用的邀请）；成员/邀请/API Token 级联删除。
+	// DeleteTeam 删除团队（须无网络、无未使用的邀请、除 owner 外无其他成员）；
+	// 成员/邀请/API Token 级联删除。检查在团队行锁内完成，避免与并发成员变更竞态。
 	DeleteTeam(ctx context.Context, id uint64) error
 	// CreateTeamInvite 写入邀请记录（tokenHash 为明文邀请令牌的 sha256）。
-	// T1 仅用于离职回收与测试；邀请 HTTP 端点为 T2。
+	// role 仅 admin/operator/viewer；team 不存在 → ErrNotFound；哈希重复 → ErrExists。
 	CreateTeamInvite(ctx context.Context, inv TeamInvite, tokenHash []byte) (uint64, error)
+	// CreateTeamInviteCapped 在团队行锁 + 事务内校验待用邀请（uses_left>0）上限后
+	// 创建（saas；maxPending<=0 表示不启用上限）。超过 → ErrLimit。
+	CreateTeamInviteCapped(ctx context.Context, inv TeamInvite, tokenHash []byte, maxPending int) (uint64, error)
+	// ListTeamInvites 返回团队全部邀请（含 created_by/uses_left/expiry；不含哈希）。
+	ListTeamInvites(ctx context.Context, teamID uint64) ([]TeamInvite, error)
+	// DeleteTeamInvite 吊销团队内的邀请（团队作用域）；不存在 → ErrNotFound。
+	DeleteTeamInvite(ctx context.Context, teamID, inviteID uint64) error
+	// AcceptTeamInvite 原子接受邀请：定位哈希 → 校验用户/过期 → 已是成员则幂等
+	// 返回 (invite, true, nil) 且不扣减 uses →（capped 时）校验用户团队数与团队
+	// 成员数 → 写入成员并原子扣减 uses_left。
+	// 错误：未知/已吊销 → ErrNotFound；过期 → ErrTokenExpired；已耗尽 →
+	// ErrTokenExhausted；超限 → ErrLimit；用户禁用 → ErrUserDisabled。
+	AcceptTeamInvite(ctx context.Context, tokenHash []byte, userID uint64, now time.Time,
+		maxMembers, maxTeams int, capped bool) (TeamInvite, bool, error)
 	// CountTeamInvites 返回团队中仍可用（uses_left > 0）的邀请数。
 	CountTeamInvites(ctx context.Context, teamID uint64) (int, error)
 	ListTeamMembers(ctx context.Context, teamID uint64) ([]TeamMember, error)
@@ -504,8 +536,47 @@ type Store interface {
 	// DeleteTeamInvitesCreatedBy 撤销该用户在团队创建的邀请（离职回收/T2 预留）。
 	DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userID uint64) (int, error)
 
+	// —— API Token（机器凭据；角色每次请求实时解析）——
+
+	// CreateAPITokenCapped 在 (user, team) 行锁 + 事务内校验该用户在该团队的
+	// API Token 数上限后创建（saas；maxPerUserTeam<=0 表示不启用上限）。
+	// tokenHash 为明文令牌的 sha256；哈希重复 → ErrExists；超过 → ErrLimit。
+	CreateAPITokenCapped(ctx context.Context, tok APIToken, tokenHash []byte, maxPerUserTeam int) (uint64, error)
+	// ListAPITokens 返回该用户在该团队的令牌（不含哈希），按 id 升序。
+	ListAPITokens(ctx context.Context, userID, teamID uint64) ([]APIToken, error)
+	// DeleteAPIToken 吊销 (user, team) 作用域内的令牌；不存在 → ErrNotFound。
+	DeleteAPIToken(ctx context.Context, userID, teamID, id uint64) error
+	// GetAPITokenByHash 按哈希解析令牌（返回 id/user/team/expiry/last_used，无哈希）。
+	// 是否过期由调用方判断。
+	GetAPITokenByHash(ctx context.Context, tokenHash []byte) (APIToken, error)
+	// TouchAPIToken 更新 last_used_at；不存在 → ErrNotFound。
+	TouchAPIToken(ctx context.Context, id uint64, at time.Time) error
+	// DeleteAPITokensForUser 删除该用户全部 API Token（密码重置/禁用），返回条数。
+	DeleteAPITokensForUser(ctx context.Context, userID uint64) (int, error)
+	// DeleteAPITokensForUserTeam 删除该用户在该团队的全部 API Token，返回条数。
+	DeleteAPITokensForUserTeam(ctx context.Context, userID, teamID uint64) (int, error)
+
+	// —— TOTP 恢复码（仅存哈希、单次使用）——
+
+	// SetUserRecoveryCodes 全量替换该用户的恢复码（先删后插，幂等）。
+	SetUserRecoveryCodes(ctx context.Context, userID uint64, codeHashes [][]byte) error
+	// ConsumeRecoveryCode 原子单次消费；未知/已用 → ErrNotFound。
+	ConsumeRecoveryCode(ctx context.Context, userID uint64, codeHash []byte, now time.Time) error
+	// DeleteUserRecoveryCodes 删除该用户全部恢复码（幂等）。
+	DeleteUserRecoveryCodes(ctx context.Context, userID uint64) error
+
+	// —— 清理 ——
+
+	// DeleteUnverifiedUsersBefore 删除 email_verified=false 且 created_at<before 的
+	// 用户，返回删除用户数。所属个人团队一并删除（详见实现注释）；仍为某非个人
+	// 团队 owner 的用户被跳过，避免产生无 owner 团队。
+	DeleteUnverifiedUsersBefore(ctx context.Context, before time.Time) (int, error)
+
 	// AppendAudit 追加一条审计记录（append-only；失败不应阻断业务，由调用方记录）。
 	AppendAudit(ctx context.Context, ev AuditEvent) error
+	// ListTeamAudit 返回团队维度审计（不含账户级行），按 id 降序；limit 默认
+	// 100、上限 500；beforeID>0 时仅返回 id<beforeID 的记录（分页）。
+	ListTeamAudit(ctx context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error)
 
 	Close() error
 }

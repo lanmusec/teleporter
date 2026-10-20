@@ -1,14 +1,19 @@
 import { describe, expect, it } from 'vitest'
 import { ApiError } from './api'
 import {
+  apiErrorCode,
   canAdmin,
   canOperate,
+  inviteAcceptErrorMessage,
+  inviteCreateErrorMessage,
+  inviteLink,
+  inviteRoleOptions,
   isCurrentMember,
   isOwnerRole,
-  isT2Unavailable,
   loginErrorMessage,
   normalizeMember,
   parseFragmentToken,
+  recoveryCodesText,
   roleLabel,
 } from './auth-utils'
 
@@ -91,11 +96,39 @@ describe('isCurrentMember', () => {
   })
 })
 
-describe('isT2Unavailable', () => {
-  it('treats 404/405/501 as not-yet-implemented', () => {
-    expect(isT2Unavailable(new ApiError(404, 'not found'))).toBe(true)
-    expect(isT2Unavailable(new ApiError(501, 'not implemented'))).toBe(true)
-    expect(isT2Unavailable(new ApiError(403, 'forbidden'))).toBe(false)
-    expect(isT2Unavailable(new Error('boom'))).toBe(false)
+describe('invite helpers', () => {
+  it('caps assignable invite roles by actor role and never includes owner', () => {
+    expect(inviteRoleOptions('owner')).toEqual(['admin', 'operator', 'viewer'])
+    expect(inviteRoleOptions('admin')).toEqual(['operator', 'viewer'])
+    expect(inviteRoleOptions('operator')).toEqual([])
+    expect(inviteRoleOptions('viewer')).toEqual([])
+    expect(inviteRoleOptions(null)).toEqual([])
+    for (const r of ['owner', 'admin'] as const) {
+      expect(inviteRoleOptions(r)).not.toContain('owner')
+    }
+  })
+
+  it('builds fragment invite links', () => {
+    expect(inviteLink('abc', 'https://console.example')).toBe('https://console.example/invite#abc')
+    expect(inviteLink('a b')).toBe('/invite#a b')
+  })
+
+  it('maps create/accept errors including limits and terminal states', () => {
+    expect(apiErrorCode(new ApiError(409, 'x', 'limit_exceeded'))).toBe('limit_exceeded')
+    expect(inviteCreateErrorMessage(new ApiError(409, 'x', 'limit_exceeded'))).toContain('20')
+    expect(inviteCreateErrorMessage(new ApiError(400, 'x', 'invalid_role'))).toContain('admin')
+    expect(inviteAcceptErrorMessage(new ApiError(400, 'x', 'invalid_token'))).toContain('无效')
+    expect(inviteAcceptErrorMessage(new ApiError(400, 'x', 'invite_expired'))).toContain('过期')
+    expect(inviteAcceptErrorMessage(new ApiError(400, 'x', 'uses_exhausted'))).toContain('用尽')
+    expect(inviteAcceptErrorMessage(new ApiError(409, 'x', 'limit_exceeded'))).toContain('上限')
+    expect(inviteAcceptErrorMessage(new ApiError(500, '服务器繁忙'))).toBe('服务器繁忙')
+  })
+
+  it('formats recovery codes for offline storage', () => {
+    const text = recoveryCodesText(['A1', 'B2'], 'alice')
+    expect(text).toContain('alice')
+    expect(text).toContain('A1')
+    expect(text).toContain('B2')
+    expect(text).toContain('一次')
   })
 })

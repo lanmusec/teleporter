@@ -3,7 +3,7 @@ import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button, Form, Input } from 'antd'
 import { ApiError } from '../api'
 import { useAuth } from '../auth'
-import { loginErrorMessage } from '../auth-utils'
+import { apiErrorCode, loadInviteToken, loginErrorMessage } from '../auth-utils'
 import AuthShell from '../components/AuthShell'
 import type { LoginPayload } from '../types'
 
@@ -18,8 +18,10 @@ export default function Login() {
   const { authed, login, methods } = useAuth()
   const nav = useNavigate()
   const location = useLocation()
+  // 若存在待接受的邀请令牌（/invite 跳转登录前保存），登录后优先完成邀请。
   const dest =
-    (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ?? '/'
+    (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ??
+    (loadInviteToken() ? '/invite' : '/')
 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -47,11 +49,12 @@ export default function Login() {
       nav(dest, { replace: true })
     } catch (e) {
       const ae = e as ApiError
-      const code = (ae.code || ae.message || '').toLowerCase()
-      if (code.includes('totp_required') || code.includes('totp required')) {
+      const code = apiErrorCode(ae) || (ae.message || '').toLowerCase()
+      if (code.includes('totp_required')) {
         setNeedTotp(true)
         setErr('该账号已启用双因素认证，请输入动态验证码或恢复码')
       } else {
+        if (code.includes('invalid_totp') || code.includes('invalid_recovery_code')) setNeedTotp(true)
         setErr(loginErrorMessage(ae.code || ae.message))
       }
     } finally {
@@ -61,7 +64,8 @@ export default function Login() {
 
   const isPrivate = methods?.deployment_mode === 'private'
   const signupEnabled = !isPrivate && methods?.signup_enabled === true
-  const resetEnabled = !isPrivate && methods?.reset_enabled === true
+  // 找回入口由 methods 驱动（private 下后端通常为 false）。
+  const resetEnabled = methods?.reset_enabled === true
 
   return (
     <AuthShell
@@ -111,7 +115,7 @@ export default function Login() {
         {needTotp && (
           <div style={{ marginTop: -12, marginBottom: 12 }}>
             <Button type="link" size="small" style={{ padding: 0 }} onClick={() => setRecoveryMode((x) => !x)}>
-              {recoveryMode ? '改用动态验证码' : '使用恢复码登录'}
+              {recoveryMode ? '改用动态验证码' : '使用恢复码'}
             </Button>
           </div>
         )}

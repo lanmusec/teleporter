@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
@@ -102,6 +103,8 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "team payload", err)
 			return
 		}
+		a.auditWithRoles(ctx, r, teamID, si.User.ID, si.User.Username, store.RoleOwner,
+			"team.create", fmt.Sprintf("team:%d", teamID), map[string]any{"name": name})
 		log.Info("team created", "user", si.User.Username, "team_id", teamID, "name", name)
 		writeJSON(w, http.StatusOK, payload)
 	})
@@ -131,6 +134,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "update team", err)
 			return
 		}
+		a.audit(r, team.ID, "team.update", fmt.Sprintf("team:%d", team.ID), map[string]any{"name": name})
 		log.Info("team renamed", "user", userOf(r), "team_id", team.ID, "name", name)
 		writeJSON(w, http.StatusOK, map[string]any{"team": teamView{ID: team.ID, Name: name, Kind: team.Kind, Role: store.RoleOwner}})
 	})
@@ -171,7 +175,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			if errors.Is(err, store.ErrNotEmpty) {
 				writeJSON(w, http.StatusConflict, map[string]string{
 					"error":   "team_not_empty",
-					"message": "团队仍有网络或未使用的邀请，无法删除",
+					"message": "团队仍有网络、未使用的邀请或其他成员，无法删除",
 				})
 				return
 			}
@@ -186,6 +190,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		if si.Session.ActiveTeamID == team.ID {
 			clearSessionCookie(w, a.secure)
 		}
+		a.audit(r, team.ID, "team.delete", fmt.Sprintf("team:%d", team.ID), map[string]any{"name": team.Name})
 		log.Info("team deleted", "user", userOf(r), "team_id", team.ID)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": team.ID})
 	})
@@ -222,6 +227,8 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			return
 		}
 		// 角色每次请求实时解析；不撤销任何会话。
+		a.audit(r, team.ID, "team.transfer_owner", fmt.Sprintf("team:%d", team.ID),
+			map[string]any{"new_owner_user_id": req.UserID})
 		log.Info("team owner transferred", "user", userOf(r), "team_id", team.ID, "new_owner", req.UserID)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -307,6 +314,8 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 				log.Warn("revoke member invites", "team_id", team.ID, "user_id", uid, "err", err)
 			}
 		}
+		a.audit(r, team.ID, "member.role", fmt.Sprintf("user:%d", uid),
+			map[string]any{"role": string(req.Role)})
 		log.Info("team member role changed", "user", userOf(r), "team_id", team.ID, "member", uid, "role", req.Role)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -350,8 +359,13 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "remove team member", err)
 			return
 		}
-		// 离职回收：该团队会话 + 其创建的 enroll token / 邀请（API Token 为 T2）。
+		// 离职回收：该团队会话 + API Token + 其创建的 enroll token / 邀请。
 		a.revokeTeamSessions(team.ID, uid, "")
+		if n, err := s.DeleteAPITokensForUserTeam(r.Context(), uid, team.ID); err != nil {
+			log.Warn("revoke member api tokens", "team_id", team.ID, "user_id", uid, "err", err)
+		} else if n > 0 {
+			log.Info("member api tokens revoked", "team_id", team.ID, "user_id", uid, "count", n)
+		}
 		if n, err := s.DeleteTokensCreatedBy(r.Context(), team.ID, uid); err != nil {
 			log.Warn("revoke member enroll tokens", "team_id", team.ID, "user_id", uid, "err", err)
 		} else if n > 0 {
@@ -363,6 +377,11 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		if self && si.Session.ActiveTeamID == team.ID {
 			clearSessionCookie(w, a.secure)
 		}
+		action := "member.remove"
+		if self {
+			action = "member.leave"
+		}
+		a.audit(r, team.ID, action, fmt.Sprintf("user:%d", uid), map[string]any{"self": self})
 		log.Info("team member removed", "user", userOf(r), "team_id", team.ID, "member", uid, "self", self)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -393,6 +412,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 				"disabled":             u.Disabled,
 				"email_verified":       u.EmailVerified,
 				"must_change_password": u.MustChangePassword,
+				"totp_enabled":         u.TOTPEnabled,
 			})
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"users": out})
@@ -462,6 +482,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			return
 		}
 		u.ID = uid
+		a.audit(r, team.ID, "user.create", fmt.Sprintf("user:%d", uid), map[string]any{"role": string(req.Role), "username": username})
 		log.Info("private user created", "actor", userOf(r), "user", username, "team_id", team.ID, "role", req.Role)
 		writeJSON(w, http.StatusOK, map[string]any{"user": map[string]any{
 			"id":                   u.ID,
@@ -471,6 +492,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			"disabled":             false,
 			"email_verified":       true,
 			"must_change_password": true,
+			"totp_enabled":         false,
 		}})
 	})
 
@@ -517,6 +539,12 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			log.Warn("set must_change_password", "user_id", uid, "err", err)
 		}
 		a.revokeUserSessions(uid, "")
+		if n, err := s.DeleteAPITokensForUser(r.Context(), uid); err != nil {
+			log.Warn("admin reset: revoke api tokens", "user_id", uid, "err", err)
+		} else if n > 0 {
+			log.Info("api tokens revoked on admin reset", "user_id", uid, "count", n)
+		}
+		a.audit(r, team.ID, "user.reset_password", fmt.Sprintf("user:%d", uid), nil)
 		log.Info("private user password reset", "actor", userOf(r), "user_id", uid)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
@@ -569,6 +597,11 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		}
 		if *req.Disabled {
 			a.revokeUserSessions(uid, "")
+			if n, err := s.DeleteAPITokensForUser(r.Context(), uid); err != nil {
+				log.Warn("disable user: revoke api tokens", "user_id", uid, "err", err)
+			} else if n > 0 {
+				log.Info("api tokens revoked on disable", "user_id", uid, "count", n)
+			}
 			// 离职凭据回收：该用户加入的每个团队里，其创建的 enroll token 与
 			// 邀请一并撤销（设计 §4：账号禁用同成员移除）。
 			teams, err := s.ListTeamsForUser(r.Context(), uid)
@@ -586,6 +619,11 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 				}
 			}
 		}
+		action := "user.enable"
+		if *req.Disabled {
+			action = "user.disable"
+		}
+		a.audit(r, team.ID, action, fmt.Sprintf("user:%d", uid), nil)
 		log.Info("private user disabled flag changed", "actor", userOf(r), "user_id", uid, "disabled", *req.Disabled)
 		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"mime"
 	"net"
@@ -10,27 +11,51 @@ import (
 )
 
 // deliver 发送一封纯文本邮件：优先使用注入的 SendMail，否则走 SMTP。
-func (a *authState) deliver(to, subject, body string) error {
+// ctx 是硬性取消信号：真实 SMTP 通过 DialContext + deadline + 连接关闭响应；
+// 注入实现必须尊重 ctx（否则最多占用一个有界发送槽位，见 dispatch）。
+func (a *authState) deliver(ctx context.Context, to, subject, body string) error {
 	if a.sendMail != nil {
-		return a.sendMail(to, subject, body)
+		return a.sendMail(ctx, to, subject, body)
 	}
 	if !a.smtp.Enabled() {
 		return fmt.Errorf("smtp not configured")
 	}
-	return sendSMTP(a.smtp, to, subject, body)
+	return sendSMTP(ctx, a.smtp, to, subject, body)
 }
 
-// sendSMTP 通过 net/smtp 发送邮件（显式超时，避免登录线程被慢 SMTP 拖死）。
-func sendSMTP(cfg SMTPConfig, to, subject, body string) error {
+// sendSMTP 通过 net/smtp 发送邮件（显式超时，避免慢 SMTP 拖住调用方）。
+// 取消时由 watcher 关闭连接，使阻塞中的 net/smtp 读写立即返回；watcher
+// 在发送结束或 ctx 取消后退出，不会残留 goroutine。
+func sendSMTP(ctx context.Context, cfg SMTPConfig, to, subject, body string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	addr := net.JoinHostPort(cfg.Host, fmt.Sprint(cfg.Port))
-	conn, err := net.DialTimeout("tcp", addr, 10*time.Second)
+	dialer := net.Dialer{Timeout: 10 * time.Second}
+	conn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("smtp dial %s: %w", addr, err)
 	}
-	if err := conn.SetDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	deadline := time.Now().Add(30 * time.Second)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	if err := conn.SetDeadline(deadline); err != nil {
 		conn.Close()
 		return err
 	}
+	// 取消/超时时强制关闭连接，解除 net/smtp 的阻塞读写；停止信号保证
+	// 正常返回后 watcher 及时退出。
+	stopWatch := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = conn.Close()
+		case <-stopWatch:
+		}
+	}()
+	defer close(stopWatch)
+
 	c, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		conn.Close()

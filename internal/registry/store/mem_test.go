@@ -2,16 +2,20 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestMemStore(t *testing.T) {
 	s := NewMem()
 	testStoreBehavior(t, s)
 	testCappedLimits(t, s)
+	testT2Behavior(t, s)
 }
 
 // TestMemCapsConcurrent 验证上限检查与写入在同一锁内，不会并发超限。
@@ -45,5 +49,198 @@ func TestMemCapsConcurrent(t *testing.T) {
 	}
 	if nets, _ := s.ListNetworksByTeam(ctx, teamID); len(nets) != limit {
 		t.Fatalf("networks = %d, want %d", len(nets), limit)
+	}
+}
+
+// TestMemInviteAcceptAtomic 并发接受同一邀请：成功数恰好等于 uses_left。
+func TestMemInviteAcceptAtomic(t *testing.T) {
+	s := NewMem()
+	ctx := context.Background()
+	ownerID, err := s.CreateUser(ctx, User{Username: "inv-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "inv-team-conc", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uses = 10
+	hash := sha256.Sum256([]byte("invite-concurrent"))
+	if _, err := s.CreateTeamInvite(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: uses,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 40
+	ids := make([]uint64, workers)
+	for i := range ids {
+		id, err := s.CreateUser(ctx, User{Username: fmt.Sprintf("inv-user-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(uid uint64) {
+			defer wg.Done()
+			if _, _, err := s.AcceptTeamInvite(ctx, hash[:], uid, time.Now(), 0, 0, false); err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(ids[i])
+	}
+	wg.Wait()
+	if ok != uses {
+		t.Fatalf("accepted = %d, want %d", ok, uses)
+	}
+	if members, _ := s.ListTeamMembers(ctx, teamID); len(members) != uses+1 {
+		t.Fatalf("members = %d, want %d", len(members), uses+1)
+	}
+}
+
+// TestMemInviteAcceptCapAtomic 并发接受时成员上限不超限（事务 + 锁语义）。
+func TestMemInviteAcceptCapAtomic(t *testing.T) {
+	s := NewMem()
+	ctx := context.Background()
+	ownerID, err := s.CreateUser(ctx, User{Username: "inv-cap-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "inv-cap-team", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hash := sha256.Sum256([]byte("invite-cap-concurrent"))
+	if _, err := s.CreateTeamInvite(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: 100,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	const workers, maxMembers = 20, 5
+	ids := make([]uint64, workers)
+	for i := range ids {
+		id, err := s.CreateUser(ctx, User{Username: fmt.Sprintf("inv-cap-user-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(uid uint64) {
+			defer wg.Done()
+			if _, _, err := s.AcceptTeamInvite(ctx, hash[:], uid, time.Now(), maxMembers, 0, true); err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(ids[i])
+	}
+	wg.Wait()
+	if ok != maxMembers-1 {
+		t.Fatalf("accepted = %d, want %d", ok, maxMembers-1)
+	}
+	if members, _ := s.ListTeamMembers(ctx, teamID); len(members) != maxMembers {
+		t.Fatalf("members = %d, want %d", len(members), maxMembers)
+	}
+}
+
+// TestMemDeleteTeamMemberRace 并发添加成员 vs 删除团队：同一把大锁下二者
+// 不可能同时成功，且删除成功后不允许再写入成员。
+func TestMemDeleteTeamMemberRace(t *testing.T) {
+	ctx := context.Background()
+	for i := 0; i < 32; i++ {
+		s := NewMem()
+		ownerID, err := s.CreateUser(ctx, User{Username: fmt.Sprintf("del-race-owner-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		targetID, err := s.CreateUser(ctx, User{Username: fmt.Sprintf("del-race-member-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		teamID, err := s.CreateTeamWithOwner(ctx, Team{
+			Slug: fmt.Sprintf("del-race-team-%d", i), Kind: TeamOrg,
+		}, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var addErr, delErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			addErr = s.AddTeamMember(ctx, teamID, targetID, RoleViewer)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			delErr = s.DeleteTeam(ctx, teamID)
+		}()
+		close(start)
+		wg.Wait()
+
+		if addErr == nil && delErr == nil {
+			t.Fatalf("iteration %d: add and delete both succeeded", i)
+		}
+		if delErr == nil {
+			if !errors.Is(addErr, ErrNotFound) {
+				t.Fatalf("iteration %d: delete won but add err = %v, want ErrNotFound", i, addErr)
+			}
+			if _, err := s.GetTeam(ctx, teamID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("iteration %d: team still present after delete: %v", i, err)
+			}
+			continue
+		}
+		if !errors.Is(delErr, ErrNotEmpty) {
+			t.Fatalf("iteration %d: delete err = %v, want ErrNotEmpty", i, delErr)
+		}
+		if _, err := s.GetTeamMember(ctx, teamID, targetID); err != nil {
+			t.Fatalf("iteration %d: member missing after refused delete: %v", i, err)
+		}
+	}
+}
+
+// TestMemAPITokenCapAtomic 并发创建 API Token：成功数恰好等于上限。
+func TestMemAPITokenCapAtomic(t *testing.T) {
+	s := NewMem()
+	ctx := context.Background()
+	userID, err := s.CreateUser(ctx, User{Username: "tok-cap-user"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "tok-cap-team", Kind: TeamOrg}, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const limit = 5
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			h := sha256.Sum256([]byte(fmt.Sprintf("ol-api-conc-%d", i)))
+			_, err := s.CreateAPITokenCapped(ctx, APIToken{
+				UserID: userID, TeamID: teamID, Name: fmt.Sprintf("t%d", i),
+			}, h[:], limit)
+			if err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if ok != limit {
+		t.Fatalf("created = %d, want %d", ok, limit)
+	}
+	if toks, _ := s.ListAPITokens(ctx, userID, teamID); len(toks) != limit {
+		t.Fatalf("api tokens = %d, want %d", len(toks), limit)
 	}
 }

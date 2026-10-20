@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -35,14 +36,15 @@ func TestPostgresStore(t *testing.T) {
 	if _, err := p.db.ExecContext(ctx,
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_users, overlink_user_tokens, overlink_teams, overlink_team_members,
-			overlink_team_invites, overlink_api_tokens, overlink_audit
+			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
 			RESTART IDENTITY CASCADE;
 		 UPDATE overlink_meta SET revision = 0`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	testStoreBehavior(t, p)
 	testCappedLimits(t, p)
+	testT2Behavior(t, p)
 }
 
 // TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。
@@ -204,8 +206,8 @@ func TestPostgresDisableTransferRace(t *testing.T) {
 	if _, err := p.db.ExecContext(ctx,
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_users, overlink_user_tokens, overlink_teams, overlink_team_members,
-			overlink_team_invites, overlink_api_tokens, overlink_audit
+			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
 			RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
@@ -255,5 +257,314 @@ func TestPostgresDisableTransferRace(t *testing.T) {
 	}
 	if u.Disabled && m.Role == RoleOwner {
 		t.Fatalf("disabled owner invariant violated: user=%+v member=%+v", u, m)
+	}
+}
+
+// TestPostgresMigration0011 验证 0011：恢复码表建立、meta.admin_password_hash
+// 删除（Get/Set 兼容），且 Down/Up 可重入。
+func TestPostgresMigration0011(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	columnExists := func(name string) bool {
+		t.Helper()
+		var ok bool
+		if err := p.db.QueryRowContext(ctx, `
+			SELECT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_name = 'overlink_meta' AND column_name = $1
+			)`, name).Scan(&ok); err != nil {
+			t.Fatalf("check column %s: %v", name, err)
+		}
+		return ok
+	}
+	tableExists := func(name string) bool {
+		t.Helper()
+		var ok bool
+		if err := p.db.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1)`, name).Scan(&ok); err != nil {
+			t.Fatalf("check table %s: %v", name, err)
+		}
+		return ok
+	}
+
+	if columnExists("admin_password_hash") {
+		t.Fatal("0011 must drop overlink_meta.admin_password_hash")
+	}
+	if !tableExists("overlink_user_recovery_codes") {
+		t.Fatal("0011 must create overlink_user_recovery_codes")
+	}
+	// 缺失列容错：bootstrap 读取返回空串；写入为 no-op。
+	if h, err := p.GetAdminPasswordHash(ctx); err != nil || h != "" {
+		t.Fatalf("GetAdminPasswordHash after drop = %q, %v; want empty/nil", h, err)
+	}
+	if err := p.SetAdminPasswordHash(ctx, "legacy"); err != nil {
+		t.Fatalf("SetAdminPasswordHash after drop = %v, want nil (no-op)", err)
+	}
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownTo(p.db, "migrations", 10); err != nil {
+		t.Fatalf("0011 Down: %v", err)
+	}
+	if !columnExists("admin_password_hash") {
+		t.Fatal("0011 Down must restore overlink_meta.admin_password_hash")
+	}
+	if tableExists("overlink_user_recovery_codes") {
+		t.Fatal("0011 Down must drop overlink_user_recovery_codes")
+	}
+	if err := goose.Up(p.db, "migrations"); err != nil {
+		t.Fatalf("0011 Up again: %v", err)
+	}
+	if columnExists("admin_password_hash") || !tableExists("overlink_user_recovery_codes") {
+		t.Fatal("0011 re-up did not restore T2 schema")
+	}
+}
+
+// TestPostgresAcceptInviteAtomic 并发接受同一邀请：成功数恰好等于 uses_left。
+func TestPostgresAcceptInviteAtomic(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	if _, err := p.db.ExecContext(ctx, `
+		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
+			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	ownerID, err := p.CreateUser(ctx, User{Username: "pg-inv-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := p.CreateTeamWithOwner(ctx, Team{Slug: "pg-inv-team", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const uses, workers = 10, 40
+	hash := sha256.Sum256([]byte("pg-invite-concurrent"))
+	if _, err := p.CreateTeamInvite(ctx, TeamInvite{
+		TeamID: teamID, Role: RoleViewer, UsesLeft: uses,
+		ExpiresAt: time.Now().Add(time.Hour),
+	}, hash[:]); err != nil {
+		t.Fatal(err)
+	}
+	ids := make([]uint64, workers)
+	for i := range ids {
+		id, err := p.CreateUser(ctx, User{Username: fmt.Sprintf("pg-inv-user-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(uid uint64) {
+			defer wg.Done()
+			if _, _, err := p.AcceptTeamInvite(ctx, hash[:], uid, time.Now(), 0, 0, false); err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(ids[i])
+	}
+	wg.Wait()
+	if ok != uses {
+		t.Fatalf("accepted = %d, want %d", ok, uses)
+	}
+	if members, err := p.ListTeamMembers(ctx, teamID); err != nil || len(members) != uses+1 {
+		t.Fatalf("members = %d, %v, want %d", len(members), err, uses+1)
+	}
+}
+
+// TestPostgresMemberCapAtomic 并发添加成员：团队行锁下成功数恰好等于剩余名额。
+func TestPostgresMemberCapAtomic(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+	if _, err := p.db.ExecContext(ctx, `
+		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
+			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	ownerID, err := p.CreateUser(ctx, User{Username: "pg-cap-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := p.CreateTeamWithOwner(ctx, Team{Slug: "pg-cap-team", Kind: TeamOrg}, ownerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const maxMembers, workers = 6, 30
+	ids := make([]uint64, workers)
+	for i := range ids {
+		id, err := p.CreateUser(ctx, User{Username: fmt.Sprintf("pg-cap-user-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[i] = id
+	}
+	var wg sync.WaitGroup
+	var ok int64
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(uid uint64) {
+			defer wg.Done()
+			if err := p.AddTeamMemberCapped(ctx, teamID, uid, RoleViewer, maxMembers); err == nil {
+				atomic.AddInt64(&ok, 1)
+			}
+		}(ids[i])
+	}
+	wg.Wait()
+	if ok != maxMembers-1 {
+		t.Fatalf("added = %d, want %d", ok, maxMembers-1)
+	}
+	if n, err := p.CountTeamMembers(ctx, teamID); err != nil || n != maxMembers {
+		t.Fatalf("members = %d, %v, want %d", n, err, maxMembers)
+	}
+}
+
+// TestPostgresDeleteTeamMemberRace 并发添加成员 vs 删除团队：团队行锁串行化，
+// 二者不可能同时成功。
+func TestPostgresDeleteTeamMemberRace(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+	if _, err := p.db.ExecContext(ctx, `
+		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
+			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	for i := 0; i < 16; i++ {
+		ownerID, err := p.CreateUser(ctx, User{Username: fmt.Sprintf("pg-del-owner-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		targetID, err := p.CreateUser(ctx, User{Username: fmt.Sprintf("pg-del-member-%d", i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		teamID, err := p.CreateTeamWithOwner(ctx, Team{
+			Slug: fmt.Sprintf("pg-del-team-%d", i), Kind: TeamOrg,
+		}, ownerID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		var addErr, delErr error
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			addErr = p.AddTeamMember(ctx, teamID, targetID, RoleViewer)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			delErr = p.DeleteTeam(ctx, teamID)
+		}()
+		close(start)
+		wg.Wait()
+
+		if addErr == nil && delErr == nil {
+			t.Fatalf("iteration %d: add and delete both succeeded", i)
+		}
+		if delErr == nil {
+			if !errors.Is(addErr, ErrNotFound) {
+				t.Fatalf("iteration %d: delete won but add err = %v, want ErrNotFound", i, addErr)
+			}
+			if _, err := p.GetTeam(ctx, teamID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("iteration %d: team still present: %v", i, err)
+			}
+			continue
+		}
+		if !errors.Is(delErr, ErrNotEmpty) {
+			t.Fatalf("iteration %d: delete err = %v, want ErrNotEmpty", i, delErr)
+		}
+		if _, err := p.GetTeamMember(ctx, teamID, targetID); err != nil {
+			t.Fatalf("iteration %d: member missing after refused delete: %v", i, err)
+		}
+	}
+}
+
+// TestPostgresDeleteUnverifiedUsersBefore 限定清理窗口、保留已验证/近期/org owner。
+func TestPostgresDeleteUnverifiedUsersBefore(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+	if _, err := p.db.ExecContext(ctx,
+		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
+			overlink_known_peers, overlink_node_config, overlink_relay_config,
+			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
+			RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	now := time.Now().UTC()
+	old := now.Add(-10 * 24 * time.Hour)
+	staleID, staleTeamID, err := p.CreateUserWithTeamOwner(ctx, User{
+		Username: "pg-stale", Email: "pg-stale@example.com", CreatedAt: old,
+	}, Team{Slug: "pg-stale-personal", Kind: TeamPersonal, CreatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	verifiedID, err := p.CreateUser(ctx, User{Username: "pg-verified", EmailVerified: true, CreatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recentID, err := p.CreateUser(ctx, User{Username: "pg-recent", CreatedAt: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgOwnerID, err := p.CreateUser(ctx, User{Username: "pg-org-owner", CreatedAt: old})
+	if err != nil {
+		t.Fatal(err)
+	}
+	orgTeamID, err := p.CreateTeamWithOwner(ctx, Team{Slug: "pg-org-team", Kind: TeamOrg}, orgOwnerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := p.DeleteUnverifiedUsersBefore(ctx, now.Add(-7*24*time.Hour))
+	if err != nil || n != 1 {
+		t.Fatalf("DeleteUnverifiedUsersBefore = %d, %v, want 1", n, err)
+	}
+	if _, err := p.GetUserByID(ctx, staleID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale user still present: %v", err)
+	}
+	if _, err := p.GetTeam(ctx, staleTeamID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("stale personal team still present: %v", err)
+	}
+	for _, id := range []uint64{verifiedID, recentID, orgOwnerID} {
+		if _, err := p.GetUserByID(ctx, id); err != nil {
+			t.Fatalf("user %d removed: %v", id, err)
+		}
+	}
+	if _, err := p.GetTeam(ctx, orgTeamID); err != nil {
+		t.Fatalf("org team removed: %v", err)
 	}
 }

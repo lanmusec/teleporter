@@ -40,10 +40,27 @@ const (
 	emailTokenTTL = 24 * time.Hour
 
 	// 公开认证端点按 IP 的简单速率限制（独立桶；窗口内超过即 429）。
-	signupRateLimit = 5
-	resendRateLimit = 5
-	authRateWindow  = time.Minute
-	maxRateBuckets  = 4096 // 超过时清理过期桶，防止无界增长
+	signupRateLimit       = 5
+	resendRateLimit       = 5
+	forgotRateLimit       = 5
+	resetRateLimit        = 10
+	acceptInviteRateLimit = 10
+	authRateWindow        = time.Minute
+	maxRateBuckets        = 4096 // 超过时清理过期桶，防止无界增长
+
+	// T2：密码重置令牌 TTL。
+	resetTokenTTL = time.Hour
+)
+
+// T2 硬上限与邀请/令牌 TTL 约束（private 不启用上限；上限检查由 store 在
+// 事务/锁内完成）。
+const (
+	maxPendingInvitesPerTeam = 20
+	maxAPITokensPerUserTeam  = 5
+	maxInviteUses            = 20
+	minInviteTTL             = time.Hour
+	defaultInviteTTL         = 7 * 24 * time.Hour
+	maxInviteTTL             = 30 * 24 * time.Hour
 )
 
 // DeploymentMode 是部署模式（同一镜像）：private（默认，单团队）或 saas。
@@ -69,7 +86,10 @@ func (c SMTPConfig) Enabled() bool {
 }
 
 // SendMailFunc 是可注入的邮件发送实现（测试/自定义通道）。
-type SendMailFunc func(to, subject, body string) error
+// 实现必须尊重 ctx：超时/取消后应尽快返回。真实 SMTP 走带 deadline 的实现；
+// 注入实现若不返回，调用方最多占用一个受限的异步发送槽位（见 dispatch），
+// 不会按请求无限增长 goroutine。
+type SendMailFunc func(ctx context.Context, to, subject, body string) error
 
 // AuthConfig 是管理面认证配置。认证始终开启；登录以 users 表为准。
 type AuthConfig struct {
@@ -86,6 +106,7 @@ type authState struct {
 	secure        bool
 	smtp          SMTPConfig
 	sendMail      SendMailFunc
+	mailSlots     chan struct{} // 有界异步发信槽位（挂起的注入实现不会无限增长）
 	log           *slog.Logger
 	store         store.Store
 
@@ -169,6 +190,7 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 		secure:        cfg.CookieSecure,
 		smtp:          cfg.SMTP,
 		sendMail:      cfg.SendMail,
+		mailSlots:     make(chan struct{}, maxConcurrentMailSends),
 		log:           log,
 		store:         st,
 		sessions:      make(map[string]*session),
@@ -184,6 +206,11 @@ func (a *authState) mailEnabled() bool {
 
 // signupEnabled 仅 saas 且邮件通道 + public_base_url 就绪时开放（fail-closed）。
 func (a *authState) signupEnabled() bool {
+	return a.mode == ModeSaaS && a.mailEnabled() && a.publicBaseURL != ""
+}
+
+// resetEnabled 报告自助找回密码是否开放（saas + 邮件 + 链接基址，fail-closed）。
+func (a *authState) resetEnabled() bool {
 	return a.mode == ModeSaaS && a.mailEnabled() && a.publicBaseURL != ""
 }
 
@@ -217,9 +244,49 @@ func allowedWhileRestricted(path string, mustChange bool) bool {
 
 // wrap 保护全部非公开路径：解析 Cookie 会话、实时解析团队角色并执行
 // 未验证邮箱 / 必须改密限制。所有非公开路径都必须是已登录会话。
+//
+// 身份优先级（§7）：请求带 Authorization: Bearer 时只按 API Token 解析，
+// 完全忽略 Cookie 且绝不回退；Bearer 仅可访问业务资源白名单，且不受 CSRF
+// Origin 约束（非浏览器客户端无 Origin）。
 func (a *authState) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		public := isPublicPath(r.URL.Path)
+		path := r.URL.Path
+		public := isPublicPath(path)
+
+		if raw, ok := bearerCredential(r); ok {
+			// healthz 无身份语义，带 Bearer 也放行（探针可能带任意头）。
+			if path == "/v1/healthz" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !bearerAllowedPath(path, r.Method) {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			si, ok := a.loadBearerSession(r.Context(), raw)
+			if !ok {
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			if si.User.MustChangePassword {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "password_change_required",
+					"message": "须先修改初始密码",
+				})
+				return
+			}
+			if a.mode == ModeSaaS && !si.User.EmailVerified {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "email_unverified",
+					"message": "请先验证邮箱",
+				})
+				return
+			}
+			ctx := context.WithValue(r.Context(), ctxKey{}, si)
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+
 		// 缺省 Origin/Referer 只允许用于无需会话的公开端点（CLI/测试）；
 		// 一旦请求携带会话 Cookie（含公开端点上的 cookie 认证），写操作必须是同源。
 		cookieAuth := false
@@ -558,6 +625,7 @@ type authUserView struct {
 	Email              string `json:"email,omitempty"`
 	EmailVerified      bool   `json:"email_verified"`
 	MustChangePassword bool   `json:"must_change_password"`
+	TOTPEnabled        bool   `json:"totp_enabled"`
 }
 
 type teamView struct {
@@ -574,6 +642,7 @@ func userView(u store.User) authUserView {
 		Email:              u.Email,
 		EmailVerified:      u.EmailVerified,
 		MustChangePassword: u.MustChangePassword,
+		TOTPEnabled:        u.TOTPEnabled,
 	}
 }
 
@@ -637,7 +706,7 @@ func (a *authState) handleMethods(w http.ResponseWriter, _ *http.Request) {
 		"methods":         []string{"local"},
 		"signup_enabled":  a.signupEnabled(),
 		"mail_enabled":    a.mailEnabled(),
-		"reset_enabled":   false, // T2：邮件找回
+		"reset_enabled":   a.resetEnabled(),
 		"deployment_mode": string(a.mode),
 	})
 }
@@ -753,6 +822,7 @@ func (a *authState) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.log.Info("signup created", "user", created.Username, "email", created.Email, "ip", clientIP(r))
+	a.auditAccount(ctx, r, created.ID, created.Username, "auth.signup", "user:"+fmt.Sprint(created.ID), nil)
 	a.sendVerification(ctx, created)
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 }
@@ -776,6 +846,11 @@ func (a *authState) handleVerifyEmail(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 		return
 	}
+	verifiedName := ""
+	if u, err := a.store.GetUserByID(r.Context(), uid); err == nil {
+		verifiedName = u.Username
+	}
+	a.auditAccount(r.Context(), r, uid, verifiedName, "auth.verify_email", "user:"+fmt.Sprint(uid), nil)
 	a.log.Info("email verified", "user_id", uid)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -832,46 +907,70 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	generic := func(status int, code, msg string) {
 		writeJSON(w, status, map[string]string{"error": code, "message": msg})
 	}
+	ctx := r.Context()
 	if login == "" || req.Password == "" {
 		a.recordFailure("ip:" + ip)
+		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
 	}
-	ctx := r.Context()
 	u, err := a.store.GetUserByUsernameOrEmail(ctx, login)
 	if err != nil {
 		// 未知账号也执行一次 bcrypt，收敛时间侧信道。
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y5Z5Y5Z5"), []byte(req.Password))
 		a.recordFailure("ip:" + ip)
+		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
 	}
 	if a.userLocked(u.ID) {
+		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "locked"})
 		generic(http.StatusTooManyRequests, "locked", "尝试次数过多，请稍后重试")
 		return
 	}
 	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
 		a.recordFailure("ip:" + ip)
 		a.recordFailure("user:" + fmt.Sprint(u.ID))
+		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
 	}
 	if u.Disabled {
+		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "account_disabled"})
 		generic(http.StatusUnauthorized, "account_disabled", "账号已被禁用，请联系管理员")
 		return
 	}
+	loginMethod := "local"
 	if u.TOTPEnabled {
-		// T1 仅保留字段与登录分支；TOTP 校验/恢复码为 T2，CLI reset-totp 可解锁。
-		if req.TOTP == "" && req.RecoveryCode == "" {
+		switch {
+		case req.TOTP != "":
+			if !totpValidate(u.TOTPSecret, req.TOTP, time.Now()) {
+				a.recordFailure("ip:" + ip)
+				a.recordFailure("user:" + fmt.Sprint(u.ID))
+				a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_totp"})
+				generic(http.StatusUnauthorized, "invalid_totp", "动态验证码不正确")
+				return
+			}
+			loginMethod = "totp"
+		case req.RecoveryCode != "":
+			sum := sha256.Sum256([]byte(normalizeRecoveryCode(req.RecoveryCode)))
+			if err := a.store.ConsumeRecoveryCode(ctx, u.ID, sum[:], time.Now()); err != nil {
+				a.recordFailure("ip:" + ip)
+				a.recordFailure("user:" + fmt.Sprint(u.ID))
+				a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_recovery_code"})
+				generic(http.StatusUnauthorized, "invalid_recovery_code", "恢复码不正确")
+				return
+			}
+			loginMethod = "recovery_code"
+		default:
 			generic(http.StatusUnauthorized, "totp_required", "需要动态验证码")
 			return
 		}
-		generic(http.StatusUnauthorized, "invalid_totp", "动态验证码不正确")
-		return
 	}
 	team, err := a.pickActiveTeam(ctx, u.ID)
 	if err != nil {
 		a.log.Warn("login: user has no team", "user_id", u.ID, "err", err)
+		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "no_team"})
 		generic(http.StatusForbidden, "no_team", "账号未归属任何团队，请联系管理员")
 		return
 	}
@@ -882,6 +981,8 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	a.resetFailures("ip:"+ip, "user:"+fmt.Sprint(u.ID))
 	_ = a.store.TouchUserLogin(ctx, u.ID, time.Now())
+	a.auditAccount(ctx, r, u.ID, u.Username, "login.success", "user:"+fmt.Sprint(u.ID),
+		map[string]any{"method": loginMethod, "team_id": team.ID})
 	a.log.Info("login ok", "user", u.Username, "team_id", team.ID, "ip", ip)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"user":        userView(u),
@@ -993,8 +1094,14 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 	if err := a.store.SetUserMustChangePassword(r.Context(), u.ID, false); err != nil {
 		a.log.Error("clear must_change_password", "err", err)
 	}
-	// 撤销其它会话（API Token 为 T2）；当前会话换发新 token。
+	// 自助改密：撤销其它会话与全部 API Token；当前会话换发新 token。
 	a.revokeUserSessions(u.ID, si.Token)
+	if n, err := a.store.DeleteAPITokensForUser(r.Context(), u.ID); err != nil {
+		a.log.Warn("revoke api tokens after password change", "user_id", u.ID, "err", err)
+	} else if n > 0 {
+		a.log.Info("api tokens revoked after password change", "user_id", u.ID, "count", n)
+	}
+	a.auditAccount(r.Context(), r, u.ID, u.Username, "password.change", "user:"+fmt.Sprint(u.ID), nil)
 	if err := a.rotateSession(w, si.Token, nil); err != nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
@@ -1028,7 +1135,9 @@ func (a *authState) sendVerification(ctx context.Context, u store.User) {
 	link := a.publicBaseURL + "/verify#" + raw
 	body := "请点击以下链接验证你的 overlink 账号（24 小时内有效，仅可使用一次）：\n\n" +
 		link + "\n\n如果这不是你本人的操作，请忽略本邮件。\n"
-	if err := a.deliver(u.Email, "验证你的 overlink 账号", body); err != nil {
+	mctx, cancel := context.WithTimeout(ctx, resetEmailTimeout)
+	defer cancel()
+	if err := a.deliver(mctx, u.Email, "验证你的 overlink 账号", body); err != nil {
 		a.log.Error("send verification email", "user_id", u.ID, "err", err)
 	}
 }

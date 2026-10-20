@@ -1,21 +1,34 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { Alert, Button, Spin, message } from 'antd'
-import { api, ApiError } from '../api'
+import { api } from '../api'
 import { useAuth } from '../auth'
 import {
+  apiErrorCode,
   clearFragment,
   clearInviteToken,
-  isT2Unavailable,
+  inviteAcceptErrorMessage,
   loadInviteToken,
   parseFragmentToken,
   saveInviteToken,
 } from '../auth-utils'
 import AuthShell from '../components/AuthShell'
 
-type Phase = 'idle' | 'accepting' | 'ok' | 't2' | 'error'
+type Phase = 'idle' | 'accepting' | 'ok' | 'error'
 
-const T2_MESSAGE = '邀请功能将在 T2 版本提供（当前后端尚未实现 accept-invite）。'
+// 令牌不可恢复的错误：清掉本地保存，避免刷新页面反复自动尝试。
+const TERMINAL_INVITE_ERRORS = new Set([
+  'invalid_token',
+  'invalid_invite',
+  'invite_invalid',
+  'expired',
+  'invite_expired',
+  'token_expired',
+  'exhausted',
+  'invite_exhausted',
+  'token_exhausted',
+  'uses_exhausted',
+])
 
 export default function Invite() {
   const { authed, user, refresh } = useAuth()
@@ -37,6 +50,12 @@ export default function Invite() {
   }, [])
 
   useEffect(() => {
+    // 未登录：令牌已存入 sessionStorage，登录/注册后回到本页自动接受。
+    if (!token || authed !== false) return
+    nav('/login', { replace: true, state: { from: { pathname: '/invite' } } })
+  }, [token, authed, nav])
+
+  useEffect(() => {
     if (!token || !authed || !user || user.email_verified === false || started.current) return
     started.current = true
     setPhase('accepting')
@@ -53,21 +72,11 @@ export default function Invite() {
         nav('/networks', { replace: true })
       })
       .catch((e) => {
-        if (isT2Unavailable(e)) {
-          setPhase('t2')
-          setErr(T2_MESSAGE)
-        } else {
-          setPhase('error')
-          setErr((e as ApiError).message || '邀请链接无效或已过期')
-        }
+        if (TERMINAL_INVITE_ERRORS.has(apiErrorCode(e))) clearInviteToken()
+        setPhase('error')
+        setErr(inviteAcceptErrorMessage(e))
       })
   }, [token, authed, user, refresh, nav])
-
-  const loginLink = (
-    <Button type="primary" onClick={() => nav('/login', { state: { from: { pathname: '/invite' } } })}>
-      登录后接受邀请
-    </Button>
-  )
 
   return (
     <AuthShell subtitle="注册中心管理面 · 团队邀请" footer={<Link to="/login">返回登录</Link>}>
@@ -85,16 +94,9 @@ export default function Invite() {
         </div>
       )}
       {token && authed === false && (
-        <>
-          <Alert
-            type="info"
-            showIcon
-            message="请先登录"
-            description="登录后将自动接受邀请并切换到该团队。"
-            style={{ marginBottom: 16 }}
-          />
-          {loginLink}
-        </>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <Spin size="small" /> <span className="kicker">邀请令牌已保存，正在前往登录…</span>
+        </div>
       )}
       {token && authed && user && user.email_verified === false && (
         <>
@@ -116,13 +118,13 @@ export default function Invite() {
         </div>
       )}
       {phase === 'ok' && <Alert type="success" showIcon message="已加入团队" />}
-      {(phase === 't2' || phase === 'error') && (
+      {phase === 'error' && (
         <>
           <Alert
-            type={phase === 't2' ? 'info' : 'error'}
+            type="error"
             showIcon
-            message={phase === 't2' ? '功能尚未开放' : '无法接受邀请'}
-            description={err}
+            message="无法接受邀请"
+            description={err || '邀请链接无效或已过期'}
             style={{ marginBottom: 16 }}
           />
           <Button onClick={() => nav('/networks')}>返回控制台</Button>

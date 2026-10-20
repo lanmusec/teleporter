@@ -129,6 +129,8 @@ export interface AuthUser {
   email?: string
   email_verified: boolean
   must_change_password: boolean
+  // T2：/v1/auth/me 返回；缺失时按未启用处理。
+  totp_enabled?: boolean
 }
 
 export interface Team {
@@ -169,4 +171,50 @@ export interface PrivateUser {
   disabled: boolean
   email_verified?: boolean
   must_change_password?: boolean
+  totp_enabled?: boolean
+}
+
+// ---- T2: invites / API tokens / audit / TOTP ----
+
+export interface TeamInvite {
+  id: number | string
+  role: TeamRole
+  uses_left: number
+  expires_at: string
+  created_by?: number
+  created_by_username?: string
+  created_at: string
+}
+
+export interface CreateInvitePayload {
+  role: 'admin' | 'operator' | 'viewer'
+  uses?: number
+  ttl_sec?: number
+}
+
+export interface APIToken {
+  id: number | string
+  name: string
+  created_at: string
+  last_used_at?: string
+  expires_at?: string
+}
+
+export interface AuditEvent {
+  id: number | string
+  at: string
+  actor: string
+  actor_user_id?: number
+  roles?: string[]
+  method: string
+  action: string
+  target: string
+  detail?: unknown
+  ip?: string
+}
+
+export interface TOTPSetup {
+  secret: string
+  otpauth_url: string
+  recovery_codes: string[]
 }

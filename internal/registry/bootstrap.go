@@ -13,10 +13,10 @@ import (
 
 // bootstrap 在 users 表为空时创建首启管理员：
 //
-//	密码来源优先级：meta admin_password_hash（运行时改密）> config hash > config 明文。
+//	密码来源优先级：meta admin_password_hash（T1 遗留，仅供兼容；T2 已删除该列）>
+//	config hash > config 明文。
 //	用户 + 默认团队 + owner 成员关系由 store 在同一事务内创建。
 //	private 无任何密码来源时拒绝启动；saas 可跳过（无平台管理员）。
-//	提交成功后清空 meta admin_password_hash（T2 删除该列）。
 //
 // 所有失败信息带可执行的恢复提示（见 docs/user-auth-integration-design.md §8.1）。
 func bootstrap(ctx context.Context, st store.Store, cfg *Config, log *slog.Logger) error {
@@ -24,19 +24,14 @@ func bootstrap(ctx context.Context, st store.Store, cfg *Config, log *slog.Logge
 	if err != nil {
 		return fmt.Errorf("bootstrap: list users: %w", err)
 	}
+	if len(users) > 0 {
+		// 已初始化：不再读取/清理旧 meta hash（T2 迁移 0011 已删除该列）。
+		return nil
+	}
+	// 仅在用户表为空（首启）时读取 T1 遗留 meta hash；store 对缺失列返回空串。
 	metaHash, err := st.GetAdminPasswordHash(ctx)
 	if err != nil {
 		return fmt.Errorf("bootstrap: read meta admin_password_hash: %w", err)
-	}
-	if len(users) > 0 {
-		// 已初始化：不再创建种子管理员；清理遗留的旧运行时 hash。
-		if metaHash != "" {
-			if err := st.SetAdminPasswordHash(ctx, ""); err != nil {
-				return fmt.Errorf("bootstrap: clear stale meta admin_password_hash: %w", err)
-			}
-			log.Info("cleared stale meta admin_password_hash (users already initialized)")
-		}
-		return nil
 	}
 
 	hash, err := initialAdminHash(ctx, cfg, metaHash, log)
@@ -47,8 +42,7 @@ func bootstrap(ctx context.Context, st store.Store, cfg *Config, log *slog.Logge
 		if cfg.deploymentMode() == "private" {
 			return fmt.Errorf(`bootstrap: private deployment requires an admin password source (users table is empty).
 Provide one of:
-  - admin_password_hash (recommended) or admin_password in the olreg config, or
-  - overlink_meta.admin_password_hash (legacy runtime password).
+  - admin_password_hash (recommended) or admin_password in the olreg config.
 Recovery: run 'olreg admin reset-password --user <username>' offline, then restart`)
 		}
 		log.Info("bootstrap skipped: no admin seed configured (saas)")
