@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // —— T2 helpers ——

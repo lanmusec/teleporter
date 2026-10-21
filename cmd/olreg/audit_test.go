@@ -15,7 +15,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 func runAuditVerifyWithConfig(t *testing.T, configPath string, args ...string) error {

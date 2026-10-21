@@ -2,7 +2,7 @@ syntax = "proto3";
 
 package overlink.registry.v1;
 
-option go_package = "github.com/njarr/overlink/internal/protocol";
+option go_package = "github.com/lanmusec/teleporter/internal/protocol";
 
 // 一个流处理一次请求/响应，变长整数长度前缀（go-msgio）封帧。
 // 协议 ID：/overlink/registry/1.0.0

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 func createNetAPI(t *testing.T, env *authedEnv, body string) map[string]any {

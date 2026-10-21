@@ -9,9 +9,9 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/njarr/overlink/internal/gateway"
-	"github.com/njarr/overlink/internal/logging"
-	"github.com/njarr/overlink/internal/version"
+	"github.com/lanmusec/teleporter/internal/gateway"
+	"github.com/lanmusec/teleporter/internal/logging"
+	"github.com/lanmusec/teleporter/internal/version"
 )
 
 func main() {

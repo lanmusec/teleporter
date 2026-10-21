@@ -18,7 +18,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/ping"
 	ma "github.com/multiformats/go-multiaddr"
 
-	"github.com/njarr/overlink/internal/version"
+	"github.com/lanmusec/teleporter/internal/version"
 )
 
 type Options struct {

@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 const (

@@ -10,9 +10,9 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 type fakeIO struct {

@@ -20,8 +20,8 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 const (

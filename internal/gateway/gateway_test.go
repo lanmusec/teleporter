@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 func TestLoadFileAppliesDefaults(t *testing.T) {

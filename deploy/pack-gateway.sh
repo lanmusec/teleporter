@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 VERSION=${VERSION:-$(git describe --tags --always --dirty 2>/dev/null || echo dev)}
 COMMIT=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}
 DATE=${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
-MODULE=github.com/njarr/overlink
+MODULE=github.com/lanmusec/teleporter
 LDFLAGS="-X $MODULE/internal/version.Version=$VERSION -X $MODULE/internal/version.Commit=$COMMIT -X $MODULE/internal/version.Date=$DATE"
 
 echo "== 网关离线包 VERSION=$VERSION COMMIT=$COMMIT =="

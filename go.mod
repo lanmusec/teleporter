@@ -1,4 +1,4 @@
-module github.com/njarr/overlink
+module github.com/lanmusec/teleporter
 
 go 1.26.0
 

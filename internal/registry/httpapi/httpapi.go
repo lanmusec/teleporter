@@ -16,10 +16,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/version"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/version"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 // Options 是管理 API 的构造参数。

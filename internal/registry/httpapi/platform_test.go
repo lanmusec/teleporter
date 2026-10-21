@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // —— T4-A1 平台测试辅助 ——

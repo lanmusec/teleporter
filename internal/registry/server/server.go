@@ -17,10 +17,10 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 type Options struct {

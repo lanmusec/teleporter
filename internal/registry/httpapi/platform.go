@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // T4-A1 平台运营 API：平台权限与租户角色完全分离。

@@ -4,7 +4,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 // datapathCollector 把数据面原子计数导出为 Prometheus 指标（拉取时读取）。

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // TestAuditOutboxDispatcher 验证后台分发器启动即追赶 pending 事件并优雅退出。

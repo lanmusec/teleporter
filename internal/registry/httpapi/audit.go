@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // T4-D 导出上限：单次导出最多 100000 行、每批 500 行（流式，内存有界）。

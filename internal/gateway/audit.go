@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 // auditLogger 记录跨网流的审计信息：连接级（首包）判决、拒绝计数与流量字节数。

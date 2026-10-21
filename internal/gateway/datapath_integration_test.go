@@ -10,12 +10,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/regclient"
-	"github.com/njarr/overlink/internal/registry/server"
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/registry/server"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, msg string) {

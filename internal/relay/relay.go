@@ -9,10 +9,10 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 
-	"github.com/njarr/overlink/internal/config"
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/config"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 // LimitsConfig 是本地资源类参数；region 与配额（MaxReservations、电路限额）

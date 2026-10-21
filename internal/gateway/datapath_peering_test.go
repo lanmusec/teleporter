@@ -8,8 +8,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 // T4-B1 数据面单元测试：控制面把 active 直连 peer 网络的路由/ACL 合并进

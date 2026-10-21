@@ -21,7 +21,7 @@ import (
 	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
 	ma "github.com/multiformats/go-multiaddr"
 
-	"github.com/njarr/overlink/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/p2p"
 )
 
 func main() {

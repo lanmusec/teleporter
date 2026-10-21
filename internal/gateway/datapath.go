@@ -12,11 +12,11 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/njarr/overlink/internal/acl"
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/regclient"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/acl"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 type packetIO interface {

@@ -1588,7 +1588,7 @@ const file_registry_proto_rawDesc = "" +
 	"\x06config\x18\x02 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"\x0f\n" +
 	"\rListRelaysReq\"E\n" +
 	"\x0eListRelaysResp\x123\n" +
-	"\x06relays\x18\x01 \x03(\v2\x1b.overlink.registry.v1.RelayR\x06relaysB-Z+github.com/njarr/overlink/internal/protocolb\x06proto3"
+	"\x06relays\x18\x01 \x03(\v2\x1b.overlink.registry.v1.RelayR\x06relaysB-Z+github.com/lanmusec/teleporter/internal/protocolb\x06proto3"
 
 var (
 	file_registry_proto_rawDescOnce sync.Once

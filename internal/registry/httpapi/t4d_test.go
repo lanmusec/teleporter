@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 func httpGetBody(t *testing.T, client *http.Client, url string) (*http.Response, string) {

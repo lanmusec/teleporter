@@ -10,12 +10,12 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
-	"github.com/njarr/overlink/internal/config"
-	"github.com/njarr/overlink/internal/metrics"
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/protocol"
-	"github.com/njarr/overlink/internal/regclient"
-	"github.com/njarr/overlink/internal/version"
+	"github.com/lanmusec/teleporter/internal/config"
+	"github.com/lanmusec/teleporter/internal/metrics"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/version"
 )
 
 // TUNConfig 仅保留设备名（资源类）；MTU 由中心 NodeConfig 下发。

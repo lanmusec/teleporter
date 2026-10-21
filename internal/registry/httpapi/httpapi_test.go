@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/version"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/version"
 )
 
 func TestHandler(t *testing.T) {

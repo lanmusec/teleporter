@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 // errPlacementSpaceExhausted 表示 vnet_space 内已无指定掩码的空闲 placement。

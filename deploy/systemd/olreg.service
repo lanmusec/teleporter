@@ -1,6 +1,6 @@
 [Unit]
 Description=overlink registry (olreg)
-Documentation=https://github.com/njarr/overlink
+Documentation=https://github.com/lanmusec/teleporter
 After=network-online.target
 Wants=network-online.target
 

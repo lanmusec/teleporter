@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // —— 测试用 OIDC IdP（discovery + JWKS + token endpoint）——

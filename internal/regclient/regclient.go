@@ -14,8 +14,8 @@ import (
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
 	ma "github.com/multiformats/go-multiaddr"
 
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/protocol"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/protocol"
 )
 
 type Params struct {

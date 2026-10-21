@@ -14,8 +14,8 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // OIDC 流程参数。state/nonce/PKCE verifier 均只存服务端；浏览器只持有

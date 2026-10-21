@@ -14,8 +14,8 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // newRedisAuthConfig 返回 miniredis 与 redis 会话后端配置（默认 private）。

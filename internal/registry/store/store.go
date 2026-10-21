@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
+	"github.com/lanmusec/teleporter/internal/acl"
 )
 
 // Vnet 是一个真实网段到虚拟段的分配结果。

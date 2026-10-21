@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 func addTeamUser(t *testing.T, st store.Store, teamID uint64, username string, role store.TeamRole) store.User {

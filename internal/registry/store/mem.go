@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
+	"github.com/lanmusec/teleporter/internal/acl"
 )
 
 // Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 唯一性、

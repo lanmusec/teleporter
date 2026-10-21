@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // teamInviteView 是邀请的 API 视图：created_by_username 需实时解析（创建者

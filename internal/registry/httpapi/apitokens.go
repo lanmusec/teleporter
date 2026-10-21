@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // 机器凭据 token 命名与有效期约束。

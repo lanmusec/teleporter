@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/njarr/overlink/internal/acl"
+	"github.com/lanmusec/teleporter/internal/acl"
 )
 
 // testStoreBehavior 是所有 Store 实现共用的一致性测试。

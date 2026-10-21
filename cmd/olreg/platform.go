@@ -7,7 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // 平台管理员 CLI：离线直连 PostgreSQL（与 admin 恢复命令一致），不依赖在线

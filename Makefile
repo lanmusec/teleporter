@@ -1,4 +1,4 @@
-MODULE    := github.com/njarr/overlink
+MODULE    := github.com/lanmusec/teleporter
 BINS      := olreg olrel olgw
 PLATFORMS := linux/amd64 linux/arm64
 

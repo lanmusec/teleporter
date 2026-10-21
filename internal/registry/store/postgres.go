@@ -15,7 +15,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/njarr/overlink/internal/acl"
+	"github.com/lanmusec/teleporter/internal/acl"
 )
 
 //go:embed migrations/*.sql

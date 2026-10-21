@@ -15,10 +15,10 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/njarr/overlink/internal/logging"
-	"github.com/njarr/overlink/internal/registry"
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/logging"
+	"github.com/lanmusec/teleporter/internal/registry"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
 )
 
 // 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 olreg 相同的数据库。

@@ -16,14 +16,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 
-	"github.com/njarr/overlink/internal/config"
-	"github.com/njarr/overlink/internal/metrics"
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/registry/httpapi"
-	"github.com/njarr/overlink/internal/registry/server"
-	"github.com/njarr/overlink/internal/registry/sharedstate"
-	"github.com/njarr/overlink/internal/registry/store"
-	"github.com/njarr/overlink/internal/vnet"
+	"github.com/lanmusec/teleporter/internal/config"
+	"github.com/lanmusec/teleporter/internal/metrics"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/registry/httpapi"
+	"github.com/lanmusec/teleporter/internal/registry/server"
+	"github.com/lanmusec/teleporter/internal/registry/sharedstate"
+	"github.com/lanmusec/teleporter/internal/registry/store"
+	"github.com/lanmusec/teleporter/internal/vnet"
 )
 
 type StoreConfig struct {

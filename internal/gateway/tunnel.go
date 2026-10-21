@@ -17,8 +17,8 @@ import (
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/quic-go/quic-go"
 
-	"github.com/njarr/overlink/internal/p2p"
-	"github.com/njarr/overlink/internal/regclient"
+	"github.com/lanmusec/teleporter/internal/p2p"
+	"github.com/lanmusec/teleporter/internal/regclient"
 )
 
 const (
