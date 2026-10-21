@@ -6,7 +6,7 @@
 ## 内容
 
 ```
-images/            三个镜像（docker save 产物，gzip）：overlink（olreg+olrel 二进制）、postgres、nginx
+images/            四个镜像（docker save 产物，gzip）：overlink（olreg+olrel 二进制）、postgres、nginx、redis（HA profile 用，up.sh 检测到即加载）
 configs/           olreg/olrel 配置（compose 用）
 nginx/             控制台站点配置（静态托管 web/dist + /v1 同源反代 olreg）
 web/dist/          控制台前端构建产物
@@ -42,6 +42,23 @@ cd overlink-control-*
   （生成方式见仓库 deploy/README.md），然后 `docker compose up -d --force-recreate olreg`。
 - 网关接入：olgw 的 `olreg_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
   （`./up.sh` 输出中带完整示例），首次入网需控制台/API 签发 `enroll_token`。
+
+## 多实例 HA（Redis）
+
+离线包包含 `redis:7-alpine` 镜像（`images/redis-7-alpine.tar.gz`），`up.sh`
+检测到该文件会一并 `docker load`（旧包无此文件则跳过，单实例不受影响）。
+多 olreg 实例共享会话/限流/OIDC flow 时（所有实例须共享同一 PostgreSQL）：
+
+```bash
+docker compose --profile ha up -d redis      # 离线可用（镜像已由 up.sh 加载）
+# 在每个 olreg 的 configs/olreg.compose.yaml 中启用（所有实例一致）：
+#   session_backend: redis
+#   redis: {addr: redis:6379}
+```
+
+离线包默认只跑一个 olreg；多实例需自行编排（每实例独立端口/数据目录）并将
+nginx 上游指向全部实例，见仓库 `deploy/README.md` 的 HA 一节。Redis 不可用时
+认证返回 503 `storage_unavailable`（fail-closed，不回退内存）。
 
 ## 升级
 

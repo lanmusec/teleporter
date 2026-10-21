@@ -15,13 +15,12 @@ import (
 	"net/http"
 	"net/mail"
 	"net/url"
-	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/njarr/overlink/internal/registry/sharedstate"
 	"github.com/njarr/overlink/internal/registry/store"
 )
 
@@ -35,15 +34,16 @@ const (
 	platformStepUpVersion    = "v1"
 
 	// 会话：空闲 30m（请求刷新）/ 绝对 12h / 单用户并发 5（淘汰最旧）。
-	sessionIdleTTL     = 30 * time.Minute
-	sessionAbsoluteTTL = 12 * time.Hour
+	// 实际存储由 SessionStore 后端负责（memory/redis），语义保持一致。
+	sessionIdleTTL     = sharedstate.SessionIdleTTL
+	sessionAbsoluteTTL = sharedstate.SessionAbsoluteTTL
 	maxSessionsPerUser = 5
 
-	// 登录防护：IP 渐进延时 + 单用户 10 次失败/15m 锁定。
-	loginDelayStep = 250 * time.Millisecond
-	maxLoginDelay  = 3 * time.Second
-	failureWindow  = 15 * time.Minute
-	maxUserFails   = 10
+	// 登录防护：IP 渐进延时 + 单用户 10 次失败/15m 锁定（memory/redis 共享）。
+	loginDelayStep = sharedstate.LoginDelayStep
+	maxLoginDelay  = sharedstate.MaxLoginDelay
+	failureWindow  = sharedstate.FailureWindow
+	maxUserFails   = sharedstate.MaxUserFails
 
 	emailTokenTTL = 24 * time.Hour
 
@@ -58,7 +58,6 @@ const (
 	oidcStartRateLimit    = 10
 	oidcCallbackRateLimit = 20
 	authRateWindow        = time.Minute
-	maxRateBuckets        = 4096 // 超过时清理过期桶，防止无界增长
 
 	// T2：密码重置令牌 TTL。
 	resetTokenTTL = time.Hour
@@ -129,10 +128,25 @@ type AuthConfig struct {
 	SendMail      SendMailFunc // 非 nil 时替代 SMTP（测试/外部通道）
 	OIDC          *OIDCConfig
 
+	// SessionBackend 是会话/限流/OIDC flow 后端：memory（默认，单实例）或
+	// redis（HA，多实例共享）。redis 后端不可用时认证 fail-closed（503）。
+	SessionBackend string
+	Redis          sharedstate.RedisConfig
+
+	// FlowStore 可注入自定义 OIDC flow 存储（测试/嵌入）；nil 时按
+	// SessionBackend 创建。会话与限流后端不支持注入。
+	FlowStore sharedstate.FlowStore
+
 	// PlatformStepUpSecret 是平台 step-up Cookie 的 HMAC 共享密钥（hex 或
 	// base64）。HA 部署必须配置相同值；为空时每实例随机生成（仅适合单实例）。
 	PlatformStepUpSecret string
 }
+
+// 会话后端名称。
+const (
+	SessionBackendMemory = "memory"
+	SessionBackendRedis  = "redis"
+)
 
 type authState struct {
 	mode          DeploymentMode
@@ -145,36 +159,13 @@ type authState struct {
 	store         store.Store
 	oidc          *oidcRuntime // nil = OIDC 未启用
 	stepUpKey     []byte       // 平台 step-up Cookie 的 HMAC 密钥
-
-	mu       sync.Mutex
-	sessions map[string]*session      // token → 会话
-	failures map[string]*loginFailure // "ip:<addr>" / "user:<id>" → 失败计数
-	rates    map[string]*rateBucket   // "signup:ip:<addr>" / "resend:ip:<addr>" → 固定窗口计数
+	sessions      sharedstate.SessionStore
+	limiter       sharedstate.Limiter
 }
 
-type rateBucket struct {
-	count int
-	start time.Time
-}
-
-// session 是内存会话记录；角色每次请求按团队成员关系实时解析。
-// 平台 step-up 不再存于会话内存（HA 边界）：由签名 Cookie 承载，见
-// signPlatformStepUp / verifyPlatformStepUp。
-type session struct {
-	UserID       uint64
-	Username     string
-	ActiveTeamID uint64
-	Role         store.TeamRole
-	Method       string
-	CreatedAt    time.Time
-	LastSeen     time.Time
-	ExpiresAt    time.Time
-}
-
-type loginFailure struct {
-	count int
-	last  time.Time
-}
+// session 是会话记录（sharedstate.Session 别名）；角色每次请求按团队成员
+// 关系实时解析。平台 step-up 不再存于会话（HA 边界）：由签名 Cookie 承载。
+type session = sharedstate.Session
 
 // sessionInfo 是认证中间件放入请求上下文的信息。
 type sessionInfo struct {
@@ -246,11 +237,32 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 		log:           log,
 		store:         st,
 		stepUpKey:     stepUpKey,
-		sessions:      make(map[string]*session),
-		failures:      make(map[string]*loginFailure),
-		rates:         make(map[string]*rateBucket),
 	}
-	oidc, err := newOIDCRuntime(cfg.OIDC, mode, cfg.CookieSecure)
+	var flowStore sharedstate.FlowStore = cfg.FlowStore
+	switch strings.TrimSpace(cfg.SessionBackend) {
+	case "", SessionBackendMemory:
+		a.sessions = sharedstate.NewMemorySessionStore()
+		a.limiter = sharedstate.NewMemoryLimiter()
+		if flowStore == nil {
+			flowStore = sharedstate.NewMemoryFlowStore()
+		}
+	case SessionBackendRedis:
+		if cfg.Redis.Addr == "" {
+			return nil, errors.New("redis.addr: required when session_backend=redis")
+		}
+		rs, err := sharedstate.NewRedisSessionStoreFromConfig(context.Background(), cfg.Redis)
+		if err != nil {
+			return nil, err
+		}
+		a.sessions = rs
+		a.limiter = sharedstate.NewRedisLimiter(rs.Client())
+		if flowStore == nil {
+			flowStore = sharedstate.NewRedisFlowStore(rs.Client())
+		}
+	default:
+		return nil, fmt.Errorf("session_backend: must be %q or %q", SessionBackendMemory, SessionBackendRedis)
+	}
+	oidc, err := newOIDCRuntime(cfg.OIDC, mode, cfg.CookieSecure, flowStore)
 	if err != nil {
 		return nil, err
 	}
@@ -495,7 +507,11 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		token, sess, ok := a.loadSession(r)
+		token, sess, ok, err := a.loadSession(r)
+		if err != nil {
+			a.storageUnavailable(w, err)
+			return
+		}
 		if !ok {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
@@ -503,7 +519,7 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 		ctx := r.Context()
 		user, err := a.store.GetUserByID(ctx, sess.UserID)
 		if err != nil || user.Disabled {
-			a.revokeSession(token)
+			a.revokeSessionBestEffort(ctx, token)
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
@@ -518,7 +534,7 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 				return
 			}
 			if !admin {
-				a.revokeSession(token)
+				a.revokeSessionBestEffort(ctx, token)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
@@ -535,13 +551,13 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 			// 角色按团队成员关系实时解析：改角色/移交无需撤销会话。
 			member, err := a.store.GetTeamMember(ctx, sess.ActiveTeamID, sess.UserID)
 			if err != nil {
-				a.revokeSession(token)
+				a.revokeSessionBestEffort(ctx, token)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
 			team, err = a.store.GetTeam(ctx, sess.ActiveTeamID)
 			if err != nil {
-				a.revokeSession(token)
+				a.revokeSessionBestEffort(ctx, token)
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 				return
 			}
@@ -612,7 +628,10 @@ func requestHostname(hostport string) string {
 
 // —— 会话 ——
 
-func (a *authState) issueSession(w http.ResponseWriter, user store.User, team store.Team, role store.TeamRole, method string) (string, error) {
+// issueSession 签发会话。authAt 是凭据验证开始时刻（密码/身份校验之前捕获），
+// 会话存储用它拒绝"登录与密码重置/禁用撤销并发"的竞态：若用户在验证期间
+// 被全量撤销，Create 返回 sharedstate.ErrSessionRevoked。
+func (a *authState) issueSession(ctx context.Context, w http.ResponseWriter, user store.User, team store.Team, role store.TeamRole, method string, authAt time.Time) (string, error) {
 	token, err := newSessionToken()
 	if err != nil {
 		return "", err
@@ -622,30 +641,7 @@ func (a *authState) issueSession(w http.ResponseWriter, user store.User, team st
 		role = ""
 	}
 	now := time.Now()
-	a.mu.Lock()
-	a.sweepLocked(now)
-	// 单用户并发上限：淘汰最旧会话。
-	type cand struct {
-		token string
-		at    time.Time
-	}
-	var mine []cand
-	for t, s := range a.sessions {
-		if s.UserID == user.ID {
-			mine = append(mine, cand{t, s.CreatedAt})
-		}
-	}
-	sort.Slice(mine, func(i, j int) bool {
-		if mine[i].at.Equal(mine[j].at) {
-			return mine[i].token < mine[j].token
-		}
-		return mine[i].at.Before(mine[j].at)
-	})
-	for len(mine) >= maxSessionsPerUser {
-		delete(a.sessions, mine[0].token)
-		mine = mine[1:]
-	}
-	a.sessions[token] = &session{
+	err = a.sessions.Create(ctx, token, session{
 		UserID:       user.ID,
 		Username:     user.Username,
 		ActiveTeamID: team.ID,
@@ -654,94 +650,114 @@ func (a *authState) issueSession(w http.ResponseWriter, user store.User, team st
 		CreatedAt:    now,
 		LastSeen:     now,
 		ExpiresAt:    now.Add(sessionAbsoluteTTL),
+	}, authAt, maxSessionsPerUser)
+	if err != nil {
+		return "", err
 	}
-	a.mu.Unlock()
 	a.setCookie(w, token)
 	return token, nil
 }
 
+// issueSessionFailed 统一映射会话签发错误：撤销竞态（验证期间发生密码重置/
+// 禁用等）按认证失败处理；其它存储故障 503 fail-closed。
+func (a *authState) issueSessionFailed(w http.ResponseWriter, err error) {
+	if errors.Is(err, sharedstate.ErrSessionRevoked) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{
+			"error":   "invalid_credentials",
+			"message": "凭据已失效，请使用最新凭据重新登录",
+		})
+		return
+	}
+	a.storageUnavailable(w, err)
+}
+
 // rotateSession 注销旧 token 并以新 token 重发会话（保留绝对过期时间）。
-func (a *authState) rotateSession(w http.ResponseWriter, oldToken string, mutate func(*session)) error {
+// 先删旧再建新，避免创建上限误淘汰其它在线会话；创建失败时旧会话已失效
+// （调用方返回 401/503，用户重新登录即可）。
+//
+// 当前会话已在中间件中通过校验，因此轮换视为"在最近一次全量撤销之后重新
+// 签发"：Create 的 authAt 取撤销之后的当前时间（本函数内删除旧 token 之后
+// 再捕获），这样改密（DeleteByUser 保留当前 token）后的轮换不会被撤销时间
+// 戳拒绝，而并发登录携带的旧 authAt 仍会被拒绝。
+func (a *authState) rotateSession(ctx context.Context, w http.ResponseWriter, oldToken string, mutate func(*session)) error {
+	now := time.Now()
+	old, ok, err := a.sessions.Get(ctx, oldToken, now)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return store.ErrNotFound
+	}
 	token, err := newSessionToken()
 	if err != nil {
 		return err
 	}
-	now := time.Now()
-	a.mu.Lock()
-	s, ok := a.sessions[oldToken]
-	if !ok {
-		a.mu.Unlock()
-		return store.ErrNotFound
-	}
-	cp := *s
-	delete(a.sessions, oldToken)
+	cp := old
 	if mutate != nil {
 		mutate(&cp)
 	}
 	cp.LastSeen = now
-	a.sessions[token] = &cp
-	a.mu.Unlock()
+	if err := a.sessions.Delete(ctx, oldToken); err != nil {
+		return err
+	}
+	if err := a.sessions.Create(ctx, token, cp, time.Now(), maxSessionsPerUser); err != nil {
+		return err
+	}
 	a.setCookie(w, token)
 	return nil
 }
 
-func (a *authState) loadSession(r *http.Request) (string, session, bool) {
+func (a *authState) loadSession(r *http.Request) (string, session, bool, error) {
 	c, err := r.Cookie(sessionCookieName)
 	if err != nil || c.Value == "" {
-		return "", session{}, false
+		return "", session{}, false, nil
 	}
 	now := time.Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	s, ok := a.sessions[c.Value]
+	s, ok, err := a.sessions.Get(r.Context(), c.Value, now)
+	if err != nil {
+		return "", session{}, false, err
+	}
 	if !ok {
-		return "", session{}, false
+		return "", session{}, false, nil
 	}
-	if now.After(s.ExpiresAt) || now.Sub(s.LastSeen) > sessionIdleTTL {
-		delete(a.sessions, c.Value)
-		return "", session{}, false
+	if err := a.sessions.Touch(r.Context(), c.Value, now); err != nil {
+		return "", session{}, false, err
 	}
-	s.LastSeen = now
-	return c.Value, *s, true
+	// Get 返回的记录 LastSeen 可能尚未刷新（Redis Touch 节流）；中间件只使用
+	// 身份字段，不影响空闲判定（由存储层负责）。
+	return c.Value, s, true, nil
 }
 
-func (a *authState) revokeSession(token string) {
-	a.mu.Lock()
-	delete(a.sessions, token)
-	a.mu.Unlock()
+func (a *authState) revokeSession(ctx context.Context, token string) error {
+	return a.sessions.Delete(ctx, token)
+}
+
+// revokeSessionBestEffort 用于已判定无效的会话清理：存储故障只记录日志，
+// 当前请求仍按未认证处理（后续请求会再次尝试）。
+func (a *authState) revokeSessionBestEffort(ctx context.Context, token string) {
+	if err := a.revokeSession(ctx, token); err != nil {
+		a.log.Warn("revoke invalid session", "err", err)
+	}
 }
 
 // revokeUserSessions 撤销用户的全部会话；exceptToken 非空时保留该会话。
-func (a *authState) revokeUserSessions(userID uint64, exceptToken string) {
-	a.mu.Lock()
-	for t, s := range a.sessions {
-		if s.UserID == userID && t != exceptToken {
-			delete(a.sessions, t)
-		}
-	}
-	a.mu.Unlock()
+func (a *authState) revokeUserSessions(ctx context.Context, userID uint64, exceptToken string) error {
+	return a.sessions.DeleteByUser(ctx, userID, exceptToken)
 }
 
 // revokeTeamSessions 撤销某用户在指定团队的会话（成员移除/降级回收）。
-func (a *authState) revokeTeamSessions(teamID, userID uint64, exceptToken string) {
-	a.mu.Lock()
-	for t, s := range a.sessions {
-		if s.ActiveTeamID == teamID && s.UserID == userID && t != exceptToken {
-			delete(a.sessions, t)
-		}
-	}
-	a.mu.Unlock()
+func (a *authState) revokeTeamSessions(ctx context.Context, teamID, userID uint64, exceptToken string) error {
+	return a.sessions.DeleteByTeamUser(ctx, teamID, userID, exceptToken)
 }
 
-// revokeAllTeamSessions 撤销 active_team=teamID 的全部会话（团队删除）。
-func (a *authState) revokeAllTeamSessions(teamID uint64) {
-	a.mu.Lock()
-	for t, s := range a.sessions {
-		if s.ActiveTeamID == teamID {
-			delete(a.sessions, t)
-		}
-	}
-	a.mu.Unlock()
+// revokeAllTeamSessions 撤销 active_team=teamID 的全部会话（团队删除/停用）。
+func (a *authState) revokeAllTeamSessions(ctx context.Context, teamID uint64) error {
+	return a.sessions.DeleteByTeam(ctx, teamID)
+}
+
+// sessionClose 关闭会话后端（Redis 客户端）；正常由进程退出回收。
+func (a *authState) sessionClose(ctx context.Context) error {
+	return a.sessions.Close(ctx)
 }
 
 func (a *authState) setCookie(w http.ResponseWriter, token string) {
@@ -768,86 +784,45 @@ func clearSessionCookie(w http.ResponseWriter, secure bool) {
 	})
 }
 
-func (a *authState) sweepLocked(now time.Time) {
-	for t, s := range a.sessions {
-		if now.After(s.ExpiresAt) || now.Sub(s.LastSeen) > sessionIdleTTL {
-			delete(a.sessions, t)
-		}
-	}
-	for k, f := range a.failures {
-		if now.Sub(f.last) > failureWindow {
-			delete(a.failures, k)
-		}
-	}
+// —— 登录防护 / 限流（memory 或 Redis 共享）——
+
+// storageUnavailable 是 Redis 后端故障的 fail-closed 响应：认证状态不可用
+// 时拒绝请求，绝不回退到进程内状态。
+func (a *authState) storageUnavailable(w http.ResponseWriter, err error) {
+	a.log.Error("auth storage unavailable", "err", err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"error":   "storage_unavailable",
+		"message": "认证状态存储不可用，请稍后重试",
+	})
 }
 
-// —— 登录防护 ——
-
-func (a *authState) failureDelay(ip string) time.Duration {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	f, ok := a.failures["ip:"+ip]
-	if !ok || time.Since(f.last) > failureWindow {
-		return 0
-	}
-	d := time.Duration(f.count) * loginDelayStep
-	if d > maxLoginDelay {
-		d = maxLoginDelay
-	}
-	return d
+// writeRateLimited 是统一的固定窗口限流拒绝响应。
+func writeRateLimited(w http.ResponseWriter) {
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{
+		"error":   "rate_limited",
+		"message": "请求过于频繁，请稍后重试",
+	})
 }
 
-func (a *authState) recordFailure(key string) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	f, ok := a.failures[key]
-	if !ok || time.Since(f.last) > failureWindow {
-		a.failures[key] = &loginFailure{count: 1, last: time.Now()}
-		return
-	}
-	f.count++
-	f.last = time.Now()
+// allowRate 是固定窗口限流；返回 err 时调用方必须 503 fail-closed。
+func (a *authState) allowRate(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
+	return a.limiter.Allow(ctx, key, limit, window)
 }
 
-func (a *authState) userLocked(userID uint64) bool {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	f, ok := a.failures["user:"+fmt.Sprint(userID)]
-	return ok && f.count >= maxUserFails && time.Since(f.last) <= failureWindow
+func (a *authState) failureDelay(ctx context.Context, ip string) (time.Duration, error) {
+	return a.limiter.FailureDelay(ctx, ip)
 }
 
-func (a *authState) resetFailures(keys ...string) {
-	a.mu.Lock()
-	for _, k := range keys {
-		delete(a.failures, k)
-	}
-	a.mu.Unlock()
+func (a *authState) recordFailure(ctx context.Context, key string) error {
+	return a.limiter.RecordFailure(ctx, key)
 }
 
-// allowRate 是固定窗口的按 IP 限流（与登录失败追踪共用 authState 锁）。
-// 超过 limit 返回 false；窗口过期自动重置。桶表超过阈值时顺手清理过期项。
-func (a *authState) allowRate(key string, limit int, window time.Duration) bool {
-	now := time.Now()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if b, ok := a.rates[key]; ok {
-		if now.Sub(b.start) < window {
-			if b.count >= limit {
-				return false
-			}
-			b.count++
-			return true
-		}
-	}
-	if len(a.rates) >= maxRateBuckets {
-		for k, b := range a.rates {
-			if now.Sub(b.start) >= window {
-				delete(a.rates, k)
-			}
-		}
-	}
-	a.rates[key] = &rateBucket{count: 1, start: now}
-	return true
+func (a *authState) userLocked(ctx context.Context, userID uint64) (bool, error) {
+	return a.limiter.UserLocked(ctx, userID)
+}
+
+func (a *authState) resetFailures(ctx context.Context, keys ...string) error {
+	return a.limiter.ResetFailures(ctx, keys...)
 }
 
 // —— 视图 ——
@@ -993,11 +968,13 @@ func (a *authState) handleSignup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// 按客户端 IP 限流（注册会发信 + 建号，防止批量滥用/邮件轰炸）。
-	if !a.allowRate("signup:ip:"+clientIP(r), signupRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, err := a.allowRate(r.Context(), "signup:ip:"+clientIP(r), signupRateLimit, authRateWindow)
+	if err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	var req struct {
@@ -1131,11 +1108,13 @@ func (a *authState) handleResendVerification(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	// 重发邮件同样按 IP 限流；仍恒 202 以免邮箱枚举（429 不含账号信息）。
-	if !a.allowRate("resend:ip:"+clientIP(r), resendRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, rerr := a.allowRate(r.Context(), "resend:ip:"+clientIP(r), resendRateLimit, authRateWindow)
+	if rerr != nil {
+		a.storageUnavailable(w, rerr)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	// 恒 202，避免邮箱枚举；同时使该用户旧验证令牌失效（CreateUserToken 语义）。
@@ -1170,15 +1149,29 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	login := strings.TrimSpace(req.EmailOrUsername)
 	ip := clientIP(r)
-	if delay := a.failureDelay(ip); delay > 0 {
+	delay, err := a.failureDelay(r.Context(), ip)
+	if err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
+	if delay > 0 {
 		time.Sleep(delay)
 	}
 	generic := func(status int, code, msg string) {
 		writeJSON(w, status, map[string]string{"error": code, "message": msg})
 	}
 	ctx := r.Context()
+	recordFailure := func(key string) bool {
+		if err := a.recordFailure(ctx, key); err != nil {
+			a.storageUnavailable(w, err)
+			return false
+		}
+		return true
+	}
 	if login == "" || req.Password == "" {
-		a.recordFailure("ip:" + ip)
+		if !recordFailure("ip:" + ip) {
+			return
+		}
 		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
@@ -1187,19 +1180,33 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// 未知账号也执行一次 bcrypt，收敛时间侧信道。
 		_ = bcrypt.CompareHashAndPassword([]byte("$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y5Z5Y5Z5"), []byte(req.Password))
-		a.recordFailure("ip:" + ip)
+		if !recordFailure("ip:" + ip) {
+			return
+		}
 		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
 	}
-	if a.userLocked(u.ID) {
+	locked, err := a.userLocked(ctx, u.ID)
+	if err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
+	if locked {
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "locked"})
 		generic(http.StatusTooManyRequests, "locked", "尝试次数过多，请稍后重试")
 		return
 	}
+	// authAt 在密码验证之前捕获：若验证期间发生密码重置/禁用等全量撤销，
+	// Create 会因 authAt 早于撤销时间而拒绝，避免旧密码登录"复活"会话。
+	authAt := time.Now()
 	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
-		a.recordFailure("ip:" + ip)
-		a.recordFailure("user:" + fmt.Sprint(u.ID))
+		if !recordFailure("ip:" + ip) {
+			return
+		}
+		if !recordFailure("user:" + fmt.Sprint(u.ID)) {
+			return
+		}
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_credentials"})
 		generic(http.StatusUnauthorized, "invalid_credentials", "邮箱/用户名或密码错误")
 		return
@@ -1214,8 +1221,12 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case req.TOTP != "":
 			if !totpValidate(u.TOTPSecret, req.TOTP, time.Now()) {
-				a.recordFailure("ip:" + ip)
-				a.recordFailure("user:" + fmt.Sprint(u.ID))
+				if !recordFailure("ip:" + ip) {
+					return
+				}
+				if !recordFailure("user:" + fmt.Sprint(u.ID)) {
+					return
+				}
 				a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_totp"})
 				generic(http.StatusUnauthorized, "invalid_totp", "动态验证码不正确")
 				return
@@ -1224,8 +1235,12 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		case req.RecoveryCode != "":
 			sum := sha256.Sum256([]byte(normalizeRecoveryCode(req.RecoveryCode)))
 			if err := a.store.ConsumeRecoveryCode(ctx, u.ID, sum[:], time.Now()); err != nil {
-				a.recordFailure("ip:" + ip)
-				a.recordFailure("user:" + fmt.Sprint(u.ID))
+				if !recordFailure("ip:" + ip) {
+					return
+				}
+				if !recordFailure("user:" + fmt.Sprint(u.ID)) {
+					return
+				}
 				a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_recovery_code"})
 				generic(http.StatusUnauthorized, "invalid_recovery_code", "恢复码不正确")
 				return
@@ -1247,9 +1262,8 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if admin && (a.mode != ModeSaaS || u.EmailVerified) {
-			if _, err := a.issueSession(w, u, store.Team{}, "", "local"); err != nil {
-				a.log.Error("issue platform-only session", "err", err)
-				generic(http.StatusInternalServerError, "internal", "会话创建失败")
+			if _, err := a.issueSession(ctx, w, u, store.Team{}, "", "local", authAt); err != nil {
+				a.issueSessionFailed(w, err)
 				return
 			}
 			payload, perr := a.authPayload(ctx, u, 0)
@@ -1258,7 +1272,10 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 				generic(http.StatusInternalServerError, "internal", "登录失败")
 				return
 			}
-			a.resetFailures("ip:"+ip, "user:"+fmt.Sprint(u.ID))
+			if err := a.resetFailures(ctx, "ip:"+ip, "user:"+fmt.Sprint(u.ID)); err != nil {
+				a.storageUnavailable(w, err)
+				return
+			}
 			_ = a.store.TouchUserLogin(ctx, u.ID, time.Now())
 			a.auditAccount(ctx, r, u.ID, u.Username, "login.success", "user:"+fmt.Sprint(u.ID),
 				map[string]any{"method": loginMethod, "team_id": 0, "platform_only": true})
@@ -1279,12 +1296,14 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		generic(http.StatusForbidden, "no_team", "账号未归属任何团队，请联系管理员")
 		return
 	}
-	if _, err := a.issueSession(w, u, store.Team{ID: team.ID}, team.Role, "local"); err != nil {
-		a.log.Error("issue session", "err", err)
-		generic(http.StatusInternalServerError, "internal", "会话创建失败")
+	if _, err := a.issueSession(ctx, w, u, store.Team{ID: team.ID}, team.Role, "local", authAt); err != nil {
+		a.issueSessionFailed(w, err)
 		return
 	}
-	a.resetFailures("ip:"+ip, "user:"+fmt.Sprint(u.ID))
+	if err := a.resetFailures(ctx, "ip:"+ip, "user:"+fmt.Sprint(u.ID)); err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
 	_ = a.store.TouchUserLogin(ctx, u.ID, time.Now())
 	a.auditAccount(ctx, r, u.ID, u.Username, "login.success", "user:"+fmt.Sprint(u.ID),
 		map[string]any{"method": loginMethod, "team_id": team.ID})
@@ -1297,7 +1316,10 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 
 func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		a.revokeSession(c.Value)
+		if err := a.revokeSession(r.Context(), c.Value); err != nil {
+			a.storageUnavailable(w, err)
+			return
+		}
 	}
 	clearSessionCookie(w, a.secure)
 	clearPlatformStepUpCookie(w, a.secure)
@@ -1355,12 +1377,16 @@ func (a *authState) handleSwitchTeam(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	err = a.rotateSession(w, si.Token, func(s *session) {
+	err = a.rotateSession(r.Context(), w, si.Token, func(s *session) {
 		s.ActiveTeamID = req.TeamID
 		s.Role = member.Role
 	})
 	if err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		a.storageUnavailable(w, err)
 		return
 	}
 	payload, err := a.authPayload(r.Context(), si.User, req.TeamID)
@@ -1409,15 +1435,28 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 		a.log.Error("clear must_change_password", "err", err)
 	}
 	// 自助改密：撤销其它会话与全部 API Token；当前会话换发新 token。
-	a.revokeUserSessions(u.ID, si.Token)
+	// 会话存储故障不得跳过 API Token 撤销（否则 Redis 故障期间旧 Token 仍
+	// 有效）；先完成凭据回收，再按结果返回 503。
+	sessionErr := a.revokeUserSessions(r.Context(), u.ID, si.Token)
+	if sessionErr != nil {
+		a.log.Error("revoke sessions after password change", "user_id", u.ID, "err", sessionErr)
+	}
 	if n, err := a.store.DeleteAPITokensForUser(r.Context(), u.ID); err != nil {
 		a.log.Warn("revoke api tokens after password change", "user_id", u.ID, "err", err)
 	} else if n > 0 {
 		a.log.Info("api tokens revoked after password change", "user_id", u.ID, "count", n)
 	}
+	if sessionErr != nil {
+		a.storageUnavailable(w, sessionErr)
+		return
+	}
 	a.auditAccount(r.Context(), r, u.ID, u.Username, "password.change", "user:"+fmt.Sprint(u.ID), nil)
-	if err := a.rotateSession(w, si.Token, nil); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+	if err := a.rotateSession(r.Context(), w, si.Token, nil); err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		a.storageUnavailable(w, err)
 		return
 	}
 	a.log.Info("password changed", "user", u.Username)

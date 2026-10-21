@@ -50,6 +50,40 @@ sudo deploy/up.sh
 - 生产环境请将 olreg/olrel 的 4001/4002 UDP 端口暴露到公网，并在 olrel 配置中
   确认 `region`；管理 API 与指标默认仅绑定本机（控制台经 nginx 8080/8443 暴露，见下节）。
 
+## 控制面 HA（多 olreg + Redis，T4-C1）
+
+HTTP 会话、登录限流/锁定、OIDC flow 默认存进程内（`session_backend: memory`，单实例，
+重启需重新登录）。多 olreg 实例前置负载均衡时必须启用共享 Redis：
+
+1. 启动 Redis（compose `ha` profile，默认不启动）：
+   ```bash
+   docker compose --profile ha up -d redis
+   ```
+2. 在每个 olreg 的配置中启用（所有实例必须一致；离线包包含 redis:7-alpine 镜像，
+   `up.sh` 检测到 `images/redis-7-alpine.tar.gz` 会自动加载，可直接离线
+   `docker compose --profile ha up -d redis`）：
+   ```yaml
+   session_backend: redis
+   redis:
+     addr: redis:6379       # 非 compose 部署填实际内网地址
+     password: ""
+     db: 0
+     tls: false             # 生产建议 Redis 内网 + 认证/TLS
+   platform_stepup_secret: "<所有实例相同的 hex/base64 ≥16B 密钥>"
+   ```
+   所有实例还必须共享同一 PostgreSQL（同一 `store.dsn`）。启动时 PING Redis，失败拒绝启动；
+   运行期 Redis 不可用 → 认证端点 503 `storage_unavailable`（fail-closed，不回退内存）。
+3. 以外部编排/多机部署运行多个 olreg（compose 默认单 olreg 固定了 4001/8090 端口；
+   多实例请为每实例分配独立端口与身份密钥），nginx `proxy_pass` 使用多个 olreg 上游；
+   **无需会话粘滞**（会话/限流/OIDC flow 均共享）。控制台与 API 同源反代即可。
+4. 撤销跨实例立即生效：改密/重置/禁用/团队移除/团队删除或停用会删除共享会话；
+   Redis 键只保存 `sha256(token)`，不落原始 Cookie。Redis AOF 仅保留登录态，数据丢失
+   只要求重新登录。
+5. 后台未验证账号清理自动互斥：Redis 后端用 `SET NX PX`，无 Redis 的 Postgres 部署
+   回退 advisory lock；每轮只有一个实例执行。
+6. 边界：这是 **HTTP 会话 HA**，不是注册协议 HA（T4-C2）。每个 olreg 仍有独立 libp2p
+   PeerID；网关/中继协议层的多 endpoint/稳定 PeerID 故障切换不属于本节。
+
 ## 控制台（olreg 管理面 Web UI）
 
 前端为独立工程 `web/`（React + Vite + TS + Ant Design），nginx 前后端分离部署：
@@ -79,14 +113,15 @@ sudo deploy/up.sh
   saas 模式还需 `public_base_url`（https）与 `smtp{host,port,user,pass,from}`；未配置 SMTP
   时自助注册/邮件找回关闭（fail-closed）。首启 bootstrap 完成后会清空
   `overlink_meta.admin_password_hash`。
-  改动后 `docker compose up -d --force-recreate olreg` 生效；会话存内存（空闲 30m /
-  绝对 12h），重启需重新登录。
+  改动后 `docker compose up -d --force-recreate olreg` 生效；会话默认存内存（空闲 30m /
+  绝对 12h），重启需重新登录。多实例 HA 见上文 Redis 配置（重启不会丢共享会话）。
 - **修改密码**：登录后控制台用户菜单（`PUT /v1/auth/password`，需旧密码）；成功后
   其它会话与 API Token 失效，当前会话换发。
 - **用户/团队认证（T1 起）主管理员恢复**（T1 上线后取代上面的单管理员说明，详细设计见
   `docs/user-auth-integration-design.md` §8.1；命令以当前版本 `olreg admin --help` 为准）：
   - 恢复前备份 PG；CLI 仅限本机/离线执行（需与 olreg 相同的 `--config`/DSN），恢复操作写审计；
-    恢复后重启 olreg 使内存会话失效。compose 部署示例：
+    memory 会话后端恢复后重启 olreg 使会话失效；redis 后端 CLI 会直接撤销该用户的共享会话。
+    compose 部署示例：
     `docker compose exec olreg olreg admin reset-password -c /etc/overlink/olreg.yaml --user admin`
   - private owner 忘记密码：`olreg admin reset-password -c <config> --user <username>`
     （或 SQL 更新 `overlink_users.password_hash` 后重启）；同时撤销该用户会话与 API Token。

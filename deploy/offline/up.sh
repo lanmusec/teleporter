@@ -19,6 +19,12 @@ load_image() { # $1=tar.gz 相对路径  $2=镜像引用
 load_image images/overlink-image.tar.gz "overlink:__VERSION__"
 load_image images/postgres-16-alpine.tar.gz "postgres:16-alpine"
 load_image images/nginx-1.27-alpine.tar.gz "nginx:1.27-alpine"
+# redis 仅 HA profile 使用；离线包附带时加载（旧包/自定义包可能没有）。
+if [ -f images/redis-7-alpine.tar.gz ]; then
+  load_image images/redis-7-alpine.tar.gz "redis:7-alpine"
+else
+  echo "  images/redis-7-alpine.tar.gz 不存在，跳过 redis（单实例 memory 后端无需）"
+fi
 
 # 控制台 HTTPS 证书：certs/ 无证书时自动生成自签（可放自备证书 server.crt/server.key 覆盖）
 mkdir -p certs

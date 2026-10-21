@@ -25,11 +25,13 @@ func registerPasswordResetRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			writeJSON(w, http.StatusAccepted, map[string]string{"status": "pending"})
 			return
 		}
-		if !a.allowRate("forgot:ip:"+clientIP(r), forgotRateLimit, authRateWindow) {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error":   "rate_limited",
-				"message": "请求过于频繁，请稍后重试",
-			})
+		okRate, rerr := a.allowRate(r.Context(), "forgot:ip:"+clientIP(r), forgotRateLimit, authRateWindow)
+		if rerr != nil {
+			a.storageUnavailable(w, rerr)
+			return
+		}
+		if !okRate {
+			writeRateLimited(w)
 			return
 		}
 		var req struct {
@@ -55,11 +57,13 @@ func registerPasswordResetRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}
-		if !a.allowRate("reset:ip:"+clientIP(r), resetRateLimit, authRateWindow) {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error":   "rate_limited",
-				"message": "请求过于频繁，请稍后重试",
-			})
+		okRate, rerr := a.allowRate(r.Context(), "reset:ip:"+clientIP(r), resetRateLimit, authRateWindow)
+		if rerr != nil {
+			a.storageUnavailable(w, rerr)
+			return
+		}
+		if !okRate {
+			writeRateLimited(w)
 			return
 		}
 		var req struct {
@@ -102,7 +106,12 @@ func registerPasswordResetRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			log.Warn("reset password: clear must_change_password", "user_id", uid, "err", err)
 		}
 		// 撤销全部会话 + 全部 API Token + 全部用户令牌（单次链接不可复用）。
-		a.revokeUserSessions(uid, "")
+		// 会话存储故障不得跳过 API Token/用户令牌撤销（Redis 故障期间旧凭据
+		// 仍须失效）；全部回收完成后若有会话撤销错误，再返回 503。
+		sessionErr := a.revokeUserSessions(ctx, uid, "")
+		if sessionErr != nil {
+			log.Error("reset password: revoke sessions", "user_id", uid, "err", sessionErr)
+		}
 		if n, err := a.store.DeleteAPITokensForUser(ctx, uid); err != nil {
 			log.Warn("reset password: revoke api tokens", "user_id", uid, "err", err)
 		} else if n > 0 {
@@ -112,6 +121,10 @@ func registerPasswordResetRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			if err := a.store.DeleteUserTokens(ctx, uid, kind); err != nil {
 				log.Warn("reset password: delete user tokens", "user_id", uid, "kind", kind, "err", err)
 			}
+		}
+		if sessionErr != nil {
+			a.storageUnavailable(w, sessionErr)
+			return
 		}
 		username := ""
 		if u, err := a.store.GetUserByID(ctx, uid); err == nil {

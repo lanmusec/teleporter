@@ -418,13 +418,17 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 			detail["network_uid"] = netw.UID
 			a.auditPeeringFailure(r, teamID, op, target, code, detail)
 		}
-		if !a.allowRate(fmt.Sprintf("peering-create:user:%d:team:%d", si.User.ID, teamID),
-			peeringCreateRateLimit, time.Minute) {
+		okRate, rerr := a.allowRate(r.Context(),
+			fmt.Sprintf("peering-create:user:%d:team:%d", si.User.ID, teamID),
+			peeringCreateRateLimit, time.Minute)
+		if rerr != nil {
+			fail("storage_unavailable", nil)
+			a.storageUnavailable(w, rerr)
+			return
+		}
+		if !okRate {
 			fail("rate_limited", nil)
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{
-				"error":   "rate_limited",
-				"message": "peering 创建请求过于频繁，请稍后重试",
-			})
+			writeRateLimited(w)
 			return
 		}
 		var req struct {

@@ -92,7 +92,7 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			return
 		}
 		// 建队后切换 active_team（轮换会话）。
-		if err := a.rotateSession(w, si.Token, func(sess *session) {
+		if err := a.rotateSession(ctx, w, si.Token, func(sess *session) {
 			sess.ActiveTeamID = teamID
 			sess.Role = store.RoleOwner
 		}); err != nil {
@@ -186,7 +186,9 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "delete team", err)
 			return
 		}
-		a.revokeAllTeamSessions(team.ID)
+		if err := a.revokeAllTeamSessions(r.Context(), team.ID); err != nil {
+			a.log.Warn("revoke team sessions after delete", "team_id", team.ID, "err", err)
+		}
 		if si.Session.ActiveTeamID == team.ID {
 			clearSessionCookie(w, a.secure)
 		}
@@ -360,7 +362,9 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			return
 		}
 		// 离职回收：该团队会话 + API Token + 其创建的 enroll token / 邀请。
-		a.revokeTeamSessions(team.ID, uid, "")
+		if err := a.revokeTeamSessions(r.Context(), team.ID, uid, ""); err != nil {
+			a.log.Warn("revoke member sessions", "team_id", team.ID, "user_id", uid, "err", err)
+		}
 		if n, err := s.DeleteAPITokensForUserTeam(r.Context(), uid, team.ID); err != nil {
 			log.Warn("revoke member api tokens", "team_id", team.ID, "user_id", uid, "err", err)
 		} else if n > 0 {
@@ -538,7 +542,9 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		if err := s.SetUserMustChangePassword(r.Context(), uid, true); err != nil {
 			log.Warn("set must_change_password", "user_id", uid, "err", err)
 		}
-		a.revokeUserSessions(uid, "")
+		if err := a.revokeUserSessions(r.Context(), uid, ""); err != nil {
+			a.log.Warn("revoke sessions after password reset", "user_id", uid, "err", err)
+		}
 		if n, err := s.DeleteAPITokensForUser(r.Context(), uid); err != nil {
 			log.Warn("admin reset: revoke api tokens", "user_id", uid, "err", err)
 		} else if n > 0 {
@@ -596,7 +602,9 @@ func registerTeamRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			return
 		}
 		if *req.Disabled {
-			a.revokeUserSessions(uid, "")
+			if err := a.revokeUserSessions(r.Context(), uid, ""); err != nil {
+				a.log.Warn("revoke sessions after disable", "user_id", uid, "err", err)
+			}
 			if n, err := s.DeleteAPITokensForUser(r.Context(), uid); err != nil {
 				log.Warn("disable user: revoke api tokens", "user_id", uid, "err", err)
 			} else if n > 0 {

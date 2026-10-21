@@ -13,6 +13,23 @@ services:
       timeout: 3s
       retries: 10
 
+  # T4-C1 可选 HA 共享状态（会话/限流/OIDC flow）。默认不启动：仅在
+  # session_backend: redis 时使用 `docker compose --profile ha up -d`。
+  # 仅保存认证运行态（键为 sha256，无原始会话令牌）；AOF 保留登录态，
+  # 数据丢失也只会要求重新登录。Redis 不得暴露公网，生产应启用认证/TLS。
+  redis:
+    image: redis:7-alpine
+    profiles: ["ha"]
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
   olreg:
     build:
       context: ..
@@ -32,6 +49,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      # 仅在 --profile ha 启用 Redis 时等待；默认 memory 后端无需 Redis。
+      redis:
+        condition: service_healthy
+        required: false
     restart: unless-stopped
 
   olrel:
@@ -65,3 +86,4 @@ services:
 
 volumes:
   pgdata: {}
+  redisdata: {}

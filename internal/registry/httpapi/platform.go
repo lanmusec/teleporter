@@ -185,7 +185,12 @@ func (a *authState) handlePlatformStepUp(w http.ResponseWriter, r *http.Request)
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
 		return
 	}
-	if a.userLocked(si.User.ID) {
+	locked, lerr := a.userLocked(r.Context(), si.User.ID)
+	if lerr != nil {
+		a.storageUnavailable(w, lerr)
+		return
+	}
+	if locked {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "locked", "message": "尝试次数过多，请稍后重试"})
 		return
 	}
@@ -198,15 +203,24 @@ func (a *authState) handlePlatformStepUp(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if !okFactor {
-		a.recordFailure("user:" + fmt.Sprint(si.User.ID))
-		a.recordFailure("ip:" + clientIP(r))
+		if err := a.recordFailure(r.Context(), "user:"+fmt.Sprint(si.User.ID)); err != nil {
+			a.storageUnavailable(w, err)
+			return
+		}
+		if err := a.recordFailure(r.Context(), "ip:"+clientIP(r)); err != nil {
+			a.storageUnavailable(w, err)
+			return
+		}
 		a.auditPlatform(r, "platform.step_up_failure", auditTargetUser(si.User.ID),
 			map[string]any{"reason": "invalid_factor"})
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid_totp", "message": "动态验证码或恢复码不正确"})
 		return
 	}
 	expires := a.setPlatformStepUpCookie(w, si.User.ID, si.Token, now)
-	a.resetFailures("user:"+fmt.Sprint(si.User.ID), "ip:"+clientIP(r))
+	if err := a.resetFailures(r.Context(), "user:"+fmt.Sprint(si.User.ID), "ip:"+clientIP(r)); err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
 	a.auditPlatform(r, "platform.step_up", auditTargetUser(si.User.ID), nil)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":      "ok",
@@ -452,7 +466,9 @@ func (a *authState) handlePlatformUserDisabled(w http.ResponseWriter, r *http.Re
 			return
 		}
 		// 撤销在线凭据：会话 / API Token / 其创建的 enroll token 与邀请。
-		a.revokeUserSessions(uid, "")
+		if err := a.revokeUserSessions(r.Context(), uid, ""); err != nil {
+			a.log.Warn("platform disable: revoke sessions", "user_id", uid, "err", err)
+		}
 		if n, err := a.store.DeleteAPITokensForUser(r.Context(), uid); err != nil {
 			a.log.Warn("platform disable: revoke api tokens", "user_id", uid, "err", err)
 		} else if n > 0 {
@@ -526,7 +542,10 @@ func (a *authState) handlePlatformUserSessionsRevoke(w http.ResponseWriter, r *h
 		storeErr(w, a.log, "platform get user", err)
 		return
 	}
-	a.revokeUserSessions(uid, "")
+	if err := a.revokeUserSessions(r.Context(), uid, ""); err != nil {
+		a.storageUnavailable(w, err)
+		return
+	}
 	a.auditPlatform(r, "platform.user.sessions_revoke", auditTargetUser(uid), nil)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
@@ -825,7 +844,9 @@ func (a *authState) handlePlatformTeamSuspended(w http.ResponseWriter, r *http.R
 		}
 		// 控制面处置：撤销 active_team 会话、团队 API Token、enroll token 与
 		// 全部邀请（含未用），确保停用后无法再消耗令牌入网。
-		a.revokeAllTeamSessions(tid)
+		if err := a.revokeAllTeamSessions(r.Context(), tid); err != nil {
+			a.log.Warn("platform suspend: revoke sessions", "team_id", tid, "err", err)
+		}
 		if n, err := a.store.DeleteTokensForTeam(r.Context(), tid); err != nil {
 			a.log.Warn("platform suspend: revoke enroll tokens", "team_id", tid, "err", err)
 		} else if n > 0 {

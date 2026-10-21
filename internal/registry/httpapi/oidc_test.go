@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/njarr/overlink/internal/registry/sharedstate"
 	"github.com/njarr/overlink/internal/registry/store"
 )
 
@@ -732,20 +733,20 @@ func TestOIDCErrorRedirectIsLocal(t *testing.T) {
 }
 
 func TestOIDCConfigValidation(t *testing.T) {
-	if _, err := newOIDCRuntime(&OIDCConfig{Enabled: true}, ModeSaaS, false); err == nil {
+	if _, err := newOIDCRuntime(&OIDCConfig{Enabled: true}, ModeSaaS, false, nil); err == nil {
 		t.Fatal("enabled OIDC without issuer must fail")
 	}
 	if _, err := newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "https://idp", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "https://console/cb", DefaultRole: store.RoleOwner,
-	}, ModeSaaS, false); err == nil {
+	}, ModeSaaS, false, nil); err == nil {
 		t.Fatal("default_role=owner must fail")
 	}
 	yes := true
 	o, err := newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "https://idp", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "https://console/cb", AutoProvision: &yes,
-	}, ModePrivate, true)
+	}, ModePrivate, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,7 +759,7 @@ func TestOIDCConfigValidation(t *testing.T) {
 	o, err = newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "https://idp", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "https://console/cb", Scopes: []string{"email"},
-	}, ModeSaaS, false)
+	}, ModeSaaS, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +770,7 @@ func TestOIDCConfigValidation(t *testing.T) {
 	o, err = newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "https://idp", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "https://console/cb", Scopes: []string{"profile"},
-	}, ModeSaaS, false)
+	}, ModeSaaS, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -780,19 +781,19 @@ func TestOIDCConfigValidation(t *testing.T) {
 	if _, err := newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "http://idp.example.com", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "https://console/cb",
-	}, ModeSaaS, false); err == nil {
+	}, ModeSaaS, false, nil); err == nil {
 		t.Fatal("public http issuer accepted")
 	}
 	if _, err := newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "https://idp", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "http://console.example.com/v1/auth/oidc/callback",
-	}, ModeSaaS, false); err == nil {
+	}, ModeSaaS, false, nil); err == nil {
 		t.Fatal("public http redirect accepted")
 	}
 	if _, err := newOIDCRuntime(&OIDCConfig{
 		Enabled: true, Issuer: "http://127.0.0.1:8080", ClientID: "c", ClientSecret: "s",
 		RedirectURL: "http://localhost:8090/v1/auth/oidc/callback",
-	}, ModeSaaS, false); err != nil {
+	}, ModeSaaS, false, nil); err != nil {
 		t.Fatalf("loopback http rejected: %v", err)
 	}
 }
@@ -859,7 +860,13 @@ func TestOIDCLinkStartDisabled(t *testing.T) {
 // newOIDCDirectState 构造可直接调用 handler 的 authState（回环 http redirect）。
 func newOIDCDirectState(t *testing.T, idp *mockIDP, mode DeploymentMode) *authState {
 	t.Helper()
-	a, err := newAuthState(AuthConfig{Mode: mode, OIDC: &OIDCConfig{
+	return newOIDCDirectStateWithFlows(t, idp, mode, nil)
+}
+
+// newOIDCDirectStateWithFlows 允许注入 OIDC flow 存储（共享/可控时钟测试）。
+func newOIDCDirectStateWithFlows(t *testing.T, idp *mockIDP, mode DeploymentMode, flows sharedstate.FlowStore) *authState {
+	t.Helper()
+	a, err := newAuthState(AuthConfig{Mode: mode, FlowStore: flows, OIDC: &OIDCConfig{
 		Enabled:      true,
 		Issuer:       idp.issuer(),
 		ClientID:     mockIDPClientID,
@@ -913,7 +920,10 @@ func directOIDCCallback(a *authState, loc *url.URL, cookie *http.Cookie) *httpte
 func TestOIDCStateSingleUseAndExpiry(t *testing.T) {
 	idp := newMockIDP(t)
 	idp.setIdentity("sub-replay", "replay@example.com", true, "Replay")
-	a := newOIDCDirectState(t, idp, ModeSaaS)
+	now := time.Now()
+	current := now
+	flows := sharedstate.NewMemoryFlowStoreWithClock(func() time.Time { return current })
+	a := newOIDCDirectStateWithFlows(t, idp, ModeSaaS, flows)
 
 	loc, cookie := directOIDCStart(t, a, idp)
 	if rr := directOIDCCallback(a, loc, cookie); rr.Code != http.StatusFound || rr.Header().Get("Location") != "/" {
@@ -931,17 +941,9 @@ func TestOIDCStateSingleUseAndExpiry(t *testing.T) {
 		t.Fatalf("replay re-exchanged token: calls = %d", idp.tokenCalls)
 	}
 
-	// 过期流程：takeFlow 删除并返回 nil → invalid_state，且不再交换令牌。
+	// 过期流程：推进注入时钟超过 10m TTL → Take 返回 nil，且不再交换令牌。
 	loc2, cookie2 := directOIDCStart(t, a, idp)
-	a.oidc.flowsMu.Lock()
-	f, ok := a.oidc.flows[loc2.Query().Get("state")]
-	if ok {
-		f.expiresAt = time.Now().Add(-time.Second)
-	}
-	a.oidc.flowsMu.Unlock()
-	if !ok {
-		t.Fatal("flow missing")
-	}
+	current = now.Add(oidcFlowTTL + time.Minute)
 	rr = directOIDCCallback(a, loc2, cookie2)
 	if got := rr.Header().Get("Location"); !strings.HasPrefix(got, "/login?oidc_error="+oidcErrInvalidState) {
 		t.Fatalf("expired flow redirect = %q, want invalid_state", got)
@@ -953,15 +955,19 @@ func TestOIDCStateSingleUseAndExpiry(t *testing.T) {
 
 func TestOIDCFlowCapRejectsInsteadOfEvicting(t *testing.T) {
 	idp := newMockIDP(t)
-	a := newOIDCDirectState(t, idp, ModeSaaS)
 	now := time.Now()
-	a.oidc.flowsMu.Lock()
+	current := now
+	flows := sharedstate.NewMemoryFlowStoreWithClock(func() time.Time { return current })
+	a := newOIDCDirectStateWithFlows(t, idp, ModeSaaS, flows)
+	ctx := context.Background()
 	for i := 0; i < maxOIDCFlows; i++ {
-		a.oidc.flows[fmt.Sprintf("live-%d", i)] = &oidcFlow{
-			mode: oidcFlowModeLogin, expiresAt: now.Add(time.Minute),
+		state := fmt.Sprintf("live-%d", i)
+		if _, err := flows.Put(ctx, state, sharedstate.OIDCFlow{
+			Mode: oidcFlowModeLogin, ExpiresAt: now.Add(time.Minute),
+		}, maxOIDCFlows, time.Minute); err != nil {
+			t.Fatal(err)
 		}
 	}
-	a.oidc.flowsMu.Unlock()
 
 	rr := httptest.NewRecorder()
 	a.handleOIDCStart(rr, httptest.NewRequest(http.MethodGet, "/v1/auth/oidc/start", nil))
@@ -973,29 +979,21 @@ func TestOIDCFlowCapRejectsInsteadOfEvicting(t *testing.T) {
 	if body["error"] != "too_many_flows" {
 		t.Fatalf("error = %q, want too_many_flows", body["error"])
 	}
-	a.oidc.flowsMu.Lock()
-	n := len(a.oidc.flows)
-	_, kept := a.oidc.flows["live-0"]
-	a.oidc.flowsMu.Unlock()
-	if n != maxOIDCFlows || !kept {
-		t.Fatalf("live flows evicted or rejected flow stored: len = %d, live-0 kept = %v", n, kept)
+	// 拒绝新流程时不得淘汰仍有效的流程：live-0 仍可消费。
+	if f, err := flows.Take(ctx, "live-0"); err != nil || f == nil {
+		t.Fatalf("live flow evicted: %v %v", f, err)
 	}
 
 	// 过期流程在下次插入前被清理，随后接受新流程（仍不超上限）。
-	a.oidc.flowsMu.Lock()
-	a.oidc.flows["live-0"].expiresAt = now.Add(-time.Second)
-	a.oidc.flowsMu.Unlock()
+	current = now.Add(2 * time.Minute)
 	rr = httptest.NewRecorder()
 	a.handleOIDCStart(rr, httptest.NewRequest(http.MethodGet, "/v1/auth/oidc/start", nil))
 	if rr.Code != http.StatusFound {
 		t.Fatalf("start after expiry sweep = %d, want 302", rr.Code)
 	}
-	a.oidc.flowsMu.Lock()
-	n = len(a.oidc.flows)
-	_, expiredGone := a.oidc.flows["live-0"]
-	a.oidc.flowsMu.Unlock()
-	if n != maxOIDCFlows || expiredGone {
-		t.Fatalf("sweep/insert = len %d, expired still present %v", n, expiredGone)
+	remaining, err := flows.HasCapacity(ctx, maxOIDCFlows)
+	if err != nil || !remaining {
+		t.Fatalf("flow store should have capacity after sweep: %v %v", remaining, err)
 	}
 }
 

@@ -18,6 +18,17 @@ olreg:
   admin_user: admin
   # admin_email: ops@example.com
   # platform_stepup_secret: "..."        # 平台 step-up HMAC 共享密钥（hex/base64，≥16B）；HA 必须一致
+  # —— T4-C1 共享会话/限流/OIDC flow（HA）——
+  # 默认 memory（单实例）。多 olreg 实例必须改为 redis，且所有实例使用同一
+  # Redis、同一 PostgreSQL 与相同 platform_stepup_secret；无需会话粘滞。
+  # 启用时用 `docker compose --profile ha up -d` 拉起 redis（addr: redis:6379）。
+  # redis 后端不可用时认证 fail-closed（503 storage_unavailable），不回退内存。
+  # session_backend: redis
+  # redis:
+  #   addr: redis:6379
+  #   password: ""
+  #   db: 0
+  #   tls: false            # 生产建议内网 + 认证/TLS；Redis 禁止公网暴露
   # admin_password_hash: "$2a$10$..."   # htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
   # admin_cookie_secure: true           # 置于 TLS 之后时开启
   # smtp:

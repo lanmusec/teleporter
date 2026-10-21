@@ -141,38 +141,48 @@ func TestLoginFailureDelay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
 	ip := "192.0.2.1"
-	if d := a.failureDelay(ip); d != 0 {
-		t.Fatalf("initial delay = %v", d)
+	if d, err := a.failureDelay(ctx, ip); err != nil || d != 0 {
+		t.Fatalf("initial delay = %v, %v", d, err)
 	}
-	a.recordFailure("ip:" + ip)
-	if d := a.failureDelay(ip); d != loginDelayStep {
-		t.Fatalf("delay after 1 = %v", d)
+	if err := a.recordFailure(ctx, "ip:"+ip); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := a.failureDelay(ctx, ip); err != nil || d != loginDelayStep {
+		t.Fatalf("delay after 1 = %v, %v", d, err)
 	}
 	for i := 0; i < 20; i++ {
-		a.recordFailure("ip:" + ip)
+		if err := a.recordFailure(ctx, "ip:"+ip); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if d := a.failureDelay(ip); d != maxLoginDelay {
-		t.Fatalf("delay cap = %v", d)
+	if d, err := a.failureDelay(ctx, ip); err != nil || d != maxLoginDelay {
+		t.Fatalf("delay cap = %v, %v", d, err)
 	}
-	a.resetFailures("ip:" + ip)
-	if d := a.failureDelay(ip); d != 0 {
-		t.Fatalf("delay after reset = %v", d)
+	if err := a.resetFailures(ctx, "ip:"+ip); err != nil {
+		t.Fatal(err)
+	}
+	if d, err := a.failureDelay(ctx, ip); err != nil || d != 0 {
+		t.Fatalf("delay after reset = %v, %v", d, err)
 	}
 }
 
 func TestUserLockout(t *testing.T) {
 	a, _ := newAuthState(AuthConfig{}, store.NewMem(), discardLogger())
-	if a.userLocked(7) {
+	ctx := context.Background()
+	if locked, err := a.userLocked(ctx, 7); err != nil || locked {
 		t.Fatal("unexpected lock")
 	}
 	for i := 0; i < maxUserFails; i++ {
-		a.recordFailure("user:7")
+		if err := a.recordFailure(ctx, "user:7"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if !a.userLocked(7) {
+	if locked, err := a.userLocked(ctx, 7); err != nil || !locked {
 		t.Fatal("want locked after 10 failures")
 	}
-	if a.userLocked(8) {
+	if locked, err := a.userLocked(ctx, 8); err != nil || locked {
 		t.Fatal("other user must not be locked")
 	}
 }
@@ -402,12 +412,13 @@ func TestSessionCapAndIdleExpiry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	ctx := context.Background()
 	u := store.User{ID: 1, Username: "u"}
 	team := store.Team{ID: 2}
 	var tokens []string
 	for i := 0; i < maxSessionsPerUser+2; i++ {
 		rec := httptest.NewRecorder()
-		tok, err := a.issueSession(rec, u, team, store.RoleOwner, "local")
+		tok, err := a.issueSession(ctx, rec, u, team, store.RoleOwner, "local", time.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,22 +427,23 @@ func TestSessionCapAndIdleExpiry(t *testing.T) {
 			time.Sleep(time.Millisecond) // 保证 CreatedAt 单调
 		}
 	}
-	a.mu.Lock()
-	n := len(a.sessions)
-	a.mu.Unlock()
-	if n != maxSessionsPerUser {
-		t.Fatalf("sessions = %d, want %d", n, maxSessionsPerUser)
+	if _, _, ok, err := a.loadSession(reqWithCookie(tokens[0])); err != nil || ok {
+		t.Fatalf("oldest session should be evicted: ok=%v err=%v", ok, err)
 	}
-	if _, _, ok := a.loadSession(reqWithCookie(tokens[0])); ok {
-		t.Fatal("oldest session should be evicted")
+	// 空闲超时：直接写入一个 LastSeen 超过 30m 的会话。
+	idleToken := "idle-session-token"
+	now := time.Now()
+	if err := a.sessions.Create(ctx, idleToken, session{
+		UserID:       1,
+		ActiveTeamID: 2,
+		CreatedAt:    now.Add(-time.Hour),
+		LastSeen:     now.Add(-sessionIdleTTL - time.Minute),
+		ExpiresAt:    now.Add(sessionAbsoluteTTL),
+	}, time.Now(), maxSessionsPerUser); err != nil {
+		t.Fatal(err)
 	}
-	// 空闲超时。
-	last := tokens[len(tokens)-1]
-	a.mu.Lock()
-	a.sessions[last].LastSeen = time.Now().Add(-sessionIdleTTL - time.Minute)
-	a.mu.Unlock()
-	if _, _, ok := a.loadSession(reqWithCookie(last)); ok {
-		t.Fatal("idle session should expire")
+	if _, _, ok, err := a.loadSession(reqWithCookie(idleToken)); err != nil || ok {
+		t.Fatalf("idle session should expire: ok=%v err=%v", ok, err)
 	}
 }
 

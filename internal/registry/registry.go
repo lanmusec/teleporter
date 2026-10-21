@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -20,6 +21,7 @@ import (
 	"github.com/njarr/overlink/internal/p2p"
 	"github.com/njarr/overlink/internal/registry/httpapi"
 	"github.com/njarr/overlink/internal/registry/server"
+	"github.com/njarr/overlink/internal/registry/sharedstate"
 	"github.com/njarr/overlink/internal/registry/store"
 	"github.com/njarr/overlink/internal/vnet"
 )
@@ -97,6 +99,11 @@ type Config struct {
 	// （hex 或 base64，至少 16 字节）。HA 部署必须所有实例配置相同值；
 	// 留空时每实例随机生成（写入告警，仅适合单实例）。
 	PlatformStepUpSecret string `yaml:"platform_stepup_secret"`
+
+	// SessionBackend 会话/限流/OIDC flow 后端：memory（默认，单实例）或
+	// redis（HA）。redis 时 Redis.Addr 必填并在启动时 PING（fail-closed）。
+	SessionBackend string                  `yaml:"session_backend"`
+	Redis          sharedstate.RedisConfig `yaml:"redis"`
 }
 
 type file struct {
@@ -178,7 +185,43 @@ func (c *Config) Validate() error {
 			return err
 		}
 	}
-	return nil
+	return c.validateSessionBackend()
+}
+
+// sessionBackend 返回生效的共享状态后端（空 = memory）。
+func (c *Config) sessionBackend() string {
+	switch strings.TrimSpace(c.SessionBackend) {
+	case "", httpapi.SessionBackendMemory:
+		return httpapi.SessionBackendMemory
+	case httpapi.SessionBackendRedis:
+		return httpapi.SessionBackendRedis
+	default:
+		return c.SessionBackend
+	}
+}
+
+// validateSessionBackend 校验会话共享后端：redis 必须配置 addr；TLS 布尔
+// 开关无需额外字段。memory 为默认（private 单实例）。
+func (c *Config) validateSessionBackend() error {
+	switch c.sessionBackend() {
+	case httpapi.SessionBackendMemory:
+		return nil
+	case httpapi.SessionBackendRedis:
+		if strings.TrimSpace(c.Redis.Addr) == "" {
+			return errors.New("redis.addr: required when session_backend=redis")
+		}
+		host, port, err := net.SplitHostPort(c.Redis.Addr)
+		if err != nil || host == "" || port == "" {
+			return fmt.Errorf("redis.addr: must be host:port, got %q", c.Redis.Addr)
+		}
+		if c.Redis.DB < 0 {
+			return errors.New("redis.db: must be >= 0")
+		}
+		return nil
+	default:
+		return fmt.Errorf("session_backend: must be %q or %q, got %q",
+			httpapi.SessionBackendMemory, httpapi.SessionBackendRedis, c.SessionBackend)
+	}
 }
 
 // validateOIDC 校验启用 OIDC 时的必填项与取值；未启用时忽略其余字段。
@@ -337,7 +380,13 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return err
 	}
 	// 后台清理超期未验证账号（启动即执行一次，此后每日；失败不阻断服务）。
-	go runUnverifiedCleanup(ctx, st, log)
+	// 多实例通过共享锁保证同一时刻只有一个实例执行（Redis SET NX EX；
+	// 无 Redis 时 Postgres 回退 advisory lock；内存存储单实例无需锁）。
+	cleanupLock, err := newCleanupLock(ctx, cfg, st, log)
+	if err != nil {
+		return fmt.Errorf("cleanup lock: %w", err)
+	}
+	go runUnverifiedCleanup(ctx, st, cleanupLock, log)
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:   cfg.IdentityKey,
@@ -395,6 +444,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 			PublicBaseURL:        cfg.PublicBaseURL,
 			CookieSecure:         cfg.AdminCookieSecure,
 			PlatformStepUpSecret: cfg.PlatformStepUpSecret,
+			SessionBackend:       cfg.sessionBackend(),
+			Redis:                cfg.Redis,
 			SMTP: httpapi.SMTPConfig{
 				Host: cfg.SMTP.Host,
 				Port: cfg.SMTP.Port,
@@ -446,6 +497,58 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	return nil
 }
 
+// —— 未验证账号清理 ——
+
+const (
+	unverifiedCleanupLockName = "cleanup-unverified"
+	unverifiedCleanupLockTTL  = 10 * time.Minute
+	// unverifiedCleanupAdvisoryKey 是 PG advisory lock 常量（任意固定值）。
+	unverifiedCleanupAdvisoryKey int64 = 0x6f6c636c6e7570 // "olclnup"
+)
+
+// newCleanupLock 选择清理互斥：redis 后端用 SET NX EX（跨实例）；Postgres
+// 存储回退 session advisory lock；内存存储为单实例，无需加锁。
+func newCleanupLock(ctx context.Context, cfg *Config, st store.Store, log *slog.Logger) (sharedstate.Lock, error) {
+	if cfg.sessionBackend() == httpapi.SessionBackendRedis {
+		client, err := sharedstate.NewRedisClient(ctx, cfg.Redis)
+		if err != nil {
+			return nil, err
+		}
+		return sharedstate.NewRedisLock(client, unverifiedCleanupLockName, unverifiedCleanupLockTTL)
+	}
+	if pg, ok := st.(*store.Postgres); ok {
+		log.Info("unverified cleanup serialized by postgres advisory lock")
+		return &pgAdvisoryLock{pg: pg, key: unverifiedCleanupAdvisoryKey}, nil
+	}
+	return sharedstate.NoopLock{}, nil
+}
+
+// pgAdvisoryLock 把 Postgres 会话级 advisory lock 适配为 sharedstate.Lock。
+// 持锁连接在 Unlock 时释放（连接关闭也会释放）。
+type pgAdvisoryLock struct {
+	pg      *store.Postgres
+	key     int64
+	release func(context.Context) error
+}
+
+func (l *pgAdvisoryLock) TryLock(ctx context.Context) (bool, error) {
+	ok, release, err := l.pg.TryAdvisoryLock(ctx, l.key)
+	if err != nil || !ok {
+		return false, err
+	}
+	l.release = release
+	return true, nil
+}
+
+func (l *pgAdvisoryLock) Unlock(ctx context.Context) error {
+	if l.release == nil {
+		return nil
+	}
+	release := l.release
+	l.release = nil
+	return release(ctx)
+}
+
 // cleanupUnverifiedUsers 删除超过保留期仍未验证邮箱的账号（含个人团队与
 // 未用令牌；仍为非个人团队 owner 的用户由 store 跳过）。返回删除数量。
 func cleanupUnverifiedUsers(ctx context.Context, st store.Store, log *slog.Logger) (int, error) {
@@ -458,9 +561,29 @@ func cleanupUnverifiedUsers(ctx context.Context, st store.Store, log *slog.Logge
 	return n, nil
 }
 
-// runUnverifiedCleanup 启动即清理一次，之后每日执行，随 ctx 退出。
-func runUnverifiedCleanup(ctx context.Context, st store.Store, log *slog.Logger) {
-	_, _ = cleanupUnverifiedUsers(ctx, st, log)
+// runUnverifiedCleanup 启动即清理一次，之后每日执行，随 ctx 退出。每轮先
+// 获取跨实例锁，未获得则跳过（其他实例正在执行）；清理幂等。
+func runUnverifiedCleanup(ctx context.Context, st store.Store, lock sharedstate.Lock, log *slog.Logger) {
+	runOnce := func() {
+		ok, err := lock.TryLock(ctx)
+		if err != nil {
+			log.Error("unverified cleanup lock failed", "err", err)
+			return
+		}
+		if !ok {
+			log.Debug("unverified cleanup skipped: lock held by another instance")
+			return
+		}
+		defer func() {
+			uctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := lock.Unlock(uctx); err != nil {
+				log.Warn("unverified cleanup unlock failed", "err", err)
+			}
+		}()
+		_, _ = cleanupUnverifiedUsers(ctx, st, log)
+	}
+	runOnce()
 	t := time.NewTicker(unverifiedCleanupTick)
 	defer t.Stop()
 	for {
@@ -468,7 +591,7 @@ func runUnverifiedCleanup(ctx context.Context, st store.Store, log *slog.Logger)
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			_, _ = cleanupUnverifiedUsers(ctx, st, log)
+			runOnce()
 		}
 	}
 }

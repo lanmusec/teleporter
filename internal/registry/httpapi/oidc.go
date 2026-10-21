@@ -14,6 +14,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 
+	"github.com/njarr/overlink/internal/registry/sharedstate"
 	"github.com/njarr/overlink/internal/registry/store"
 )
 
@@ -48,13 +49,8 @@ const (
 	oidcFlowModeLink  = "link"
 )
 
-type oidcFlow struct {
-	mode      string
-	nonce     string
-	verifier  string
-	userID    uint64 // link 模式：发起绑定时的登录用户
-	expiresAt time.Time
-}
+// oidcFlow 是服务端流程状态（共享存储：memory 或 Redis，TTL 10m）。
+type oidcFlow = sharedstate.OIDCFlow
 
 type oidcRuntime struct {
 	issuer        string
@@ -66,14 +62,12 @@ type oidcRuntime struct {
 	autoProvision bool
 	defaultRole   store.TeamRole
 	secure        bool
+	flows         sharedstate.FlowStore
 
 	providerMu sync.Mutex
 	provider   *oidc.Provider
 	verifier   *oidc.IDTokenVerifier
 	oauth      *oauth2.Config
-
-	flowsMu sync.Mutex
-	flows   map[string]*oidcFlow
 }
 
 // oidcSecureURL 报告 OIDC 端点 URL 是否可接受：必须 https；http 仅允许回环
@@ -95,8 +89,9 @@ func oidcSecureURL(u *url.URL) bool {
 }
 
 // newOIDCRuntime 解析 OIDC 配置（未启用返回 nil）。AutoProvision 缺省：
-// saas=true、private=false；DefaultRole 缺省 viewer。
-func newOIDCRuntime(cfg *OIDCConfig, mode DeploymentMode, secure bool) (*oidcRuntime, error) {
+// saas=true、private=false；DefaultRole 缺省 viewer。flows 为共享流程存储
+// （memory/redis，见 T4-C1）；nil 时退回进程内存储。
+func newOIDCRuntime(cfg *OIDCConfig, mode DeploymentMode, secure bool, flows sharedstate.FlowStore) (*oidcRuntime, error) {
 	if cfg == nil || !cfg.Enabled {
 		return nil, nil
 	}
@@ -133,6 +128,9 @@ func newOIDCRuntime(cfg *OIDCConfig, mode DeploymentMode, secure bool) (*oidcRun
 	if label == "" {
 		label = "企业登录"
 	}
+	if flows == nil {
+		flows = sharedstate.NewMemoryFlowStore()
+	}
 	return &oidcRuntime{
 		issuer:        strings.TrimSpace(cfg.Issuer),
 		clientID:      cfg.ClientID,
@@ -143,7 +141,7 @@ func newOIDCRuntime(cfg *OIDCConfig, mode DeploymentMode, secure bool) (*oidcRun
 		autoProvision: auto,
 		defaultRole:   role,
 		secure:        secure,
-		flows:         make(map[string]*oidcFlow),
+		flows:         flows,
 	}, nil
 }
 
@@ -200,49 +198,20 @@ func (o *oidcRuntime) config(ctx context.Context) (*oidc.IDTokenVerifier, *oauth
 	return o.verifier, o.oauth, nil
 }
 
-// sweepFlowsLocked 只删除过期流程。容量满时由 putFlow 拒绝新流程，绝不
-// 淘汰仍然有效的流程（否则攻击者可挤掉正常用户的 state）。
-func (o *oidcRuntime) sweepFlowsLocked(now time.Time) {
-	for k, f := range o.flows {
-		if now.After(f.expiresAt) {
-			delete(o.flows, k)
-		}
-	}
-}
-
 // flowCapacity 报告清理过期流程后是否仍有空位（在 discovery 前快速失败）。
-func (o *oidcRuntime) flowCapacity() bool {
-	o.flowsMu.Lock()
-	defer o.flowsMu.Unlock()
-	o.sweepFlowsLocked(time.Now())
-	return len(o.flows) < maxOIDCFlows
+// 共享存储异常向上传播（调用方 fail-closed 503）。
+func (o *oidcRuntime) flowCapacity(ctx context.Context) (bool, error) {
+	return o.flows.HasCapacity(ctx, maxOIDCFlows)
 }
 
 // putFlow 清理过期流程后写入新流程；仍满则拒绝（返回 false），不淘汰在线流程。
-func (o *oidcRuntime) putFlow(state string, f *oidcFlow) bool {
-	o.flowsMu.Lock()
-	defer o.flowsMu.Unlock()
-	o.sweepFlowsLocked(time.Now())
-	if len(o.flows) >= maxOIDCFlows {
-		return false
-	}
-	o.flows[state] = f
-	return true
+func (o *oidcRuntime) putFlow(ctx context.Context, state string, f oidcFlow) (bool, error) {
+	return o.flows.Put(ctx, state, f, maxOIDCFlows, oidcFlowTTL)
 }
 
 // takeFlow 单次消费 state 对应的流程（不存在/过期 → nil）。
-func (o *oidcRuntime) takeFlow(state string) *oidcFlow {
-	o.flowsMu.Lock()
-	defer o.flowsMu.Unlock()
-	f, ok := o.flows[state]
-	if !ok {
-		return nil
-	}
-	delete(o.flows, state)
-	if time.Now().After(f.expiresAt) {
-		return nil
-	}
-	return f
+func (o *oidcRuntime) takeFlow(ctx context.Context, state string) (*oidcFlow, error) {
+	return o.flows.Take(ctx, state)
 }
 
 func (o *oidcRuntime) setStateCookie(w http.ResponseWriter, state string) {
@@ -297,7 +266,12 @@ func (a *authState) beginOIDCFlow(w http.ResponseWriter, r *http.Request, mode s
 		return
 	}
 	// 容量与限流都应在 discovery（最多 10s 串行）之前快速失败。
-	if !o.flowCapacity() {
+	hasCapacity, cerr := o.flowCapacity(r.Context())
+	if cerr != nil {
+		a.storageUnavailable(w, cerr)
+		return
+	}
+	if !hasCapacity {
 		writeTooManyOIDCFlows(w)
 		return
 	}
@@ -319,13 +293,18 @@ func (a *authState) beginOIDCFlow(w http.ResponseWriter, r *http.Request, mode s
 		return
 	}
 	verifier := oauth2.GenerateVerifier()
-	if !o.putFlow(state, &oidcFlow{
-		mode:      mode,
-		nonce:     nonce,
-		verifier:  verifier,
-		userID:    userID,
-		expiresAt: time.Now().Add(oidcFlowTTL),
-	}) {
+	put, perr := o.putFlow(r.Context(), state, oidcFlow{
+		Mode:      mode,
+		Nonce:     nonce,
+		Verifier:  verifier,
+		UserID:    userID,
+		ExpiresAt: time.Now().Add(oidcFlowTTL),
+	})
+	if perr != nil {
+		a.storageUnavailable(w, perr)
+		return
+	}
+	if !put {
 		writeTooManyOIDCFlows(w)
 		return
 	}
@@ -343,11 +322,13 @@ func (a *authState) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
-	if !a.allowRate("oidc-start:ip:"+clientIP(r), oidcStartRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, rerr := a.allowRate(r.Context(), "oidc-start:ip:"+clientIP(r), oidcStartRateLimit, authRateWindow)
+	if rerr != nil {
+		a.storageUnavailable(w, rerr)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	a.beginOIDCFlow(w, r, oidcFlowModeLogin, 0)
@@ -364,11 +345,13 @@ func (a *authState) handleOIDCLinkStart(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	if !a.allowRate("oidc-link-start:ip:"+clientIP(r), oidcStartRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, rerr := a.allowRate(r.Context(), "oidc-link-start:ip:"+clientIP(r), oidcStartRateLimit, authRateWindow)
+	if rerr != nil {
+		a.storageUnavailable(w, rerr)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	a.beginOIDCFlow(w, r, oidcFlowModeLink, si.User.ID)
@@ -382,11 +365,13 @@ func (a *authState) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 		return
 	}
-	if !a.allowRate("oidc-callback:ip:"+clientIP(r), oidcCallbackRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, rerr := a.allowRate(r.Context(), "oidc-callback:ip:"+clientIP(r), oidcCallbackRateLimit, authRateWindow)
+	if rerr != nil {
+		a.storageUnavailable(w, rerr)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	ctx := r.Context()
@@ -400,7 +385,11 @@ func (a *authState) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrorRedirect(w, r, oidcErrInvalidState)
 		return
 	}
-	flow := o.takeFlow(state)
+	flow, ferr := o.takeFlow(ctx, state)
+	if ferr != nil {
+		a.storageUnavailable(w, ferr)
+		return
+	}
 	if flow == nil {
 		a.auditOIDCLoginFailure(ctx, r, "", oidcErrInvalidState)
 		oidcErrorRedirect(w, r, oidcErrInvalidState)
@@ -424,9 +413,12 @@ func (a *authState) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		a.oidcUnavailable(w, err)
 		return
 	}
+	// authAt 在令牌交换/ID Token 验证之前捕获：登录与密码重置/禁用撤销并发
+	// 时，会话存储据此拒绝签发（见 sharedstate.SessionStore.Create）。
+	authAt := time.Now()
 	ectx, cancel := context.WithTimeout(ctx, oidcExchangeTTL)
 	defer cancel()
-	tok, err := oauthCfg.Exchange(ectx, code, oauth2.VerifierOption(flow.verifier))
+	tok, err := oauthCfg.Exchange(ectx, code, oauth2.VerifierOption(flow.Verifier))
 	if err != nil {
 		a.log.Warn("oidc token exchange failed", "err", err)
 		a.auditOIDCFlowFailure(ctx, r, flow, "", oidcErrTokenExchange)
@@ -446,8 +438,8 @@ func (a *authState) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrorRedirect(w, r, oidcErrInvalidToken)
 		return
 	}
-	if idToken.Nonce == "" || flow.nonce == "" ||
-		subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(flow.nonce)) != 1 {
+	if idToken.Nonce == "" || flow.Nonce == "" ||
+		subtle.ConstantTimeCompare([]byte(idToken.Nonce), []byte(flow.Nonce)) != 1 {
 		a.auditOIDCFlowFailure(ctx, r, flow, idToken.Issuer, oidcErrInvalidToken)
 		oidcErrorRedirect(w, r, oidcErrInvalidToken)
 		return
@@ -473,11 +465,11 @@ func (a *authState) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		oidcErrorRedirect(w, r, oidcErrInvalidToken)
 		return
 	}
-	if flow.mode == oidcFlowModeLink {
+	if flow.Mode == oidcFlowModeLink {
 		a.finishOIDCLink(w, r, flow, idToken.Issuer, idToken.Subject, email)
 		return
 	}
-	a.finishOIDCLogin(w, r, idToken.Issuer, idToken.Subject, email, claims.Name)
+	a.finishOIDCLogin(w, r, idToken.Issuer, idToken.Subject, email, claims.Name, authAt)
 }
 
 func displayNameForOIDC(name, email string) string {
@@ -502,15 +494,16 @@ func (a *authState) auditOIDCLoginFailure(ctx context.Context, r *http.Request, 
 
 // auditOIDCFlowFailure 按流程类型记录登录或绑定失败审计。
 func (a *authState) auditOIDCFlowFailure(ctx context.Context, r *http.Request, flow *oidcFlow, issuer, reason string) {
-	if flow.mode == oidcFlowModeLink {
-		a.auditOIDCLinkFailure(ctx, r, flow.userID, "", issuer, reason)
+	if flow.Mode == oidcFlowModeLink {
+		a.auditOIDCLinkFailure(ctx, r, flow.UserID, "", issuer, reason)
 		return
 	}
 	a.auditOIDCLoginFailure(ctx, r, issuer, reason)
 }
 
-// finishOIDCLogin 解析/自动建号并签发 OIDC 会话。
-func (a *authState) finishOIDCLogin(w http.ResponseWriter, r *http.Request, issuer, subject, email, name string) {
+// finishOIDCLogin 解析/自动建号并签发 OIDC 会话。authAt 为 ID Token 验证开始
+// 时刻（撤销竞态检查）。
+func (a *authState) finishOIDCLogin(w http.ResponseWriter, r *http.Request, issuer, subject, email, name string, authAt time.Time) {
 	ctx := r.Context()
 	user, team, code, err := a.resolveOIDCUser(ctx, r, issuer, subject, email, name)
 	if err != nil {
@@ -523,7 +516,7 @@ func (a *authState) finishOIDCLogin(w http.ResponseWriter, r *http.Request, issu
 		oidcErrorRedirect(w, r, code)
 		return
 	}
-	if _, err := a.issueSession(w, user, store.Team{ID: team.ID}, team.Role, "oidc"); err != nil {
+	if _, err := a.issueSession(ctx, w, user, store.Team{ID: team.ID}, team.Role, "oidc", authAt); err != nil {
 		a.log.Error("oidc issue session", "err", err)
 		a.auditOIDCLoginFailure(ctx, r, issuer, oidcErrInternal)
 		oidcErrorRedirect(w, r, oidcErrInternal)
@@ -667,9 +660,13 @@ func (a *authState) autoProvisionOIDCUser(ctx context.Context, r *http.Request, 
 // finishOIDCLink 把 (issuer,subject) 绑定到发起 link 流程的登录用户。
 func (a *authState) finishOIDCLink(w http.ResponseWriter, r *http.Request, flow *oidcFlow, issuer, subject, email string) {
 	ctx := r.Context()
-	_, sess, ok := a.loadSession(r)
-	if !ok || sess.UserID != flow.userID {
-		a.auditOIDCLinkFailure(ctx, r, flow.userID, "", issuer, oidcErrInvalidState)
+	_, sess, ok, serr := a.loadSession(r)
+	if serr != nil {
+		a.storageUnavailable(w, serr)
+		return
+	}
+	if !ok || sess.UserID != flow.UserID {
+		a.auditOIDCLinkFailure(ctx, r, flow.UserID, "", issuer, oidcErrInvalidState)
 		oidcErrorRedirect(w, r, oidcErrInvalidState)
 		return
 	}

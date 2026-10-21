@@ -52,6 +52,34 @@ func (p *Postgres) Close() error {
 	return p.db.Close()
 }
 
+// TryAdvisoryLock 尝试获取会话级 Postgres advisory lock（专用连接持有，
+// 用于多实例后台任务互斥）。返回 ok=false 表示已被其他实例持有；release
+// 解锁并归还连接，连接关闭同样释放锁。
+func (p *Postgres) TryAdvisoryLock(ctx context.Context, key int64) (bool, func(context.Context) error, error) {
+	conn, err := p.db.Conn(ctx)
+	if err != nil {
+		return false, nil, err
+	}
+	var ok bool
+	if err := conn.QueryRowContext(ctx, "SELECT pg_try_advisory_lock($1)", key).Scan(&ok); err != nil {
+		_ = conn.Close()
+		return false, nil, err
+	}
+	if !ok {
+		_ = conn.Close()
+		return false, nil, nil
+	}
+	release := func(rctx context.Context) error {
+		_, uerr := conn.ExecContext(rctx, "SELECT pg_advisory_unlock($1)", key)
+		cerr := conn.Close()
+		if uerr != nil {
+			return uerr
+		}
+		return cerr
+	}
+	return true, release, nil
+}
+
 type scanner interface {
 	Scan(dest ...any) error
 }

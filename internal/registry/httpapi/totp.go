@@ -180,7 +180,9 @@ func registerTOTPRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		if err := a.store.DeleteUserRecoveryCodes(r.Context(), uid); err != nil {
 			log.Warn("admin reset: delete recovery codes", "user_id", uid, "err", err)
 		}
-		a.revokeUserSessions(uid, "")
+		if err := a.revokeUserSessions(r.Context(), uid, ""); err != nil {
+			a.log.Warn("revoke sessions after totp reset", "user_id", uid, "err", err)
+		}
 		if n, err := a.store.DeleteAPITokensForUser(r.Context(), uid); err != nil {
 			log.Warn("admin reset: revoke api tokens", "user_id", uid, "err", err)
 		} else if n > 0 {

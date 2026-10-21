@@ -17,15 +17,18 @@ import (
 
 	"github.com/njarr/overlink/internal/logging"
 	"github.com/njarr/overlink/internal/registry"
+	"github.com/njarr/overlink/internal/registry/sharedstate"
 	"github.com/njarr/overlink/internal/registry/store"
 )
 
 // 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 olreg 相同的数据库。
-// 在线 olreg 的内存会话无法由 CLI 修改；执行后请重启 olreg 使全部会话失效。
+// memory 会话后端的在线 olreg 进程内会话无法由 CLI 修改；执行后请重启
+// olreg。redis 共享后端（HA）会在重置密码/TOTP 时直接撤销该用户全部会话。
 // 设计见 docs/user-auth-integration-design.md §8.1。
 
 const recoveryPreamble = `Offline recovery command (run on the olreg host with the same config/DSN).
-Back up PostgreSQL first. Restart olreg afterwards to invalidate in-memory sessions.
+Back up PostgreSQL first. With session_backend=memory, restart olreg afterwards to
+invalidate in-memory sessions; with redis, shared sessions are revoked automatically.
 `
 
 func newAdminCmd(configPath *string) *cobra.Command {
@@ -65,6 +68,24 @@ func openRecoveryStore(ctx context.Context, cfg *registry.Config) (store.Store, 
 		return nil, nil, fmt.Errorf("open postgres: %w", err)
 	}
 	return st, func() { _ = st.Close() }, nil
+}
+
+// revokeRecoveredUserSessions 在 redis 共享后端下撤销用户全部会话；memory
+// 后端无共享会话（仍须重启 olreg）。Redis 不可用时返回错误：重置已完成但
+// 会话未撤销，须修复 Redis 后重试。
+func revokeRecoveredUserSessions(ctx context.Context, cfg *registry.Config, userID uint64) (bool, error) {
+	if strings.TrimSpace(cfg.SessionBackend) != "redis" {
+		return false, nil
+	}
+	rs, err := sharedstate.NewRedisSessionStoreFromConfig(ctx, cfg.Redis)
+	if err != nil {
+		return true, fmt.Errorf("revoke shared sessions: %w", err)
+	}
+	defer func() { _ = rs.Close(ctx) }()
+	if err := rs.DeleteByUser(ctx, userID, ""); err != nil {
+		return true, fmt.Errorf("revoke shared sessions: %w", err)
+	}
+	return true, nil
 }
 
 func newResetPasswordCmd(configPath *string) *cobra.Command {
@@ -133,7 +154,15 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 				TeamID: 0,
 			})
 			fmt.Printf("password reset for %s (id=%d); must_change_password=true\n", u.Username, u.ID)
-			fmt.Println("restart olreg to invalidate existing sessions")
+			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
+			if err != nil {
+				return err
+			}
+			if shared {
+				fmt.Println("revoked all shared (redis) sessions")
+			} else {
+				fmt.Println("restart olreg to invalidate existing sessions")
+			}
 			return registry.ValidateStartupState(ctx, st, cfg)
 		},
 	}
@@ -184,7 +213,16 @@ Example:
 				Detail: map[string]any{"user_id": u.ID},
 				Roles:  []string{"system"},
 			})
-			fmt.Printf("TOTP cleared for %s (id=%d); restart olreg to invalidate existing sessions\n", u.Username, u.ID)
+			fmt.Printf("TOTP cleared for %s (id=%d)\n", u.Username, u.ID)
+			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
+			if err != nil {
+				return err
+			}
+			if shared {
+				fmt.Println("revoked all shared (redis) sessions")
+			} else {
+				fmt.Println("restart olreg to invalidate existing sessions")
+			}
 			return registry.ValidateStartupState(ctx, st, cfg)
 		},
 	}

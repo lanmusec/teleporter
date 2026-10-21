@@ -268,6 +268,42 @@ func TestConfigValidateDeployment(t *testing.T) {
 	}
 }
 
+// TestConfigValidateSessionBackend 校验 T4-C1 共享状态后端：默认 memory；
+// redis 必须提供合法 host:port 且 db>=0。
+func TestConfigValidateSessionBackend(t *testing.T) {
+	valid := func() *Config {
+		c := DefaultConfig()
+		c.IdentityKey = "/tmp/olreg.key"
+		return c
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatalf("default memory backend = %v", err)
+	}
+	redisCfg := valid()
+	redisCfg.SessionBackend = "redis"
+	if err := redisCfg.Validate(); err == nil {
+		t.Fatal("redis backend without addr accepted")
+	}
+	redisCfg.Redis.Addr = "redis:6379"
+	if err := redisCfg.Validate(); err != nil {
+		t.Fatalf("valid redis backend = %v", err)
+	}
+	redisCfg.Redis.Addr = "redis-no-port"
+	if err := redisCfg.Validate(); err == nil {
+		t.Fatal("redis addr without port accepted")
+	}
+	redisCfg.Redis.Addr = "redis:6379"
+	redisCfg.Redis.DB = -1
+	if err := redisCfg.Validate(); err == nil {
+		t.Fatal("negative redis db accepted")
+	}
+	bad := valid()
+	bad.SessionBackend = "memcached"
+	if err := bad.Validate(); err == nil {
+		t.Fatal("invalid session_backend accepted")
+	}
+}
+
 // TestConfigValidateOIDC 校验 OIDC 必填项、绝对 URL 与 default_role。
 func TestConfigValidateOIDC(t *testing.T) {
 	valid := func() *Config {

@@ -10,6 +10,7 @@ PKG="overlink-control-$VERSION"
 OUT="dist/$PKG"
 PG_IMG=postgres:16-alpine
 NGX_IMG=nginx:1.27-alpine
+REDIS_IMG=redis:7-alpine
 
 echo "== 离线包 $PKG（COMMIT=$COMMIT） =="
 rm -rf "$OUT"
@@ -29,9 +30,11 @@ fi
 echo "-- 拉取并保存基础镜像"
 docker pull -q "$PG_IMG" >/dev/null
 docker pull -q "$NGX_IMG" >/dev/null
+docker pull -q "$REDIS_IMG" >/dev/null
 docker save "overlink:$VERSION" | gzip > "$OUT/images/overlink-image.tar.gz"
 docker save "$PG_IMG" | gzip > "$OUT/images/postgres-16-alpine.tar.gz"
 docker save "$NGX_IMG" | gzip > "$OUT/images/nginx-1.27-alpine.tar.gz"
+docker save "$REDIS_IMG" | gzip > "$OUT/images/redis-7-alpine.tar.gz"
 
 echo "-- 拷贝部署文件"
 cp -r web/dist/. "$OUT/web/dist/"

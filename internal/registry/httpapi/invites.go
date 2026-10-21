@@ -188,11 +188,13 @@ func (a *authState) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	if !a.allowRate("accept-invite:ip:"+clientIP(r), acceptInviteRateLimit, authRateWindow) {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{
-			"error":   "rate_limited",
-			"message": "请求过于频繁，请稍后重试",
-		})
+	okRate, rerr := a.allowRate(r.Context(), "accept-invite:ip:"+clientIP(r), acceptInviteRateLimit, authRateWindow)
+	if rerr != nil {
+		a.storageUnavailable(w, rerr)
+		return
+	}
+	if !okRate {
+		writeRateLimited(w)
 		return
 	}
 	var req struct {
@@ -234,11 +236,15 @@ func (a *authState) handleAcceptInvite(w http.ResponseWriter, r *http.Request) {
 		storeErr(w, a.log, "load accepted membership", err)
 		return
 	}
-	if err := a.rotateSession(w, si.Token, func(sess *session) {
+	if err := a.rotateSession(ctx, w, si.Token, func(sess *session) {
 		sess.ActiveTeamID = inv.TeamID
 		sess.Role = member.Role
 	}); err != nil {
-		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		if errors.Is(err, store.ErrNotFound) {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+			return
+		}
+		a.storageUnavailable(w, err)
 		return
 	}
 	a.auditWithRoles(ctx, r, inv.TeamID, si.User.ID, si.User.Username, member.Role,
