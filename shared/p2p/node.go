@@ -64,7 +64,7 @@ func New(opts Options) (*Node, error) {
 
 	libp2pOpts := []libp2p.Option{
 		libp2p.Identity(priv),
-		libp2p.UserAgent("overlink/" + version.Version),
+		libp2p.UserAgent("teleporter/" + version.Version),
 	}
 	if len(opts.ListenAddrs) > 0 {
 		libp2pOpts = append(libp2pOpts, libp2p.ListenAddrStrings(opts.ListenAddrs...))

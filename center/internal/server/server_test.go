@@ -124,7 +124,7 @@ func (e *testEnv) mintTokenFor(t *testing.T, network string, uses int, ttl time.
 	t.Helper()
 	ctx := context.Background()
 	net := e.network(t, network)
-	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
+	plain := fmt.Sprintf("tp-enr-%s-%d", network, time.Now().UnixNano())
 	sum := sha256.Sum256([]byte(plain))
 	if err := e.store.CreateToken(ctx, store.Token{
 		ID: plain, NetworkUID: net.UID, ExpiresAt: time.Now().Add(ttl), UsesLeft: uses, CreatedAt: time.Now(),
@@ -539,7 +539,7 @@ func TestRegisterUnknownNetwork(t *testing.T) {
 
 	// token 指向从未创建的组网（如建网后被删）；Mem 不做引用校验，
 	// 注册时解析 network_uid 失败应返回 network_not_found。
-	plain := "ol-enr-ghost"
+	plain := "tp-enr-ghost"
 	sum := sha256.Sum256([]byte(plain))
 	if err := env.store.CreateToken(ctx, store.Token{
 		ID: "tok-ghost", NetworkUID: 999999, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
@@ -568,7 +568,7 @@ func TestEnrollmentRequiredAndTokenLifecycle(t *testing.T) {
 	}
 
 	// 无效 token → token_invalid
-	_, err = cli.Register(ctx, regclient.Params{EnrollToken: "ol-enr-nope", ReachableSubnets: []string{"192.168.1.0/24"}})
+	_, err = cli.Register(ctx, regclient.Params{EnrollToken: "tp-enr-nope", ReachableSubnets: []string{"192.168.1.0/24"}})
 	if !errors.As(err, &regErr) || regErr.Code != "token_invalid" {
 		t.Fatalf("err = %v, want token_invalid", err)
 	}
@@ -1232,7 +1232,7 @@ func TestCrossTeamPeeringControlPlane(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tokenB := fmt.Sprintf("ol-enr-xteam-b-%d", time.Now().UnixNano())
+	tokenB := fmt.Sprintf("tp-enr-xteam-b-%d", time.Now().UnixNano())
 	sum := sha256.Sum256([]byte(tokenB))
 	if err := env.store.CreateToken(ctx, store.Token{
 		ID: tokenB, NetworkUID: netB.UID, ExpiresAt: time.Now().Add(time.Hour),

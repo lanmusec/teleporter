@@ -55,7 +55,7 @@ func TestTeamAuditExport(t *testing.T) {
 		t.Fatalf("jsonl content-type = %q", ct)
 	}
 	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") ||
-		!strings.Contains(cd, "overlink-audit-team-") {
+		!strings.Contains(cd, "teleporter-audit-team-") {
 		t.Fatalf("content-disposition = %q", cd)
 	}
 	lines := strings.Split(strings.TrimSpace(body), "\n")
@@ -183,7 +183,7 @@ func TestPlatformAuditExport(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("platform export = %d %s", resp.StatusCode, body)
 	}
-	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "overlink-audit-platform-") {
+	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "teleporter-audit-platform-") {
 		t.Fatalf("platform content-disposition = %q", cd)
 	}
 	records, err := csv.NewReader(strings.NewReader(body)).ReadAll()
@@ -369,7 +369,7 @@ func TestClientIPValidatesForwardedFor(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "http://olreg/v1/healthz", nil)
+			r := httptest.NewRequest(http.MethodGet, "http://treg/v1/healthz", nil)
 			r.RemoteAddr = "192.0.2.10:54321"
 			if tc.xff != "" {
 				r.Header.Set("X-Forwarded-For", tc.xff)
@@ -465,7 +465,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "" {
 			t.Fatalf("X-Audit-Truncated = %q, want empty", got)
 		}
-		if got := resp.Trailer.Get("X-Overlink-Export-Truncated"); got != "" {
+		if got := resp.Trailer.Get("X-Teleporter-Export-Truncated"); got != "" {
 			t.Fatalf("trailer truncated = %q, want empty", got)
 		}
 		if len(records) != 4 { // header + 3 行
@@ -481,7 +481,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "true" {
 			t.Fatalf("X-Audit-Truncated = %q, want true", got)
 		}
-		if got := resp.Trailer.Get("X-Overlink-Export-Truncated"); got != "true" {
+		if got := resp.Trailer.Get("X-Teleporter-Export-Truncated"); got != "true" {
 			t.Fatalf("trailer truncated = %q, want true", got)
 		}
 		if len(records) != 4 { // header + 上限 3 行

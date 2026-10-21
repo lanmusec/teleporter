@@ -1,17 +1,17 @@
 [Unit]
-Description=overlink registry (olreg)
+Description=teleporter relay (trel)
 Documentation=https://github.com/lanmusec/teleporter
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=overlink
-Group=overlink
-ExecStart=/usr/local/bin/olreg -c /etc/overlink/olreg.yaml
+User=teleporter
+Group=teleporter
+ExecStart=/usr/local/bin/trel -c /etc/teleporter/trel.yaml
 Restart=on-failure
 RestartSec=3
-StateDirectory=overlink
+StateDirectory=teleporter
 LimitNOFILE=65536
 NoNewPrivileges=true
 

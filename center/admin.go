@@ -21,13 +21,13 @@ import (
 	"github.com/lanmusec/teleporter/shared/logging"
 )
 
-// 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 olreg 相同的数据库。
-// memory 会话后端的在线 olreg 进程内会话无法由 CLI 修改；执行后请重启
-// olreg。redis 共享后端（HA）会在重置密码/TOTP 时直接撤销该用户全部会话。
+// 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 treg 相同的数据库。
+// memory 会话后端的在线 treg 进程内会话无法由 CLI 修改；执行后请重启
+// treg。redis 共享后端（HA）会在重置密码/TOTP 时直接撤销该用户全部会话。
 // 设计见 docs/user-auth-integration-design.md §8.1。
 
-const recoveryPreamble = `Offline recovery command (run on the olreg host with the same config/DSN).
-Back up PostgreSQL first. With session_backend=memory, restart olreg afterwards to
+const recoveryPreamble = `Offline recovery command (run on the treg host with the same config/DSN).
+Back up PostgreSQL first. With session_backend=memory, restart treg afterwards to
 invalidate in-memory sessions; with redis, shared sessions are revoked automatically.
 `
 
@@ -71,7 +71,7 @@ func openRecoveryStore(ctx context.Context, cfg *app.Config) (store.Store, func(
 }
 
 // revokeRecoveredUserSessions 在 redis 共享后端下撤销用户全部会话；memory
-// 后端无共享会话（仍须重启 olreg）。Redis 不可用时返回错误：重置已完成但
+// 后端无共享会话（仍须重启 treg）。Redis 不可用时返回错误：重置已完成但
 // 会话未撤销，须修复 Redis 后重试。
 func revokeRecoveredUserSessions(ctx context.Context, cfg *app.Config, userID uint64) (bool, error) {
 	if strings.TrimSpace(cfg.SessionBackend) != "redis" {
@@ -95,8 +95,8 @@ func newResetPasswordCmd(configPath *string) *cobra.Command {
 		Short: "Reset a user's password (sets must_change_password, revokes nothing online)",
 		Long: recoveryPreamble + `
 Examples:
-  olreg admin reset-password -c /etc/overlink/olreg.yaml --user admin
-  olreg admin reset-password -c ... --user admin --password 'new-secret-123'
+  treg admin reset-password -c /etc/teleporter/treg.yaml --user admin
+  treg admin reset-password -c ... --user admin --password 'new-secret-123'
 
 If --password is omitted, the password is read from stdin. The new password is
 validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is set.
@@ -161,7 +161,7 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			if shared {
 				fmt.Println("revoked all shared (redis) sessions")
 			} else {
-				fmt.Println("restart olreg to invalidate existing sessions")
+				fmt.Println("restart treg to invalidate existing sessions")
 			}
 			if err := app.ValidateStartupState(ctx, st, cfg); err != nil {
 				return errors.Join(auditErr, err)
@@ -181,7 +181,7 @@ func newResetTOTPCmd(configPath *string) *cobra.Command {
 		Short: "Clear a user's TOTP secret and disable TOTP (recovery-code reset)",
 		Long: recoveryPreamble + `
 Example:
-  olreg admin reset-totp -c /etc/overlink/olreg.yaml --user admin
+  treg admin reset-totp -c /etc/teleporter/treg.yaml --user admin
 `,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
@@ -224,7 +224,7 @@ Example:
 			if shared {
 				fmt.Println("revoked all shared (redis) sessions")
 			} else {
-				fmt.Println("restart olreg to invalidate existing sessions")
+				fmt.Println("restart treg to invalidate existing sessions")
 			}
 			if err := app.ValidateStartupState(ctx, st, cfg); err != nil {
 				return errors.Join(auditErr, err)
@@ -247,7 +247,7 @@ member when missing, demotes the current owner to admin, then promotes the targe
 (the unique owner index guarantees at most one owner at any time).
 
 Example:
-  olreg admin ensure-owner -c /etc/overlink/olreg.yaml --team 1 --user 1
+  treg admin ensure-owner -c /etc/teleporter/treg.yaml --team 1 --user 1
 `,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
@@ -334,7 +334,7 @@ func readPassword() (string, error) {
 // writeRecoveryAudit 持久化恢复操作审计（关键动作）：先写 outbox 并立即尝试
 // 分发，确保恢复动作不被静默丢审计。outbox 写入失败时回退一次直接追链；
 // 两者都失败属于不可恢复的审计丢失，打印错误并返回非零（调用方须返回该
-// 错误）。outbox 已写但即时分发失败不算失败：事件保持 pending，olreg 后台
+// 错误）。outbox 已写但即时分发失败不算失败：事件保持 pending，treg 后台
 // 分发器会重试（恢复操作本身已完成，不应回滚）。
 func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) error {
 	log, err := logging.New("warn")

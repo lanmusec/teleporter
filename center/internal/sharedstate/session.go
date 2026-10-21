@@ -1,4 +1,4 @@
-// Package sharedstate 提供 olreg 多实例共享的运行期状态：HTTP 会话、认证
+// Package sharedstate 提供 treg 多实例共享的运行期状态：HTTP 会话、认证
 // 限流/登录失败计数、OIDC 流程与后台任务锁。默认 memory 实现保持单实例
 // 语义；redis 实现用于 HA（实例间立即共享/撤销）。Redis 故障时调用方必须
 // fail-closed（认证 503 storage_unavailable），绝不回退到进程内状态。

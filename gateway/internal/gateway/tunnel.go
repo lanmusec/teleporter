@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	tunnelProtocolID       = "/overlink/tunnel/1.0.0"
+	tunnelProtocolID       = "/teleporter/tunnel/1.0.0"
 	tunnelVersion     byte = 1
 	maxPacketSize          = 1600
 	upgradeCheckEvery      = 5 * time.Second

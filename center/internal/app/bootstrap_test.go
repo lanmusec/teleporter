@@ -226,7 +226,7 @@ func TestSeedRelayConfig(t *testing.T) {
 func TestConfigValidateDeployment(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/olreg.key"
+		c.IdentityKey = "/tmp/treg.key"
 		return c
 	}
 	if err := valid().Validate(); err != nil {
@@ -273,7 +273,7 @@ func TestConfigValidateDeployment(t *testing.T) {
 func TestConfigValidateSessionBackend(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/olreg.key"
+		c.IdentityKey = "/tmp/treg.key"
 		return c
 	}
 	if err := valid().Validate(); err != nil {
@@ -308,11 +308,11 @@ func TestConfigValidateSessionBackend(t *testing.T) {
 func TestConfigValidateOIDC(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/olreg.key"
+		c.IdentityKey = "/tmp/treg.key"
 		c.OIDC = OIDCConfig{
 			Enabled:      true,
 			Issuer:       "https://idp.example.com",
-			ClientID:     "overlink",
+			ClientID:     "teleporter",
 			ClientSecret: "secret",
 			RedirectURL:  "https://console.example.com/v1/auth/oidc/callback",
 		}
@@ -372,9 +372,9 @@ func TestConfigValidateOIDC(t *testing.T) {
 
 func TestLoadFileDeploymentConfig(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "olreg.yaml")
-	yml := `olreg:
-  identity_key: /tmp/olreg.key
+	path := filepath.Join(dir, "treg.yaml")
+	yml := `treg:
+  identity_key: /tmp/treg.key
   deployment_mode: saas
   public_base_url: https://console.example.com
   admin_email: Ops@Example.COM
@@ -392,7 +392,7 @@ func TestLoadFileDeploymentConfig(t *testing.T) {
   oidc:
     enabled: true
     issuer: https://idp.example.com
-    client_id: overlink
+    client_id: teleporter
     client_secret: secret
     redirect_url: https://console.example.com/v1/auth/oidc/callback
     scopes: [openid, email, profile]
@@ -413,7 +413,7 @@ func TestLoadFileDeploymentConfig(t *testing.T) {
 		cfg.RelayConfig.Region != "cn-east" || cfg.RelayConfig.MaxReservations != 10 {
 		t.Fatalf("loaded config = %+v (smtp %+v relay %+v)", cfg, cfg.SMTP, cfg.RelayConfig)
 	}
-	if !cfg.OIDC.Enabled || cfg.OIDC.Issuer != "https://idp.example.com" || cfg.OIDC.ClientID != "overlink" ||
+	if !cfg.OIDC.Enabled || cfg.OIDC.Issuer != "https://idp.example.com" || cfg.OIDC.ClientID != "teleporter" ||
 		cfg.OIDC.RedirectURL != "https://console.example.com/v1/auth/oidc/callback" ||
 		cfg.OIDC.Label != "企业登录" || cfg.OIDC.DefaultRole != "operator" ||
 		cfg.OIDC.AutoProvision == nil || *cfg.OIDC.AutoProvision ||

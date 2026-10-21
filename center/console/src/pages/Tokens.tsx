@@ -154,7 +154,7 @@ export default function Tokens() {
         />
       </Card>
       <div className="kicker" style={{ marginTop: 12 }}>
-        网关首启配置 <code>enroll_token: "ol-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
+        网关首启配置 <code>enroll_token: "tp-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
       </div>
 
       {writable && (

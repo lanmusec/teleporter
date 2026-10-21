@@ -7,22 +7,22 @@
 -- hash = sha256(prev_hash || canonical(event))，canonical 由 hash_version 定义；
 -- 当前仅实现版本 1。
 --
--- 关键操作先写 overlink_audit_outbox（业务成功后的持久意图），由分发器串行
+-- 关键操作先写 teleporter_audit_outbox（业务成功后的持久意图），由分发器串行
 -- 追加进链；非关键事件 best-effort 直接追链。
 
-ALTER TABLE overlink_audit
+ALTER TABLE teleporter_audit
     ADD COLUMN prev_hash BYTEA,
     ADD COLUMN hash BYTEA,
     ADD COLUMN chain_seq BIGINT;
 
 -- 两步添加 hash_version，确保存量行被明确标记为 legacy（不加默认值就无法
 -- 区分存量与新行；先加可空列并回填 0，再设置默认值与 NOT NULL）。
-ALTER TABLE overlink_audit ADD COLUMN hash_version INT;
-UPDATE overlink_audit SET hash_version = 0;
-ALTER TABLE overlink_audit ALTER COLUMN hash_version SET DEFAULT 1;
-ALTER TABLE overlink_audit ALTER COLUMN hash_version SET NOT NULL;
+ALTER TABLE teleporter_audit ADD COLUMN hash_version INT;
+UPDATE teleporter_audit SET hash_version = 0;
+ALTER TABLE teleporter_audit ALTER COLUMN hash_version SET DEFAULT 1;
+ALTER TABLE teleporter_audit ALTER COLUMN hash_version SET NOT NULL;
 
-CREATE TABLE overlink_audit_heads (
+CREATE TABLE teleporter_audit_heads (
     scope        TEXT   NOT NULL,
     scope_id     BIGINT NOT NULL DEFAULT 0,
     last_hash    BYTEA,
@@ -32,7 +32,7 @@ CREATE TABLE overlink_audit_heads (
     PRIMARY KEY (scope, scope_id)
 );
 
-CREATE TABLE overlink_audit_outbox (
+CREATE TABLE teleporter_audit_outbox (
     id           BIGSERIAL PRIMARY KEY,
     scope        TEXT   NOT NULL,
     scope_id     BIGINT NOT NULL DEFAULT 0,
@@ -44,26 +44,26 @@ CREATE TABLE overlink_audit_outbox (
 );
 
 -- 分发器按 id 顺序取待处理行；部分索引避免扫描已处理历史。
-CREATE INDEX overlink_audit_outbox_pending
-    ON overlink_audit_outbox (id)
+CREATE INDEX teleporter_audit_outbox_pending
+    ON teleporter_audit_outbox (id)
     WHERE processed_at IS NULL;
 
 -- 链校验按 (scope, team_id, chain_seq) 顺序扫描已链化行；team_id 对
 -- account/platform 为 NULL（scope_id=0）。
-CREATE INDEX overlink_audit_chain_seq
-    ON overlink_audit (scope, team_id, chain_seq)
+CREATE INDEX teleporter_audit_chain_seq
+    ON teleporter_audit (scope, team_id, chain_seq)
     WHERE chain_seq IS NOT NULL;
 
 -- 导出按 id 升序流式扫描，可按 scope/team + at 过滤。
-CREATE INDEX overlink_audit_scope_team_at
-    ON overlink_audit (scope, team_id, at);
+CREATE INDEX teleporter_audit_scope_team_at
+    ON teleporter_audit (scope, team_id, at);
 
 -- +goose Down
-DROP INDEX IF EXISTS overlink_audit_scope_team_at;
-DROP INDEX IF EXISTS overlink_audit_chain_seq;
-DROP TABLE IF EXISTS overlink_audit_outbox;
-DROP TABLE IF EXISTS overlink_audit_heads;
-ALTER TABLE overlink_audit
+DROP INDEX IF EXISTS teleporter_audit_scope_team_at;
+DROP INDEX IF EXISTS teleporter_audit_chain_seq;
+DROP TABLE IF EXISTS teleporter_audit_outbox;
+DROP TABLE IF EXISTS teleporter_audit_heads;
+ALTER TABLE teleporter_audit
     DROP COLUMN IF EXISTS hash_version,
     DROP COLUMN IF EXISTS chain_seq,
     DROP COLUMN IF EXISTS hash,

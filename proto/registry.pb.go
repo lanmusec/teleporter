@@ -510,7 +510,7 @@ type RegisterReq struct {
 	RelayAddrs       []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
 	ReachableSubnets []string               `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
 	Version          string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
-	// 首次入网令牌（ol-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
+	// 首次入网令牌（tp-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
 	EnrollToken   string `protobuf:"bytes,7,opt,name=enroll_token,json=enrollToken,proto3" json:"enroll_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1481,27 +1481,27 @@ var File_registry_proto protoreflect.FileDescriptor
 
 const file_registry_proto_rawDesc = "" +
 	"\n" +
-	"\x0eregistry.proto\x12\x14overlink.registry.v1\"\xa0\x03\n" +
-	"\aRequest\x12?\n" +
-	"\bregister\x18\x01 \x01(\v2!.overlink.registry.v1.RegisterReqH\x00R\bregister\x126\n" +
-	"\x05renew\x18\x02 \x01(\v2\x1e.overlink.registry.v1.RenewReqH\x00R\x05renew\x12F\n" +
-	"\vlookup_peer\x18\x03 \x01(\v2#.overlink.registry.v1.LookupPeerReqH\x00R\n" +
-	"lookupPeer\x12O\n" +
-	"\x0eregister_relay\x18\x04 \x01(\v2&.overlink.registry.v1.RegisterRelayReqH\x00R\rregisterRelay\x12F\n" +
-	"\vlist_relays\x18\x05 \x01(\v2#.overlink.registry.v1.ListRelaysReqH\x00R\n" +
-	"listRelays\x123\n" +
-	"\x04sync\x18\x06 \x01(\v2\x1d.overlink.registry.v1.SyncReqH\x00R\x04syncB\x06\n" +
-	"\x04kind\"\xdf\x03\n" +
-	"\bResponse\x12@\n" +
-	"\bregister\x18\x01 \x01(\v2\".overlink.registry.v1.RegisterRespH\x00R\bregister\x127\n" +
-	"\x05renew\x18\x02 \x01(\v2\x1f.overlink.registry.v1.RenewRespH\x00R\x05renew\x12G\n" +
-	"\vlookup_peer\x18\x03 \x01(\v2$.overlink.registry.v1.LookupPeerRespH\x00R\n" +
-	"lookupPeer\x12P\n" +
-	"\x0eregister_relay\x18\x04 \x01(\v2'.overlink.registry.v1.RegisterRelayRespH\x00R\rregisterRelay\x12G\n" +
-	"\vlist_relays\x18\x05 \x01(\v2$.overlink.registry.v1.ListRelaysRespH\x00R\n" +
-	"listRelays\x124\n" +
-	"\x04sync\x18\x06 \x01(\v2\x1e.overlink.registry.v1.SyncRespH\x00R\x04sync\x126\n" +
-	"\x05error\x18\x0f \x01(\v2\x1e.overlink.registry.v1.RpcErrorH\x00R\x05errorB\x06\n" +
+	"\x0eregistry.proto\x12\x16teleporter.registry.v1\"\xac\x03\n" +
+	"\aRequest\x12A\n" +
+	"\bregister\x18\x01 \x01(\v2#.teleporter.registry.v1.RegisterReqH\x00R\bregister\x128\n" +
+	"\x05renew\x18\x02 \x01(\v2 .teleporter.registry.v1.RenewReqH\x00R\x05renew\x12H\n" +
+	"\vlookup_peer\x18\x03 \x01(\v2%.teleporter.registry.v1.LookupPeerReqH\x00R\n" +
+	"lookupPeer\x12Q\n" +
+	"\x0eregister_relay\x18\x04 \x01(\v2(.teleporter.registry.v1.RegisterRelayReqH\x00R\rregisterRelay\x12H\n" +
+	"\vlist_relays\x18\x05 \x01(\v2%.teleporter.registry.v1.ListRelaysReqH\x00R\n" +
+	"listRelays\x125\n" +
+	"\x04sync\x18\x06 \x01(\v2\x1f.teleporter.registry.v1.SyncReqH\x00R\x04syncB\x06\n" +
+	"\x04kind\"\xed\x03\n" +
+	"\bResponse\x12B\n" +
+	"\bregister\x18\x01 \x01(\v2$.teleporter.registry.v1.RegisterRespH\x00R\bregister\x129\n" +
+	"\x05renew\x18\x02 \x01(\v2!.teleporter.registry.v1.RenewRespH\x00R\x05renew\x12I\n" +
+	"\vlookup_peer\x18\x03 \x01(\v2&.teleporter.registry.v1.LookupPeerRespH\x00R\n" +
+	"lookupPeer\x12R\n" +
+	"\x0eregister_relay\x18\x04 \x01(\v2).teleporter.registry.v1.RegisterRelayRespH\x00R\rregisterRelay\x12I\n" +
+	"\vlist_relays\x18\x05 \x01(\v2&.teleporter.registry.v1.ListRelaysRespH\x00R\n" +
+	"listRelays\x126\n" +
+	"\x04sync\x18\x06 \x01(\v2 .teleporter.registry.v1.SyncRespH\x00R\x04sync\x128\n" +
+	"\x05error\x18\x0f \x01(\v2 .teleporter.registry.v1.RpcErrorH\x00R\x05errorB\x06\n" +
 	"\x04kind\"8\n" +
 	"\bRpcError\x12\x12\n" +
 	"\x04code\x18\x01 \x01(\tR\x04code\x12\x18\n" +
@@ -1523,14 +1523,14 @@ const file_registry_proto_rawDesc = "" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12\x18\n" +
 	"\aversion\x18\x05 \x01(\tR\aversion\x12!\n" +
-	"\fenroll_token\x18\a \x01(\tR\venrollTokenJ\x04\b\x06\x10\a\"\xa0\x02\n" +
-	"\fRegisterResp\x12:\n" +
-	"\x05vnets\x18\x01 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnets\x12\x1a\n" +
-	"\brevision\x18\x02 \x01(\x04R\brevision\x123\n" +
-	"\x06routes\x18\x03 \x03(\v2\x1b.overlink.registry.v1.RouteR\x06routes\x12/\n" +
-	"\x03acl\x18\x04 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\x12\x18\n" +
-	"\anetwork\x18\x05 \x01(\tR\anetwork\x128\n" +
-	"\x06config\x18\x06 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"\xae\x03\n" +
+	"\fenroll_token\x18\a \x01(\tR\venrollTokenJ\x04\b\x06\x10\a\"\xa8\x02\n" +
+	"\fRegisterResp\x12<\n" +
+	"\x05vnets\x18\x01 \x03(\v2&.teleporter.registry.v1.VnetAssignmentR\x05vnets\x12\x1a\n" +
+	"\brevision\x18\x02 \x01(\x04R\brevision\x125\n" +
+	"\x06routes\x18\x03 \x03(\v2\x1d.teleporter.registry.v1.RouteR\x06routes\x121\n" +
+	"\x03acl\x18\x04 \x03(\v2\x1f.teleporter.registry.v1.AclRuleR\x03acl\x12\x18\n" +
+	"\anetwork\x18\x05 \x01(\tR\anetwork\x12:\n" +
+	"\x06config\x18\x06 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\"\xae\x03\n" +
 	"\n" +
 	"NodeConfig\x12'\n" +
 	"\x0fconfig_revision\x18\x01 \x01(\x04R\x0econfigRevision\x12\x18\n" +
@@ -1553,13 +1553,13 @@ const file_registry_proto_rawDesc = "" +
 	"\bprotocol\x18\x04 \x01(\tR\bprotocol\x12\x14\n" +
 	"\x05ports\x18\x05 \x01(\tR\x05ports\"0\n" +
 	"\aSyncReq\x12%\n" +
-	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\xe0\x01\n" +
+	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\xe6\x01\n" +
 	"\bSyncResp\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x04R\brevision\x123\n" +
-	"\x06routes\x18\x02 \x03(\v2\x1b.overlink.registry.v1.RouteR\x06routes\x12/\n" +
-	"\x03acl\x18\x03 \x03(\v2\x1d.overlink.registry.v1.AclRuleR\x03acl\x12\x18\n" +
-	"\anetwork\x18\x04 \x01(\tR\anetwork\x128\n" +
-	"\x06config\x18\x05 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"{\n" +
+	"\brevision\x18\x01 \x01(\x04R\brevision\x125\n" +
+	"\x06routes\x18\x02 \x03(\v2\x1d.teleporter.registry.v1.RouteR\x06routes\x121\n" +
+	"\x03acl\x18\x03 \x03(\v2\x1f.teleporter.registry.v1.AclRuleR\x03acl\x12\x18\n" +
+	"\anetwork\x18\x04 \x01(\tR\anetwork\x12:\n" +
+	"\x06config\x18\x05 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\"{\n" +
 	"\bRenewReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12'\n" +
 	"\x0fconfig_revision\x18\x03 \x01(\x04R\x0econfigRevision\x12'\n" +
@@ -1567,14 +1567,14 @@ const file_registry_proto_rawDesc = "" +
 	"\tRenewResp\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\"(\n" +
 	"\rLookupPeerReq\x12\x17\n" +
-	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"\xc9\x01\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"\xcb\x01\n" +
 	"\x0eLookupPeerResp\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x1f\n" +
 	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
 	"relayAddrs\x12+\n" +
-	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12:\n" +
-	"\x05vnets\x18\x05 \x03(\v2$.overlink.registry.v1.VnetAssignmentR\x05vnets\"y\n" +
+	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12<\n" +
+	"\x05vnets\x18\x05 \x03(\v2&.teleporter.registry.v1.VnetAssignmentR\x05vnets\"y\n" +
 	"\x05Relay\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x16\n" +
@@ -1582,13 +1582,13 @@ const file_registry_proto_rawDesc = "" +
 	"\x10max_reservations\x18\x04 \x01(\rR\x0fmaxReservations\"M\n" +
 	"\x10RegisterRelayReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
-	"\x05addrs\x18\x02 \x03(\tR\x05addrsJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05\"i\n" +
+	"\x05addrs\x18\x02 \x03(\tR\x05addrsJ\x04\b\x03\x10\x04J\x04\b\x04\x10\x05\"k\n" +
 	"\x11RegisterRelayResp\x12\x1a\n" +
-	"\brevision\x18\x01 \x01(\x04R\brevision\x128\n" +
-	"\x06config\x18\x02 \x01(\v2 .overlink.registry.v1.NodeConfigR\x06config\"\x0f\n" +
-	"\rListRelaysReq\"E\n" +
-	"\x0eListRelaysResp\x123\n" +
-	"\x06relays\x18\x01 \x03(\v2\x1b.overlink.registry.v1.RelayR\x06relaysB/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
+	"\brevision\x18\x01 \x01(\x04R\brevision\x12:\n" +
+	"\x06config\x18\x02 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\"\x0f\n" +
+	"\rListRelaysReq\"G\n" +
+	"\x0eListRelaysResp\x125\n" +
+	"\x06relays\x18\x01 \x03(\v2\x1d.teleporter.registry.v1.RelayR\x06relaysB/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
 
 var (
 	file_registry_proto_rawDescOnce sync.Once
@@ -1604,51 +1604,51 @@ func file_registry_proto_rawDescGZIP() []byte {
 
 var file_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
 var file_registry_proto_goTypes = []any{
-	(*Request)(nil),           // 0: overlink.registry.v1.Request
-	(*Response)(nil),          // 1: overlink.registry.v1.Response
-	(*RpcError)(nil),          // 2: overlink.registry.v1.RpcError
-	(*VnetAssignment)(nil),    // 3: overlink.registry.v1.VnetAssignment
-	(*Route)(nil),             // 4: overlink.registry.v1.Route
-	(*RegisterReq)(nil),       // 5: overlink.registry.v1.RegisterReq
-	(*RegisterResp)(nil),      // 6: overlink.registry.v1.RegisterResp
-	(*NodeConfig)(nil),        // 7: overlink.registry.v1.NodeConfig
-	(*AclRule)(nil),           // 8: overlink.registry.v1.AclRule
-	(*SyncReq)(nil),           // 9: overlink.registry.v1.SyncReq
-	(*SyncResp)(nil),          // 10: overlink.registry.v1.SyncResp
-	(*RenewReq)(nil),          // 11: overlink.registry.v1.RenewReq
-	(*RenewResp)(nil),         // 12: overlink.registry.v1.RenewResp
-	(*LookupPeerReq)(nil),     // 13: overlink.registry.v1.LookupPeerReq
-	(*LookupPeerResp)(nil),    // 14: overlink.registry.v1.LookupPeerResp
-	(*Relay)(nil),             // 15: overlink.registry.v1.Relay
-	(*RegisterRelayReq)(nil),  // 16: overlink.registry.v1.RegisterRelayReq
-	(*RegisterRelayResp)(nil), // 17: overlink.registry.v1.RegisterRelayResp
-	(*ListRelaysReq)(nil),     // 18: overlink.registry.v1.ListRelaysReq
-	(*ListRelaysResp)(nil),    // 19: overlink.registry.v1.ListRelaysResp
+	(*Request)(nil),           // 0: teleporter.registry.v1.Request
+	(*Response)(nil),          // 1: teleporter.registry.v1.Response
+	(*RpcError)(nil),          // 2: teleporter.registry.v1.RpcError
+	(*VnetAssignment)(nil),    // 3: teleporter.registry.v1.VnetAssignment
+	(*Route)(nil),             // 4: teleporter.registry.v1.Route
+	(*RegisterReq)(nil),       // 5: teleporter.registry.v1.RegisterReq
+	(*RegisterResp)(nil),      // 6: teleporter.registry.v1.RegisterResp
+	(*NodeConfig)(nil),        // 7: teleporter.registry.v1.NodeConfig
+	(*AclRule)(nil),           // 8: teleporter.registry.v1.AclRule
+	(*SyncReq)(nil),           // 9: teleporter.registry.v1.SyncReq
+	(*SyncResp)(nil),          // 10: teleporter.registry.v1.SyncResp
+	(*RenewReq)(nil),          // 11: teleporter.registry.v1.RenewReq
+	(*RenewResp)(nil),         // 12: teleporter.registry.v1.RenewResp
+	(*LookupPeerReq)(nil),     // 13: teleporter.registry.v1.LookupPeerReq
+	(*LookupPeerResp)(nil),    // 14: teleporter.registry.v1.LookupPeerResp
+	(*Relay)(nil),             // 15: teleporter.registry.v1.Relay
+	(*RegisterRelayReq)(nil),  // 16: teleporter.registry.v1.RegisterRelayReq
+	(*RegisterRelayResp)(nil), // 17: teleporter.registry.v1.RegisterRelayResp
+	(*ListRelaysReq)(nil),     // 18: teleporter.registry.v1.ListRelaysReq
+	(*ListRelaysResp)(nil),    // 19: teleporter.registry.v1.ListRelaysResp
 }
 var file_registry_proto_depIdxs = []int32{
-	5,  // 0: overlink.registry.v1.Request.register:type_name -> overlink.registry.v1.RegisterReq
-	11, // 1: overlink.registry.v1.Request.renew:type_name -> overlink.registry.v1.RenewReq
-	13, // 2: overlink.registry.v1.Request.lookup_peer:type_name -> overlink.registry.v1.LookupPeerReq
-	16, // 3: overlink.registry.v1.Request.register_relay:type_name -> overlink.registry.v1.RegisterRelayReq
-	18, // 4: overlink.registry.v1.Request.list_relays:type_name -> overlink.registry.v1.ListRelaysReq
-	9,  // 5: overlink.registry.v1.Request.sync:type_name -> overlink.registry.v1.SyncReq
-	6,  // 6: overlink.registry.v1.Response.register:type_name -> overlink.registry.v1.RegisterResp
-	12, // 7: overlink.registry.v1.Response.renew:type_name -> overlink.registry.v1.RenewResp
-	14, // 8: overlink.registry.v1.Response.lookup_peer:type_name -> overlink.registry.v1.LookupPeerResp
-	17, // 9: overlink.registry.v1.Response.register_relay:type_name -> overlink.registry.v1.RegisterRelayResp
-	19, // 10: overlink.registry.v1.Response.list_relays:type_name -> overlink.registry.v1.ListRelaysResp
-	10, // 11: overlink.registry.v1.Response.sync:type_name -> overlink.registry.v1.SyncResp
-	2,  // 12: overlink.registry.v1.Response.error:type_name -> overlink.registry.v1.RpcError
-	3,  // 13: overlink.registry.v1.RegisterResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
-	4,  // 14: overlink.registry.v1.RegisterResp.routes:type_name -> overlink.registry.v1.Route
-	8,  // 15: overlink.registry.v1.RegisterResp.acl:type_name -> overlink.registry.v1.AclRule
-	7,  // 16: overlink.registry.v1.RegisterResp.config:type_name -> overlink.registry.v1.NodeConfig
-	4,  // 17: overlink.registry.v1.SyncResp.routes:type_name -> overlink.registry.v1.Route
-	8,  // 18: overlink.registry.v1.SyncResp.acl:type_name -> overlink.registry.v1.AclRule
-	7,  // 19: overlink.registry.v1.SyncResp.config:type_name -> overlink.registry.v1.NodeConfig
-	3,  // 20: overlink.registry.v1.LookupPeerResp.vnets:type_name -> overlink.registry.v1.VnetAssignment
-	7,  // 21: overlink.registry.v1.RegisterRelayResp.config:type_name -> overlink.registry.v1.NodeConfig
-	15, // 22: overlink.registry.v1.ListRelaysResp.relays:type_name -> overlink.registry.v1.Relay
+	5,  // 0: teleporter.registry.v1.Request.register:type_name -> teleporter.registry.v1.RegisterReq
+	11, // 1: teleporter.registry.v1.Request.renew:type_name -> teleporter.registry.v1.RenewReq
+	13, // 2: teleporter.registry.v1.Request.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerReq
+	16, // 3: teleporter.registry.v1.Request.register_relay:type_name -> teleporter.registry.v1.RegisterRelayReq
+	18, // 4: teleporter.registry.v1.Request.list_relays:type_name -> teleporter.registry.v1.ListRelaysReq
+	9,  // 5: teleporter.registry.v1.Request.sync:type_name -> teleporter.registry.v1.SyncReq
+	6,  // 6: teleporter.registry.v1.Response.register:type_name -> teleporter.registry.v1.RegisterResp
+	12, // 7: teleporter.registry.v1.Response.renew:type_name -> teleporter.registry.v1.RenewResp
+	14, // 8: teleporter.registry.v1.Response.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerResp
+	17, // 9: teleporter.registry.v1.Response.register_relay:type_name -> teleporter.registry.v1.RegisterRelayResp
+	19, // 10: teleporter.registry.v1.Response.list_relays:type_name -> teleporter.registry.v1.ListRelaysResp
+	10, // 11: teleporter.registry.v1.Response.sync:type_name -> teleporter.registry.v1.SyncResp
+	2,  // 12: teleporter.registry.v1.Response.error:type_name -> teleporter.registry.v1.RpcError
+	3,  // 13: teleporter.registry.v1.RegisterResp.vnets:type_name -> teleporter.registry.v1.VnetAssignment
+	4,  // 14: teleporter.registry.v1.RegisterResp.routes:type_name -> teleporter.registry.v1.Route
+	8,  // 15: teleporter.registry.v1.RegisterResp.acl:type_name -> teleporter.registry.v1.AclRule
+	7,  // 16: teleporter.registry.v1.RegisterResp.config:type_name -> teleporter.registry.v1.NodeConfig
+	4,  // 17: teleporter.registry.v1.SyncResp.routes:type_name -> teleporter.registry.v1.Route
+	8,  // 18: teleporter.registry.v1.SyncResp.acl:type_name -> teleporter.registry.v1.AclRule
+	7,  // 19: teleporter.registry.v1.SyncResp.config:type_name -> teleporter.registry.v1.NodeConfig
+	3,  // 20: teleporter.registry.v1.LookupPeerResp.vnets:type_name -> teleporter.registry.v1.VnetAssignment
+	7,  // 21: teleporter.registry.v1.RegisterRelayResp.config:type_name -> teleporter.registry.v1.NodeConfig
+	15, // 22: teleporter.registry.v1.ListRelaysResp.relays:type_name -> teleporter.registry.v1.Relay
 	23, // [23:23] is the sub-list for method output_type
 	23, // [23:23] is the sub-list for method input_type
 	23, // [23:23] is the sub-list for extension type_name

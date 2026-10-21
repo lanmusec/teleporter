@@ -11,13 +11,13 @@ import (
 )
 
 // 平台管理员 CLI：离线直连 PostgreSQL（与 admin 恢复命令一致），不依赖在线
-// olreg 会话。首个平台管理员（或锁死后的破窗恢复）用此入口。
+// treg 会话。首个平台管理员（或锁死后的破窗恢复）用此入口。
 
 func newPlatformCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "platform",
 		Short: "Offline platform-admin management (grant/revoke/list)",
-		Long: `Offline platform administrator commands (run on the olreg host with the same config/DSN).
+		Long: `Offline platform administrator commands (run on the treg host with the same config/DSN).
 
 Platform permission is separate from team roles. The first platform admin must be
 granted here; afterwards the platform API can grant/revoke (with TOTP step-up).
@@ -36,7 +36,7 @@ func newPlatformGrantCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "grant",
 		Short:   "Grant platform admin to a user",
-		Example: `  olreg platform grant -c /etc/overlink/olreg.yaml --user admin`,
+		Example: `  treg platform grant -c /etc/teleporter/treg.yaml --user admin`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
 			if err != nil {
@@ -86,7 +86,7 @@ func newPlatformRevokeCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "revoke",
 		Short:   "Revoke platform admin from a user (last admin is protected)",
-		Example: `  olreg platform revoke -c /etc/overlink/olreg.yaml --user ops`,
+		Example: `  treg platform revoke -c /etc/teleporter/treg.yaml --user ops`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
 			if err != nil {
@@ -134,7 +134,7 @@ func newPlatformListCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "list",
 		Short:   "List platform admins",
-		Example: `  olreg platform list -c /etc/overlink/olreg.yaml`,
+		Example: `  treg platform list -c /etc/teleporter/treg.yaml`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
 			if err != nil {

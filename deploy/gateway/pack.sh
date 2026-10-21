@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 打网关离线包：交叉编译 linux/amd64 与 linux/arm64 的 olgw，
+# 打网关离线包：交叉编译 linux/amd64 与 linux/arm64 的 tgw，
 # 连同安装/卸载脚本、systemd 单元、示例配置与 README 组成
-# dist/overlink-gateway-<version>-linux-<arch>.tar.gz（无需 docker）。
+# dist/teleporter-gateway-<version>-linux-<arch>.tar.gz（无需 docker）。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -15,23 +15,23 @@ echo "== 网关离线包 VERSION=$VERSION COMMIT=$COMMIT =="
 mkdir -p dist
 
 for arch in amd64 arm64; do
-  pkg="overlink-gateway-$VERSION-linux-$arch"
+  pkg="teleporter-gateway-$VERSION-linux-$arch"
   out="dist/$pkg"
   echo "-- 构建 $pkg"
   rm -rf "$out" "dist/$pkg.tar.gz"
   mkdir -p "$out/systemd" "$out/configs"
 
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" \
-    go build -trimpath -ldflags "$LDFLAGS" -o "$out/olgw" ./gateway
-  chmod 0755 "$out/olgw"
+    go build -trimpath -ldflags "$LDFLAGS" -o "$out/tgw" ./gateway
+  chmod 0755 "$out/tgw"
 
   install -m 0755 deploy/gateway/install.sh "$out/install.sh"
   install -m 0755 deploy/gateway/uninstall.sh "$out/uninstall.sh"
-  install -m 0644 deploy/gateway/olgw.service "$out/systemd/olgw.service"
-  install -m 0644 deploy/gateway/configs/olgw.example.yaml "$out/configs/olgw.example.yaml"
+  install -m 0644 deploy/gateway/tgw.service "$out/systemd/tgw.service"
+  install -m 0644 deploy/gateway/configs/tgw.example.yaml "$out/configs/tgw.example.yaml"
   install -m 0644 deploy/gateway/README.md "$out/README.md"
 
-  (cd "$out" && sha256sum olgw install.sh uninstall.sh systemd/olgw.service | sort -k 2 >SHA256SUMS)
+  (cd "$out" && sha256sum tgw install.sh uninstall.sh systemd/tgw.service | sort -k 2 >SHA256SUMS)
 
   tar czf "dist/$pkg.tar.gz" -C dist "$pkg"
   echo "   -> dist/$pkg.tar.gz ($(du -h "dist/$pkg.tar.gz" | cut -f 1))"
@@ -39,4 +39,4 @@ done
 
 echo
 echo "完成："
-ls -lh dist/overlink-gateway-"$VERSION"-linux-*.tar.gz
+ls -lh dist/teleporter-gateway-"$VERSION"-linux-*.tar.gz

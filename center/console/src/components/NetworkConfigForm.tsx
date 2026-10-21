@@ -131,8 +131,8 @@ export default function NetworkConfigForm({ network }: Props) {
       </Form>
       <Typography.Paragraph className="kicker" style={{ marginTop: 16, marginBottom: 0 }}>
         {methods?.deployment_mode === 'saas'
-          ? '中继（olrel）的 region 与配额由部署配置下发，控制台只读。'
-          : '中继（olrel）的 region 与配额是全局配置，在“中继”页编辑。'}
+          ? '中继（trel）的 region 与配额由部署配置下发，控制台只读。'
+          : '中继（trel）的 region 与配额是全局配置，在“中继”页编辑。'}
       </Typography.Paragraph>
       </Spin>
     </>

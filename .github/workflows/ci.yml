@@ -9,18 +9,18 @@ jobs:
       postgres:
         image: postgres:16-alpine
         env:
-          POSTGRES_USER: overlink
-          POSTGRES_PASSWORD: overlink
-          POSTGRES_DB: overlink
+          POSTGRES_USER: teleporter
+          POSTGRES_PASSWORD: teleporter
+          POSTGRES_DB: teleporter
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U overlink"
+          --health-cmd "pg_isready -U teleporter"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      OVERLINK_TEST_PG_DSN: postgres://overlink:overlink@127.0.0.1:5432/overlink?sslmode=disable
+      TELEPORTER_TEST_PG_DSN: postgres://teleporter:teleporter@127.0.0.1:5432/teleporter?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5

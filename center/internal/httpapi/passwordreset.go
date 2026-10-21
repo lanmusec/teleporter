@@ -170,9 +170,9 @@ func (a *authState) sendPasswordReset(ctx context.Context, u store.User) {
 // 发送实现必须尊重 ctx（真实 SMTP 通过关闭连接响应取消）。
 func (a *authState) dispatchPasswordResetEmail(u store.User, raw string) {
 	link := a.publicBaseURL + "/reset#" + raw
-	body := "请点击以下链接重置你的 overlink 账号密码（1 小时内有效，仅可使用一次）：\n\n" +
+	body := "请点击以下链接重置你的 teleporter 账号密码（1 小时内有效，仅可使用一次）：\n\n" +
 		link + "\n\n如果这不是你本人的操作，请忽略本邮件。\n"
-	subject := "重置你的 overlink 账号密码"
+	subject := "重置你的 teleporter 账号密码"
 	select {
 	case a.mailSlots <- struct{}{}:
 	default:

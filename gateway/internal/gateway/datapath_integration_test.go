@@ -85,7 +85,7 @@ func mintTestToken(t *testing.T, st registrytest.Store, network string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plain := fmt.Sprintf("ol-enr-%s-%d", network, time.Now().UnixNano())
+	plain := fmt.Sprintf("tp-enr-%s-%d", network, time.Now().UnixNano())
 	sum := sha256.Sum256([]byte(plain))
 	if err := st.CreateToken(tctx, registrytest.Token{
 		ID: plain, NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 100, CreatedAt: time.Now(),
@@ -148,7 +148,7 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -244,7 +244,7 @@ func TestThreeGatewayMesh(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -358,7 +358,7 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -446,7 +446,7 @@ func TestPeeringDataplane(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "olreg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})

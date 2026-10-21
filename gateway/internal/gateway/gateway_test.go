@@ -10,12 +10,12 @@ import (
 )
 
 func TestLoadFileAppliesDefaults(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "olgw.yaml")
+	path := filepath.Join(t.TempDir(), "tgw.yaml")
 	content := `
-olgw:
-  enroll_token: ol-enr-test
-  identity_key: /tmp/olgw.key
-  olreg_endpoints:
+tgw:
+  enroll_token: tp-enr-test
+  identity_key: /tmp/tgw.key
+  treg_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder
   reachable_subnets:
     - 192.168.1.0/24
@@ -43,8 +43,8 @@ olgw:
 func TestValidateEnrollmentGate(t *testing.T) {
 	base := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/olgw.key"
-		c.OlregEndpoints = []string{"/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder"}
+		c.IdentityKey = "/tmp/tgw.key"
+		c.TregEndpoints = []string{"/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder"}
 		c.ReachableSubnets = []string{"192.168.1.0/24"}
 		return c
 	}
@@ -66,7 +66,7 @@ func TestValidateEnrollmentGate(t *testing.T) {
 
 	// 有 token → 放行（无论有无缓存）
 	c2 := base()
-	c2.EnrollToken = "ol-enr-x"
+	c2.EnrollToken = "tp-enr-x"
 	if err := c2.Validate(); err != nil {
 		t.Fatalf("validate with token = %v, want nil", err)
 	}

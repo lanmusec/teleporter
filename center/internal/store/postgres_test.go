@@ -16,9 +16,9 @@ import (
 
 func pgDSN(t *testing.T) string {
 	t.Helper()
-	dsn := os.Getenv("OVERLINK_TEST_PG_DSN")
+	dsn := os.Getenv("TELEPORTER_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("set OVERLINK_TEST_PG_DSN to run postgres store tests")
+		t.Skip("set TELEPORTER_TEST_PG_DSN to run postgres store tests")
 	}
 	return dsn
 }
@@ -34,13 +34,13 @@ func TestPostgresStore(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
-			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_platform_admins,
-			overlink_users, overlink_user_tokens, overlink_user_recovery_codes, overlink_user_identities,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
+		`TRUNCATE teleporter_nodes, teleporter_routes, teleporter_acl, teleporter_networks, teleporter_tokens,
+			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
+			teleporter_platform_admins,
+			teleporter_users, teleporter_user_tokens, teleporter_user_recovery_codes, teleporter_user_identities,
+			teleporter_teams, teleporter_team_members, teleporter_team_invites, teleporter_api_tokens, teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox
 			RESTART IDENTITY CASCADE;
-		 UPDATE overlink_meta SET revision = 0`); err != nil {
+		 UPDATE teleporter_meta SET revision = 0`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	testStoreBehavior(t, p)
@@ -64,7 +64,7 @@ func TestPostgresTokenConsumeAtomic(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_tokens, overlink_networks, overlink_teams, overlink_users RESTART IDENTITY CASCADE`); err != nil {
+		`TRUNCATE teleporter_tokens, teleporter_networks, teleporter_teams, teleporter_users RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset tokens: %v", err)
 	}
 	uid, err := p.CreateUser(ctx, User{Username: "atomic-owner"})
@@ -82,7 +82,7 @@ func TestPostgresTokenConsumeAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256([]byte("ol-enr-concurrent-pg"))
+	hash := sha256.Sum256([]byte("tp-enr-concurrent-pg"))
 	if err := p.CreateToken(ctx, Token{ID: "tok-pg", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 10, CreatedAt: time.Now()}, hash[:]); err != nil {
 		t.Fatal(err)
 	}
@@ -118,7 +118,7 @@ func TestPostgresPlacementRegistrationRace(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_nodes, overlink_routes, overlink_networks, overlink_teams, overlink_users RESTART IDENTITY CASCADE`); err != nil {
+		`TRUNCATE teleporter_nodes, teleporter_routes, teleporter_networks, teleporter_teams, teleporter_users RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	uid, err := p.CreateUser(ctx, User{Username: "race-owner"})
@@ -216,7 +216,7 @@ func TestPostgresMigration0010LegacyOrphans(t *testing.T) {
 	defer p.Close()
 
 	// 先清空网络（级联子表），避免既有数据在 Down 恢复旧主键时冲突。
-	if _, err := p.db.ExecContext(ctx, `DELETE FROM overlink_networks`); err != nil {
+	if _, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_networks`); err != nil {
 		t.Fatalf("clear networks: %v", err)
 	}
 	goose.SetBaseFS(migrationsFS)
@@ -229,20 +229,20 @@ func TestPostgresMigration0010LegacyOrphans(t *testing.T) {
 	}
 
 	seed := []string{
-		`INSERT INTO overlink_networks (id, name) VALUES ('live', 'live')`,
-		`INSERT INTO overlink_nodes (peer_id, last_seen, network_id) VALUES
+		`INSERT INTO teleporter_networks (id, name) VALUES ('live', 'live')`,
+		`INSERT INTO teleporter_nodes (peer_id, last_seen, network_id) VALUES
 			('peer-live', now(), 'live'), ('peer-orphan', now(), 'gone')`,
-		`INSERT INTO overlink_routes (vnet_cidr, real_subnet, peer_id, network_id) VALUES
+		`INSERT INTO teleporter_routes (vnet_cidr, real_subnet, peer_id, network_id) VALUES
 			('10.1.0.0/24', '192.168.1.0/24', 'peer-live', 'live'),
 			('10.2.0.0/24', '192.168.2.0/24', 'peer-orphan', 'gone')`,
-		`INSERT INTO overlink_acl (source_vnet, dest_vnet, network_id) VALUES
+		`INSERT INTO teleporter_acl (source_vnet, dest_vnet, network_id) VALUES
 			('*', '*', 'live'), ('*', '*', 'gone')`,
-		`INSERT INTO overlink_tokens (id, token_hash, network_id, expires_at, uses_left) VALUES
+		`INSERT INTO teleporter_tokens (id, token_hash, network_id, expires_at, uses_left) VALUES
 			('tok-live', '\x01', 'live', now() + interval '1 hour', 1),
 			('tok-orphan', '\x02', 'gone', now() + interval '1 hour', 1)`,
-		`INSERT INTO overlink_known_peers (peer_id, network_id) VALUES
+		`INSERT INTO teleporter_known_peers (peer_id, network_id) VALUES
 			('peer-live', 'live'), ('peer-orphan', 'gone')`,
-		`INSERT INTO overlink_node_config (peer_id, network_id) VALUES
+		`INSERT INTO teleporter_node_config (peer_id, network_id) VALUES
 			('peer-live', 'live'), ('peer-orphan', 'gone')`,
 	}
 	for _, q := range seed {
@@ -259,14 +259,14 @@ func TestPostgresMigration0010LegacyOrphans(t *testing.T) {
 		q    string
 		want int
 	}{
-		{"nodes", `SELECT count(*) FROM overlink_nodes`, 1},
-		{"routes", `SELECT count(*) FROM overlink_routes`, 1},
-		{"acl", `SELECT count(*) FROM overlink_acl`, 1},
-		{"tokens", `SELECT count(*) FROM overlink_tokens`, 1},
-		{"known_peers", `SELECT count(*) FROM overlink_known_peers`, 1},
-		{"node_config", `SELECT count(*) FROM overlink_node_config`, 1},
-		{"networks", `SELECT count(*) FROM overlink_networks WHERE id = 'live' AND team_id IS NOT NULL`, 1},
-		{"default team", `SELECT count(*) FROM overlink_teams WHERE slug = 'default'`, 1},
+		{"nodes", `SELECT count(*) FROM teleporter_nodes`, 1},
+		{"routes", `SELECT count(*) FROM teleporter_routes`, 1},
+		{"acl", `SELECT count(*) FROM teleporter_acl`, 1},
+		{"tokens", `SELECT count(*) FROM teleporter_tokens`, 1},
+		{"known_peers", `SELECT count(*) FROM teleporter_known_peers`, 1},
+		{"node_config", `SELECT count(*) FROM teleporter_node_config`, 1},
+		{"networks", `SELECT count(*) FROM teleporter_networks WHERE id = 'live' AND team_id IS NOT NULL`, 1},
+		{"default team", `SELECT count(*) FROM teleporter_teams WHERE slug = 'default'`, 1},
 	}
 	for _, c := range checks {
 		var got int
@@ -291,10 +291,10 @@ func TestPostgresDisableTransferRace(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
-			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
+		`TRUNCATE teleporter_nodes, teleporter_routes, teleporter_acl, teleporter_networks, teleporter_tokens,
+			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
+			teleporter_users, teleporter_user_tokens, teleporter_user_recovery_codes,
+			teleporter_teams, teleporter_team_members, teleporter_team_invites, teleporter_api_tokens, teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox
 			RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestPostgresMigration0011(t *testing.T) {
 		if err := p.db.QueryRowContext(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM information_schema.columns
-				WHERE table_schema = current_schema() AND table_name = 'overlink_meta' AND column_name = $1
+				WHERE table_schema = current_schema() AND table_name = 'teleporter_meta' AND column_name = $1
 			)`, name).Scan(&ok); err != nil {
 			t.Fatalf("check column %s: %v", name, err)
 		}
@@ -382,10 +382,10 @@ func TestPostgresMigration0011(t *testing.T) {
 	}
 
 	if columnExists("admin_password_hash") {
-		t.Fatal("0011 must drop overlink_meta.admin_password_hash")
+		t.Fatal("0011 must drop teleporter_meta.admin_password_hash")
 	}
-	if !tableExists("overlink_user_recovery_codes") {
-		t.Fatal("0011 must create overlink_user_recovery_codes")
+	if !tableExists("teleporter_user_recovery_codes") {
+		t.Fatal("0011 must create teleporter_user_recovery_codes")
 	}
 	// 缺失列容错：bootstrap 读取返回空串；写入为 no-op。
 	if h, err := p.GetAdminPasswordHash(ctx); err != nil || h != "" {
@@ -404,15 +404,15 @@ func TestPostgresMigration0011(t *testing.T) {
 		t.Fatalf("0011 Down: %v", err)
 	}
 	if !columnExists("admin_password_hash") {
-		t.Fatal("0011 Down must restore overlink_meta.admin_password_hash")
+		t.Fatal("0011 Down must restore teleporter_meta.admin_password_hash")
 	}
-	if tableExists("overlink_user_recovery_codes") {
-		t.Fatal("0011 Down must drop overlink_user_recovery_codes")
+	if tableExists("teleporter_user_recovery_codes") {
+		t.Fatal("0011 Down must drop teleporter_user_recovery_codes")
 	}
 	if err := goose.Up(p.db, "migrations"); err != nil {
 		t.Fatalf("0011 Up again: %v", err)
 	}
-	if columnExists("admin_password_hash") || !tableExists("overlink_user_recovery_codes") {
+	if columnExists("admin_password_hash") || !tableExists("teleporter_user_recovery_codes") {
 		t.Fatal("0011 re-up did not restore T2 schema")
 	}
 }
@@ -428,8 +428,8 @@ func TestPostgresAcceptInviteAtomic(t *testing.T) {
 	defer p.Close()
 
 	if _, err := p.db.ExecContext(ctx, `
-		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
-			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		TRUNCATE teleporter_users, teleporter_teams, teleporter_team_members,
+			teleporter_team_invites, teleporter_api_tokens RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	ownerID, err := p.CreateUser(ctx, User{Username: "pg-inv-owner"})
@@ -486,8 +486,8 @@ func TestPostgresMemberCapAtomic(t *testing.T) {
 	}
 	defer p.Close()
 	if _, err := p.db.ExecContext(ctx, `
-		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
-			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		TRUNCATE teleporter_users, teleporter_teams, teleporter_team_members,
+			teleporter_team_invites, teleporter_api_tokens RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	ownerID, err := p.CreateUser(ctx, User{Username: "pg-cap-owner"})
@@ -538,8 +538,8 @@ func TestPostgresDeleteTeamMemberRace(t *testing.T) {
 	}
 	defer p.Close()
 	if _, err := p.db.ExecContext(ctx, `
-		TRUNCATE overlink_users, overlink_teams, overlink_team_members,
-			overlink_team_invites, overlink_api_tokens RESTART IDENTITY CASCADE`); err != nil {
+		TRUNCATE teleporter_users, teleporter_teams, teleporter_team_members,
+			teleporter_team_invites, teleporter_api_tokens RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 	for i := 0; i < 16; i++ {
@@ -605,10 +605,10 @@ func TestPostgresDeleteUnverifiedUsersBefore(t *testing.T) {
 	}
 	defer p.Close()
 	if _, err := p.db.ExecContext(ctx,
-		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
-			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
+		`TRUNCATE teleporter_nodes, teleporter_routes, teleporter_acl, teleporter_networks, teleporter_tokens,
+			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
+			teleporter_users, teleporter_user_tokens, teleporter_user_recovery_codes,
+			teleporter_teams, teleporter_team_members, teleporter_team_invites, teleporter_api_tokens, teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox
 			RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
@@ -670,13 +670,13 @@ func TestPostgresEnsureRelayConfigSource(t *testing.T) {
 
 	// 复原 0006 迁移预置行：不写 source，验证 0013 的列默认值为 default。
 	if _, err := p.db.ExecContext(ctx, `
-		DELETE FROM overlink_relay_config;
-		INSERT INTO overlink_relay_config (id, config)
+		DELETE FROM teleporter_relay_config;
+		INSERT INTO teleporter_relay_config (id, config)
 		VALUES (1, '{"region":"default","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'::jsonb)`); err != nil {
 		t.Fatalf("reset relay config: %v", err)
 	}
 	var source string
-	if err := p.db.QueryRowContext(ctx, `SELECT source FROM overlink_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "default" {
+	if err := p.db.QueryRowContext(ctx, `SELECT source FROM teleporter_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "default" {
 		t.Fatalf("migration default source = %q, %v, want default", source, err)
 	}
 
@@ -711,7 +711,7 @@ func TestPostgresEnsureRelayConfigSource(t *testing.T) {
 	if got, _ := p.GetRelayConfig(ctx); got != platform {
 		t.Fatalf("platform relay config overwritten by seed: %+v", got)
 	}
-	if err := p.db.QueryRowContext(ctx, `SELECT source FROM overlink_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "platform" {
+	if err := p.db.QueryRowContext(ctx, `SELECT source FROM teleporter_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "platform" {
 		t.Fatalf("source after platform update = %q, %v", source, err)
 	}
 }

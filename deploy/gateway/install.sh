@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# overlink 网关（olgw）一键安装脚本。
+# teleporter 网关（tgw）一键安装脚本。
 # 在离线包目录内以 root 执行，自动探测可达网段 / UDP 端口 / TUN 名，
 # 写入最小 bootstrap 配置、安装 systemd 单元、启动并验证上线。
 set -euo pipefail
@@ -8,11 +8,11 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$SCRIPT_DIR"
 umask 077
 
-CONFIG_DIR=/etc/overlink
-CONFIG_FILE=$CONFIG_DIR/olgw.yaml
-UNIT_FILE=/etc/systemd/system/olgw.service
-BIN=/usr/local/bin/olgw
-STATE_DIR=/var/lib/overlink
+CONFIG_DIR=/etc/teleporter
+CONFIG_FILE=$CONFIG_DIR/tgw.yaml
+UNIT_FILE=/etc/systemd/system/tgw.service
+BIN=/usr/local/bin/tgw
+STATE_DIR=/var/lib/teleporter
 STATE_CACHE=$STATE_DIR/state.json
 
 REGISTRY=""
@@ -64,11 +64,11 @@ usage() {
 用法：sudo ./install.sh --registry <multiaddr> [选项]
 
 必填：
-  --registry <multiaddr>   olreg 接入点，如
+  --registry <multiaddr>   treg 接入点，如
                            /ip4/203.0.113.20/udp/4001/quic-v1/p2p/<PeerID>
 
 入网令牌（首次安装二选一；升级路径无需）：
-  --token <ol-enr-...>     直接在命令行给出 enroll token
+  --token <tp-enr-...>     直接在命令行给出 enroll token
   --token-stdin            从标准输入读取 token（避免进入 shell history/ps）
 
 覆盖自动探测值：
@@ -79,12 +79,12 @@ usage() {
 其它：
   --yes                    非交互：自动采用探测值，不做确认
   --keep-token             注册成功后保留配置中的 enroll token（默认注释移除）
-  --force                  全量重装（重写配置与 unit，保留 /var/lib/overlink）
+  --force                  全量重装（重写配置与 unit，保留 /var/lib/teleporter）
   -h, --help               显示本帮助
 
 示例：
   sudo ./install.sh --registry '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3Koo...' \
-      --token 'ol-enr-...'
+      --token 'tp-enr-...'
   sudo ./install.sh --registry '...' --token-stdin
 EOF
 }
@@ -142,13 +142,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ -n "$REGISTRY" ] || die "缺少必填参数 --registry（olreg 接入点 multiaddr）"
+[ -n "$REGISTRY" ] || die "缺少必填参数 --registry（treg 接入点 multiaddr）"
 if [ "$TOKEN_STDIN" -eq 1 ] && [ -n "$TOKEN" ]; then
   die "--token 与 --token-stdin 只能二选一"
 fi
 case "$REGISTRY" in
   *"/p2p/"*) ;;
-  *) info "警告：--registry 不含 /p2p/<PeerID>，请确认是完整的 olreg 接入点 multiaddr。" ;;
+  *) info "警告：--registry 不含 /p2p/<PeerID>，请确认是完整的 treg 接入点 multiaddr。" ;;
 esac
 
 if [ "$(id -u)" -ne 0 ]; then
@@ -169,8 +169,8 @@ if [ ! -e /dev/net/tun ]; then
   die "缺少 /dev/net/tun。请先加载 TUN 模块（例如 modprobe tun；容器场景需透传该设备）后重试。"
 fi
 
-[ -x "$SCRIPT_DIR/olgw" ] || die "包内缺少可执行文件 olgw（请确认在解包目录内执行本脚本）"
-[ -f "$SCRIPT_DIR/systemd/olgw.service" ] || die "包内缺少 systemd/olgw.service"
+[ -x "$SCRIPT_DIR/tgw" ] || die "包内缺少可执行文件 tgw（请确认在解包目录内执行本脚本）"
+[ -f "$SCRIPT_DIR/systemd/tgw.service" ] || die "包内缺少 systemd/tgw.service"
 
 if [ -f "$SCRIPT_DIR/SHA256SUMS" ]; then
   info "== 校验安装包完整性 =="
@@ -204,8 +204,8 @@ print_summary() {
   cat <<EOF
 
 == 网关已上线 ==
-PeerID   : ${peer:-（未从日志解析到，请查看 journalctl -u olgw）}
-虚拟段   : ${vnets:-（未从日志解析到，请查看 journalctl -u olgw）}
+PeerID   : ${peer:-（未从日志解析到，请查看 journalctl -u tgw）}
+虚拟段   : ${vnets:-（未从日志解析到，请查看 journalctl -u tgw）}
 监听     : $EFFECTIVE_LISTEN
 控制面   : $REGISTRY
 配置文件 : $CONFIG_FILE
@@ -216,8 +216,8 @@ EOF
 on_failure() {
   local logs=$1 host port verdict=0
   printf '\n== 安装未完成：未在 30 秒内观察到注册与数据面就绪 ==\n' >&2
-  printf '%s\n' '-- journalctl -u olgw 最后 20 行 --' >&2
-  journalctl -u olgw -n 20 --no-pager >&2 || true
+  printf '%s\n' '-- journalctl -u tgw 最后 20 行 --' >&2
+  journalctl -u tgw -n 20 --no-pager >&2 || true
   printf '%s\n' '-- 诊断提示 --' >&2
 
   if grep -Eq 'token_invalid|token_expired|token_exhausted|not_enrolled' <<<"$logs"; then
@@ -238,18 +238,18 @@ on_failure() {
     [ -n "$host" ] || host=$REGISTRY
     port=$(printf '%s' "$REGISTRY" | sed -n 's|.*/udp/\([0-9][0-9]*\)/.*|\1|p')
     [ -n "$port" ] || port=4001
-    printf '%s\n' "提示：无法连接 olreg（$host/udp/$port）。请检查云安全组/NAT 是否放行 UDP $port，以及 --registry 是否正确。" >&2
+    printf '%s\n' "提示：无法连接 treg（$host/udp/$port）。请检查云安全组/NAT 是否放行 UDP $port，以及 --registry 是否正确。" >&2
     verdict=1
   fi
 
-  if grep -q 'registered with olreg' <<<"$logs" && ! grep -q 'datapath ready' <<<"$logs"; then
-    printf '%s\n' '提示：已注册但数据面未就绪。请检查 /dev/net/tun、CAP_NET_ADMIN 与单元状态（systemctl status olgw）。' >&2
-    systemctl --no-pager --lines=0 status olgw >&2 || true
+  if grep -q 'registered with treg' <<<"$logs" && ! grep -q 'datapath ready' <<<"$logs"; then
+    printf '%s\n' '提示：已注册但数据面未就绪。请检查 /dev/net/tun、CAP_NET_ADMIN 与单元状态（systemctl status tgw）。' >&2
+    systemctl --no-pager --lines=0 status tgw >&2 || true
     verdict=1
   fi
 
   if [ "$verdict" -eq 0 ]; then
-    printf '%s\n' '提示：请查看上方日志与 `systemctl status olgw`；常见原因为网络不通、token 无效或 TUN 不可用。' >&2
+    printf '%s\n' '提示：请查看上方日志与 `systemctl status tgw`；常见原因为网络不通、token 无效或 TUN 不可用。' >&2
   fi
   printf '%s\n' "配置已保留在 $CONFIG_FILE；修复后可直接重跑本脚本（幂等）。" >&2
 }
@@ -258,15 +258,15 @@ verify_ready() {
   local start_epoch=$1 logs="" deadline now
   deadline=$((start_epoch + 30))
   while :; do
-    logs=$(journalctl -u olgw --no-pager --since "@$start_epoch" 2>/dev/null || true)
-    if grep -q 'registered with olreg' <<<"$logs" && grep -q 'datapath ready' <<<"$logs"; then
+    logs=$(journalctl -u tgw --no-pager --since "@$start_epoch" 2>/dev/null || true)
+    if grep -q 'registered with treg' <<<"$logs" && grep -q 'datapath ready' <<<"$logs"; then
       print_summary "$logs"
       return 0
     fi
     now=$(date +%s)
     [ "$now" -ge "$deadline" ] && break
-    if ! systemctl is-active --quiet olgw; then
-      info "olgw.service 未保持运行，停止等待。"
+    if ! systemctl is-active --quiet tgw; then
+      info "tgw.service 未保持运行，停止等待。"
       break
     fi
     sleep 1
@@ -278,19 +278,19 @@ verify_ready() {
 # ---------------------------------------------------------------------------
 # 升级路径：已安装（配置存在且 unit 已启用）且未指定 --force 时，仅替换二进制。
 # ---------------------------------------------------------------------------
-if [ -f "$CONFIG_FILE" ] && systemctl is-enabled --quiet olgw 2>/dev/null && [ "$FORCE" -eq 0 ]; then
-  info "检测到已安装的网关（$CONFIG_FILE 存在且 olgw.service 已启用）。"
+if [ -f "$CONFIG_FILE" ] && systemctl is-enabled --quiet tgw 2>/dev/null && [ "$FORCE" -eq 0 ]; then
+  info "检测到已安装的网关（$CONFIG_FILE 存在且 tgw.service 已启用）。"
   if ! confirm_yes "执行升级（仅替换二进制并重启，保留配置与状态）？"; then
     info "已取消。如需全量重装请使用 --force。"
     exit 0
   fi
-  install -m 0755 "$SCRIPT_DIR/olgw" "$BIN"
+  install -m 0755 "$SCRIPT_DIR/tgw" "$BIN"
   systemctl daemon-reload
   EFFECTIVE_LISTEN="（沿用现有配置）"
   START_EPOCH=$(date +%s)
-  if ! systemctl restart olgw; then
-    journalctl -u olgw -n 20 --no-pager >&2 || true
-    die "重启 olgw.service 失败，请查看 journalctl -u olgw。"
+  if ! systemctl restart tgw; then
+    journalctl -u tgw -n 20 --no-pager >&2 || true
+    die "重启 tgw.service 失败，请查看 journalctl -u tgw。"
   fi
   if verify_ready "$START_EPOCH"; then
     info "升级完成：配置、身份与状态均已保留。"
@@ -530,57 +530,57 @@ select_tun
 
 LISTEN_PORT=$(printf '%s' "$EFFECTIVE_LISTEN" | sed -n 's|.*/udp/\([0-9][0-9]*\)/.*|\1|p')
 if [ -n "$LISTEN_PORT" ]; then
-  info "提示：云安全组/NAT 需放行 UDP $LISTEN_PORT（入站），否则 olreg 无法回连。"
+  info "提示：云安全组/NAT 需放行 UDP $LISTEN_PORT（入站），否则 treg 无法回连。"
 fi
 
 # ---------------------------------------------------------------------------
 # 落盘：用户、目录、二进制、配置、systemd 单元
 # ---------------------------------------------------------------------------
-if ! id -u overlink >/dev/null 2>&1; then
-  useradd --system overlink
+if ! id -u teleporter >/dev/null 2>&1; then
+  useradd --system teleporter
 fi
-if ! getent group overlink >/dev/null 2>&1; then
-  groupadd --system overlink
+if ! getent group teleporter >/dev/null 2>&1; then
+  groupadd --system teleporter
 fi
 
-install -d -m 0750 -o root -g overlink "$CONFIG_DIR"
-install -d -m 0750 -o overlink -g overlink "$STATE_DIR"
-install -m 0755 "$SCRIPT_DIR/olgw" "$BIN"
+install -d -m 0750 -o root -g teleporter "$CONFIG_DIR"
+install -d -m 0750 -o teleporter -g teleporter "$STATE_DIR"
+install -m 0755 "$SCRIPT_DIR/tgw" "$BIN"
 
 TOKEN_YAML=$(printf '%s' "$TOKEN" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
 SUBNETS_YAML=$(printf '%s' "$EFFECTIVE_SUBNETS" | sed 's/,/, /g')
 cat > "$CONFIG_FILE" <<EOF
-olgw:
+tgw:
   enroll_token: "$TOKEN_YAML"
   listen: [$EFFECTIVE_LISTEN]
-  identity_key: $STATE_DIR/olgw.key
-  olreg_endpoints: [$REGISTRY]
+  identity_key: $STATE_DIR/tgw.key
+  treg_endpoints: [$REGISTRY]
   reachable_subnets: [$SUBNETS_YAML]
   tun: {name: $EFFECTIVE_TUN}
   state_cache: $STATE_CACHE
   metrics_listen: 127.0.0.1:9102
   log: {level: info}
 EOF
-# olgw 以 overlink 用户运行，配置置 root:overlink 0640（服务只读，仅 root 可写）。
-chown root:overlink "$CONFIG_FILE"
+# tgw 以 teleporter 用户运行，配置置 root:teleporter 0640（服务只读，仅 root 可写）。
+chown root:teleporter "$CONFIG_FILE"
 chmod 0640 "$CONFIG_FILE"
 
-install -m 0644 "$SCRIPT_DIR/systemd/olgw.service" "$UNIT_FILE"
+install -m 0644 "$SCRIPT_DIR/systemd/tgw.service" "$UNIT_FILE"
 systemctl daemon-reload
 
 WAS_ACTIVE=0
-if systemctl is-active --quiet olgw 2>/dev/null; then
+if systemctl is-active --quiet tgw 2>/dev/null; then
   WAS_ACTIVE=1
 fi
 
 START_EPOCH=$(date +%s)
-if ! systemctl enable --now olgw; then
-  journalctl -u olgw -n 20 --no-pager >&2 2>/dev/null || true
-  die "启用/启动 olgw.service 失败，请查看 journalctl -u olgw。"
+if ! systemctl enable --now tgw; then
+  journalctl -u tgw -n 20 --no-pager >&2 2>/dev/null || true
+  die "启用/启动 tgw.service 失败，请查看 journalctl -u tgw。"
 fi
 if [ "$WAS_ACTIVE" -eq 1 ]; then
   START_EPOCH=$(date +%s)
-  systemctl restart olgw
+  systemctl restart tgw
 fi
 
 info "== 等待网关上线（最长 30 秒） =="

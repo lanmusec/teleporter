@@ -461,7 +461,7 @@ func TestTokensAPI(t *testing.T) {
 		t.Fatalf("create token = %d %v", code, body)
 	}
 	plain, _ := body["plaintext"].(string)
-	if !strings.HasPrefix(plain, "ol-enr-") || len(plain) != len("ol-enr-")+48 {
+	if !strings.HasPrefix(plain, "tp-enr-") || len(plain) != len("tp-enr-")+48 {
 		t.Fatalf("plaintext = %q", plain)
 	}
 	tok, _ := body["token"].(map[string]any)

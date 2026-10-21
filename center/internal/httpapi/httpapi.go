@@ -1016,13 +1016,13 @@ func validateRelayConfig(rc store.RelayConfig) error {
 	return nil
 }
 
-// newEnrollToken 生成明文入网令牌（ol-enr- 前缀 + 48 hex 字符，192 bit 熵）。
+// newEnrollToken 生成明文入网令牌（tp-enr- 前缀 + 48 hex 字符，192 bit 熵）。
 func newEnrollToken() (string, error) {
 	s, err := newRandomHex(24)
 	if err != nil {
 		return "", err
 	}
-	return "ol-enr-" + s, nil
+	return "tp-enr-" + s, nil
 }
 
 func newRandomHex(n int) (string, error) {

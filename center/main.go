@@ -15,7 +15,7 @@ import (
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "olreg:", err)
+		fmt.Fprintln(os.Stderr, "treg:", err)
 		os.Exit(1)
 	}
 }
@@ -25,8 +25,8 @@ func newRootCmd() *cobra.Command {
 	var connectTo []string
 
 	cmd := &cobra.Command{
-		Use:           "olreg",
-		Short:         "overlink registry (control plane)",
+		Use:           "treg",
+		Short:         "teleporter registry (control plane)",
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,

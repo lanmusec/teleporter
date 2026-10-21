@@ -1,5 +1,5 @@
 [Unit]
-Description=overlink gateway (olgw)
+Description=teleporter gateway (tgw)
 Documentation=https://github.com/lanmusec/teleporter
 After=network-online.target
 Wants=network-online.target
@@ -7,16 +7,16 @@ Wants=network-online.target
 [Service]
 Type=simple
 # TUN 与 IP 转发配置需要 CAP_NET_ADMIN（/dev/net/tun 通常 0666）
-User=overlink
-Group=overlink
-ExecStart=/usr/local/bin/olgw -c /etc/overlink/olgw.yaml
+User=teleporter
+Group=teleporter
+ExecStart=/usr/local/bin/tgw -c /etc/teleporter/tgw.yaml
 AmbientCapabilities=CAP_NET_ADMIN
 CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 PrivateTmp=yes
 Restart=on-failure
 RestartSec=3
-StateDirectory=overlink
+StateDirectory=teleporter
 LimitNOFILE=65536
 
 [Install]

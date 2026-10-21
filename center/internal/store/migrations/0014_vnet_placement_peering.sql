@@ -6,37 +6,37 @@
 -- 完全相同的 CIDR）。peering 以 (network_a_uid, network_b_uid) 规范化（a<b），
 -- 状态 pending/active/rejected/revoked；网络删除级联删除 peering。
 
-ALTER TABLE overlink_networks ADD COLUMN vnet_placement CIDR;
+ALTER TABLE teleporter_networks ADD COLUMN vnet_placement CIDR;
 
-CREATE UNIQUE INDEX overlink_networks_vnet_placement
-    ON overlink_networks (vnet_placement) WHERE vnet_placement IS NOT NULL;
+CREATE UNIQUE INDEX teleporter_networks_vnet_placement
+    ON teleporter_networks (vnet_placement) WHERE vnet_placement IS NOT NULL;
 
 -- placement_locked：首次节点注册时置 true，此后 network 的 placement 不可再改。
 -- 注册前先原子加锁（BeginNetworkRegistration），与 UpdateNetworkPlacement 串行化，
 -- 避免分配 vnet 与改 placement 的竞态。已有节点的网络（含 legacy）一律回填锁定。
-ALTER TABLE overlink_networks ADD COLUMN placement_locked BOOL NOT NULL DEFAULT false;
+ALTER TABLE teleporter_networks ADD COLUMN placement_locked BOOL NOT NULL DEFAULT false;
 
-UPDATE overlink_networks n SET placement_locked = true
- WHERE EXISTS (SELECT 1 FROM overlink_nodes nd WHERE nd.network_uid = n.uid);
+UPDATE teleporter_networks n SET placement_locked = true
+ WHERE EXISTS (SELECT 1 FROM teleporter_nodes nd WHERE nd.network_uid = n.uid);
 
-CREATE TABLE overlink_peerings (
+CREATE TABLE teleporter_peerings (
     id             BIGSERIAL PRIMARY KEY,
-    network_a_uid  BIGINT NOT NULL REFERENCES overlink_networks (uid) ON DELETE CASCADE,
-    network_b_uid  BIGINT NOT NULL REFERENCES overlink_networks (uid) ON DELETE CASCADE,
+    network_a_uid  BIGINT NOT NULL REFERENCES teleporter_networks (uid) ON DELETE CASCADE,
+    network_b_uid  BIGINT NOT NULL REFERENCES teleporter_networks (uid) ON DELETE CASCADE,
     status         TEXT NOT NULL CHECK (status IN ('pending', 'active', 'rejected', 'revoked')),
-    requested_by   BIGINT REFERENCES overlink_users (id) ON DELETE SET NULL,
-    approved_by    BIGINT REFERENCES overlink_users (id) ON DELETE SET NULL,
+    requested_by   BIGINT REFERENCES teleporter_users (id) ON DELETE SET NULL,
+    approved_by    BIGINT REFERENCES teleporter_users (id) ON DELETE SET NULL,
     created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     CHECK (network_a_uid < network_b_uid),
     UNIQUE (network_a_uid, network_b_uid)
 );
 
-CREATE INDEX overlink_peerings_a_status ON overlink_peerings (network_a_uid, status);
-CREATE INDEX overlink_peerings_b_status ON overlink_peerings (network_b_uid, status);
+CREATE INDEX teleporter_peerings_a_status ON teleporter_peerings (network_a_uid, status);
+CREATE INDEX teleporter_peerings_b_status ON teleporter_peerings (network_b_uid, status);
 
 -- +goose Down
-DROP TABLE IF EXISTS overlink_peerings;
-DROP INDEX IF EXISTS overlink_networks_vnet_placement;
-ALTER TABLE overlink_networks DROP COLUMN IF EXISTS placement_locked;
-ALTER TABLE overlink_networks DROP COLUMN IF EXISTS vnet_placement;
+DROP TABLE IF EXISTS teleporter_peerings;
+DROP INDEX IF EXISTS teleporter_networks_vnet_placement;
+ALTER TABLE teleporter_networks DROP COLUMN IF EXISTS placement_locked;
+ALTER TABLE teleporter_networks DROP COLUMN IF EXISTS vnet_placement;

@@ -1,5 +1,5 @@
 MODULE    := github.com/lanmusec/teleporter
-TARGETS   := olreg=center olrel=relay olgw=gateway
+TARGETS   := treg=center trel=relay tgw=gateway
 PLATFORMS := linux/amd64 linux/arm64
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -45,11 +45,11 @@ check-layout:
 web:
 	cd center/console && npm ci --no-audit --no-fund && VERSION=$(VERSION) npm run build
 
-# 打控制面离线包（镜像+dist+部署文件 → dist/overlink-control-<version>.tar.gz）
+# 打控制面离线包（镜像+dist+部署文件 → dist/teleporter-control-<version>.tar.gz）
 control-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
 
-# 打网关离线包（linux/amd64 + linux/arm64 交叉编译 → dist/overlink-gateway-<version>-linux-<arch>.tar.gz）
+# 打网关离线包（linux/amd64 + linux/arm64 交叉编译 → dist/teleporter-gateway-<version>-linux-<arch>.tar.gz）
 gw-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/gateway/pack.sh
 

@@ -5,7 +5,7 @@
 #
 # 拓扑（同团队三个 placement 互斥网络）：
 #   br-ol-wan 10.100.0.0/24（宿主桥）
-#     ns-ol-relay 10.100.0.3   ← olreg + olrel
+#     ns-ol-relay 10.100.0.3   ← treg + trel
 #     ns-ol-gw-a  10.100.0.11  ← 网络 net-a（placement 10.240.0.0/20，lan 192.168.1.1）
 #     ns-ol-gw-b  10.100.0.12  ← 网络 net-b（placement 10.240.16.0/20，lan 192.168.2.1）
 #     ns-ol-gw-c  10.100.0.13  ← 网络 net-c（placement 10.240.32.0/20，lan 192.168.3.1）
@@ -18,9 +18,9 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 [ "$(id -u)" -eq 0 ] || { echo "需要 root 运行（sudo）"; exit 1; }
-[ -x bin/olreg ] || make build
+[ -x bin/treg ] || make build
 
-WORK=/tmp/overlink-netns-peering
+WORK=/tmp/teleporter-netns-peering
 PIDS=()
 API=http://127.0.0.1:18096
 COOKIES="$WORK/cookies.txt"
@@ -89,11 +89,11 @@ for side in a b c; do
   ip netns exec "ns-ol-host-$side" ip route add default via "192.168.$lan.1"
 done
 
-echo "== 启动 olreg / olrel（ns-ol-relay） =="
-cat > "$WORK/olreg.yaml" <<'EOF'
-olreg:
+echo "== 启动 treg / trel（ns-ol-relay） =="
+cat > "$WORK/treg.yaml" <<'EOF'
+treg:
   listen: [/ip4/10.100.0.3/udp/14061/quic-v1]
-  identity_key: /tmp/overlink-netns-peering/olreg.key
+  identity_key: /tmp/teleporter-netns-peering/treg.key
   http_listen: 127.0.0.1:18096
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
@@ -103,27 +103,27 @@ olreg:
   vnet_space: 10.240.0.0/12
   vnet_placement_prefix: 20
 EOF
-ip netns exec ns-ol-relay ./bin/olreg -c "$WORK/olreg.yaml" 2>"$WORK/olreg.log" &
+ip netns exec ns-ol-relay ./bin/treg -c "$WORK/treg.yaml" 2>"$WORK/treg.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/olreg.log" 2>/dev/null && break; sleep 0.3; done
-PID_OLREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/olreg.log" | head -1)
-[ -n "$PID_OLREG" ] || { echo "olreg 未启动"; cat "$WORK/olreg.log"; exit 1; }
+for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/treg.log" 2>/dev/null && break; sleep 0.3; done
+PID_TREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/treg.log" | head -1)
+[ -n "$PID_TREG" ] || { echo "treg 未启动"; cat "$WORK/treg.log"; exit 1; }
 
-cat > "$WORK/olrel.yaml" <<EOF
-olrel:
+cat > "$WORK/trel.yaml" <<EOF
+trel:
   listen: [/ip4/10.100.0.3/udp/14062/quic-v1]
-  identity_key: /tmp/overlink-netns-peering/olrel.key
-  olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
+  identity_key: /tmp/teleporter-netns-peering/trel.key
+  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
   register_interval: 15s
 EOF
-ip netns exec ns-ol-relay ./bin/olrel -c "$WORK/olrel.yaml" 2>"$WORK/olrel.log" &
+ip netns exec ns-ol-relay ./bin/trel -c "$WORK/trel.yaml" 2>"$WORK/trel.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "relay registered with olreg" "$WORK/olrel.log" 2>/dev/null && break; sleep 0.3; done
+for _ in $(seq 1 40); do grep -q "relay registered with treg" "$WORK/trel.log" 2>/dev/null && break; sleep 0.3; done
 
 echo "== 登录（T1 会话） =="
 ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: $API" -X POST "$API/v1/auth/local/login" \
   -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
-  || { echo "管理员登录失败"; cat "$WORK/olreg.log"; exit 1; }
+  || { echo "管理员登录失败"; cat "$WORK/treg.log"; exit 1; }
 api() { ip netns exec ns-ol-relay curl -sS -b "$COOKIES" -H "Origin: $API" "$@"; }
 TEAM_ID=$(api "$API/v1/auth/me" | sed -n 's/.*"active_team":{"id":\([0-9]*\).*/\1/p')
 [ -n "$TEAM_ID" ] || TEAM_ID=$(api "$API/v1/teams" | sed -n 's/.*"teams":\[{"id":\([0-9]*\).*/\1/p')
@@ -167,18 +167,18 @@ for pair in "a:net-a:11:1:14071:9102" "b:net-b:12:2:14072:9103" "c:net-c:13:3:14
   IFS=: read -r side net wan lan port mport <<<"$pair"
   token=$(mint_token "$net")
   [ -n "$token" ] || { echo "未取到 $net enroll token"; exit 1; }
-  cat > "$WORK/olgw-$side.yaml" <<EOF
-olgw:
+  cat > "$WORK/tgw-$side.yaml" <<EOF
+tgw:
   enroll_token: "$token"
   listen: [/ip4/10.100.0.$wan/udp/$port/quic-v1]
-  identity_key: /tmp/overlink-netns-peering/gw-$side.key
-  olreg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_OLREG]
+  identity_key: /tmp/teleporter-netns-peering/gw-$side.key
+  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
   reachable_subnets: [192.168.$lan.0/24]
   metrics_listen: 127.0.0.1:$mport
   log:
     level: debug
 EOF
-  ip netns exec "ns-ol-gw-$side" ./bin/olgw -c "$WORK/olgw-$side.yaml" 2>"$WORK/gw-$side.log" &
+  ip netns exec "ns-ol-gw-$side" ./bin/tgw -c "$WORK/tgw-$side.yaml" 2>"$WORK/gw-$side.log" &
   PIDS+=($!)
 done
 
@@ -231,7 +231,7 @@ fi
 echo "peer 路由就绪；A/C 互不可见（非传递）✓"
 
 echo "== ACL：默认拒绝（A -> B:9999 未授权） =="
-ip netns exec ns-ol-host-b sh -c 'nc -l -p 9999 > /tmp/overlink-netns-peering/acl-deny.txt' &
+ip netns exec ns-ol-host-b sh -c 'nc -l -p 9999 > /tmp/teleporter-netns-peering/acl-deny.txt' &
 PIDS+=($!)
 sleep 0.5
 if ip netns exec ns-ol-host-a sh -c 'echo denied | nc -w 2 '"$HOST_B_VIRT"' 9999' 2>/dev/null; then
@@ -257,7 +257,7 @@ ip netns exec ns-ol-host-a ping -c 3 -W 2 "$HOST_B_VIRT" || { echo "FAIL: A->B p
 ip netns exec ns-ol-host-b ping -c 3 -W 2 "$HOST_A_VIRT" || { echo "FAIL: B->A ping 不通"; exit 1; }
 
 echo "== TCP：A 设备 -> B 设备:8080 =="
-ip netns exec ns-ol-host-b sh -c 'nc -l -p 8080 > /tmp/overlink-netns-peering/tcp-received.txt' &
+ip netns exec ns-ol-host-b sh -c 'nc -l -p 8080 > /tmp/teleporter-netns-peering/tcp-received.txt' &
 PIDS+=($!)
 sleep 0.5
 echo "hello-peering" | ip netns exec ns-ol-host-a nc -w 3 "$HOST_B_VIRT" 8080 || true
@@ -296,7 +296,7 @@ echo "撤销后 peer 路由移除且双向断流 ✓"
 
 echo "== 指标与审计 =="
 ip netns exec ns-ol-gw-a curl -s http://127.0.0.1:9102/metrics > "$WORK/gw-a-metrics.txt"
-grep -E 'olgw_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
+grep -E 'tgw_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
 grep -q 'reason="acl_denied"' "$WORK/gw-a-metrics.txt" || { echo "FAIL: 指标缺少 acl_denied"; exit 1; }
 echo "审计（允许）:"; grep "flow allowed" "$WORK/gw-a.log" | sed -n '1,2p' || true
 echo "审计（拒绝）:"; grep "flow denied" "$WORK/gw-a.log" | sed -n '1,2p' || true

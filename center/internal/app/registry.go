@@ -107,7 +107,7 @@ type Config struct {
 }
 
 type file struct {
-	Olreg Config `yaml:"olreg"`
+	Treg Config `yaml:"treg"`
 }
 
 // 未验证账号保留期与清理周期（设计 §8：默认 7 天）。
@@ -131,11 +131,11 @@ func DefaultConfig() *Config {
 }
 
 func LoadFile(path string) (*Config, error) {
-	f := file{Olreg: *DefaultConfig()}
+	f := file{Treg: *DefaultConfig()}
 	if err := config.Load(path, &f); err != nil {
 		return nil, err
 	}
-	return &f.Olreg, nil
+	return &f.Treg, nil
 }
 
 func (c *Config) Validate() error {
@@ -401,7 +401,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer node.Close()
 
-	log.Info("olreg host ready", "peer_id", node.Host.ID().String(), "addrs", node.AddrStrings())
+	log.Info("treg host ready", "peer_id", node.Host.ID().String(), "addrs", node.AddrStrings())
 
 	if err := node.DialAndPing(ctx, log, connect); err != nil {
 		return err
@@ -495,7 +495,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err := httpSrv.Shutdown(sctx); err != nil {
 		log.Warn("http api shutdown", "err", err)
 	}
-	log.Info("olreg shutting down")
+	log.Info("treg shutting down")
 	return nil
 }
 

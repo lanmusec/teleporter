@@ -1,22 +1,22 @@
-olgw:
+tgw:
   # 本文件为手工部署参考；推荐使用网关离线包 + install.sh 一键安装
   # （控制台令牌页可直接复制安装命令），见 docs/gateway-deploy-simplification.md。
-  # 首次入网令牌（控制台"接入令牌"页签发，ol-enr-...）；首次注册后可从本地移除
+  # 首次入网令牌（控制台"接入令牌"页签发，tp-enr-...）；首次注册后可从本地移除
   # （重启凭状态缓存 + 中心 known_peers 免 token）。
-  enroll_token: "ol-enr-REPLACE_ME"
+  enroll_token: "tp-enr-REPLACE_ME"
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
-  identity_key: /var/lib/overlink/olgw.key
-  # private_network_key: /etc/overlink/psk.key  # 可选：私网 PSK，32+ 字节 hex
-  olreg_endpoints:
-    - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWOlregPlaceholder
+  identity_key: /var/lib/teleporter/tgw.key
+  # private_network_key: /etc/teleporter/psk.key  # 可选：私网 PSK，32+ 字节 hex
+  treg_endpoints:
+    - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTregPlaceholder
   # 首次注册的网段声明值（此后中心权威；控制台可改）
   reachable_subnets:
     - 192.168.1.0/24
   tun:
     name: tun0             # 仅设备名（资源类）；MTU/MSS/数据面开关由中心配置下发
   # 控制面快照（配置+路由+ACL）持久化路径；兼作降级与"曾入网"凭据
-  state_cache: /var/lib/overlink/state.json
+  state_cache: /var/lib/teleporter/state.json
   metrics_listen: 127.0.0.1:9102
   log:
     level: info

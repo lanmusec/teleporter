@@ -138,7 +138,7 @@ export async function downloadAuditExport(
   const filename =
     parseContentDispositionFilename(res.headers.get('Content-Disposition')) ||
     fallbackFilename ||
-    `overlink-audit-export.${format}`
+    `teleporter-audit-export.${format}`
   downloadImpl(blob, filename)
   return { blob, filename, truncated }
 }

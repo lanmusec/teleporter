@@ -12,7 +12,7 @@ import (
 func truncateAuditTables(t *testing.T, p *Postgres) {
 	t.Helper()
 	if _, err := p.db.ExecContext(context.Background(),
-		`TRUNCATE overlink_audit, overlink_audit_heads, overlink_audit_outbox RESTART IDENTITY`); err != nil {
+		`TRUNCATE teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox RESTART IDENTITY`); err != nil {
 		t.Fatalf("truncate audit tables: %v", err)
 	}
 }
@@ -41,11 +41,11 @@ func TestPostgresAuditChain(t *testing.T) {
 		}
 		var rowID uint64
 		if err := p.db.QueryRowContext(ctx,
-			`SELECT id FROM overlink_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`).Scan(&rowID); err != nil {
+			`SELECT id FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`).Scan(&rowID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.db.ExecContext(ctx,
-			`UPDATE overlink_audit SET action='tampered' WHERE id=$1`, rowID); err != nil {
+			`UPDATE teleporter_audit SET action='tampered' WHERE id=$1`, rowID); err != nil {
 			t.Fatal(err)
 		}
 		breaks, err := p.VerifyAudit(ctx, "team", 42)
@@ -63,7 +63,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			appendChainEvent(t, p, 42, fmt.Sprintf("ev.%d", i), nil)
 		}
 		if _, err := p.db.ExecContext(ctx,
-			`DELETE FROM overlink_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`); err != nil {
+			`DELETE FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`); err != nil {
 			t.Fatal(err)
 		}
 		breaks, err := p.VerifyAudit(ctx, "team", 42)
@@ -87,7 +87,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			appendChainEvent(t, p, 42, fmt.Sprintf("ev.%d", i), nil)
 		}
 		if _, err := p.db.ExecContext(ctx,
-			`DELETE FROM overlink_audit WHERE scope='team' AND team_id=42 AND chain_seq=3`); err != nil {
+			`DELETE FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=3`); err != nil {
 			t.Fatal(err)
 		}
 		breaks, err := p.VerifyAudit(ctx, "team", 42)
@@ -103,7 +103,7 @@ func TestPostgresAuditChain(t *testing.T) {
 		truncateAuditTables(t, p)
 		appendChainEvent(t, p, 42, "chained.1", nil)
 		if _, err := p.db.ExecContext(ctx, `
-			INSERT INTO overlink_audit
+			INSERT INTO teleporter_audit
 				(at, scope, team_id, actor, roles, method, action, target, detail, ip, hash_version)
 			VALUES (now(), 'team', 42, 'legacy', '[]', 'POST', 'legacy.ev', 't', '{}', '', 0)`); err != nil {
 			t.Fatal(err)
@@ -148,7 +148,7 @@ func TestPostgresAuditChain(t *testing.T) {
 		}
 		var seqs, rows int
 		if err := p.db.QueryRowContext(ctx, `
-			SELECT COUNT(DISTINCT chain_seq), COUNT(*) FROM overlink_audit
+			SELECT COUNT(DISTINCT chain_seq), COUNT(*) FROM teleporter_audit
 			WHERE scope='team' AND team_id=77 AND chain_seq IS NOT NULL`).Scan(&seqs, &rows); err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +183,7 @@ func TestPostgresAuditChain(t *testing.T) {
 		// 非法 payload（team scope 无 team_id）→ attempts+1、last_error、保持 pending。
 		var badID uint64
 		if err := p.db.QueryRowContext(ctx, `
-			INSERT INTO overlink_audit_outbox (scope, scope_id, payload)
+			INSERT INTO teleporter_audit_outbox (scope, scope_id, payload)
 			VALUES ('team', 0, '{"scope":"team","actor":"bad","action":"bad"}'::jsonb)
 			RETURNING id`).Scan(&badID); err != nil {
 			t.Fatal(err)
@@ -197,7 +197,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			processedAt sql.NullTime
 		)
 		if err := p.db.QueryRowContext(ctx, `
-			SELECT attempts, last_error, processed_at FROM overlink_audit_outbox WHERE id=$1`, badID).
+			SELECT attempts, last_error, processed_at FROM teleporter_audit_outbox WHERE id=$1`, badID).
 			Scan(&attempts, &lastError, &processedAt); err != nil {
 			t.Fatal(err)
 		}
@@ -205,7 +205,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			t.Fatalf("bad outbox state = attempts=%d err=%q processed=%v", attempts, lastError, processedAt.Valid)
 		}
 		if _, err := p.db.ExecContext(ctx, `
-			UPDATE overlink_audit_outbox
+			UPDATE teleporter_audit_outbox
 			SET payload='{"scope":"team","team_id":42,"actor":"fixed","action":"fixed"}'::jsonb
 			WHERE id=$1`, badID); err != nil {
 			t.Fatal(err)
@@ -217,7 +217,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			t.Fatalf("events after retry = %d", len(events))
 		}
 		if err := p.db.QueryRowContext(ctx, `
-			SELECT attempts FROM overlink_audit_outbox WHERE id=$1`, badID).Scan(&attempts); err != nil {
+			SELECT attempts FROM teleporter_audit_outbox WHERE id=$1`, badID).Scan(&attempts); err != nil {
 			t.Fatal(err)
 		}
 		if attempts != 1 {
@@ -230,7 +230,7 @@ func TestPostgresAuditChain(t *testing.T) {
 		// 低 id 毒行（team scope 缺 team_id）+ 后续正常行。
 		var badID uint64
 		if err := p.db.QueryRowContext(ctx, `
-			INSERT INTO overlink_audit_outbox (scope, scope_id, payload)
+			INSERT INTO teleporter_audit_outbox (scope, scope_id, payload)
 			VALUES ('team', 0, '{"scope":"team","actor":"bad","action":"bad"}'::jsonb)
 			RETURNING id`).Scan(&badID); err != nil {
 			t.Fatal(err)
@@ -252,7 +252,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			processedAt sql.NullTime
 		)
 		if err := p.db.QueryRowContext(ctx, `
-			SELECT attempts, last_error, processed_at FROM overlink_audit_outbox WHERE id=$1`, badID).
+			SELECT attempts, last_error, processed_at FROM teleporter_audit_outbox WHERE id=$1`, badID).
 			Scan(&attempts, &lastError, &processedAt); err != nil {
 			t.Fatal(err)
 		}
@@ -268,7 +268,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			t.Fatalf("events after poison skip = %+v", events)
 		}
 		if err := p.db.QueryRowContext(ctx, `
-			SELECT attempts FROM overlink_audit_outbox WHERE id=$1`, badID).Scan(&attempts); err != nil {
+			SELECT attempts FROM teleporter_audit_outbox WHERE id=$1`, badID).Scan(&attempts); err != nil {
 			t.Fatal(err)
 		}
 		if attempts != auditOutboxMaxAttempts {

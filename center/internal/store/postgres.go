@@ -128,7 +128,7 @@ func ensureNoPlacementOverlapTx(ctx context.Context, tx *sql.Tx, cidr string, ex
 	var conflict bool
 	if err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM overlink_networks
+			SELECT 1 FROM teleporter_networks
 			WHERE vnet_placement IS NOT NULL
 			  AND ($2 = 0 OR uid <> $2)
 			  AND vnet_placement && $1::cidr
@@ -192,7 +192,7 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 		}
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
+		INSERT INTO teleporter_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::cidr)
 		ON CONFLICT (team_id, id) DO NOTHING`,
 		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision, nullString(n.VnetPlacement))
@@ -239,7 +239,7 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, n.TeamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, n.TeamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -248,7 +248,7 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_networks WHERE team_id = $1`, n.TeamID).Scan(&count); err != nil {
+		`SELECT count(*) FROM teleporter_networks WHERE team_id = $1`, n.TeamID).Scan(&count); err != nil {
 		return err
 	}
 	if max > 0 && count >= max {
@@ -260,7 +260,7 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 		}
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
+		INSERT INTO teleporter_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::cidr)
 		ON CONFLICT (team_id, id) DO NOTHING`,
 		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision, nullString(n.VnetPlacement))
@@ -279,7 +279,7 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 
 func (p *Postgres) GetNetworkByUID(ctx context.Context, uid uint64) (Network, error) {
 	n, err := scanNetwork(p.db.QueryRowContext(ctx,
-		`SELECT `+networkColumns+` FROM overlink_networks WHERE uid = $1`, uid))
+		`SELECT `+networkColumns+` FROM teleporter_networks WHERE uid = $1`, uid))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Network{}, ErrNotFound
 	}
@@ -291,7 +291,7 @@ func (p *Postgres) GetNetworkByUID(ctx context.Context, uid uint64) (Network, er
 
 func (p *Postgres) GetNetworkByTeamAndID(ctx context.Context, teamID uint64, id string) (Network, error) {
 	n, err := scanNetwork(p.db.QueryRowContext(ctx,
-		`SELECT `+networkColumns+` FROM overlink_networks WHERE team_id = $1 AND id = $2`, teamID, id))
+		`SELECT `+networkColumns+` FROM teleporter_networks WHERE team_id = $1 AND id = $2`, teamID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Network{}, ErrNotFound
 	}
@@ -303,7 +303,7 @@ func (p *Postgres) GetNetworkByTeamAndID(ctx context.Context, teamID uint64, id 
 
 func (p *Postgres) ListNetworksByTeam(ctx context.Context, teamID uint64) ([]Network, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+networkColumns+` FROM overlink_networks WHERE team_id = $1 ORDER BY uid`, teamID)
+		`SELECT `+networkColumns+` FROM teleporter_networks WHERE team_id = $1 ORDER BY uid`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -313,7 +313,7 @@ func (p *Postgres) ListNetworksByTeam(ctx context.Context, teamID uint64) ([]Net
 
 func (p *Postgres) ListNetworks(ctx context.Context) ([]Network, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+networkColumns+` FROM overlink_networks ORDER BY uid`)
+		`SELECT `+networkColumns+` FROM teleporter_networks ORDER BY uid`)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +340,7 @@ func (p *Postgres) DeleteNetwork(ctx context.Context, uid uint64) error {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM overlink_networks WHERE uid = $1`, uid)
+	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_networks WHERE uid = $1`, uid)
 	if err != nil {
 		return fmt.Errorf("delete network: %w", err)
 	}
@@ -351,7 +351,7 @@ func (p *Postgres) DeleteNetwork(ctx context.Context, uid uint64) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return fmt.Errorf("bump revision: %w", err)
 	}
 	return tx.Commit()
@@ -370,7 +370,7 @@ func (p *Postgres) UpdateNetworkConfig(ctx context.Context, networkUID uint64, c
 
 	var rev uint64
 	err = tx.QueryRowContext(ctx, `
-		UPDATE overlink_networks SET default_config = $2, config_revision = config_revision + 1
+		UPDATE teleporter_networks SET default_config = $2, config_revision = config_revision + 1
 		WHERE uid = $1 RETURNING config_revision`, networkUID, cfgJSON).Scan(&rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
@@ -378,7 +378,7 @@ func (p *Postgres) UpdateNetworkConfig(ctx context.Context, networkUID uint64, c
 	if err != nil {
 		return 0, fmt.Errorf("update network config: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -411,7 +411,7 @@ func scanPeering(row scanner) (Peering, error) {
 func (p *Postgres) ListVnetPlacements(ctx context.Context) ([]VnetPlacement, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT uid, id, name, team_id, vnet_placement::text
-		FROM overlink_networks
+		FROM teleporter_networks
 		WHERE vnet_placement IS NOT NULL
 		ORDER BY uid`)
 	if err != nil {
@@ -432,7 +432,7 @@ func (p *Postgres) ListVnetPlacements(ctx context.Context) ([]VnetPlacement, err
 func (p *Postgres) BeginNetworkRegistration(ctx context.Context, networkUID uint64) (string, error) {
 	var placement sql.NullString
 	err := p.db.QueryRowContext(ctx, `
-		UPDATE overlink_networks SET placement_locked = true
+		UPDATE teleporter_networks SET placement_locked = true
 		WHERE uid = $1
 		RETURNING vnet_placement::text`, networkUID).Scan(&placement)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -466,7 +466,7 @@ func (p *Postgres) UpdateNetworkPlacement(ctx context.Context, networkUID uint64
 		locked bool
 	)
 	err = tx.QueryRowContext(ctx,
-		`SELECT uid, placement_locked FROM overlink_networks WHERE uid = $1 FOR UPDATE`, networkUID).
+		`SELECT uid, placement_locked FROM teleporter_networks WHERE uid = $1 FOR UPDATE`, networkUID).
 		Scan(&got, &locked)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -479,9 +479,9 @@ func (p *Postgres) UpdateNetworkPlacement(ctx context.Context, networkUID uint64
 	}
 	var nonEmpty bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT EXISTS (SELECT 1 FROM overlink_nodes WHERE network_uid = $1)
-		    OR EXISTS (SELECT 1 FROM overlink_routes WHERE network_uid = $1)
-		    OR EXISTS (SELECT 1 FROM overlink_tokens WHERE network_uid = $1)`,
+		SELECT EXISTS (SELECT 1 FROM teleporter_nodes WHERE network_uid = $1)
+		    OR EXISTS (SELECT 1 FROM teleporter_routes WHERE network_uid = $1)
+		    OR EXISTS (SELECT 1 FROM teleporter_tokens WHERE network_uid = $1)`,
 		networkUID).Scan(&nonEmpty); err != nil {
 		return fmt.Errorf("check network empty: %w", err)
 	}
@@ -492,7 +492,7 @@ func (p *Postgres) UpdateNetworkPlacement(ctx context.Context, networkUID uint64
 		return err
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_networks SET vnet_placement = $2::cidr WHERE uid = $1`, networkUID, c); err != nil {
+		`UPDATE teleporter_networks SET vnet_placement = $2::cidr WHERE uid = $1`, networkUID, c); err != nil {
 		return fmt.Errorf("update vnet placement: %w", err)
 	}
 	return tx.Commit()
@@ -506,7 +506,7 @@ func loadPeeringEndpointTx(ctx context.Context, tx *sql.Tx, uid uint64) (uint64,
 		placement sql.NullString
 	)
 	err := tx.QueryRowContext(ctx,
-		`SELECT team_id, vnet_placement::text FROM overlink_networks WHERE uid = $1 FOR SHARE`, uid).
+		`SELECT team_id, vnet_placement::text FROM teleporter_networks WHERE uid = $1 FOR SHARE`, uid).
 		Scan(&teamID, &placement)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", ErrNotFound
@@ -553,7 +553,7 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 	}
 
 	insert := `
-		INSERT INTO overlink_peerings (network_a_uid, network_b_uid, requested_network_uid, status, requested_by, created_at, updated_at)
+		INSERT INTO teleporter_peerings (network_a_uid, network_b_uid, requested_network_uid, status, requested_by, created_at, updated_at)
 		VALUES ($1, $2, $3, 'pending', $4, now(), now())
 		ON CONFLICT (network_a_uid, network_b_uid) DO NOTHING
 		RETURNING ` + peeringColumns
@@ -561,7 +561,7 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 	peer, err := scanPeering(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		row = tx.QueryRowContext(ctx,
-			`SELECT `+peeringColumns+` FROM overlink_peerings
+			`SELECT `+peeringColumns+` FROM teleporter_peerings
 			 WHERE network_a_uid = $1 AND network_b_uid = $2 FOR UPDATE`, auid, buid)
 		peer, err = scanPeering(row)
 		if err != nil {
@@ -571,7 +571,7 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 			return Peering{}, ErrExists
 		}
 		row = tx.QueryRowContext(ctx, `
-			UPDATE overlink_peerings
+			UPDATE teleporter_peerings
 			SET status = 'pending', requested_network_uid = $2, requested_by = $3,
 			    approved_by = NULL, updated_at = now()
 			WHERE id = $1 RETURNING `+peeringColumns, peer.ID, networkUID, nullUint64(requestedBy))
@@ -581,7 +581,7 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 		return Peering{}, fmt.Errorf("create peering: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return Peering{}, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -592,7 +592,7 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 
 func (p *Postgres) GetPeering(ctx context.Context, id uint64) (Peering, error) {
 	peer, err := scanPeering(p.db.QueryRowContext(ctx,
-		`SELECT `+peeringColumns+` FROM overlink_peerings WHERE id = $1`, id))
+		`SELECT `+peeringColumns+` FROM teleporter_peerings WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Peering{}, ErrNotFound
 	}
@@ -605,14 +605,14 @@ func (p *Postgres) GetPeering(ctx context.Context, id uint64) (Peering, error) {
 func (p *Postgres) ListPeeringsForNetwork(ctx context.Context, networkUID uint64) ([]Peering, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
 		return nil, ErrNotFound
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT `+peeringColumns+` FROM overlink_peerings
+		SELECT `+peeringColumns+` FROM teleporter_peerings
 		WHERE network_a_uid = $1 OR network_b_uid = $1
 		ORDER BY id`, networkUID)
 	if err != nil {
@@ -633,7 +633,7 @@ func (p *Postgres) ListPeeringsForNetwork(ctx context.Context, networkUID uint64
 func (p *Postgres) ListPeeringsForTeam(ctx context.Context, teamID uint64, status PeeringStatus) ([]Peering, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
@@ -642,9 +642,9 @@ func (p *Postgres) ListPeeringsForTeam(ctx context.Context, teamID uint64, statu
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT p.id, p.network_a_uid, p.network_b_uid, p.requested_network_uid,
 		       p.status, p.requested_by, p.approved_by, p.created_at, p.updated_at
-		FROM overlink_peerings p
-		JOIN overlink_networks na ON na.uid = p.network_a_uid
-		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
+		FROM teleporter_peerings p
+		JOIN teleporter_networks na ON na.uid = p.network_a_uid
+		JOIN teleporter_networks nb ON nb.uid = p.network_b_uid
 		WHERE (na.team_id = $1 OR nb.team_id = $1)
 		  AND ($2 = '' OR p.status = $2)
 		ORDER BY p.id`, teamID, string(status))
@@ -704,9 +704,9 @@ func lockPeeringTx(ctx context.Context, tx *sql.Tx, id uint64) (peeringEndpoints
 		       p.status, p.requested_by, p.approved_by,
 		       p.created_at, p.updated_at, na.team_id, nb.team_id,
 		       na.vnet_placement::text, nb.vnet_placement::text
-		FROM overlink_peerings p
-		JOIN overlink_networks na ON na.uid = p.network_a_uid
-		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
+		FROM teleporter_peerings p
+		JOIN teleporter_networks na ON na.uid = p.network_a_uid
+		JOIN teleporter_networks nb ON nb.uid = p.network_b_uid
 		WHERE p.id = $1
 		FOR UPDATE OF p`, id).
 		Scan(&e.Peer.ID, &e.Peer.NetworkAUID, &e.Peer.NetworkBUID, &reqNet, &status, &reqBy, &appBy,
@@ -754,14 +754,14 @@ func (p *Postgres) AcceptPeering(ctx context.Context, teamID, peeringID, approve
 		return Peering{}, ErrVnetConflict
 	}
 	peer, err := scanPeering(tx.QueryRowContext(ctx, `
-		UPDATE overlink_peerings
+		UPDATE teleporter_peerings
 		SET status = 'active', approved_by = $2, updated_at = now()
 		WHERE id = $1 RETURNING `+peeringColumns, peeringID, nullUint64(approvedBy)))
 	if err != nil {
 		return Peering{}, fmt.Errorf("accept peering: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return Peering{}, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -788,13 +788,13 @@ func (p *Postgres) RejectPeering(ctx context.Context, teamID, peeringID uint64) 
 		return Peering{}, ErrPeeringNotPending
 	}
 	peer, err := scanPeering(tx.QueryRowContext(ctx, `
-		UPDATE overlink_peerings SET status = 'rejected', updated_at = now()
+		UPDATE teleporter_peerings SET status = 'rejected', updated_at = now()
 		WHERE id = $1 RETURNING `+peeringColumns, peeringID))
 	if err != nil {
 		return Peering{}, fmt.Errorf("reject peering: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return Peering{}, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -821,13 +821,13 @@ func (p *Postgres) RevokePeering(ctx context.Context, teamID, peeringID uint64) 
 		return e.Peer, nil // 幂等
 	}
 	peer, err := scanPeering(tx.QueryRowContext(ctx, `
-		UPDATE overlink_peerings SET status = 'revoked', updated_at = now()
+		UPDATE teleporter_peerings SET status = 'revoked', updated_at = now()
 		WHERE id = $1 RETURNING `+peeringColumns, peeringID))
 	if err != nil {
 		return Peering{}, fmt.Errorf("revoke peering: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return Peering{}, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -839,7 +839,7 @@ func (p *Postgres) RevokePeering(ctx context.Context, teamID, peeringID uint64) 
 func (p *Postgres) ActivePeerNetworkUIDs(ctx context.Context, networkUID uint64) ([]uint64, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
@@ -847,7 +847,7 @@ func (p *Postgres) ActivePeerNetworkUIDs(ctx context.Context, networkUID uint64)
 	}
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT CASE WHEN network_a_uid = $1 THEN network_b_uid ELSE network_a_uid END
-		FROM overlink_peerings
+		FROM teleporter_peerings
 		WHERE status = 'active' AND ($1 = network_a_uid OR $1 = network_b_uid)
 		ORDER BY 1`, networkUID)
 	if err != nil {
@@ -892,7 +892,7 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO overlink_nodes
+		INSERT INTO teleporter_nodes
 			(peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
 			 applied_config_revision, restart_pending)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
@@ -912,12 +912,12 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 		return 0, fmt.Errorf("upsert node: %w", err)
 	}
 
-	if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_routes WHERE peer_id = $1`, n.PeerID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_routes WHERE peer_id = $1`, n.PeerID); err != nil {
 		return 0, fmt.Errorf("clear routes: %w", err)
 	}
 	for _, v := range n.Vnets {
 		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO overlink_routes (vnet_cidr, real_subnet, peer_id, network_uid) VALUES ($1, $2, $3, $4)`,
+			`INSERT INTO teleporter_routes (vnet_cidr, real_subnet, peer_id, network_uid) VALUES ($1, $2, $3, $4)`,
 			v.Cidr, v.RealSubnet, n.PeerID, n.NetworkUID); err != nil {
 			return 0, fmt.Errorf("insert route %s: %w", v.Cidr, err)
 		}
@@ -925,7 +925,7 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 
 	var rev uint64
 	if err := tx.QueryRowContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
 		return 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -936,7 +936,7 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 
 func (p *Postgres) TouchNode(ctx context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE overlink_nodes SET last_seen = $2, applied_config_revision = $3, restart_pending = $4 WHERE peer_id = $1`,
+		`UPDATE teleporter_nodes SET last_seen = $2, applied_config_revision = $3, restart_pending = $4 WHERE peer_id = $1`,
 		peerID, lastSeen, appliedConfigRev, restartPending)
 	if err != nil {
 		return fmt.Errorf("touch node: %w", err)
@@ -959,7 +959,7 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx,
-		`DELETE FROM overlink_nodes WHERE last_seen < $1 RETURNING peer_id`, before)
+		`DELETE FROM teleporter_nodes WHERE last_seen < $1 RETURNING peer_id`, before)
 	if err != nil {
 		return nil, fmt.Errorf("expire nodes: %w", err)
 	}
@@ -981,7 +981,7 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 
 	if len(expired) > 0 {
 		if _, err := tx.ExecContext(ctx,
-			`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+			`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 			return nil, fmt.Errorf("bump revision: %w", err)
 		}
 		sort.Strings(expired)
@@ -996,7 +996,7 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 	row := p.db.QueryRowContext(ctx, `
 		SELECT peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
 		       applied_config_revision, restart_pending
-		FROM overlink_nodes WHERE peer_id = $1`, peerID)
+		FROM teleporter_nodes WHERE peer_id = $1`, peerID)
 
 	var (
 		n                                 Node
@@ -1020,7 +1020,7 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
 		       applied_config_revision, restart_pending
-		FROM overlink_nodes ORDER BY peer_id`)
+		FROM teleporter_nodes ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1067,7 +1067,7 @@ func (p *Postgres) DeleteNode(ctx context.Context, peerID string) error {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM overlink_nodes WHERE peer_id = $1`, peerID)
+	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_nodes WHERE peer_id = $1`, peerID)
 	if err != nil {
 		return fmt.Errorf("delete node: %w", err)
 	}
@@ -1078,11 +1078,11 @@ func (p *Postgres) DeleteNode(ctx context.Context, peerID string) error {
 	if n == 0 {
 		return ErrNotFound
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_routes WHERE peer_id = $1`, peerID); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_routes WHERE peer_id = $1`, peerID); err != nil {
 		return fmt.Errorf("delete node routes: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return fmt.Errorf("bump revision: %w", err)
 	}
 	return tx.Commit()
@@ -1090,7 +1090,7 @@ func (p *Postgres) DeleteNode(ctx context.Context, peerID string) error {
 
 func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT vnet_cidr, real_subnet, peer_id, network_uid FROM overlink_routes ORDER BY vnet_cidr`)
+		`SELECT vnet_cidr, real_subnet, peer_id, network_uid FROM teleporter_routes ORDER BY vnet_cidr`)
 	if err != nil {
 		return nil, err
 	}
@@ -1109,7 +1109,7 @@ func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
 
 func (p *Postgres) Revision(ctx context.Context) (uint64, error) {
 	var rev uint64
-	if err := p.db.QueryRowContext(ctx, `SELECT revision FROM overlink_meta`).Scan(&rev); err != nil {
+	if err := p.db.QueryRowContext(ctx, `SELECT revision FROM teleporter_meta`).Scan(&rev); err != nil {
 		return 0, err
 	}
 	return rev, nil
@@ -1123,7 +1123,7 @@ func (p *Postgres) PutRelay(ctx context.Context, r Relay) error {
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO overlink_relays (peer_id, addrs, region, max_reservations, last_seen)
+		INSERT INTO teleporter_relays (peer_id, addrs, region, max_reservations, last_seen)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (peer_id) DO UPDATE SET
 			addrs = EXCLUDED.addrs,
@@ -1139,7 +1139,7 @@ func (p *Postgres) PutRelay(ctx context.Context, r Relay) error {
 
 func (p *Postgres) ExpireRelays(ctx context.Context, before time.Time) ([]string, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`DELETE FROM overlink_relays WHERE last_seen < $1 RETURNING peer_id`, before)
+		`DELETE FROM teleporter_relays WHERE last_seen < $1 RETURNING peer_id`, before)
 	if err != nil {
 		return nil, fmt.Errorf("expire relays: %w", err)
 	}
@@ -1164,7 +1164,7 @@ func (p *Postgres) ExpireRelays(ctx context.Context, before time.Time) ([]string
 
 func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT peer_id, addrs, region, max_reservations, last_seen FROM overlink_relays ORDER BY peer_id`)
+		`SELECT peer_id, addrs, region, max_reservations, last_seen FROM teleporter_relays ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1198,7 +1198,7 @@ func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64,
 
 	if rule.ID == 0 {
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO overlink_acl (network_uid, source_vnet, dest_vnet, protocol, ports)
+			INSERT INTO teleporter_acl (network_uid, source_vnet, dest_vnet, protocol, ports)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id`,
 			rule.NetworkUID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports).Scan(&rule.ID)
 		if err != nil {
@@ -1206,7 +1206,7 @@ func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64,
 		}
 	} else {
 		res, err := tx.ExecContext(ctx, `
-			UPDATE overlink_acl SET network_uid = $6, source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
+			UPDATE teleporter_acl SET network_uid = $6, source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
 			rule.ID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports, rule.NetworkUID)
 		if err != nil {
 			return acl.Rule{}, 0, fmt.Errorf("update acl: %w", err)
@@ -1222,7 +1222,7 @@ func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64,
 
 	var rev uint64
 	if err := tx.QueryRowContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
 		return acl.Rule{}, 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1238,7 +1238,7 @@ func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM overlink_acl WHERE id = $1`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_acl WHERE id = $1`, id)
 	if err != nil {
 		return 0, fmt.Errorf("delete acl: %w", err)
 	}
@@ -1252,7 +1252,7 @@ func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
 
 	var rev uint64
 	if err := tx.QueryRowContext(ctx,
-		`UPDATE overlink_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
+		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
 		return 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1263,7 +1263,7 @@ func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
 
 func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, network_uid, source_vnet, dest_vnet, protocol, ports FROM overlink_acl ORDER BY id`)
+		`SELECT id, network_uid, source_vnet, dest_vnet, protocol, ports FROM teleporter_acl ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1292,7 +1292,7 @@ func (p *Postgres) CreateToken(ctx context.Context, t Token, tokenHash []byte) e
 		return err
 	}
 	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_tokens (id, token_hash, network_uid, created_by, expires_at, uses_left, used_by, created_at)
+		INSERT INTO teleporter_tokens (id, token_hash, network_uid, created_by, expires_at, uses_left, used_by, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT DO NOTHING`,
 		t.ID, tokenHash, t.NetworkUID, nullUint64(t.CreatedBy), t.ExpiresAt, t.UsesLeft, usedByJSON, t.CreatedAt)
@@ -1326,7 +1326,7 @@ func (p *Postgres) CreateTokenCapped(ctx context.Context, teamID uint64, t Token
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -1335,7 +1335,7 @@ func (p *Postgres) CreateTokenCapped(ctx context.Context, teamID uint64, t Token
 	}
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_networks WHERE uid = $1 AND team_id = $2)`,
+		`SELECT EXISTS (SELECT 1 FROM teleporter_networks WHERE uid = $1 AND team_id = $2)`,
 		t.NetworkUID, teamID).Scan(&exists); err != nil {
 		return err
 	}
@@ -1344,8 +1344,8 @@ func (p *Postgres) CreateTokenCapped(ctx context.Context, teamID uint64, t Token
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx, `
-		SELECT count(*) FROM overlink_tokens t
-		JOIN overlink_networks n ON n.uid = t.network_uid
+		SELECT count(*) FROM teleporter_tokens t
+		JOIN teleporter_networks n ON n.uid = t.network_uid
 		WHERE n.team_id = $1`, teamID).Scan(&count); err != nil {
 		return err
 	}
@@ -1353,7 +1353,7 @@ func (p *Postgres) CreateTokenCapped(ctx context.Context, teamID uint64, t Token
 		return ErrLimit
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_tokens (id, token_hash, network_uid, created_by, expires_at, uses_left, used_by, created_at)
+		INSERT INTO teleporter_tokens (id, token_hash, network_uid, created_by, expires_at, uses_left, used_by, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		ON CONFLICT DO NOTHING`,
 		t.ID, tokenHash, t.NetworkUID, nullUint64(t.CreatedBy), t.ExpiresAt, t.UsesLeft, usedByJSON, t.CreatedAt)
@@ -1373,7 +1373,7 @@ func (p *Postgres) CreateTokenCapped(ctx context.Context, teamID uint64, t Token
 func (p *Postgres) ListTokens(ctx context.Context) ([]Token, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT id, network_uid, created_by, expires_at, uses_left, used_by, created_at
-		FROM overlink_tokens ORDER BY created_at, id`)
+		FROM teleporter_tokens ORDER BY created_at, id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1406,7 +1406,7 @@ func (p *Postgres) GetTokenByHash(ctx context.Context, tokenHash []byte) (Token,
 	)
 	err := p.db.QueryRowContext(ctx, `
 		SELECT id, network_uid, created_by, expires_at, uses_left, used_by, created_at
-		FROM overlink_tokens WHERE token_hash = $1`, tokenHash).
+		FROM teleporter_tokens WHERE token_hash = $1`, tokenHash).
 		Scan(&t.ID, &t.NetworkUID, &createdBy, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Token{}, ErrNotFound
@@ -1428,7 +1428,7 @@ func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID st
 		usedBy    []byte
 	)
 	err := p.db.QueryRowContext(ctx, `
-		UPDATE overlink_tokens
+		UPDATE teleporter_tokens
 		SET uses_left = uses_left - 1, used_by = used_by || to_jsonb($2::text)
 		WHERE token_hash = $1 AND uses_left > 0 AND expires_at > $3
 		RETURNING id, network_uid, created_by, expires_at, uses_left, used_by, created_at`,
@@ -1439,7 +1439,7 @@ func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID st
 		var expiresAt time.Time
 		var usesLeft int
 		err2 := p.db.QueryRowContext(ctx,
-			`SELECT expires_at, uses_left FROM overlink_tokens WHERE token_hash = $1`, tokenHash).
+			`SELECT expires_at, uses_left FROM teleporter_tokens WHERE token_hash = $1`, tokenHash).
 			Scan(&expiresAt, &usesLeft)
 		if errors.Is(err2, sql.ErrNoRows) {
 			return Token{}, ErrNotFound
@@ -1463,7 +1463,7 @@ func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID st
 }
 
 func (p *Postgres) DeleteToken(ctx context.Context, id string) error {
-	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_tokens WHERE id = $1`, id)
+	res, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_tokens WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("delete token: %w", err)
 	}
@@ -1479,7 +1479,7 @@ func (p *Postgres) DeleteToken(ctx context.Context, id string) error {
 
 func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
 	_, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_known_peers (peer_id, network_uid, first_enrolled_at)
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
 		VALUES ($1, $2, $3)
 		ON CONFLICT (peer_id) DO UPDATE SET network_uid = EXCLUDED.network_uid`,
 		k.PeerID, k.NetworkUID, k.FirstEnrolledAt)
@@ -1492,7 +1492,7 @@ func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
 func (p *Postgres) GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error) {
 	var k KnownPeer
 	err := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, network_uid, first_enrolled_at FROM overlink_known_peers WHERE peer_id = $1`, peerID).
+		SELECT peer_id, network_uid, first_enrolled_at FROM teleporter_known_peers WHERE peer_id = $1`, peerID).
 		Scan(&k.PeerID, &k.NetworkUID, &k.FirstEnrolledAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return KnownPeer{}, ErrNotFound
@@ -1504,7 +1504,7 @@ func (p *Postgres) GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, 
 }
 
 func (p *Postgres) DeleteKnownPeer(ctx context.Context, peerID string) error {
-	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_known_peers WHERE peer_id = $1`, peerID)
+	res, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_known_peers WHERE peer_id = $1`, peerID)
 	if err != nil {
 		return fmt.Errorf("delete known peer: %w", err)
 	}
@@ -1520,7 +1520,7 @@ func (p *Postgres) DeleteKnownPeer(ctx context.Context, peerID string) error {
 
 func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, network_uid, first_enrolled_at FROM overlink_known_peers ORDER BY peer_id`)
+		SELECT peer_id, network_uid, first_enrolled_at FROM teleporter_known_peers ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1545,7 +1545,7 @@ func (p *Postgres) GetNodeConfig(ctx context.Context, peerID string) (NodeConfig
 		rev    uint64
 	)
 	err := p.db.QueryRowContext(ctx,
-		`SELECT config, config_revision FROM overlink_node_config WHERE peer_id = $1`, peerID).
+		`SELECT config, config_revision FROM teleporter_node_config WHERE peer_id = $1`, peerID).
 		Scan(&cfgRaw, &rev)
 	if errors.Is(err, sql.ErrNoRows) {
 		return NodeConfigOverride{}, 0, ErrNotFound
@@ -1573,17 +1573,17 @@ func (p *Postgres) PutNodeConfig(ctx context.Context, peerID string, networkUID 
 
 	var rev uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_node_config (peer_id, network_uid, config, config_revision)
+		INSERT INTO teleporter_node_config (peer_id, network_uid, config, config_revision)
 		VALUES ($1, $2, $3, 1)
 		ON CONFLICT (peer_id) DO UPDATE SET
 			network_uid = EXCLUDED.network_uid,
 			config = EXCLUDED.config,
-			config_revision = overlink_node_config.config_revision + 1
+			config_revision = teleporter_node_config.config_revision + 1
 		RETURNING config_revision`, peerID, networkUID, cfgJSON).Scan(&rev)
 	if err != nil {
 		return 0, fmt.Errorf("put node config: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -1593,7 +1593,7 @@ func (p *Postgres) PutNodeConfig(ctx context.Context, peerID string, networkUID 
 }
 
 func (p *Postgres) DeleteNodeConfig(ctx context.Context, peerID string) error {
-	res, err := p.db.ExecContext(ctx, `DELETE FROM overlink_node_config WHERE peer_id = $1`, peerID)
+	res, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_node_config WHERE peer_id = $1`, peerID)
 	if err != nil {
 		return fmt.Errorf("delete node config: %w", err)
 	}
@@ -1611,7 +1611,7 @@ func (p *Postgres) DeleteNodeConfig(ctx context.Context, peerID string) error {
 
 func (p *Postgres) GetRelayConfig(ctx context.Context) (RelayConfig, error) {
 	var cfgRaw []byte
-	err := p.db.QueryRowContext(ctx, `SELECT config FROM overlink_relay_config WHERE id = 1`).Scan(&cfgRaw)
+	err := p.db.QueryRowContext(ctx, `SELECT config FROM teleporter_relay_config WHERE id = 1`).Scan(&cfgRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return SystemDefaultRelayConfig(), nil
 	}
@@ -1631,7 +1631,7 @@ func (p *Postgres) UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO overlink_relay_config (id, config, source) VALUES (1, $1, 'platform')
+		INSERT INTO teleporter_relay_config (id, config, source) VALUES (1, $1, 'platform')
 		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, source = 'platform'`, cfgJSON)
 	if err != nil {
 		return fmt.Errorf("update relay config: %w", err)
@@ -1647,9 +1647,9 @@ func (p *Postgres) EnsureRelayConfig(ctx context.Context, cfg RelayConfig) (bool
 	// 0006 迁移会预置系统默认行（source=default）；部署种子允许覆盖一次，
 	// 写入后标记 deployment，重启/平台修改不再覆盖。
 	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_relay_config (id, config, source) VALUES (1, $1, 'deployment')
+		INSERT INTO teleporter_relay_config (id, config, source) VALUES (1, $1, 'deployment')
 		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, source = 'deployment'
-		WHERE overlink_relay_config.source = 'default'`, cfgJSON)
+		WHERE teleporter_relay_config.source = 'default'`, cfgJSON)
 	if err != nil {
 		return false, fmt.Errorf("ensure relay config: %w", err)
 	}
@@ -1666,7 +1666,7 @@ func (p *Postgres) GetAdminPasswordHash(ctx context.Context) (string, error) {
 	var h string
 	// to_jsonb 不依赖列存在：列被删除后 ->'admin_password_hash' 返回 NULL。
 	err := p.db.QueryRowContext(ctx,
-		`SELECT COALESCE(to_jsonb(m) ->> 'admin_password_hash', '') FROM overlink_meta m LIMIT 1`).Scan(&h)
+		`SELECT COALESCE(to_jsonb(m) ->> 'admin_password_hash', '') FROM teleporter_meta m LIMIT 1`).Scan(&h)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -1684,7 +1684,7 @@ func (p *Postgres) SetAdminPasswordHash(ctx context.Context, hash string) error 
 		SELECT EXISTS (
 			SELECT 1 FROM information_schema.columns
 			WHERE table_schema = current_schema()
-			  AND table_name = 'overlink_meta' AND column_name = 'admin_password_hash'
+			  AND table_name = 'teleporter_meta' AND column_name = 'admin_password_hash'
 		)`).Scan(&exists); err != nil {
 		return fmt.Errorf("set admin password hash: %w", err)
 	}
@@ -1692,7 +1692,7 @@ func (p *Postgres) SetAdminPasswordHash(ctx context.Context, hash string) error 
 		return nil
 	}
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE overlink_meta SET admin_password_hash = $1`, hash)
+		`UPDATE teleporter_meta SET admin_password_hash = $1`, hash)
 	if err != nil {
 		return fmt.Errorf("set admin password hash: %w", err)
 	}
@@ -1745,7 +1745,7 @@ func (p *Postgres) CreateUser(ctx context.Context, u User) (uint64, error) {
 	}
 	var id uint64
 	err := p.db.QueryRowContext(ctx, `
-		INSERT INTO overlink_users
+		INSERT INTO teleporter_users
 			(username, email, display_name, password_hash, email_verified, must_change_password,
 			 totp_enabled, totp_secret, disabled, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1780,7 +1780,7 @@ func insertUserTx(ctx context.Context, tx *sql.Tx, u User) (uint64, error) {
 	}
 	var id uint64
 	err := tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_users
+		INSERT INTO teleporter_users
 			(username, email, display_name, password_hash, email_verified, must_change_password,
 			 totp_enabled, totp_secret, disabled, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1832,7 +1832,7 @@ func (p *Postgres) CreateUserWithTeamOwner(ctx context.Context, u User, team Tea
 	}
 	var teamID uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_teams (slug, name, kind, created_by, created_at)
+		INSERT INTO teleporter_teams (slug, name, kind, created_by, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (slug) DO NOTHING
 		RETURNING id`,
@@ -1844,7 +1844,7 @@ func (p *Postgres) CreateUserWithTeamOwner(ctx context.Context, u User, team Tea
 		return 0, 0, fmt.Errorf("create team: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, 'owner', $3)`, teamID, userID, team.CreatedAt); err != nil {
 		return 0, 0, fmt.Errorf("create team owner: %w", err)
 	}
@@ -1863,7 +1863,7 @@ func (p *Postgres) CreateUserAsTeamOwner(ctx context.Context, u User, teamID uin
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -1872,7 +1872,7 @@ func (p *Postgres) CreateUserAsTeamOwner(ctx context.Context, u User, teamID uin
 	}
 	var hasOwner bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_team_members WHERE team_id = $1 AND role = 'owner')`,
+		`SELECT EXISTS (SELECT 1 FROM teleporter_team_members WHERE team_id = $1 AND role = 'owner')`,
 		teamID).Scan(&hasOwner); err != nil {
 		return 0, err
 	}
@@ -1884,7 +1884,7 @@ func (p *Postgres) CreateUserAsTeamOwner(ctx context.Context, u User, teamID uin
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, 'owner', now())`, teamID, userID); err != nil {
 		return 0, fmt.Errorf("create team owner: %w", err)
 	}
@@ -1909,7 +1909,7 @@ func (p *Postgres) CreateUserWithTeamMember(ctx context.Context, u User, teamID 
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -1921,7 +1921,7 @@ func (p *Postgres) CreateUserWithTeamMember(ctx context.Context, u User, teamID 
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, $3, now())`, teamID, userID, role); err != nil {
 		return 0, fmt.Errorf("create team member: %w", err)
 	}
@@ -1942,7 +1942,7 @@ func insertIdentityTx(ctx context.Context, tx *sql.Tx, ident UserIdentity) error
 		ident.CreatedAt = time.Now()
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_user_identities (issuer, subject, user_id, email, created_at)
+		INSERT INTO teleporter_user_identities (issuer, subject, user_id, email, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT DO NOTHING`,
 		ident.Issuer, ident.Subject, ident.UserID, normalizeEmail(ident.Email), ident.CreatedAt)
@@ -1970,7 +1970,7 @@ func scanUserIdentity(row scanner) (UserIdentity, error) {
 func (p *Postgres) GetUserIdentity(ctx context.Context, issuer, subject string) (UserIdentity, error) {
 	ident, err := scanUserIdentity(p.db.QueryRowContext(ctx, `
 		SELECT issuer, subject, user_id, email, created_at
-		FROM overlink_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject))
+		FROM teleporter_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject))
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserIdentity{}, ErrNotFound
 	}
@@ -1983,7 +1983,7 @@ func (p *Postgres) GetUserIdentity(ctx context.Context, issuer, subject string) 
 func (p *Postgres) GetUserIdentityByUser(ctx context.Context, userID uint64, issuer string) (UserIdentity, error) {
 	ident, err := scanUserIdentity(p.db.QueryRowContext(ctx, `
 		SELECT issuer, subject, user_id, email, created_at
-		FROM overlink_user_identities WHERE user_id = $1 AND issuer = $2`, userID, issuer))
+		FROM teleporter_user_identities WHERE user_id = $1 AND issuer = $2`, userID, issuer))
 	if errors.Is(err, sql.ErrNoRows) {
 		return UserIdentity{}, ErrNotFound
 	}
@@ -2003,7 +2003,7 @@ func (p *Postgres) CreateUserIdentity(ctx context.Context, ident UserIdentity) e
 	}
 	defer tx.Rollback()
 	var got uint64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM overlink_users WHERE id = $1`, ident.UserID).Scan(&got)
+	err = tx.QueryRowContext(ctx, `SELECT id FROM teleporter_users WHERE id = $1`, ident.UserID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -2018,7 +2018,7 @@ func (p *Postgres) CreateUserIdentity(ctx context.Context, ident UserIdentity) e
 
 func (p *Postgres) DeleteUserIdentity(ctx context.Context, issuer, subject string) error {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject)
+		`DELETE FROM teleporter_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject)
 	if err != nil {
 		return err
 	}
@@ -2054,7 +2054,7 @@ func (p *Postgres) CreateOIDCUserWithTeamOwner(ctx context.Context, u User, team
 	}
 	var teamID uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_teams (slug, name, kind, created_by, created_at)
+		INSERT INTO teleporter_teams (slug, name, kind, created_by, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (slug) DO NOTHING
 		RETURNING id`,
@@ -2066,7 +2066,7 @@ func (p *Postgres) CreateOIDCUserWithTeamOwner(ctx context.Context, u User, team
 		return 0, 0, fmt.Errorf("create team: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, 'owner', $3)`, teamID, userID, team.CreatedAt); err != nil {
 		return 0, 0, fmt.Errorf("create team owner: %w", err)
 	}
@@ -2098,7 +2098,7 @@ func (p *Postgres) CreateOIDCUserWithTeamMember(ctx context.Context, u User, tea
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -2110,7 +2110,7 @@ func (p *Postgres) CreateOIDCUserWithTeamMember(ctx context.Context, u User, tea
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, $3, now())`, teamID, userID, role); err != nil {
 		return 0, fmt.Errorf("create team member: %w", err)
 	}
@@ -2126,7 +2126,7 @@ func (p *Postgres) CreateOIDCUserWithTeamMember(ctx context.Context, u User, tea
 
 func (p *Postgres) GetUserByID(ctx context.Context, id uint64) (User, error) {
 	u, err := scanUser(p.db.QueryRowContext(ctx,
-		`SELECT `+userColumns+` FROM overlink_users WHERE id = $1`, id))
+		`SELECT `+userColumns+` FROM teleporter_users WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, ErrNotFound
 	}
@@ -2138,7 +2138,7 @@ func (p *Postgres) GetUserByID(ctx context.Context, id uint64) (User, error) {
 
 func (p *Postgres) GetUserByUsernameOrEmail(ctx context.Context, login string) (User, error) {
 	u, err := scanUser(p.db.QueryRowContext(ctx, `
-		SELECT `+userColumns+` FROM overlink_users
+		SELECT `+userColumns+` FROM teleporter_users
 		WHERE username = $1 OR (email IS NOT NULL AND lower(email) = lower($1))
 		ORDER BY (username = $1) DESC, id
 		LIMIT 1`, login))
@@ -2152,7 +2152,7 @@ func (p *Postgres) GetUserByUsernameOrEmail(ctx context.Context, login string) (
 }
 
 func (p *Postgres) updateUser(ctx context.Context, id uint64, set string, args ...any) error {
-	query := `UPDATE overlink_users SET ` + set + `, updated_at = now() WHERE id = $1`
+	query := `UPDATE teleporter_users SET ` + set + `, updated_at = now() WHERE id = $1`
 	args = append([]any{id}, args...)
 	res, err := p.db.ExecContext(ctx, query, args...)
 	if err != nil {
@@ -2193,7 +2193,7 @@ func (p *Postgres) DisableUserIfNotOwner(ctx context.Context, id uint64) error {
 
 	var disabled bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1 FOR UPDATE`, id).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1 FOR UPDATE`, id).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -2203,7 +2203,7 @@ func (p *Postgres) DisableUserIfNotOwner(ctx context.Context, id uint64) error {
 	var isOwner bool
 	if err := tx.QueryRowContext(ctx, `
 		SELECT EXISTS (
-			SELECT 1 FROM overlink_team_members WHERE user_id = $1 AND role = 'owner'
+			SELECT 1 FROM teleporter_team_members WHERE user_id = $1 AND role = 'owner'
 		)`, id).Scan(&isOwner); err != nil {
 		return err
 	}
@@ -2211,7 +2211,7 @@ func (p *Postgres) DisableUserIfNotOwner(ctx context.Context, id uint64) error {
 		return ErrOwnerImmutable
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE overlink_users SET disabled = TRUE, updated_at = now() WHERE id = $1`, id); err != nil {
+		`UPDATE teleporter_users SET disabled = TRUE, updated_at = now() WHERE id = $1`, id); err != nil {
 		return fmt.Errorf("disable user: %w", err)
 	}
 	return tx.Commit()
@@ -2226,7 +2226,7 @@ func (p *Postgres) SetUserTOTP(ctx context.Context, id uint64, enabled bool, sec
 }
 
 func (p *Postgres) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := p.db.QueryContext(ctx, `SELECT `+userColumns+` FROM overlink_users ORDER BY id`)
+	rows, err := p.db.QueryContext(ctx, `SELECT `+userColumns+` FROM teleporter_users ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -2245,7 +2245,7 @@ func (p *Postgres) ListUsers(ctx context.Context) ([]User, error) {
 
 func (p *Postgres) TouchUserLogin(ctx context.Context, id uint64, at time.Time) error {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE overlink_users SET last_login_at = $2 WHERE id = $1`, id, at)
+		`UPDATE teleporter_users SET last_login_at = $2 WHERE id = $1`, id, at)
 	if err != nil {
 		return fmt.Errorf("touch user login: %w", err)
 	}
@@ -2267,7 +2267,7 @@ func (p *Postgres) AddPlatformAdmin(ctx context.Context, userID, grantedBy uint6
 	}
 	var disabled bool
 	err := p.db.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1`, userID).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1`, userID).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -2278,7 +2278,7 @@ func (p *Postgres) AddPlatformAdmin(ctx context.Context, userID, grantedBy uint6
 		return ErrUserDisabled
 	}
 	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_platform_admins (user_id, granted_by, created_at)
+		INSERT INTO teleporter_platform_admins (user_id, granted_by, created_at)
 		VALUES ($1, $2, now())
 		ON CONFLICT (user_id) DO NOTHING`, userID, nullUint64(grantedBy))
 	if err != nil {
@@ -2301,12 +2301,12 @@ func (p *Postgres) RemovePlatformAdmin(ctx context.Context, userID uint64) error
 	}
 	defer tx.Rollback()
 	// 表级排他锁串行化并发撤销，保证"最后一个平台管理员"判断与删除原子。
-	if _, err := tx.ExecContext(ctx, `LOCK TABLE overlink_platform_admins IN EXCLUSIVE MODE`); err != nil {
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE teleporter_platform_admins IN EXCLUSIVE MODE`); err != nil {
 		return fmt.Errorf("lock platform admins: %w", err)
 	}
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_platform_admins WHERE user_id = $1)`, userID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_platform_admins WHERE user_id = $1)`, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -2314,14 +2314,14 @@ func (p *Postgres) RemovePlatformAdmin(ctx context.Context, userID uint64) error
 	}
 	var count int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_platform_admins`).Scan(&count); err != nil {
+		`SELECT count(*) FROM teleporter_platform_admins`).Scan(&count); err != nil {
 		return err
 	}
 	if count <= 1 {
 		return ErrLastPlatformAdmin
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM overlink_platform_admins WHERE user_id = $1`, userID); err != nil {
+		`DELETE FROM teleporter_platform_admins WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("remove platform admin: %w", err)
 	}
 	return tx.Commit()
@@ -2330,7 +2330,7 @@ func (p *Postgres) RemovePlatformAdmin(ctx context.Context, userID uint64) error
 func (p *Postgres) ListPlatformAdmins(ctx context.Context) ([]PlatformAdmin, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT user_id, COALESCE(granted_by, 0), created_at
-		FROM overlink_platform_admins ORDER BY user_id`)
+		FROM teleporter_platform_admins ORDER BY user_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -2349,7 +2349,7 @@ func (p *Postgres) ListPlatformAdmins(ctx context.Context) ([]PlatformAdmin, err
 func (p *Postgres) IsPlatformAdmin(ctx context.Context, userID uint64) (bool, error) {
 	var ok bool
 	err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_platform_admins WHERE user_id = $1)`, userID).Scan(&ok)
+		`SELECT EXISTS (SELECT 1 FROM teleporter_platform_admins WHERE user_id = $1)`, userID).Scan(&ok)
 	if err != nil {
 		return false, err
 	}
@@ -2373,7 +2373,7 @@ func (p *Postgres) CreateUserToken(ctx context.Context, t UserToken, tokenHash [
 
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_users WHERE id = $1)`, t.UserID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_users WHERE id = $1)`, t.UserID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -2381,12 +2381,12 @@ func (p *Postgres) CreateUserToken(ctx context.Context, t UserToken, tokenHash [
 	}
 	// 同 kind 旧令牌全部失效（resend/重新申请语义）
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM overlink_user_tokens WHERE user_id = $1 AND kind = $2`, t.UserID, t.Kind); err != nil {
+		`DELETE FROM teleporter_user_tokens WHERE user_id = $1 AND kind = $2`, t.UserID, t.Kind); err != nil {
 		return fmt.Errorf("invalidate user tokens: %w", err)
 	}
 	var id uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_user_tokens (user_id, kind, token_hash, expires_at, created_at)
+		INSERT INTO teleporter_user_tokens (user_id, kind, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT DO NOTHING
 		RETURNING id`,
@@ -2403,7 +2403,7 @@ func (p *Postgres) CreateUserToken(ctx context.Context, t UserToken, tokenHash [
 func (p *Postgres) ConsumeUserToken(ctx context.Context, kind UserTokenKind, tokenHash []byte, now time.Time) (uint64, error) {
 	var userID uint64
 	err := p.db.QueryRowContext(ctx, `
-		UPDATE overlink_user_tokens SET used_at = $3
+		UPDATE teleporter_user_tokens SET used_at = $3
 		WHERE token_hash = $1 AND kind = $2 AND used_at IS NULL AND expires_at > $3
 		RETURNING user_id`, tokenHash, kind, now).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2417,7 +2417,7 @@ func (p *Postgres) ConsumeUserToken(ctx context.Context, kind UserTokenKind, tok
 
 func (p *Postgres) DeleteUserTokens(ctx context.Context, userID uint64, kind UserTokenKind) error {
 	if _, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_user_tokens WHERE user_id = $1 AND kind = $2`, userID, kind); err != nil {
+		`DELETE FROM teleporter_user_tokens WHERE user_id = $1 AND kind = $2`, userID, kind); err != nil {
 		return fmt.Errorf("delete user tokens: %w", err)
 	}
 	return nil
@@ -2470,7 +2470,7 @@ func (p *Postgres) CreateTeamWithOwner(ctx context.Context, team Team, ownerID u
 
 	var disabled bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1`, ownerID).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1`, ownerID).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -2483,7 +2483,7 @@ func (p *Postgres) CreateTeamWithOwner(ctx context.Context, team Team, ownerID u
 
 	var id uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_teams (slug, name, kind, created_by, created_at)
+		INSERT INTO teleporter_teams (slug, name, kind, created_by, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (slug) DO NOTHING
 		RETURNING id`,
@@ -2495,7 +2495,7 @@ func (p *Postgres) CreateTeamWithOwner(ctx context.Context, team Team, ownerID u
 		return 0, fmt.Errorf("create team: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, 'owner', $3)`, id, ownerID, team.CreatedAt); err != nil {
 		return 0, fmt.Errorf("create team owner: %w", err)
 	}
@@ -2520,7 +2520,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 
 	var disabled bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1 FOR UPDATE`, ownerID).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1 FOR UPDATE`, ownerID).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -2533,7 +2533,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 	if maxTeamsPerUser > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM overlink_team_members WHERE user_id = $1`, ownerID).Scan(&count); err != nil {
+			`SELECT count(*) FROM teleporter_team_members WHERE user_id = $1`, ownerID).Scan(&count); err != nil {
 			return 0, err
 		}
 		if count >= maxTeamsPerUser {
@@ -2545,7 +2545,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 	}
 	var id uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_teams (slug, name, kind, created_by, created_at)
+		INSERT INTO teleporter_teams (slug, name, kind, created_by, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (slug) DO NOTHING
 		RETURNING id`,
@@ -2557,7 +2557,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 		return 0, fmt.Errorf("create team: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, 'owner', $3)`, id, ownerID, team.CreatedAt); err != nil {
 		return 0, fmt.Errorf("create team owner: %w", err)
 	}
@@ -2569,7 +2569,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 
 func (p *Postgres) GetTeam(ctx context.Context, id uint64) (Team, error) {
 	t, err := scanTeam(p.db.QueryRowContext(ctx,
-		`SELECT `+teamColumns+` FROM overlink_teams WHERE id = $1`, id))
+		`SELECT `+teamColumns+` FROM teleporter_teams WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Team{}, ErrNotFound
 	}
@@ -2583,8 +2583,8 @@ func (p *Postgres) ListTeamsForUser(ctx context.Context, userID uint64) ([]Team,
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT t.id, t.slug, t.name, t.kind, t.created_by, t.created_at,
 		       t.suspended_at, t.suspended_reason, t.suspended_by
-		FROM overlink_teams t
-		JOIN overlink_team_members m ON m.team_id = t.id
+		FROM teleporter_teams t
+		JOIN teleporter_team_members m ON m.team_id = t.id
 		WHERE m.user_id = $1
 		ORDER BY t.id`, userID)
 	if err != nil {
@@ -2604,7 +2604,7 @@ func (p *Postgres) ListTeamsForUser(ctx context.Context, userID uint64) ([]Team,
 }
 
 func (p *Postgres) UpdateTeam(ctx context.Context, id uint64, name string) error {
-	res, err := p.db.ExecContext(ctx, `UPDATE overlink_teams SET name = $2 WHERE id = $1`, id, name)
+	res, err := p.db.ExecContext(ctx, `UPDATE teleporter_teams SET name = $2 WHERE id = $1`, id, name)
 	if err != nil {
 		return fmt.Errorf("update team: %w", err)
 	}
@@ -2628,12 +2628,12 @@ func (p *Postgres) SetTeamSuspended(ctx context.Context, id uint64, suspended bo
 			at = time.Now().UTC()
 		}
 		res, err = p.db.ExecContext(ctx, `
-			UPDATE overlink_teams
+			UPDATE teleporter_teams
 			SET suspended_at = $2, suspended_reason = $3, suspended_by = $4
 			WHERE id = $1`, id, at, reason, nullUint64(by))
 	} else {
 		res, err = p.db.ExecContext(ctx, `
-			UPDATE overlink_teams
+			UPDATE teleporter_teams
 			SET suspended_at = NULL, suspended_reason = '', suspended_by = NULL
 			WHERE id = $1`, id)
 	}
@@ -2659,7 +2659,7 @@ func (p *Postgres) DeleteTeam(ctx context.Context, id uint64) error {
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, id).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, id).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -2668,7 +2668,7 @@ func (p *Postgres) DeleteTeam(ctx context.Context, id uint64) error {
 	}
 	var networks int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_networks WHERE team_id = $1`, id).Scan(&networks); err != nil {
+		`SELECT count(*) FROM teleporter_networks WHERE team_id = $1`, id).Scan(&networks); err != nil {
 		return err
 	}
 	if networks > 0 {
@@ -2676,7 +2676,7 @@ func (p *Postgres) DeleteTeam(ctx context.Context, id uint64) error {
 	}
 	var pendingInvites int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_team_invites WHERE team_id = $1 AND uses_left > 0`, id).Scan(&pendingInvites); err != nil {
+		`SELECT count(*) FROM teleporter_team_invites WHERE team_id = $1 AND uses_left > 0`, id).Scan(&pendingInvites); err != nil {
 		return err
 	}
 	if pendingInvites > 0 {
@@ -2686,14 +2686,14 @@ func (p *Postgres) DeleteTeam(ctx context.Context, id uint64) error {
 	// 因此要么看到新成员并拒绝删除，要么删除后其写入失败。
 	var otherMembers int
 	if err := tx.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_team_members WHERE team_id = $1 AND role <> 'owner'`, id).
+		`SELECT count(*) FROM teleporter_team_members WHERE team_id = $1 AND role <> 'owner'`, id).
 		Scan(&otherMembers); err != nil {
 		return err
 	}
 	if otherMembers > 0 {
 		return ErrNotEmpty
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_teams WHERE id = $1`, id); err != nil {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_teams WHERE id = $1`, id); err != nil {
 		return fmt.Errorf("delete team: %w", err)
 	}
 	return tx.Commit()
@@ -2708,7 +2708,7 @@ func (p *Postgres) CreateTeamInvite(ctx context.Context, inv TeamInvite, tokenHa
 	}
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, inv.TeamID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_teams WHERE id = $1)`, inv.TeamID).Scan(&exists); err != nil {
 		return 0, err
 	}
 	if !exists {
@@ -2729,7 +2729,7 @@ type rowQueryer interface {
 func insertInvite(ctx context.Context, q rowQueryer, inv TeamInvite, tokenHash []byte) (uint64, error) {
 	var id uint64
 	err := q.QueryRowContext(ctx, `
-		INSERT INTO overlink_team_invites (team_id, token_hash, role, uses_left, expires_at, created_by, created_at)
+		INSERT INTO teleporter_team_invites (team_id, token_hash, role, uses_left, expires_at, created_by, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7)
 		ON CONFLICT (token_hash) DO NOTHING
 		RETURNING id`,
@@ -2758,7 +2758,7 @@ func (p *Postgres) CreateTeamInviteCapped(ctx context.Context, inv TeamInvite, t
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, inv.TeamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, inv.TeamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -2768,7 +2768,7 @@ func (p *Postgres) CreateTeamInviteCapped(ctx context.Context, inv TeamInvite, t
 	if maxPending > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM overlink_team_invites WHERE team_id = $1 AND uses_left > 0`,
+			`SELECT count(*) FROM teleporter_team_invites WHERE team_id = $1 AND uses_left > 0`,
 			inv.TeamID).Scan(&count); err != nil {
 			return 0, err
 		}
@@ -2789,7 +2789,7 @@ func (p *Postgres) CreateTeamInviteCapped(ctx context.Context, inv TeamInvite, t
 func (p *Postgres) ListTeamInvites(ctx context.Context, teamID uint64) ([]TeamInvite, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
@@ -2797,7 +2797,7 @@ func (p *Postgres) ListTeamInvites(ctx context.Context, teamID uint64) ([]TeamIn
 	}
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT id, team_id, role, uses_left, expires_at, created_by, created_at
-		FROM overlink_team_invites WHERE team_id = $1 ORDER BY id`, teamID)
+		FROM teleporter_team_invites WHERE team_id = $1 ORDER BY id`, teamID)
 	if err != nil {
 		return nil, err
 	}
@@ -2820,7 +2820,7 @@ func (p *Postgres) ListTeamInvites(ctx context.Context, teamID uint64) ([]TeamIn
 
 func (p *Postgres) DeleteTeamInvite(ctx context.Context, teamID, inviteID uint64) error {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_team_invites WHERE id = $2 AND team_id = $1`, teamID, inviteID)
+		`DELETE FROM teleporter_team_invites WHERE id = $2 AND team_id = $1`, teamID, inviteID)
 	if err != nil {
 		return fmt.Errorf("delete team invite: %w", err)
 	}
@@ -2846,7 +2846,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 	// 变更事务交叉死锁；随后重新读取邀请行（可能已被并发吊销）。
 	var teamID uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT team_id FROM overlink_team_invites WHERE token_hash = $1`, tokenHash).Scan(&teamID)
+		`SELECT team_id FROM teleporter_team_invites WHERE token_hash = $1`, tokenHash).Scan(&teamID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TeamInvite{}, false, ErrNotFound
 	}
@@ -2855,7 +2855,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 	}
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TeamInvite{}, false, ErrNotFound
 	}
@@ -2864,7 +2864,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 	}
 	var disabled bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1 FOR UPDATE`, userID).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1 FOR UPDATE`, userID).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TeamInvite{}, false, ErrNotFound
 	}
@@ -2881,7 +2881,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 	)
 	err = tx.QueryRowContext(ctx, `
 		SELECT id, team_id, role, uses_left, expires_at, created_by, created_at
-		FROM overlink_team_invites WHERE token_hash = $1 FOR UPDATE`, tokenHash).
+		FROM teleporter_team_invites WHERE token_hash = $1 FOR UPDATE`, tokenHash).
 		Scan(&inv.ID, &inv.TeamID, &inv.Role, &inv.UsesLeft, &inv.ExpiresAt, &createdBy, &inv.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TeamInvite{}, false, ErrNotFound
@@ -2896,7 +2896,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 	// 已是成员：幂等成功，不扣减 uses（即使邀请已被他人用尽）。
 	var curRole TeamRole
 	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM overlink_team_members WHERE team_id = $1 AND user_id = $2`,
+		SELECT role FROM teleporter_team_members WHERE team_id = $1 AND user_id = $2`,
 		inv.TeamID, userID).Scan(&curRole)
 	if err == nil {
 		return inv, true, nil
@@ -2908,7 +2908,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 		if maxTeams > 0 {
 			var count int
 			if err := tx.QueryRowContext(ctx,
-				`SELECT count(*) FROM overlink_team_members WHERE user_id = $1`, userID).Scan(&count); err != nil {
+				`SELECT count(*) FROM teleporter_team_members WHERE user_id = $1`, userID).Scan(&count); err != nil {
 				return TeamInvite{}, false, err
 			}
 			if count >= maxTeams {
@@ -2918,7 +2918,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 		if maxMembers > 0 {
 			var count int
 			if err := tx.QueryRowContext(ctx,
-				`SELECT count(*) FROM overlink_team_members WHERE team_id = $1`, inv.TeamID).Scan(&count); err != nil {
+				`SELECT count(*) FROM teleporter_team_members WHERE team_id = $1`, inv.TeamID).Scan(&count); err != nil {
 				return TeamInvite{}, false, err
 			}
 			if count >= maxMembers {
@@ -2930,12 +2930,12 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 		return TeamInvite{}, false, ErrTokenExhausted
 	}
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, $3, $4)`, inv.TeamID, userID, inv.Role, now); err != nil {
 		return TeamInvite{}, false, fmt.Errorf("accept invite: insert member: %w", err)
 	}
 	res, err := tx.ExecContext(ctx,
-		`UPDATE overlink_team_invites SET uses_left = uses_left - 1 WHERE id = $1 AND uses_left > 0`, inv.ID)
+		`UPDATE teleporter_team_invites SET uses_left = uses_left - 1 WHERE id = $1 AND uses_left > 0`, inv.ID)
 	if err != nil {
 		return TeamInvite{}, false, fmt.Errorf("accept invite: consume use: %w", err)
 	}
@@ -2956,7 +2956,7 @@ func (p *Postgres) AcceptTeamInvite(ctx context.Context, tokenHash []byte, userI
 func (p *Postgres) CountTeamInvites(ctx context.Context, teamID uint64) (int, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
 		return 0, err
 	}
 	if !exists {
@@ -2964,7 +2964,7 @@ func (p *Postgres) CountTeamInvites(ctx context.Context, teamID uint64) (int, er
 	}
 	var n int
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_team_invites WHERE team_id = $1 AND uses_left > 0`, teamID).Scan(&n); err != nil {
+		`SELECT count(*) FROM teleporter_team_invites WHERE team_id = $1 AND uses_left > 0`, teamID).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -2973,14 +2973,14 @@ func (p *Postgres) CountTeamInvites(ctx context.Context, teamID uint64) (int, er
 func (p *Postgres) ListTeamMembers(ctx context.Context, teamID uint64) ([]TeamMember, error) {
 	var exists bool
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
 		return nil, err
 	}
 	if !exists {
 		return nil, ErrNotFound
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT team_id, user_id, role, joined_at FROM overlink_team_members
+		SELECT team_id, user_id, role, joined_at FROM teleporter_team_members
 		WHERE team_id = $1 ORDER BY user_id`, teamID)
 	if err != nil {
 		return nil, err
@@ -3001,7 +3001,7 @@ func (p *Postgres) ListTeamMembers(ctx context.Context, teamID uint64) ([]TeamMe
 func (p *Postgres) GetTeamMember(ctx context.Context, teamID, userID uint64) (TeamMember, error) {
 	var m TeamMember
 	err := p.db.QueryRowContext(ctx, `
-		SELECT team_id, user_id, role, joined_at FROM overlink_team_members
+		SELECT team_id, user_id, role, joined_at FROM teleporter_team_members
 		WHERE team_id = $1 AND user_id = $2`, teamID, userID).
 		Scan(&m.TeamID, &m.UserID, &m.Role, &m.JoinedAt)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -3028,7 +3028,7 @@ func (p *Postgres) AddTeamMember(ctx context.Context, teamID, userID uint64, rol
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3037,14 +3037,14 @@ func (p *Postgres) AddTeamMember(ctx context.Context, teamID, userID uint64, rol
 	}
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
 		return ErrNotFound
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, $3, now())
 		ON CONFLICT (team_id, user_id) DO NOTHING`, teamID, userID, role)
 	if err != nil {
@@ -3075,7 +3075,7 @@ func (p *Postgres) AddTeamMemberCapped(ctx context.Context, teamID, userID uint6
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3084,7 +3084,7 @@ func (p *Postgres) AddTeamMemberCapped(ctx context.Context, teamID, userID uint6
 	}
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
@@ -3093,7 +3093,7 @@ func (p *Postgres) AddTeamMemberCapped(ctx context.Context, teamID, userID uint6
 	if maxMembers > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM overlink_team_members WHERE team_id = $1`, teamID).Scan(&count); err != nil {
+			`SELECT count(*) FROM teleporter_team_members WHERE team_id = $1`, teamID).Scan(&count); err != nil {
 			return err
 		}
 		if count >= maxMembers {
@@ -3101,7 +3101,7 @@ func (p *Postgres) AddTeamMemberCapped(ctx context.Context, teamID, userID uint6
 		}
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		INSERT INTO teleporter_team_members (team_id, user_id, role, joined_at)
 		VALUES ($1, $2, $3, now())
 		ON CONFLICT (team_id, user_id) DO NOTHING`, teamID, userID, role)
 	if err != nil {
@@ -3132,7 +3132,7 @@ func (p *Postgres) SetTeamMemberRole(ctx context.Context, teamID, userID uint64,
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3141,7 +3141,7 @@ func (p *Postgres) SetTeamMemberRole(ctx context.Context, teamID, userID uint64,
 	}
 	var cur TeamRole
 	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM overlink_team_members WHERE team_id = $1 AND user_id = $2`,
+		SELECT role FROM teleporter_team_members WHERE team_id = $1 AND user_id = $2`,
 		teamID, userID).Scan(&cur)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -3153,7 +3153,7 @@ func (p *Postgres) SetTeamMemberRole(ctx context.Context, teamID, userID uint64,
 		return ErrOwnerImmutable
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE overlink_team_members SET role = $3 WHERE team_id = $1 AND user_id = $2`,
+		UPDATE teleporter_team_members SET role = $3 WHERE team_id = $1 AND user_id = $2`,
 		teamID, userID, role); err != nil {
 		return fmt.Errorf("set team member role: %w", err)
 	}
@@ -3169,7 +3169,7 @@ func (p *Postgres) RemoveTeamMember(ctx context.Context, teamID, userID uint64) 
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3178,7 +3178,7 @@ func (p *Postgres) RemoveTeamMember(ctx context.Context, teamID, userID uint64) 
 	}
 	var cur TeamRole
 	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM overlink_team_members WHERE team_id = $1 AND user_id = $2`,
+		SELECT role FROM teleporter_team_members WHERE team_id = $1 AND user_id = $2`,
 		teamID, userID).Scan(&cur)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -3190,7 +3190,7 @@ func (p *Postgres) RemoveTeamMember(ctx context.Context, teamID, userID uint64) 
 		return ErrOwnerImmutable
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_team_members WHERE team_id = $1 AND user_id = $2`,
+		DELETE FROM teleporter_team_members WHERE team_id = $1 AND user_id = $2`,
 		teamID, userID); err != nil {
 		return fmt.Errorf("remove team member: %w", err)
 	}
@@ -3207,7 +3207,7 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 	// 团队行锁：串行化 owner 变更/成员变更，配合部分唯一索引保证不变量。
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3218,7 +3218,7 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 	// 目标必须是团队成员（团队行锁已固定成员关系）。
 	var memberRole TeamRole
 	err = tx.QueryRowContext(ctx, `
-		SELECT role FROM overlink_team_members WHERE team_id = $1 AND user_id = $2`,
+		SELECT role FROM teleporter_team_members WHERE team_id = $1 AND user_id = $2`,
 		teamID, newOwnerID).Scan(&memberRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
@@ -3230,7 +3230,7 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 	// 防止"刚确认未禁用，随后被并发禁用并升为 owner"。
 	var disabled bool
 	err = tx.QueryRowContext(ctx,
-		`SELECT disabled FROM overlink_users WHERE id = $1 FOR UPDATE`, newOwnerID).Scan(&disabled)
+		`SELECT disabled FROM teleporter_users WHERE id = $1 FOR UPDATE`, newOwnerID).Scan(&disabled)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ErrNotFound
 	}
@@ -3243,7 +3243,7 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 
 	var cur uint64
 	err = tx.QueryRowContext(ctx, `
-		SELECT user_id FROM overlink_team_members WHERE team_id = $1 AND role = 'owner' FOR UPDATE`,
+		SELECT user_id FROM teleporter_team_members WHERE team_id = $1 AND role = 'owner' FOR UPDATE`,
 		teamID).Scan(&cur)
 	hasOwner := err == nil
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -3252,13 +3252,13 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 	// 先降旧 owner（顺序颠倒会撞部分唯一索引），再升目标。
 	if hasOwner && cur != newOwnerID {
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE overlink_team_members SET role = 'admin'
+			UPDATE teleporter_team_members SET role = 'admin'
 			WHERE team_id = $1 AND user_id = $2`, teamID, cur); err != nil {
 			return fmt.Errorf("demote owner: %w", err)
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE overlink_team_members SET role = 'owner'
+		UPDATE teleporter_team_members SET role = 'owner'
 		WHERE team_id = $1 AND user_id = $2`, teamID, newOwnerID); err != nil {
 		return fmt.Errorf("promote owner: %w", err)
 	}
@@ -3268,7 +3268,7 @@ func (p *Postgres) TransferTeamOwner(ctx context.Context, teamID, newOwnerID uin
 func (p *Postgres) CountUserTeams(ctx context.Context, userID uint64) (int, error) {
 	var n int
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_team_members WHERE user_id = $1`, userID).Scan(&n); err != nil {
+		`SELECT count(*) FROM teleporter_team_members WHERE user_id = $1`, userID).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -3277,7 +3277,7 @@ func (p *Postgres) CountUserTeams(ctx context.Context, userID uint64) (int, erro
 func (p *Postgres) CountTeamMembers(ctx context.Context, teamID uint64) (int, error) {
 	var n int
 	if err := p.db.QueryRowContext(ctx,
-		`SELECT count(*) FROM overlink_team_members WHERE team_id = $1`, teamID).Scan(&n); err != nil {
+		`SELECT count(*) FROM teleporter_team_members WHERE team_id = $1`, teamID).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -3285,7 +3285,7 @@ func (p *Postgres) CountTeamMembers(ctx context.Context, teamID uint64) (int, er
 
 func (p *Postgres) ListTeams(ctx context.Context) ([]Team, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+teamColumns+` FROM overlink_teams ORDER BY id`)
+		`SELECT `+teamColumns+` FROM teleporter_teams ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -3304,7 +3304,7 @@ func (p *Postgres) ListTeams(ctx context.Context) ([]Team, error) {
 
 func (p *Postgres) ListTeamOwners(ctx context.Context) ([]TeamMember, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT team_id, user_id, role, joined_at FROM overlink_team_members
+		SELECT team_id, user_id, role, joined_at FROM teleporter_team_members
 		WHERE role = 'owner' ORDER BY team_id`)
 	if err != nil {
 		return nil, err
@@ -3324,9 +3324,9 @@ func (p *Postgres) ListTeamOwners(ctx context.Context) ([]TeamMember, error) {
 
 func (p *Postgres) DeleteTokensCreatedBy(ctx context.Context, teamID, userID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx, `
-		DELETE FROM overlink_tokens
+		DELETE FROM teleporter_tokens
 		WHERE created_by = $2
-		  AND network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`,
+		  AND network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`,
 		teamID, userID)
 	if err != nil {
 		return 0, fmt.Errorf("delete tokens created by user: %w", err)
@@ -3340,8 +3340,8 @@ func (p *Postgres) DeleteTokensCreatedBy(ctx context.Context, teamID, userID uin
 
 func (p *Postgres) DeleteTokensForTeam(ctx context.Context, teamID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx, `
-		DELETE FROM overlink_tokens
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID)
+		DELETE FROM teleporter_tokens
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID)
 	if err != nil {
 		return 0, fmt.Errorf("delete team tokens: %w", err)
 	}
@@ -3363,7 +3363,7 @@ func (p *Postgres) RevokeTeamNodes(ctx context.Context, teamID uint64) (int, err
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -3372,18 +3372,18 @@ func (p *Postgres) RevokeTeamNodes(ctx context.Context, teamID uint64) (int, err
 	}
 	// 先清路由（含级联之外的防御）、节点配置，再删节点。
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_routes
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		DELETE FROM teleporter_routes
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID); err != nil {
 		return 0, fmt.Errorf("revoke team routes: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_node_config
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		DELETE FROM teleporter_node_config
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID); err != nil {
 		return 0, fmt.Errorf("revoke team node configs: %w", err)
 	}
 	res, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_nodes
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID)
+		DELETE FROM teleporter_nodes
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID)
 	if err != nil {
 		return 0, fmt.Errorf("revoke team nodes: %w", err)
 	}
@@ -3392,16 +3392,16 @@ func (p *Postgres) RevokeTeamNodes(ctx context.Context, teamID uint64) (int, err
 		return 0, err
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_known_peers
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		DELETE FROM teleporter_known_peers
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID); err != nil {
 		return 0, fmt.Errorf("revoke team known peers: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		DELETE FROM overlink_tokens
-		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		DELETE FROM teleporter_tokens
+		WHERE network_uid IN (SELECT uid FROM teleporter_networks WHERE team_id = $1)`, teamID); err != nil {
 		return 0, fmt.Errorf("revoke team enroll tokens: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 		return 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -3412,7 +3412,7 @@ func (p *Postgres) RevokeTeamNodes(ctx context.Context, teamID uint64) (int, err
 
 func (p *Postgres) DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_team_invites WHERE team_id = $1 AND created_by = $2`, teamID, userID)
+		`DELETE FROM teleporter_team_invites WHERE team_id = $1 AND created_by = $2`, teamID, userID)
 	if err != nil {
 		return 0, fmt.Errorf("delete invites created by user: %w", err)
 	}
@@ -3425,7 +3425,7 @@ func (p *Postgres) DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userI
 
 func (p *Postgres) DeleteTeamInvites(ctx context.Context, teamID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_team_invites WHERE team_id = $1`, teamID)
+		`DELETE FROM teleporter_team_invites WHERE team_id = $1`, teamID)
 	if err != nil {
 		return 0, fmt.Errorf("delete team invites: %w", err)
 	}
@@ -3458,7 +3458,7 @@ func (p *Postgres) CreateAPITokenCapped(ctx context.Context, tok APIToken, token
 	// (user, team) 行锁：固定顺序先团队后用户，串行化同用户/同团队的并发创建。
 	var got uint64
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, tok.TeamID).Scan(&got)
+		`SELECT id FROM teleporter_teams WHERE id = $1 FOR UPDATE`, tok.TeamID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -3466,7 +3466,7 @@ func (p *Postgres) CreateAPITokenCapped(ctx context.Context, tok APIToken, token
 		return 0, err
 	}
 	err = tx.QueryRowContext(ctx,
-		`SELECT id FROM overlink_users WHERE id = $1 FOR UPDATE`, tok.UserID).Scan(&got)
+		`SELECT id FROM teleporter_users WHERE id = $1 FOR UPDATE`, tok.UserID).Scan(&got)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
@@ -3476,7 +3476,7 @@ func (p *Postgres) CreateAPITokenCapped(ctx context.Context, tok APIToken, token
 	if maxPerUserTeam > 0 {
 		var count int
 		if err := tx.QueryRowContext(ctx,
-			`SELECT count(*) FROM overlink_api_tokens WHERE user_id = $1 AND team_id = $2`,
+			`SELECT count(*) FROM teleporter_api_tokens WHERE user_id = $1 AND team_id = $2`,
 			tok.UserID, tok.TeamID).Scan(&count); err != nil {
 			return 0, err
 		}
@@ -3486,7 +3486,7 @@ func (p *Postgres) CreateAPITokenCapped(ctx context.Context, tok APIToken, token
 	}
 	var id uint64
 	err = tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_api_tokens (user_id, team_id, name, token_hash, expires_at, created_at)
+		INSERT INTO teleporter_api_tokens (user_id, team_id, name, token_hash, expires_at, created_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (token_hash) DO NOTHING
 		RETURNING id`,
@@ -3527,7 +3527,7 @@ func scanAPIToken(row scanner) (APIToken, error) {
 
 func (p *Postgres) ListAPITokens(ctx context.Context, userID, teamID uint64) ([]APIToken, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT `+apiTokenColumns+` FROM overlink_api_tokens
+		SELECT `+apiTokenColumns+` FROM teleporter_api_tokens
 		WHERE user_id = $1 AND team_id = $2 ORDER BY id`, userID, teamID)
 	if err != nil {
 		return nil, err
@@ -3547,7 +3547,7 @@ func (p *Postgres) ListAPITokens(ctx context.Context, userID, teamID uint64) ([]
 
 func (p *Postgres) DeleteAPIToken(ctx context.Context, userID, teamID, id uint64) error {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_api_tokens WHERE id = $3 AND user_id = $1 AND team_id = $2`,
+		`DELETE FROM teleporter_api_tokens WHERE id = $3 AND user_id = $1 AND team_id = $2`,
 		userID, teamID, id)
 	if err != nil {
 		return fmt.Errorf("delete api token: %w", err)
@@ -3564,7 +3564,7 @@ func (p *Postgres) DeleteAPIToken(ctx context.Context, userID, teamID, id uint64
 
 func (p *Postgres) GetAPITokenByHash(ctx context.Context, tokenHash []byte) (APIToken, error) {
 	t, err := scanAPIToken(p.db.QueryRowContext(ctx,
-		`SELECT `+apiTokenColumns+` FROM overlink_api_tokens WHERE token_hash = $1`, tokenHash))
+		`SELECT `+apiTokenColumns+` FROM teleporter_api_tokens WHERE token_hash = $1`, tokenHash))
 	if errors.Is(err, sql.ErrNoRows) {
 		return APIToken{}, ErrNotFound
 	}
@@ -3576,7 +3576,7 @@ func (p *Postgres) GetAPITokenByHash(ctx context.Context, tokenHash []byte) (API
 
 func (p *Postgres) TouchAPIToken(ctx context.Context, id uint64, at time.Time) error {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE overlink_api_tokens SET last_used_at = $2 WHERE id = $1`, id, at)
+		`UPDATE teleporter_api_tokens SET last_used_at = $2 WHERE id = $1`, id, at)
 	if err != nil {
 		return fmt.Errorf("touch api token: %w", err)
 	}
@@ -3592,7 +3592,7 @@ func (p *Postgres) TouchAPIToken(ctx context.Context, id uint64, at time.Time) e
 
 func (p *Postgres) DeleteAPITokensForUser(ctx context.Context, userID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_api_tokens WHERE user_id = $1`, userID)
+		`DELETE FROM teleporter_api_tokens WHERE user_id = $1`, userID)
 	if err != nil {
 		return 0, fmt.Errorf("delete api tokens for user: %w", err)
 	}
@@ -3605,7 +3605,7 @@ func (p *Postgres) DeleteAPITokensForUser(ctx context.Context, userID uint64) (i
 
 func (p *Postgres) DeleteAPITokensForUserTeam(ctx context.Context, userID, teamID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_api_tokens WHERE user_id = $1 AND team_id = $2`, userID, teamID)
+		`DELETE FROM teleporter_api_tokens WHERE user_id = $1 AND team_id = $2`, userID, teamID)
 	if err != nil {
 		return 0, fmt.Errorf("delete api tokens for user/team: %w", err)
 	}
@@ -3618,7 +3618,7 @@ func (p *Postgres) DeleteAPITokensForUserTeam(ctx context.Context, userID, teamI
 
 func (p *Postgres) DeleteAPITokensForTeam(ctx context.Context, teamID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_api_tokens WHERE team_id = $1`, teamID)
+		`DELETE FROM teleporter_api_tokens WHERE team_id = $1`, teamID)
 	if err != nil {
 		return 0, fmt.Errorf("delete api tokens for team: %w", err)
 	}
@@ -3640,19 +3640,19 @@ func (p *Postgres) SetUserRecoveryCodes(ctx context.Context, userID uint64, code
 
 	var exists bool
 	if err := tx.QueryRowContext(ctx,
-		`SELECT EXISTS (SELECT 1 FROM overlink_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
+		`SELECT EXISTS (SELECT 1 FROM teleporter_users WHERE id = $1)`, userID).Scan(&exists); err != nil {
 		return err
 	}
 	if !exists {
 		return ErrNotFound
 	}
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM overlink_user_recovery_codes WHERE user_id = $1`, userID); err != nil {
+		`DELETE FROM teleporter_user_recovery_codes WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("clear recovery codes: %w", err)
 	}
 	for _, h := range codeHashes {
 		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO overlink_user_recovery_codes (user_id, code_hash)
+			INSERT INTO teleporter_user_recovery_codes (user_id, code_hash)
 			VALUES ($1, $2) ON CONFLICT DO NOTHING`, userID, h); err != nil {
 			return fmt.Errorf("insert recovery code: %w", err)
 		}
@@ -3662,7 +3662,7 @@ func (p *Postgres) SetUserRecoveryCodes(ctx context.Context, userID uint64, code
 
 func (p *Postgres) ConsumeRecoveryCode(ctx context.Context, userID uint64, codeHash []byte, now time.Time) error {
 	res, err := p.db.ExecContext(ctx, `
-		UPDATE overlink_user_recovery_codes SET used_at = $3
+		UPDATE teleporter_user_recovery_codes SET used_at = $3
 		WHERE user_id = $1 AND code_hash = $2 AND used_at IS NULL`, userID, codeHash, now)
 	if err != nil {
 		return fmt.Errorf("consume recovery code: %w", err)
@@ -3679,7 +3679,7 @@ func (p *Postgres) ConsumeRecoveryCode(ctx context.Context, userID uint64, codeH
 
 func (p *Postgres) DeleteUserRecoveryCodes(ctx context.Context, userID uint64) error {
 	if _, err := p.db.ExecContext(ctx,
-		`DELETE FROM overlink_user_recovery_codes WHERE user_id = $1`, userID); err != nil {
+		`DELETE FROM teleporter_user_recovery_codes WHERE user_id = $1`, userID); err != nil {
 		return fmt.Errorf("delete recovery codes: %w", err)
 	}
 	return nil
@@ -3702,14 +3702,14 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 	defer tx.Rollback()
 
 	rows, err := tx.QueryContext(ctx, `
-		SELECT u.id FROM overlink_users u
+		SELECT u.id FROM teleporter_users u
 		WHERE NOT u.email_verified AND u.created_at < $1
 		  AND NOT EXISTS (
-			SELECT 1 FROM overlink_team_members m
-			JOIN overlink_teams t ON t.id = m.team_id
+			SELECT 1 FROM teleporter_team_members m
+			JOIN teleporter_teams t ON t.id = m.team_id
 			WHERE m.user_id = u.id AND m.role = 'owner' AND t.kind <> 'personal')
 		  AND NOT EXISTS (
-			SELECT 1 FROM overlink_platform_admins a WHERE a.user_id = u.id)
+			SELECT 1 FROM teleporter_platform_admins a WHERE a.user_id = u.id)
 		ORDER BY u.id
 		FOR UPDATE OF u`, before)
 	if err != nil {
@@ -3733,8 +3733,8 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 
 	for _, id := range ids {
 		teamRows, err := tx.QueryContext(ctx, `
-			SELECT t.id FROM overlink_teams t
-			JOIN overlink_team_members m ON m.team_id = t.id
+			SELECT t.id FROM teleporter_teams t
+			JOIN teleporter_team_members m ON m.team_id = t.id
 			WHERE m.user_id = $1 AND m.role = 'owner' AND t.kind = 'personal'`, id)
 		if err != nil {
 			return 0, fmt.Errorf("list personal teams: %w", err)
@@ -3757,7 +3757,7 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 		for _, tid := range teamIDs {
 			// 网络 team_id 为 ON DELETE RESTRICT；先删网络（级联子表）再删团队。
 			netRows, err := tx.QueryContext(ctx,
-				`DELETE FROM overlink_networks WHERE team_id = $1 RETURNING uid`, tid)
+				`DELETE FROM teleporter_networks WHERE team_id = $1 RETURNING uid`, tid)
 			if err != nil {
 				return 0, fmt.Errorf("delete personal team networks: %w", err)
 			}
@@ -3773,15 +3773,15 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 			}
 			if deletedNet {
 				if _, err := tx.ExecContext(ctx,
-					`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+					`UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
 					return 0, fmt.Errorf("bump revision: %w", err)
 				}
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_teams WHERE id = $1`, tid); err != nil {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_teams WHERE id = $1`, tid); err != nil {
 				return 0, fmt.Errorf("delete personal team: %w", err)
 			}
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM overlink_users WHERE id = $1`, id); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_users WHERE id = $1`, id); err != nil {
 			return 0, fmt.Errorf("delete unverified user: %w", err)
 		}
 	}
@@ -3806,7 +3806,7 @@ func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent)
 	ev.ChainSeq, ev.HashVersion, ev.PrevHash, ev.Hash = 0, 0, nil, nil
 
 	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_audit_heads (scope, scope_id) VALUES ($1, $2)
+		INSERT INTO teleporter_audit_heads (scope, scope_id) VALUES ($1, $2)
 		ON CONFLICT (scope, scope_id) DO NOTHING`, ev.Scope, scopeID); err != nil {
 		return AuditEvent{}, fmt.Errorf("ensure audit head: %w", err)
 	}
@@ -3815,7 +3815,7 @@ func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent)
 		lastSeq  sql.NullInt64
 	)
 	if err := tx.QueryRowContext(ctx, `
-		SELECT last_hash, last_seq FROM overlink_audit_heads
+		SELECT last_hash, last_seq FROM teleporter_audit_heads
 		WHERE scope = $1 AND scope_id = $2 FOR UPDATE`, ev.Scope, scopeID).Scan(&lastHash, &lastSeq); err != nil {
 		return AuditEvent{}, fmt.Errorf("lock audit head: %w", err)
 	}
@@ -3849,7 +3849,7 @@ func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent)
 		return AuditEvent{}, err
 	}
 	if err := tx.QueryRowContext(ctx, `
-		INSERT INTO overlink_audit
+		INSERT INTO teleporter_audit
 			(at, scope, team_id, actor_user_id, actor, roles, method, action, target, detail, ip,
 			 prev_hash, hash, chain_seq, hash_version)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
@@ -3860,7 +3860,7 @@ func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent)
 		return AuditEvent{}, fmt.Errorf("append audit: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx, `
-		UPDATE overlink_audit_heads
+		UPDATE teleporter_audit_heads
 		SET last_hash = $3, last_seq = $4, hash_version = $5, updated_at = now()
 		WHERE scope = $1 AND scope_id = $2`,
 		ev.Scope, scopeID, ev.Hash, ev.ChainSeq, ev.HashVersion); err != nil {
@@ -3892,7 +3892,7 @@ func (p *Postgres) AppendAuditOutbox(ctx context.Context, ev AuditEvent) error {
 		return err
 	}
 	if _, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_audit_outbox (scope, scope_id, payload)
+		INSERT INTO teleporter_audit_outbox (scope, scope_id, payload)
 		VALUES ($1, $2, $3)`, ev.Scope, scopeID, payload); err != nil {
 		return fmt.Errorf("append audit outbox: %w", err)
 	}
@@ -3921,7 +3921,7 @@ func (p *Postgres) ProcessAuditOutbox(ctx context.Context, limit int) (int, erro
 			payload []byte
 		)
 		err = tx.QueryRowContext(ctx, `
-			SELECT id, payload FROM overlink_audit_outbox
+			SELECT id, payload FROM teleporter_audit_outbox
 			WHERE processed_at IS NULL AND attempts < $2 AND id > $1
 			ORDER BY id LIMIT 1
 			FOR UPDATE SKIP LOCKED`, cursor, auditOutboxMaxAttempts).Scan(&id, &payload)
@@ -3952,7 +3952,7 @@ func (p *Postgres) ProcessAuditOutbox(ctx context.Context, limit int) (int, erro
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE overlink_audit_outbox SET processed_at = now() WHERE id = $1`, id); err != nil {
+			UPDATE teleporter_audit_outbox SET processed_at = now() WHERE id = $1`, id); err != nil {
 			_ = tx.Rollback()
 			p.markAuditOutboxFailure(ctx, id, err)
 			if firstErr == nil {
@@ -3977,7 +3977,7 @@ func (p *Postgres) markAuditOutboxFailure(ctx context.Context, id uint64, cause 
 		msg = msg[:1000]
 	}
 	_, _ = p.db.ExecContext(ctx, `
-		UPDATE overlink_audit_outbox
+		UPDATE teleporter_audit_outbox
 		SET attempts = attempts + 1, last_error = $2
 		WHERE id = $1 AND processed_at IS NULL`, id, msg)
 }
@@ -3985,7 +3985,7 @@ func (p *Postgres) markAuditOutboxFailure(ctx context.Context, id uint64, cause 
 func (p *Postgres) VerifyAudit(ctx context.Context, scope string, scopeID uint64) ([]AuditBreak, error) {
 	rows, err := p.db.QueryContext(ctx, `
 		SELECT `+auditSelectColumns+`
-		FROM overlink_audit
+		FROM teleporter_audit
 		WHERE scope = $1 AND COALESCE(team_id, 0) = $2
 		  AND hash_version > 0 AND chain_seq IS NOT NULL
 		ORDER BY chain_seq ASC`, scope, scopeID)
@@ -4010,7 +4010,7 @@ func (p *Postgres) VerifyAudit(ctx context.Context, scope string, scopeID uint64
 		version  sql.NullInt64
 	)
 	err = p.db.QueryRowContext(ctx, `
-		SELECT last_hash, last_seq, hash_version FROM overlink_audit_heads
+		SELECT last_hash, last_seq, hash_version FROM teleporter_audit_heads
 		WHERE scope = $1 AND scope_id = $2`, scope, scopeID).Scan(&lastHash, &lastSeq, &version)
 	var head *auditHead
 	switch {
@@ -4025,10 +4025,10 @@ func (p *Postgres) VerifyAudit(ctx context.Context, scope string, scopeID uint64
 
 func (p *Postgres) VerifyAll(ctx context.Context) ([]AuditBreak, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT scope, COALESCE(team_id, 0) FROM overlink_audit
+		SELECT scope, COALESCE(team_id, 0) FROM teleporter_audit
 		WHERE hash_version > 0 AND chain_seq IS NOT NULL
 		UNION
-		SELECT scope, scope_id FROM overlink_audit_heads
+		SELECT scope, scope_id FROM teleporter_audit_heads
 		ORDER BY 1, 2`)
 	if err != nil {
 		return nil, err
@@ -4100,7 +4100,7 @@ func (p *Postgres) ListAuditRange(ctx context.Context, f AuditRangeFilter) ([]Au
 		limit = maxAuditRangeLimit
 	}
 	where, args := auditRangeWhere(f)
-	q := `SELECT ` + auditSelectColumns + ` FROM overlink_audit` + where +
+	q := `SELECT ` + auditSelectColumns + ` FROM teleporter_audit` + where +
 		fmt.Sprintf(` ORDER BY id ASC LIMIT %d`, limit)
 	rows, err := p.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -4117,7 +4117,7 @@ func (p *Postgres) CountAuditRange(ctx context.Context, f AuditRangeFilter, limi
 	where, args := auditRangeWhere(f)
 	var n int
 	if err := p.db.QueryRowContext(ctx,
-		fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM overlink_audit%s ORDER BY id ASC LIMIT %d) t`,
+		fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM teleporter_audit%s ORDER BY id ASC LIMIT %d) t`,
 			where, limit+1), args...).Scan(&n); err != nil {
 		return 0, err
 	}
@@ -4128,7 +4128,7 @@ func (p *Postgres) ListTeamAudit(ctx context.Context, teamID uint64, limit int, 
 	limit = clampAuditLimit(limit)
 	q := `
 		SELECT ` + auditSelectColumns + `
-		FROM overlink_audit
+		FROM teleporter_audit
 		WHERE team_id = $1`
 	args := []any{teamID}
 	if beforeID > 0 {
@@ -4169,7 +4169,7 @@ func (p *Postgres) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, 
 	}
 	q := `
 		SELECT ` + auditSelectColumns + `
-		FROM overlink_audit`
+		FROM teleporter_audit`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
 	}

@@ -9,7 +9,7 @@ import (
 )
 
 // ID 是注册中心控制协议的 libp2p 协议名。
-const ID = "/overlink/registry/1.0.0"
+const ID = "/teleporter/registry/1.0.0"
 
 // MaxMessageSize 上限 1 MiB：控制消息都很小，超限视为异常。
 const MaxMessageSize = 1 << 20

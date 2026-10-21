@@ -25,11 +25,11 @@ import (
 )
 
 const (
-	sessionCookieName = "olreg_session"
+	sessionCookieName = "treg_session"
 
 	// 平台 step-up：无状态签名 Cookie（绑定会话 token），仅随 /v1/platform
 	// 发送。HA 下各实例须共享 platform_stepup_secret 才能互相认可。
-	platformStepUpCookieName = "olreg_platform_stepup"
+	platformStepUpCookieName = "treg_platform_stepup"
 	platformStepUpCookiePath = "/v1/platform"
 	platformStepUpVersion    = "v1"
 
@@ -1486,11 +1486,11 @@ func (a *authState) sendVerification(ctx context.Context, u store.User) {
 		return
 	}
 	link := a.publicBaseURL + "/verify#" + raw
-	body := "请点击以下链接验证你的 overlink 账号（24 小时内有效，仅可使用一次）：\n\n" +
+	body := "请点击以下链接验证你的 teleporter 账号（24 小时内有效，仅可使用一次）：\n\n" +
 		link + "\n\n如果这不是你本人的操作，请忽略本邮件。\n"
 	mctx, cancel := context.WithTimeout(ctx, resetEmailTimeout)
 	defer cancel()
-	if err := a.deliver(mctx, u.Email, "验证你的 overlink 账号", body); err != nil {
+	if err := a.deliver(mctx, u.Email, "验证你的 teleporter 账号", body); err != nil {
 		a.log.Error("send verification email", "user_id", u.ID, "err", err)
 	}
 }
@@ -1589,7 +1589,7 @@ func newTeamSlug(name string, suffixBytes int) string {
 	return base + "-" + suffix
 }
 
-// clientIP 取客户端真实 IP：olreg 仅经 nginx/本机可达（http_listen 绑回环）。
+// clientIP 取客户端真实 IP：treg 仅经 nginx/本机可达（http_listen 绑回环）。
 // nginx 以 `X-Forwarded-For $remote_addr` 覆盖该头（不追加）；若部署在多级
 // 代理后仍收到多值，取最右（最后一个受信代理追加）值——左侧条目可由客户端
 // 伪造，不能用于信任判断或限流键。最右值必须是合法 IP（net.ParseIP），否则

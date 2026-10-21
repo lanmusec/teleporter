@@ -33,8 +33,8 @@ func TestDatapathMetricsCollector(t *testing.T) {
 	}
 	text := string(body)
 	for _, want := range []string{
-		`olgw_datapath_packets_total{dir="rx_lan"} 3`,
-		`olgw_datapath_drops_total{reason="acl_denied"} 2`,
+		`tgw_datapath_packets_total{dir="rx_lan"} 3`,
+		`tgw_datapath_drops_total{reason="acl_denied"} 2`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("metrics missing %q:\n%s", want, text)

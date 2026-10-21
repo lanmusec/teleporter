@@ -21,7 +21,7 @@ import (
 // OIDC 流程参数。state/nonce/PKCE verifier 均只存服务端；浏览器只持有
 // HttpOnly 的 state Cookie。
 const (
-	oidcStateCookieName = "olreg_oidc_state"
+	oidcStateCookieName = "treg_oidc_state"
 	oidcStateCookiePath = "/v1/auth/oidc"
 	oidcFlowTTL         = 10 * time.Minute
 	oidcDiscoveryTTL    = 10 * time.Second

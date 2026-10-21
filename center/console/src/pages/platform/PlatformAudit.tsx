@@ -163,7 +163,7 @@ export default function PlatformAuditPage() {
             from: exportRange?.[0] || undefined,
             to: exportRange?.[1] || undefined,
           },
-          fallbackFilename: `overlink-audit-platform.${format}`,
+          fallbackFilename: `teleporter-audit-platform.${format}`,
         }),
       )
       if (result.truncated) {

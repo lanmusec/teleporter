@@ -1,14 +1,16 @@
+name: teleporter
+
 services:
   postgres:
     image: postgres:16-alpine
     environment:
-      POSTGRES_USER: overlink
-      POSTGRES_PASSWORD: overlink
-      POSTGRES_DB: overlink
+      POSTGRES_USER: teleporter
+      POSTGRES_PASSWORD: teleporter
+      POSTGRES_DB: teleporter
     volumes:
       - pgdata:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U overlink"]
+      test: ["CMD-SHELL", "pg_isready -U teleporter"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -30,18 +32,18 @@ services:
       retries: 10
     restart: unless-stopped
 
-  olreg:
+  treg:
     build:
       context: ..
       dockerfile: deploy/center/Dockerfile
       args:
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-none}
-    image: overlink:dev
-    command: ["/usr/local/bin/olreg", "-c", "/etc/overlink/olreg.yaml"]
+    image: teleporter:dev
+    command: ["/usr/local/bin/treg", "-c", "/etc/teleporter/treg.yaml"]
     volumes:
-      - ./center/configs/olreg.compose.yaml:/etc/overlink/olreg.yaml:ro
-      - ./data/olreg:/var/lib/overlink
+      - ./center/configs/treg.compose.yaml:/etc/teleporter/treg.yaml:ro
+      - ./data/treg:/var/lib/teleporter
     ports:
       - "4001:4001/udp"          # libp2p（QUIC）
       - "127.0.0.1:8090:8090"    # 管理 API（默认仅本机）
@@ -55,17 +57,17 @@ services:
         required: false
     restart: unless-stopped
 
-  olrel:
-    image: overlink:dev
-    command: ["/usr/local/bin/olrel", "-c", "/etc/overlink/olrel.yaml"]
+  trel:
+    image: teleporter:dev
+    command: ["/usr/local/bin/trel", "-c", "/etc/teleporter/trel.yaml"]
     volumes:
-      # up.sh 依据 olreg PeerID 渲染生成
-      - ./data/olrel.yaml:/etc/overlink/olrel.yaml:ro
-      - ./data/olrel:/var/lib/overlink
+      # up.sh 依据 treg PeerID 渲染生成
+      - ./data/trel.yaml:/etc/teleporter/trel.yaml:ro
+      - ./data/trel:/var/lib/teleporter
     ports:
       - "4002:4002/udp"
     depends_on:
-      - olreg
+      - treg
     restart: unless-stopped
 
   console:
@@ -81,7 +83,7 @@ services:
       - "${CONSOLE_BIND_HTTP:-127.0.0.1:8080}:80"
       - "${CONSOLE_BIND_HTTPS:-127.0.0.1:8443}:443"
     depends_on:
-      - olreg
+      - treg
     restart: unless-stopped
 
 volumes:

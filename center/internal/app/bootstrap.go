@@ -43,8 +43,8 @@ func bootstrap(ctx context.Context, st store.Store, cfg *Config, log *slog.Logge
 		if cfg.deploymentMode() == "private" {
 			return fmt.Errorf(`bootstrap: private deployment requires an admin password source (users table is empty).
 Provide one of:
-  - admin_password_hash (recommended) or admin_password in the olreg config.
-Recovery: run 'olreg admin reset-password --user <username>' offline, then restart`)
+  - admin_password_hash (recommended) or admin_password in the treg config.
+Recovery: run 'treg admin reset-password --user <username>' offline, then restart`)
 		}
 		log.Info("bootstrap skipped: no admin seed configured (saas)")
 		return nil
@@ -81,7 +81,7 @@ Recovery: run 'olreg admin reset-password --user <username>' offline, then resta
 	case "private":
 		if len(teams) > 1 {
 			return fmt.Errorf("bootstrap: private deployment requires exactly one team, found %d. "+
-				"Clean up extra teams or switch deployment_mode; owner recovery: olreg admin ensure-owner --team <id> --user <id>", len(teams))
+				"Clean up extra teams or switch deployment_mode; owner recovery: treg admin ensure-owner --team <id> --user <id>", len(teams))
 		}
 		if len(teams) == 1 {
 			attach = &teams[0]
@@ -99,12 +99,12 @@ Recovery: run 'olreg admin reset-password --user <username>' offline, then resta
 		}
 		if attach == nil && len(teams) > 1 {
 			return fmt.Errorf("bootstrap: cannot choose a default team among %d existing teams; "+
-				"run 'olreg admin ensure-owner --team <id> --user <id>' for the intended team", len(teams))
+				"run 'treg admin ensure-owner --team <id> --user <id>' for the intended team", len(teams))
 		}
 	}
 	if attach != nil && ownerSet[attach.ID] {
 		return fmt.Errorf("bootstrap: team %d already has an owner but users table is empty; "+
-			"database is inconsistent, restore from backup or run 'olreg admin ensure-owner --team %d --user <id>'", attach.ID, attach.ID)
+			"database is inconsistent, restore from backup or run 'treg admin ensure-owner --team %d --user <id>'", attach.ID, attach.ID)
 	}
 
 	var (
@@ -221,7 +221,7 @@ func validateStartupState(ctx context.Context, st store.Store, cfg *Config) erro
 		switch len(os) {
 		case 0:
 			return fmt.Errorf("startup check: team %d (%q) has no owner. "+
-				"Recover with: olreg admin ensure-owner --team %d --user <user-id>", t.ID, t.Name, t.ID)
+				"Recover with: treg admin ensure-owner --team %d --user <user-id>", t.ID, t.Name, t.ID)
 		case 1:
 		default:
 			return fmt.Errorf("startup check: team %d (%q) has %d owners (must be exactly 1); "+
@@ -231,11 +231,11 @@ func validateStartupState(ctx context.Context, st store.Store, cfg *Config) erro
 		u, ok := userByID[owner.UserID]
 		if !ok {
 			return fmt.Errorf("startup check: team %d owner user %d does not exist; "+
-				"run 'olreg admin ensure-owner --team %d --user <user-id>'", t.ID, owner.UserID, t.ID)
+				"run 'treg admin ensure-owner --team %d --user <user-id>'", t.ID, owner.UserID, t.ID)
 		}
 		if u.Disabled {
 			return fmt.Errorf("startup check: team %d (%q) owner %q is disabled (owners must be enabled); "+
-				"run 'olreg admin ensure-owner --team %d --user %d' or re-enable the user", t.ID, t.Name, u.Username, t.ID, u.ID)
+				"run 'treg admin ensure-owner --team %d --user %d' or re-enable the user", t.ID, t.Name, u.Username, t.ID, u.ID)
 		}
 	}
 	if cfg.deploymentMode() == "private" && len(teams) != 1 {

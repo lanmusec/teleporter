@@ -52,7 +52,7 @@ export default function PlatformLayout() {
     <Layout style={{ minHeight: '100vh' }}>
       <Sider width={208} theme="light" style={{ background: '#fff', borderRight: '1px solid #e4e7ec' }}>
         <div style={{ padding: '18px 22px 14px' }}>
-          <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: 0.3 }}>overlink 平台运营</div>
+          <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: 0.3 }}>teleporter 平台运营</div>
           <div style={{ color: '#667085', fontSize: 11 }}>SaaS 运营控制台</div>
         </div>
         <Menu

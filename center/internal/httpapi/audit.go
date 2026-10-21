@@ -84,7 +84,7 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		})
 		streamAuditExport(w, r, log, a.store, store.AuditRangeFilter{
 			Scope: "team", TeamID: team.ID, From: params.from, To: params.to,
-		}, params, fmt.Sprintf("overlink-audit-team-%d", team.ID))
+		}, params, fmt.Sprintf("teleporter-audit-team-%d", team.ID))
 	})
 }
 
@@ -377,7 +377,7 @@ func formatOptionalTime(t time.Time) string {
 // 行）。先以 count(limit+1) 探测是否超限，超限时在写响应体前设置
 // X-Audit-Truncated: true（前端可直接读取响应头）；流式循环每批多取 1 行，
 // 确保恰好 maxRows 行不会被误判截断；结束时仍通过 HTTP Trailer
-// X-Overlink-Export-Truncated: true 标记。
+// X-Teleporter-Export-Truncated: true 标记。
 func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger, s store.Store,
 	f store.AuditRangeFilter, p auditExportParams, filenamePrefix string) {
 	maxRows := auditExportMaxRows
@@ -397,7 +397,7 @@ func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 	ext := p.format
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s-%s.%s"`,
 		filenamePrefix, time.Now().UTC().Format("20060102T150405Z"), ext))
-	w.Header().Set("Trailer", "X-Overlink-Export-Truncated")
+	w.Header().Set("Trailer", "X-Teleporter-Export-Truncated")
 	w.WriteHeader(http.StatusOK)
 
 	var (
@@ -470,7 +470,7 @@ func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 	}
 	if truncated {
 		// Trailer 需在首次 Flush 前声明（已在上面设置），处理端可检测截断。
-		w.Header().Set("X-Overlink-Export-Truncated", "true")
+		w.Header().Set("X-Teleporter-Export-Truncated", "true")
 		log.Warn("audit export truncated", "rows", emitted)
 	}
 }

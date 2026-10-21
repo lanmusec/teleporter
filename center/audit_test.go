@@ -59,16 +59,16 @@ func TestAuditVerifyArgs(t *testing.T) {
 	}
 }
 
-// TestAuditVerifyCLIPostgres 是 CLI 端到端校验（需要 OVERLINK_TEST_PG_DSN）：
+// TestAuditVerifyCLIPostgres 是 CLI 端到端校验（需要 TELEPORTER_TEST_PG_DSN）：
 // OK 退出 0；改行后定位断点并返回非零。
 func TestAuditVerifyCLIPostgres(t *testing.T) {
-	dsn := os.Getenv("OVERLINK_TEST_PG_DSN")
+	dsn := os.Getenv("TELEPORTER_TEST_PG_DSN")
 	if dsn == "" {
-		t.Skip("set OVERLINK_TEST_PG_DSN to run postgres CLI tests")
+		t.Skip("set TELEPORTER_TEST_PG_DSN to run postgres CLI tests")
 	}
 	// 隔离 schema：go test 会并行运行包测试，避免与 store 包 TRUNCATE 竞争。
 	baseDSN := dsn
-	schema := fmt.Sprintf("olreg_cli_audit_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("treg_cli_audit_%d", time.Now().UnixNano())
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -115,8 +115,8 @@ func TestAuditVerifyCLIPostgres(t *testing.T) {
 	}
 	_ = st.Close()
 
-	cfgPath := filepath.Join(t.TempDir(), "olreg.yaml")
-	cfg := "olreg:\n  identity_key: " + filepath.Join(t.TempDir(), "id.key") +
+	cfgPath := filepath.Join(t.TempDir(), "treg.yaml")
+	cfg := "treg:\n  identity_key: " + filepath.Join(t.TempDir(), "id.key") +
 		"\n  store:\n    dsn: " + dsn + "\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
@@ -134,7 +134,7 @@ func TestAuditVerifyCLIPostgres(t *testing.T) {
 	}
 	defer db.Close()
 	if _, err := db.ExecContext(ctx, `
-		UPDATE overlink_audit SET action = 'tampered'
+		UPDATE teleporter_audit SET action = 'tampered'
 		WHERE scope = 'team' AND team_id = $1 AND chain_seq = 2`, teamID); err != nil {
 		t.Fatal(err)
 	}

@@ -549,7 +549,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 
 	// —— C1 准入：enroll token（network_uid + created_by）与 known_peers ——
 
-	hashA := sha256.Sum256([]byte("ol-enr-aaa"))
+	hashA := sha256.Sum256([]byte("tp-enr-aaa"))
 	if err := s.CreateToken(ctx, Token{ID: "tok-1", NetworkUID: netA.UID, CreatedBy: aliceID, ExpiresAt: now.Add(time.Hour), UsesLeft: 2, CreatedAt: now}, hashA[:]); err != nil {
 		t.Fatalf("CreateToken: %v", err)
 	}
@@ -576,14 +576,14 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("ConsumeToken(exhausted) err = %v, want ErrTokenExhausted", err)
 	}
 
-	hashB := sha256.Sum256([]byte("ol-enr-bbb"))
+	hashB := sha256.Sum256([]byte("tp-enr-bbb"))
 	if err := s.CreateToken(ctx, Token{ID: "tok-2", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Minute), UsesLeft: 1, CreatedAt: now}, hashB[:]); err != nil {
 		t.Fatalf("CreateToken(expired): %v", err)
 	}
 	if _, err := s.ConsumeToken(ctx, hashB[:], "peer1", now); !errors.Is(err, ErrTokenExpired) {
 		t.Fatalf("ConsumeToken(expired) err = %v, want ErrTokenExpired", err)
 	}
-	hashC := sha256.Sum256([]byte("ol-enr-ccc"))
+	hashC := sha256.Sum256([]byte("tp-enr-ccc"))
 	if _, err := s.ConsumeToken(ctx, hashC[:], "peer1", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ConsumeToken(unknown) err = %v, want ErrNotFound", err)
 	}
@@ -715,7 +715,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}); err != nil {
 		t.Fatalf("PutNode(cascade): %v", err)
 	}
-	hashD := sha256.Sum256([]byte("ol-enr-cascade"))
+	hashD := sha256.Sum256([]byte("tp-enr-cascade"))
 	if err := s.CreateToken(ctx, Token{ID: "tok-cascade", NetworkUID: netB.UID, ExpiresAt: now.Add(time.Hour), UsesLeft: 1, CreatedAt: now}, hashD[:]); err != nil {
 		t.Fatalf("CreateToken(cascade): %v", err)
 	}
@@ -1321,7 +1321,7 @@ func testT2Behavior(t *testing.T, s Store) {
 		sn.mu.Unlock()
 	} else if pg, ok := s.(*Postgres); ok {
 		if _, err := pg.db.ExecContext(ctx,
-			`UPDATE overlink_users SET created_at = $2, email_verified = FALSE WHERE id = $1`,
+			`UPDATE teleporter_users SET created_at = $2, email_verified = FALSE WHERE id = $1`,
 			orgOwnerID, old); err != nil {
 			t.Fatalf("backdate org owner: %v", err)
 		}
@@ -1375,7 +1375,7 @@ func TestTokenConsumeAtomic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	hash := sha256.Sum256([]byte("ol-enr-concurrent"))
+	hash := sha256.Sum256([]byte("tp-enr-concurrent"))
 	if err := s.CreateToken(ctx, Token{ID: "tok-c", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 10, CreatedAt: time.Now()}, hash[:]); err != nil {
 		t.Fatal(err)
 	}

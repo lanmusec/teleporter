@@ -16,7 +16,7 @@ func newAuditCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "audit",
 		Short: "Offline audit hash-chain verification",
-		Long: `Offline audit verification (run on the olreg host with the same config/DSN).
+		Long: `Offline audit verification (run on the treg host with the same config/DSN).
 
 Recomputes sha256(prev_hash || canonical(event)) for chained rows. Legacy rows
 (hash_version=0) are skipped. Detects missing chain_seq, prev_hash/hash mismatch,
@@ -36,9 +36,9 @@ func newAuditVerifyCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "verify",
 		Short: "Verify one audit chain or all chains",
-		Example: `  olreg audit verify -c /etc/overlink/olreg.yaml --scope team --id 1
-  olreg audit verify -c /etc/overlink/olreg.yaml --scope platform
-  olreg audit verify -c /etc/overlink/olreg.yaml --all`,
+		Example: `  treg audit verify -c /etc/teleporter/treg.yaml --scope team --id 1
+  treg audit verify -c /etc/teleporter/treg.yaml --scope platform
+  treg audit verify -c /etc/teleporter/treg.yaml --all`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if all && (scope != "" || id != 0) {
 				return errors.New("--all cannot be combined with --scope/--id")

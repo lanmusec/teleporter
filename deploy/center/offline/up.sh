@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 离线控制面一键启动：加载镜像（已加载则跳过）→ postgres → olreg → 渲染 olrel 配置 → olrel + console。
+# 离线控制面一键启动：加载镜像（已加载则跳过）→ postgres → treg → 渲染 trel 配置 → trel + console。
 # 适用无外网目标机；仅需已安装 docker 与 compose 插件。
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p data/olreg data/olrel
+mkdir -p data/treg data/trel
 
 command -v docker >/dev/null || { echo "未安装 docker"; exit 1; }
 
@@ -16,7 +16,7 @@ load_image() { # $1=tar.gz 相对路径  $2=镜像引用
   echo "  加载 $2 …"
   gzip -dc "$1" | docker load >/dev/null
 }
-load_image images/overlink-image.tar.gz "overlink:__VERSION__"
+load_image images/teleporter-image.tar.gz "teleporter:__VERSION__"
 load_image images/postgres-16-alpine.tar.gz "postgres:16-alpine"
 load_image images/nginx-1.27-alpine.tar.gz "nginx:1.27-alpine"
 # redis 仅 HA profile 使用；离线包附带时加载（旧包/自定义包可能没有）。
@@ -35,33 +35,33 @@ if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
   for ip in $(hostname -I 2>/dev/null) ${CERT_EXTRA_IPS:-}; do SAN="$SAN,IP:$ip"; done
   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
     -keyout certs/server.key -out certs/server.crt \
-    -subj "/CN=overlink-console" -addext "subjectAltName=$SAN" >/dev/null 2>&1
+    -subj "/CN=teleporter-console" -addext "subjectAltName=$SAN" >/dev/null 2>&1
   chmod 600 certs/server.key
 fi
 
-echo "== 启动 postgres / olreg =="
+echo "== 启动 postgres / treg =="
 docker compose up -d postgres
-docker compose up -d olreg
+docker compose up -d treg
 
-echo "等待 olreg 就绪…"
+echo "等待 treg 就绪…"
 for _ in $(seq 1 60); do
-  docker compose logs olreg 2>/dev/null | grep -q "registry protocol serving" && break
+  docker compose logs treg 2>/dev/null | grep -q "registry protocol serving" && break
   sleep 1
 done
-PEER=$(docker compose logs olreg 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
-[ -n "$PEER" ] || { echo "未取到 olreg PeerID："; docker compose logs olreg | tail -10; exit 1; }
+PEER=$(docker compose logs treg 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+[ -n "$PEER" ] || { echo "未取到 treg PeerID："; docker compose logs treg | tail -10; exit 1; }
 
-sed "s|__OLREG_PEER__|$PEER|" configs/olrel.compose.yaml.tpl > data/olrel.yaml
-docker compose up -d olrel
+sed "s|__TREG_PEER__|$PEER|" configs/trel.compose.yaml.tpl > data/trel.yaml
+docker compose up -d trel
 docker compose up -d console
 
 PUBIP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
 echo "控制面已启动。"
-echo "  olreg PeerID : $PEER"
+echo "  treg PeerID : $PEER"
 echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
 echo "  管理 API     : http://127.0.0.1:8090（同上经隧道访问）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
-echo "  网关接入     : olreg_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
+echo "  网关接入     : treg_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
 echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；自备证书放 certs/server.crt+server.key"
 echo "                 （或重新运行以 CERT_EXTRA_IPS=<公网IP> 生成含该 IP SAN 的自签证书）"

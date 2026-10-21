@@ -108,7 +108,7 @@ export default function TeamAudit({ teamId }: Props) {
           from: exportRange?.[0] || undefined,
           to: exportRange?.[1] || undefined,
         },
-        fallbackFilename: `overlink-audit-team-${teamId}.${format}`,
+        fallbackFilename: `teleporter-audit-team-${teamId}.${format}`,
       })
       if (result.truncated) {
         message.warning({

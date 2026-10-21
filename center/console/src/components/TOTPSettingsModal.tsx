@@ -148,7 +148,7 @@ export default function TOTPSettingsModal({ open, onClose }: Props) {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = 'overlink-recovery-codes.txt'
+    a.download = 'teleporter-recovery-codes.txt'
     document.body.appendChild(a)
     a.click()
     a.remove()

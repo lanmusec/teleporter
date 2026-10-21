@@ -19,7 +19,7 @@ import (
 )
 
 type Params struct {
-	// EnrollToken 是首次入网令牌（ol-enr-...，控制台签发）；
+	// EnrollToken 是首次入网令牌（tp-enr-...，控制台签发）；
 	// 重注册/重启可留空（中心凭 known_peers 识别归属）。
 	EnrollToken      string
 	ReachableSubnets []string
@@ -27,7 +27,7 @@ type Params struct {
 	Version          string
 }
 
-// RegistryError 是 olreg 返回的应用层错误（与网络/端点无关）。
+// RegistryError 是 treg 返回的应用层错误（与网络/端点无关）。
 type RegistryError struct {
 	Code    string
 	Message string
@@ -166,7 +166,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision}
 	c.mu.Unlock()
 
-	c.log.Info("registered with olreg",
+	c.log.Info("registered with treg",
 		"vnets", vnetStrings(r.Vnets),
 		"routes", len(r.Routes),
 		"relay_addrs", len(relayAddrs),

@@ -1,5 +1,5 @@
 -- +goose Up
-CREATE TABLE overlink_relays (
+CREATE TABLE teleporter_relays (
     peer_id          TEXT PRIMARY KEY,
     addrs            JSONB NOT NULL DEFAULT '[]',
     region           TEXT NOT NULL DEFAULT '',
@@ -8,4 +8,4 @@ CREATE TABLE overlink_relays (
 );
 
 -- +goose Down
-DROP TABLE overlink_relays;
+DROP TABLE teleporter_relays;

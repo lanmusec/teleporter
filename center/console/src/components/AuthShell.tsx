@@ -21,7 +21,7 @@ export default function AuthShell({ subtitle, width = 400, children, footer }: P
       }}
     >
       <Card style={{ width }}>
-        <div style={{ fontSize: 18, fontWeight: 700 }}>overlink 控制台</div>
+        <div style={{ fontSize: 18, fontWeight: 700 }}>teleporter 控制台</div>
         <div className="kicker" style={{ marginBottom: 16 }}>
           {subtitle}
         </div>

@@ -258,11 +258,11 @@ func totpValidate(secret, code string, at time.Time) bool {
 func totpOtpauthURL(secret, username string) string {
 	q := url.Values{}
 	q.Set("secret", secret)
-	q.Set("issuer", "overlink")
+	q.Set("issuer", "teleporter")
 	q.Set("algorithm", "SHA1")
 	q.Set("digits", fmt.Sprint(totpDigits))
 	q.Set("period", fmt.Sprint(int(totpPeriod/time.Second)))
-	label := url.PathEscape("overlink:" + username)
+	label := url.PathEscape("teleporter:" + username)
 	return "otpauth://totp/" + label + "?" + q.Encode()
 }
 
