@@ -137,6 +137,8 @@ export interface AuthUser {
   must_change_password: boolean
   // T2：/v1/auth/me 返回；缺失时按未启用处理。
   totp_enabled?: boolean
+  // T4：平台管理员标记；仅 saas 部署存在，缺失时按非管理员处理。
+  platform_admin?: boolean
 }
 
 export interface Team {
@@ -146,11 +148,12 @@ export interface Team {
   role: TeamRole
 }
 
-// login 返回 {user, active_team}；me 额外返回 teams；switch-team 与 me 同形。
+// login 返回 {user, active_team}（可能省略 teams）；me 额外返回 teams；switch-team 与 me 同形。
+// 平台管理员可能没有任何可用团队：此时 active_team 为 null。
 export interface AuthResponse {
   user: AuthUser
   teams?: Team[]
-  active_team: Team
+  active_team: Team | null
 }
 
 export interface LoginPayload {
@@ -209,6 +212,9 @@ export interface APIToken {
 export interface AuditEvent {
   id: number | string
   at: string
+  // T4：平台审计额外返回 scope / team_id（团队审计缺省 team）。
+  scope?: string
+  team_id?: number
   actor: string
   actor_user_id?: number
   roles?: string[]
@@ -223,4 +229,93 @@ export interface TOTPSetup {
   secret: string
   otpauth_url: string
   recovery_codes: string[]
+}
+
+// ---- T4: platform console ----
+
+export interface PlatformOverview {
+  users: number
+  teams: number
+  networks: number
+  nodes: number
+  suspended_teams: number
+  platform_admins: number
+}
+
+export interface PlatformUser {
+  id: number
+  username: string
+  email: string
+  email_verified: boolean
+  disabled: boolean
+  must_change_password: boolean
+  totp_enabled: boolean
+  platform_admin: boolean
+  created_at: string
+  last_login_at?: string | null
+}
+
+export interface PlatformTeamRef {
+  id: number
+  name: string
+  kind: TeamKind
+  role: TeamRole
+  suspended: boolean
+  network_count: number
+  member_count: number
+}
+
+export interface PlatformUserDetail {
+  user: PlatformUser
+  teams: PlatformTeamRef[]
+  platform_admin: boolean
+}
+
+export interface PlatformTeam {
+  id: number
+  name: string
+  slug: string
+  kind: TeamKind
+  suspended: boolean
+  suspended_at?: string | null
+  suspended_reason: string
+  member_count: number
+  network_count: number
+  owner_username: string
+}
+
+export interface PlatformTeamMember {
+  user_id: number
+  username: string
+  email: string
+  role: TeamRole
+  joined_at: string
+  disabled: boolean
+}
+
+export interface PlatformNetwork {
+  id: string
+  name: string
+  created_at: string
+  config_revision: number
+}
+
+export interface PlatformTeamDetail {
+  team: PlatformTeam
+  members: PlatformTeamMember[]
+  networks: PlatformNetwork[]
+}
+
+export interface PlatformAdmin {
+  user_id: number
+  username: string
+  email: string
+  created_at: string
+  granted_by: number
+}
+
+export interface PlatformStepUpResult {
+  status: string
+  verified_at: string
+  expires_at: string
 }

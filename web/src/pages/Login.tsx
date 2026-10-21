@@ -5,12 +5,13 @@ import { ApiError } from '../api'
 import { useAuth } from '../auth'
 import {
   apiErrorCode,
+  landingPath,
   loadInviteToken,
   loginErrorMessage,
   oidcErrorMessage,
 } from '../auth-utils'
 import AuthShell from '../components/AuthShell'
-import type { LoginPayload } from '../types'
+import type { AuthUser, LoginPayload, Team } from '../types'
 
 interface Fields {
   email_or_username: string
@@ -20,13 +21,23 @@ interface Fields {
 }
 
 export default function Login() {
-  const { authed, login, methods } = useAuth()
+  const { authed, user, activeTeam, login, methods } = useAuth()
   const nav = useNavigate()
   const location = useLocation()
   // 若存在待接受的邀请令牌（/invite 跳转登录前保存），登录后优先完成邀请。
-  const dest =
+  const intendedDest =
     (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ??
     (loadInviteToken() ? '/invite' : '/')
+  // 平台管理员无可用团队时只能进平台控制台；邀请流程与平台深链保留，
+  // 其余（租户路由）一律回平台首页。
+  const resolveDest = (u: AuthUser | null, t: Team | null): string => {
+    if (landingPath(u, t) !== '/platform') return intendedDest
+    if (intendedDest === '/invite' || intendedDest === '/platform' || intendedDest.startsWith('/platform/')) {
+      return intendedDest
+    }
+    return '/platform'
+  }
+  const dest = resolveDest(user, activeTeam)
 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -67,8 +78,8 @@ export default function Login() {
           payload.totp = v.totp
         }
       }
-      await login(payload)
-      nav(dest, { replace: true })
+      const res = await login(payload)
+      nav(resolveDest(res.user, res.active_team), { replace: true })
     } catch (e) {
       const ae = e as ApiError
       const code = apiErrorCode(ae) || (ae.message || '').toLowerCase()

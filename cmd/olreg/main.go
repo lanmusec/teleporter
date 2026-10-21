@@ -52,6 +52,7 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
 	_ = cmd.MarkPersistentFlagRequired("config")
 	cmd.AddCommand(newAdminCmd(&configPath))
+	cmd.AddCommand(newPlatformCmd(&configPath))
 
 	return cmd
 }

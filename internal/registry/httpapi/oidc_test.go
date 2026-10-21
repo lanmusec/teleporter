@@ -1132,3 +1132,36 @@ func TestOIDCAutoProvisionAudit(t *testing.T) {
 		}
 	}
 }
+
+// TestOIDCLoginPlatformAdminOnlySuspendedTeam 平台管理员 OIDC 身份的唯一团队
+// 被停用后仍可登录，获得 platform-only 会话（active_team=null）。
+func TestOIDCLoginPlatformAdminOnlySuspendedTeam(t *testing.T) {
+	idp := newMockIDP(t)
+	idp.setIdentity("sub-plat", "plat@example.com", true, "Plat")
+	st := store.NewMem()
+	u, team := seedIdentityUser(t, st, idp, "plat", "plat@example.com", "sub-plat")
+	if err := st.AddPlatformAdmin(t.Context(), u.ID, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SetTeamSuspended(t.Context(), team.ID, true, "abuse", 0, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	srv := newOIDCTestServer(t, st, ModeSaaS, idp, nil)
+
+	client := oidcTestClient(t)
+	_, callback := beginOIDC(t, idp, client, srv.URL, "/v1/auth/oidc/start")
+	resp := getNoRedirect(t, client, callback)
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("callback = %d, want 302", resp.StatusCode)
+	}
+	if loc, _ := resp.Location(); loc == nil || loc.Path != "/" {
+		t.Fatalf("callback redirect = %v, want / (platform-only login must succeed)", loc)
+	}
+	code, body := doJSON(t, client, http.MethodGet, srv.URL+"/v1/auth/me", "")
+	if code != http.StatusOK || body["active_team"] != nil {
+		t.Fatalf("me after oidc platform-only login = %d %v", code, body)
+	}
+	if teams, _ := body["teams"].([]any); len(teams) != 1 {
+		t.Fatalf("platform-only oidc teams = %v", body["teams"])
+	}
+}

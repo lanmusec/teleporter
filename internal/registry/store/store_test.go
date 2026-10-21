@@ -559,6 +559,10 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if toks, err := s.ListTokens(ctx); err != nil || len(toks) != 1 || toks[0].ID != "tok-1" || toks[0].UsesLeft != 2 || toks[0].NetworkUID != netA.UID || toks[0].CreatedBy != aliceID {
 		t.Fatalf("ListTokens = %+v, %v", toks, err)
 	}
+	pre, err := s.GetTokenByHash(ctx, hashA[:])
+	if err != nil || pre.ID != "tok-1" || pre.UsesLeft != 2 || pre.NetworkUID != netA.UID || pre.CreatedBy != aliceID {
+		t.Fatalf("GetTokenByHash = %+v, %v（须不消费）", pre, err)
+	}
 
 	got1, err := s.ConsumeToken(ctx, hashA[:], "peer1", now)
 	if err != nil || got1.UsesLeft != 1 || len(got1.UsedBy) != 1 || got1.UsedBy[0] != "peer1" || got1.CreatedBy != aliceID {
@@ -583,6 +587,9 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.ConsumeToken(ctx, hashC[:], "peer1", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ConsumeToken(unknown) err = %v, want ErrNotFound", err)
 	}
+	if _, err := s.GetTokenByHash(ctx, hashC[:]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetTokenByHash(unknown) err = %v, want ErrNotFound", err)
+	}
 
 	// 吊销后与未知同响应
 	if err := s.DeleteToken(ctx, "tok-1"); err != nil {
@@ -590,6 +597,9 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if _, err := s.ConsumeToken(ctx, hashA[:], "peer4", now); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("ConsumeToken(revoked) err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetTokenByHash(ctx, hashA[:]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetTokenByHash(revoked) err = %v, want ErrNotFound", err)
 	}
 	if err := s.DeleteToken(ctx, "tok-1"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("DeleteToken(again) err = %v, want ErrNotFound", err)
@@ -1569,4 +1579,350 @@ func testIdentityBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteUserIdentity(again) err = %v, want ErrNotFound", err)
 	}
 	_ = erinID
+}
+
+// testPlatformBehavior 覆盖 T4-A1 store 语义：平台管理员（最后管理员保护）、
+// 团队停用字段、按团队撤销 API Token/邀请、审计 scope 过滤与中继配置不覆盖。
+func testPlatformBehavior(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+
+	mkUser := func(name string) uint64 {
+		t.Helper()
+		id, err := s.CreateUser(ctx, User{Username: name, Email: name + "@example.com"})
+		if err != nil {
+			t.Fatalf("CreateUser(%s): %v", name, err)
+		}
+		return id
+	}
+	admin1 := mkUser("plat-admin-1")
+	admin2 := mkUser("plat-admin-2")
+	disabled := mkUser("plat-disabled")
+	if err := s.SetUserDisabled(ctx, disabled, true); err != nil {
+		t.Fatal(err)
+	}
+
+	// —— 平台管理员 ——
+	if err := s.AddPlatformAdmin(ctx, disabled, 0); !errors.Is(err, ErrUserDisabled) {
+		t.Fatalf("AddPlatformAdmin(disabled) err = %v, want ErrUserDisabled", err)
+	}
+	if err := s.AddPlatformAdmin(ctx, 999999, 0); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AddPlatformAdmin(absent) err = %v, want ErrNotFound", err)
+	}
+	if err := s.AddPlatformAdmin(ctx, admin1, 0); err != nil {
+		t.Fatalf("AddPlatformAdmin(admin1): %v", err)
+	}
+	if err := s.AddPlatformAdmin(ctx, admin1, 0); !errors.Is(err, ErrExists) {
+		t.Fatalf("AddPlatformAdmin(dup) err = %v, want ErrExists", err)
+	}
+	if ok, err := s.IsPlatformAdmin(ctx, admin1); err != nil || !ok {
+		t.Fatalf("IsPlatformAdmin(admin1) = %v, %v", ok, err)
+	}
+	if ok, err := s.IsPlatformAdmin(ctx, admin2); err != nil || ok {
+		t.Fatalf("IsPlatformAdmin(admin2) = %v, %v, want false", ok, err)
+	}
+	admins, err := s.ListPlatformAdmins(ctx)
+	if err != nil || len(admins) != 1 || admins[0].UserID != admin1 || admins[0].CreatedAt.IsZero() {
+		t.Fatalf("ListPlatformAdmins = %+v, %v", admins, err)
+	}
+	if err := s.RemovePlatformAdmin(ctx, admin1); !errors.Is(err, ErrLastPlatformAdmin) {
+		t.Fatalf("RemovePlatformAdmin(last) err = %v, want ErrLastPlatformAdmin", err)
+	}
+	if err := s.AddPlatformAdmin(ctx, admin2, admin1); err != nil {
+		t.Fatalf("AddPlatformAdmin(admin2): %v", err)
+	}
+	admins, _ = s.ListPlatformAdmins(ctx)
+	if len(admins) != 2 || admins[0].UserID != admin1 || admins[1].UserID != admin2 || admins[1].GrantedBy != admin1 {
+		t.Fatalf("admins after second grant = %+v", admins)
+	}
+	if err := s.RemovePlatformAdmin(ctx, admin1); err != nil {
+		t.Fatalf("RemovePlatformAdmin(admin1): %v", err)
+	}
+	if err := s.RemovePlatformAdmin(ctx, admin2); !errors.Is(err, ErrLastPlatformAdmin) {
+		t.Fatalf("RemovePlatformAdmin(admin2 last) err = %v, want ErrLastPlatformAdmin", err)
+	}
+	if err := s.RemovePlatformAdmin(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RemovePlatformAdmin(absent) err = %v, want ErrNotFound", err)
+	}
+
+	// —— 团队停用 ——
+	team1, err := s.CreateTeamWithOwner(ctx, Team{Slug: "plat-team-1", Name: "Plat 1", Kind: TeamOrg}, admin1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	team2, err := s.CreateTeamWithOwner(ctx, Team{Slug: "plat-team-2", Name: "Plat 2", Kind: TeamOrg}, admin1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetTeamSuspended(ctx, team1, true, "abuse", admin2, now); err != nil {
+		t.Fatalf("SetTeamSuspended: %v", err)
+	}
+	got, err := s.GetTeam(ctx, team1)
+	if err != nil || !got.Suspended() || got.SuspendedAt == nil || !got.SuspendedAt.Equal(now) ||
+		got.SuspendedReason != "abuse" || got.SuspendedBy != admin2 {
+		t.Fatalf("suspended team = %+v, %v", got, err)
+	}
+	if err := s.SetTeamSuspended(ctx, team1, false, "", 0, time.Time{}); err != nil {
+		t.Fatalf("resume team: %v", err)
+	}
+	got, _ = s.GetTeam(ctx, team1)
+	if got.Suspended() || got.SuspendedAt != nil || got.SuspendedReason != "" || got.SuspendedBy != 0 {
+		t.Fatalf("resumed team = %+v", got)
+	}
+	if err := s.SetTeamSuspended(ctx, 999999, true, "", 0, now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetTeamSuspended(absent) err = %v, want ErrNotFound", err)
+	}
+
+	// —— 团队停用：撤销全部 enroll token（不误删他团队）——
+	if err := s.CreateNetwork(ctx, Network{ID: "tok-net-1", TeamID: team1}); err != nil {
+		t.Fatalf("CreateNetwork(team1): %v", err)
+	}
+	if err := s.CreateNetwork(ctx, Network{ID: "tok-net-2", TeamID: team2}); err != nil {
+		t.Fatalf("CreateNetwork(team2): %v", err)
+	}
+	tokNet1, _ := s.GetNetworkByTeamAndID(ctx, team1, "tok-net-1")
+	tokNet2, _ := s.GetNetworkByTeamAndID(ctx, team2, "tok-net-2")
+	hashT1 := sha256.Sum256([]byte("plat-enroll-t1"))
+	hashT2 := sha256.Sum256([]byte("plat-enroll-t2"))
+	if err := s.CreateToken(ctx, Token{ID: "plat-enroll-t1", NetworkUID: tokNet1.UID, ExpiresAt: now.Add(time.Hour), UsesLeft: 1, CreatedAt: now}, hashT1[:]); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateToken(ctx, Token{ID: "plat-enroll-t2", NetworkUID: tokNet2.UID, ExpiresAt: now.Add(time.Hour), UsesLeft: 1, CreatedAt: now}, hashT2[:]); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteTokensForTeam(ctx, team1); err != nil || n != 1 {
+		t.Fatalf("DeleteTokensForTeam = %d, %v, want 1", n, err)
+	}
+	if _, err := s.GetTokenByHash(ctx, hashT1[:]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("team1 token after DeleteTokensForTeam err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetTokenByHash(ctx, hashT2[:]); err != nil {
+		t.Fatalf("team2 token must survive: %v", err)
+	}
+
+	// —— 团队作用域撤销 API Token / 邀请 ——
+	sumA := sha256.Sum256([]byte("plat-api-a"))
+	sumB := sha256.Sum256([]byte("plat-api-b"))
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{UserID: admin1, TeamID: team1, Name: "a"}, sumA[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateAPITokenCapped(ctx, APIToken{UserID: admin1, TeamID: team2, Name: "b"}, sumB[:], 0); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.DeleteAPITokensForTeam(ctx, team1); err != nil || n != 1 {
+		t.Fatalf("DeleteAPITokensForTeam = %d, %v", n, err)
+	}
+	if toks, _ := s.ListAPITokens(ctx, admin1, team2); len(toks) != 1 {
+		t.Fatalf("team2 api tokens = %+v", toks)
+	}
+	invA := sha256.Sum256([]byte("plat-inv-a"))
+	invB := sha256.Sum256([]byte("plat-inv-b"))
+	for _, spec := range []struct {
+		team uint64
+		hash [32]byte
+	}{{team1, invA}, {team2, invB}} {
+		if _, err := s.CreateTeamInvite(ctx, TeamInvite{
+			TeamID: spec.team, Role: RoleViewer, UsesLeft: 1,
+			ExpiresAt: now.Add(time.Hour), CreatedAt: now, CreatedBy: admin1,
+		}, spec.hash[:]); err != nil {
+			t.Fatalf("create invite team %d: %v", spec.team, err)
+		}
+	}
+	if n, err := s.DeleteTeamInvites(ctx, team1); err != nil || n != 1 {
+		t.Fatalf("DeleteTeamInvites = %d, %v", n, err)
+	}
+	if invs, _ := s.ListTeamInvites(ctx, team2); len(invs) != 1 {
+		t.Fatalf("team2 invites = %+v", invs)
+	}
+
+	// —— 审计 scope 与过滤 ——
+	appendEv := func(ev AuditEvent) uint64 {
+		t.Helper()
+		if err := s.AppendAudit(ctx, ev); err != nil {
+			t.Fatalf("AppendAudit: %v", err)
+		}
+		// ID 单调递增；查询一次以取得分配后的 ID。
+		evs, err := s.ListAudit(ctx, AuditFilter{Action: ev.Action, Limit: 1})
+		if err != nil || len(evs) != 1 {
+			t.Fatalf("ListAudit(%s) = %+v, %v", ev.Action, evs, err)
+		}
+		if ev.Scope == "" {
+			want := DeriveAuditScope(ev.TeamID)
+			if evs[0].Scope != want {
+				t.Fatalf("derived scope = %q, want %q", evs[0].Scope, want)
+			}
+		}
+		return evs[0].ID
+	}
+	teamEvID := appendEv(AuditEvent{TeamID: team1, Actor: "plat-actor", Action: "plat.team.ev", Method: "PUT"})
+	accountEvID := appendEv(AuditEvent{Actor: "plat-actor", Action: "plat.account.ev"})
+	platformEvID := appendEv(AuditEvent{Scope: "platform", Actor: "plat-actor", Action: "plat.platform.ev"})
+	if teamEvID == 0 || accountEvID == 0 || platformEvID == 0 {
+		t.Fatal("audit ids not assigned")
+	}
+	teamOnly, err := s.ListAudit(ctx, AuditFilter{Scope: "team", Limit: 100})
+	if err != nil || len(teamOnly) == 0 {
+		t.Fatalf("ListAudit(scope=team) = %+v, %v", teamOnly, err)
+	}
+	for _, ev := range teamOnly {
+		if ev.Scope != "team" || ev.TeamID == 0 {
+			t.Fatalf("team scope leaked: %+v", ev)
+		}
+	}
+	acc, err := s.ListAudit(ctx, AuditFilter{Scope: "account", Action: "plat.account.ev"})
+	if err != nil || len(acc) != 1 || acc[0].ID != accountEvID {
+		t.Fatalf("ListAudit(account) = %+v, %v", acc, err)
+	}
+	plat, err := s.ListAudit(ctx, AuditFilter{Scope: "platform", Actor: "plat-actor"})
+	if err != nil || len(plat) != 1 || plat[0].ID != platformEvID || plat[0].Action != "plat.platform.ev" {
+		t.Fatalf("ListAudit(platform) = %+v, %v", plat, err)
+	}
+	byTeam, err := s.ListAudit(ctx, AuditFilter{TeamID: team1, Action: "plat.team.ev"})
+	if err != nil || len(byTeam) != 1 || byTeam[0].ID != teamEvID {
+		t.Fatalf("ListAudit(team_id) = %+v, %v", byTeam, err)
+	}
+	older, err := s.ListAudit(ctx, AuditFilter{Actor: "plat-actor", BeforeID: platformEvID})
+	if err != nil || len(older) != 2 || older[0].ID != accountEvID || older[1].ID != teamEvID {
+		t.Fatalf("ListAudit(before) = %+v, %v", older, err)
+	}
+	// 平台/账户事件不得出现在团队审计。
+	if evs, err := s.ListTeamAudit(ctx, team1, 100, 0); err != nil || len(evs) != 1 || evs[0].ID != teamEvID {
+		t.Fatalf("ListTeamAudit = %+v, %v", evs, err)
+	}
+
+	// —— 中继配置：Ensure 不覆盖既有值 ——
+	before, err := s.GetRelayConfig(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := s.EnsureRelayConfig(ctx, RelayConfig{Region: "ensure-should-not-win", MaxReservations: 1, CircuitDurationSec: 1, CircuitDataBytes: 1})
+	if err != nil {
+		t.Fatalf("EnsureRelayConfig: %v", err)
+	}
+	if created {
+		t.Fatalf("EnsureRelayConfig returned created=true despite existing config")
+	}
+	after, _ := s.GetRelayConfig(ctx)
+	if after != before {
+		t.Fatalf("EnsureRelayConfig overwrote relay config: %+v -> %+v", before, after)
+	}
+
+	// —— 未验证清理不得隐式删除平台管理员 ——
+	if u, err := s.GetUserByID(ctx, admin2); err != nil || u.EmailVerified {
+		t.Fatalf("test precondition admin2: %+v, %v", u, err)
+	}
+	plain := mkUser("plat-cleanup-plain")
+	if _, err := s.DeleteUnverifiedUsersBefore(ctx, now.Add(time.Hour)); err != nil {
+		t.Fatalf("DeleteUnverifiedUsersBefore: %v", err)
+	}
+	if _, err := s.GetUserByID(ctx, admin2); err != nil {
+		t.Fatalf("unverified platform admin deleted by cleanup: %v", err)
+	}
+	if _, err := s.GetUserByID(ctx, plain); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("plain unverified user not cleaned: %v", err)
+	}
+}
+
+// testRevokeTeamNodes 验证显式硬处置只清理目标团队的节点/路由/known_peers/
+// 令牌/节点配置，并递增 revision。
+func testRevokeTeamNodes(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+
+	owner, err := s.CreateUser(ctx, User{Username: "revoke-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "revoke-team", Kind: TeamOrg}, owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherOwner, err := s.CreateUser(ctx, User{Username: "revoke-other-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTeam, err := s.CreateTeamWithOwner(ctx, Team{Slug: "revoke-other-team", Kind: TeamOrg}, otherOwner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateNetwork(ctx, Network{ID: "revoke-net", TeamID: teamID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CreateNetwork(ctx, Network{ID: "revoke-net", TeamID: otherTeam}); err != nil {
+		t.Fatal(err)
+	}
+	net, err := s.GetNetworkByTeamAndID(ctx, teamID, "revoke-net")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherNet, err := s.GetNetworkByTeamAndID(ctx, otherTeam, "revoke-net")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	nodes := []struct {
+		peer string
+		uid  uint64
+		vn   string
+	}{
+		{"revoke-peer-1", net.UID, "10.240.11.0/24"},
+		{"revoke-peer-2", net.UID, "10.240.12.0/24"},
+		{"revoke-peer-other", otherNet.UID, "10.240.13.0/24"},
+	}
+	for _, n := range nodes {
+		if _, err := s.PutNode(ctx, Node{
+			PeerID: n.peer, NetworkUID: n.uid, LastSeen: time.Now(),
+			Vnets: []Vnet{{RealSubnet: "192.168.50.0/24", Cidr: n.vn, GatewayVIP: "10.240.11.1"}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: n.peer, NetworkUID: n.uid}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sum := sha256.Sum256([]byte("revoke-store-token"))
+	if err := s.CreateToken(ctx, Token{
+		ID: "revoke-store-token", NetworkUID: net.UID,
+		ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
+	}, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PutNodeConfig(ctx, "revoke-peer-1", net.UID, NodeConfigOverride{}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := s.Revision(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	n, err := s.RevokeTeamNodes(ctx, teamID)
+	if err != nil || n != 2 {
+		t.Fatalf("RevokeTeamNodes = %d, %v; want 2, nil", n, err)
+	}
+	remaining, err := s.ListNodes(ctx)
+	if err != nil || len(remaining) != 1 || remaining[0].PeerID != "revoke-peer-other" {
+		t.Fatalf("nodes after revoke = %+v, %v", remaining, err)
+	}
+	routes, err := s.Routes(ctx)
+	if err != nil || len(routes) != 1 || routes[0].NetworkUID != otherNet.UID {
+		t.Fatalf("routes after revoke = %+v, %v", routes, err)
+	}
+	known, err := s.ListKnownPeers(ctx)
+	if err != nil || len(known) != 1 || known[0].PeerID != "revoke-peer-other" {
+		t.Fatalf("known peers after revoke = %+v, %v", known, err)
+	}
+	if _, err := s.GetTokenByHash(ctx, sum[:]); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("target enroll token after revoke = %v, want ErrNotFound", err)
+	}
+	if _, _, err := s.GetNodeConfig(ctx, "revoke-peer-1"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetNodeConfig after revoke = %v, want ErrNotFound", err)
+	}
+	after, err := s.Revision(ctx)
+	if err != nil || after <= before {
+		t.Fatalf("revision after revoke = %d (before %d), %v", after, before, err)
+	}
+	if _, err := s.RevokeTeamNodes(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokeTeamNodes(absent) = %v, want ErrNotFound", err)
+	}
 }

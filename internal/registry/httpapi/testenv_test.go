@@ -117,8 +117,14 @@ type authedEnv struct {
 
 func newAuthedEnv(t *testing.T, mode DeploymentMode) *authedEnv {
 	t.Helper()
+	return newAuthedEnvWithAuth(t, AuthConfig{Mode: mode})
+}
+
+// newAuthedEnvWithAuth 允许测试覆盖 AuthConfig（如共享 step-up 密钥）。
+func newAuthedEnvWithAuth(t *testing.T, cfg AuthConfig) *authedEnv {
+	t.Helper()
 	st, u, team := seedOwnerStore(t)
-	srv := newTestServer(t, st, AuthConfig{Mode: mode})
+	srv := newTestServer(t, st, cfg)
 	client, _ := loginAs(t, srv, "admin", testPassword)
 	return &authedEnv{st: st, user: u, team: team, srv: srv, client: client}
 }

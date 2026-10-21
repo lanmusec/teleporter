@@ -4,6 +4,7 @@ import { Alert, Button, Dropdown, Layout, Menu, Space, Tag, message } from 'antd
 import type { MenuProps } from 'antd'
 import {
   ApiOutlined,
+  AppstoreOutlined,
   ClusterOutlined,
   DashboardOutlined,
   DownOutlined,
@@ -103,7 +104,11 @@ export default function ConsoleLayout() {
   }))
 
   // 绑定入口由 methods 驱动；仅已登录且后端启用 OIDC 时展示，不做解绑。
+  // 平台管理入口仅 saas 部署的平台管理员可见（private 下 /v1/platform 一律 404）。
   const userMenuItems: MenuProps['items'] = [
+    ...(user?.platform_admin && methods?.deployment_mode === 'saas'
+      ? [{ key: 'platform', icon: <AppstoreOutlined />, label: '平台管理' }]
+      : []),
     { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
     { key: 'totp', icon: <SafetyOutlined />, label: '双因素认证' },
     { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
@@ -159,6 +164,7 @@ export default function ConsoleLayout() {
               menu={{
                 items: userMenuItems,
                 onClick: ({ key }) => {
+                  if (key === 'platform') nav('/platform')
                   if (key === 'pwd') setPwdOpen(true)
                   if (key === 'totp') setTotpOpen(true)
                   if (key === 'api-tokens') nav('/api-tokens')

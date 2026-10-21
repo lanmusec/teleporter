@@ -26,9 +26,10 @@ type Mem struct {
 	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
 	known    map[string]KnownPeer
 
-	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
-	relayConfig *RelayConfig             // nil = 系统默认
-	adminHash   string                   // 运行时修改的管理员密码 hash
+	nodeConfigs       map[string]memNodeConfig // peerID → 节点覆盖
+	relayConfig       *RelayConfig             // nil = 无行/系统默认
+	relayConfigSource string                   // default|deployment|platform
+	adminHash         string                   // 运行时修改的管理员密码 hash
 
 	users     map[uint64]User
 	nextUser  uint64
@@ -49,6 +50,8 @@ type Mem struct {
 	recovery map[uint64]map[string]*time.Time // userID → string(codeHash) → used_at (nil=unused)
 
 	identities map[string]UserIdentity // issuer+"\x00"+subject → identity
+
+	platformAdmins map[uint64]PlatformAdmin // userID → grant
 
 	audit     []AuditEvent
 	nextAudit uint64
@@ -100,6 +103,8 @@ func NewMem() *Mem {
 		apiTokenIdx: make(map[string]*memAPIToken),
 		recovery:    make(map[uint64]map[string]*time.Time),
 		identities:  make(map[string]UserIdentity),
+
+		platformAdmins: make(map[uint64]PlatformAdmin),
 	}
 }
 
@@ -488,6 +493,18 @@ func (m *Mem) ListTokens(_ context.Context) ([]Token, error) {
 	return out, nil
 }
 
+func (m *Mem) GetTokenByHash(_ context.Context, tokenHash []byte) (Token, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	mt, ok := m.tokenIdx[string(tokenHash)]
+	if !ok {
+		return Token{}, ErrNotFound
+	}
+	t := mt.tok
+	t.UsedBy = append([]string{}, t.UsedBy...)
+	return t, nil
+}
+
 func (m *Mem) ConsumeToken(_ context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -635,7 +652,21 @@ func (m *Mem) UpdateRelayConfig(_ context.Context, cfg RelayConfig) error {
 	defer m.mu.Unlock()
 	c := cfg
 	m.relayConfig = &c
+	m.relayConfigSource = "platform"
 	return nil
+}
+
+func (m *Mem) EnsureRelayConfig(_ context.Context, cfg RelayConfig) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	// 仅无行（Mem 无迁移预置行）或迁移预置的默认行可被部署种子覆盖。
+	if m.relayConfig != nil && m.relayConfigSource != "default" {
+		return false, nil
+	}
+	c := cfg
+	m.relayConfig = &c
+	m.relayConfigSource = "deployment"
+	return true, nil
 }
 
 // cloneOverride 复制覆盖结构（切片与字符串指针深拷贝；数值指针不可变共享）。
@@ -980,6 +1011,59 @@ func (m *Mem) TouchUserLogin(_ context.Context, id uint64, at time.Time) error {
 	return nil
 }
 
+// —— 平台管理员 ——
+
+func (m *Mem) AddPlatformAdmin(_ context.Context, userID, grantedBy uint64) error {
+	if userID == 0 {
+		return ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	u, ok := m.users[userID]
+	if !ok {
+		return ErrNotFound
+	}
+	if u.Disabled {
+		return ErrUserDisabled
+	}
+	if _, ok := m.platformAdmins[userID]; ok {
+		return ErrExists
+	}
+	m.platformAdmins[userID] = PlatformAdmin{UserID: userID, GrantedBy: grantedBy, CreatedAt: time.Now()}
+	return nil
+}
+
+func (m *Mem) RemovePlatformAdmin(_ context.Context, userID uint64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.platformAdmins[userID]; !ok {
+		return ErrNotFound
+	}
+	if len(m.platformAdmins) <= 1 {
+		return ErrLastPlatformAdmin
+	}
+	delete(m.platformAdmins, userID)
+	return nil
+}
+
+func (m *Mem) ListPlatformAdmins(_ context.Context) ([]PlatformAdmin, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]PlatformAdmin, 0, len(m.platformAdmins))
+	for _, a := range m.platformAdmins {
+		out = append(out, a)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].UserID < out[j].UserID })
+	return out, nil
+}
+
+func (m *Mem) IsPlatformAdmin(_ context.Context, userID uint64) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	_, ok := m.platformAdmins[userID]
+	return ok, nil
+}
+
 // —— 用户令牌 ——
 
 func (m *Mem) CreateUserToken(_ context.Context, t UserToken, tokenHash []byte) error {
@@ -1136,6 +1220,29 @@ func (m *Mem) UpdateTeam(_ context.Context, id uint64, name string) error {
 		return ErrNotFound
 	}
 	t.Name = name
+	m.teams[id] = t
+	return nil
+}
+
+func (m *Mem) SetTeamSuspended(_ context.Context, id uint64, suspended bool, reason string, by uint64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, ok := m.teams[id]
+	if !ok {
+		return ErrNotFound
+	}
+	if suspended {
+		if at.IsZero() {
+			at = time.Now()
+		}
+		t.SuspendedAt = &at
+		t.SuspendedReason = reason
+		t.SuspendedBy = by
+	} else {
+		t.SuspendedAt = nil
+		t.SuspendedReason = ""
+		t.SuspendedBy = 0
+	}
 	m.teams[id] = t
 	return nil
 }
@@ -1515,12 +1622,81 @@ func (m *Mem) DeleteTokensCreatedBy(_ context.Context, teamID, userID uint64) (i
 	return n, nil
 }
 
+func (m *Mem) DeleteTokensForTeam(_ context.Context, teamID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, mt := range m.tokens {
+		if net, ok := m.networks[mt.tok.NetworkUID]; ok && net.TeamID == teamID {
+			delete(m.tokens, id)
+			delete(m.tokenIdx, mt.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+// RevokeTeamNodes 删除团队全部网络的节点/路由/known_peers/节点配置/enroll
+// token（写锁即事务边界），递增 revision。返回删除的节点数。
+func (m *Mem) RevokeTeamNodes(_ context.Context, teamID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return 0, ErrNotFound
+	}
+	inTeam := make(map[uint64]bool)
+	for uid, n := range m.networks {
+		if n.TeamID == teamID {
+			inTeam[uid] = true
+		}
+	}
+	nodes := 0
+	for id, n := range m.nodes {
+		if inTeam[n.NetworkUID] {
+			delete(m.nodes, id)
+			nodes++
+		}
+	}
+	for id, c := range m.nodeConfigs {
+		if inTeam[c.networkUID] {
+			delete(m.nodeConfigs, id)
+		}
+	}
+	for id, k := range m.known {
+		if inTeam[k.NetworkUID] {
+			delete(m.known, id)
+		}
+	}
+	for id, mt := range m.tokens {
+		if inTeam[mt.tok.NetworkUID] {
+			delete(m.tokens, id)
+			delete(m.tokenIdx, mt.hash)
+		}
+	}
+	m.revision++
+	return nodes, nil
+}
+
 func (m *Mem) DeleteTeamInvitesCreatedBy(_ context.Context, teamID, userID uint64) (int, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n := 0
 	for id, mi := range m.invites {
 		if mi.inv.TeamID == teamID && mi.inv.CreatedBy == userID {
+			delete(m.invites, id)
+			delete(m.inviteID, mi.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
+func (m *Mem) DeleteTeamInvites(_ context.Context, teamID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, mi := range m.invites {
+		if mi.inv.TeamID == teamID {
 			delete(m.invites, id)
 			delete(m.inviteID, mi.hash)
 			n++
@@ -1652,6 +1828,20 @@ func (m *Mem) DeleteAPITokensForUserTeam(_ context.Context, userID, teamID uint6
 	return n, nil
 }
 
+func (m *Mem) DeleteAPITokensForTeam(_ context.Context, teamID uint64) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n := 0
+	for id, at := range m.apiTokens {
+		if at.tok.TeamID == teamID {
+			delete(m.apiTokens, id)
+			delete(m.apiTokenIdx, at.hash)
+			n++
+		}
+	}
+	return n, nil
+}
+
 func cloneAPIToken(t APIToken) APIToken {
 	if t.ExpiresAt != nil {
 		v := *t.ExpiresAt
@@ -1716,6 +1906,10 @@ func (m *Mem) DeleteUnverifiedUsersBefore(_ context.Context, before time.Time) (
 	var candidates []uint64
 	for id, u := range m.users {
 		if u.EmailVerified || !u.CreatedAt.Before(before) {
+			continue
+		}
+		if _, isAdmin := m.platformAdmins[id]; isAdmin {
+			// 平台管理员不参与未验证清理（最后一个管理员不可被隐式删除）。
 			continue
 		}
 		ownsOrg := false
@@ -1814,6 +2008,9 @@ func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	if ev.Roles == nil {
 		ev.Roles = []string{}
 	}
+	if ev.Scope == "" {
+		ev.Scope = DeriveAuditScope(ev.TeamID)
+	}
 	m.nextAudit++
 	ev.ID = m.nextAudit
 	m.audit = append(m.audit, ev)
@@ -1830,6 +2027,36 @@ func (m *Mem) ListTeamAudit(_ context.Context, teamID uint64, limit int, beforeI
 			continue
 		}
 		if beforeID > 0 && ev.ID >= beforeID {
+			continue
+		}
+		out = append(out, ev)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID > out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Mem) ListAudit(_ context.Context, f AuditFilter) ([]AuditEvent, error) {
+	limit := clampAuditLimit(f.Limit)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]AuditEvent, 0)
+	for _, ev := range m.audit {
+		if f.Scope != "" && ev.Scope != f.Scope {
+			continue
+		}
+		if f.TeamID != 0 && ev.TeamID != f.TeamID {
+			continue
+		}
+		if f.Actor != "" && ev.Actor != f.Actor {
+			continue
+		}
+		if f.Action != "" && ev.Action != f.Action {
+			continue
+		}
+		if f.BeforeID > 0 && ev.ID >= f.BeforeID {
 			continue
 		}
 		out = append(out, ev)

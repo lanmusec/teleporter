@@ -38,6 +38,7 @@ const (
 	oidcErrNotProvisioned  = "not_provisioned"
 	oidcErrAccountExists   = "account_exists"
 	oidcErrDisabled        = "disabled"
+	oidcErrTeamSuspended   = "team_suspended"
 	oidcErrLinkConflict    = "link_conflict"
 	oidcErrInternal        = "internal"
 )
@@ -568,8 +569,21 @@ func (a *authState) oidcSessionFor(ctx context.Context, userID uint64) (store.Us
 		return store.User{}, teamView{}, oidcErrDisabled, nil
 	}
 	team, err := a.pickActiveTeam(ctx, u.ID)
+	if errors.Is(err, store.ErrNotFound) || errors.Is(err, errTeamSuspended) {
+		// 平台管理员：无可用团队时仍允许登录（platform-only 会话）。
+		admin, aerr := a.store.IsPlatformAdmin(ctx, u.ID)
+		if aerr != nil {
+			return store.User{}, teamView{}, oidcErrInternal, aerr
+		}
+		if admin {
+			return u, teamView{}, "", nil
+		}
+	}
 	if errors.Is(err, store.ErrNotFound) {
 		return store.User{}, teamView{}, oidcErrNotProvisioned, nil
+	}
+	if errors.Is(err, errTeamSuspended) {
+		return store.User{}, teamView{}, oidcErrTeamSuspended, nil
 	}
 	if err != nil {
 		return store.User{}, teamView{}, oidcErrInternal, err

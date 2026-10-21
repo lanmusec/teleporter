@@ -42,8 +42,23 @@ func newGWEnv(t *testing.T, ctx context.Context, st store.Store, keyName, regAdd
 	return newGWEnvInNetwork(t, ctx, st, keyName, regAddr, "main", subnet)
 }
 
-// testTeamID 是测试用团队 ID：Mem 不做团队存在性校验。
+// testTeamID 是测试用团队 ID（seedTestTeam 创建，Mem 自增从 1 开始）：
+// Register/Sync 的团队停用检查需要真实团队记录。
 const testTeamID = 1
+
+// seedTestTeam 创建 ID=1 的测试团队（owner 用户先建）。
+func seedTestTeam(t *testing.T, st store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	uid, err := st.CreateUser(ctx, store.User{Username: "gw-test-owner"})
+	if err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	if _, err := st.CreateTeamWithOwner(ctx,
+		store.Team{Slug: "gw-test-team", Name: "GW Test", Kind: store.TeamOrg}, uid); err != nil {
+		t.Fatalf("seed team: %v", err)
+	}
+}
 
 func testVnetSpace(t *testing.T) *vnet.Pool {
 	t.Helper()
@@ -142,6 +157,7 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := store.NewMem()
+	seedTestTeam(t, st)
 	srv, err := server.New(server.Options{
 		Host: regNode.Host, Store: st,
 		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
@@ -237,6 +253,7 @@ func TestThreeGatewayMesh(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := store.NewMem()
+	seedTestTeam(t, st)
 	srv, err := server.New(server.Options{
 		Host: regNode.Host, Store: st,
 		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
@@ -350,6 +367,7 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := store.NewMem()
+	seedTestTeam(t, st)
 	if err := st.CreateNetwork(ctx, store.Network{ID: "net-b", TeamID: testTeamID}); err != nil {
 		t.Fatal(err)
 	}

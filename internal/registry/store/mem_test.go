@@ -17,6 +17,40 @@ func TestMemStore(t *testing.T) {
 	testCappedLimits(t, s)
 	testT2Behavior(t, s)
 	testIdentityBehavior(t, s)
+	testPlatformBehavior(t, s)
+	testRevokeTeamNodes(t, s)
+}
+
+// TestMemEnsureRelayConfigInsertOnly 首启种子只插入一次，后续值不被覆盖。
+func TestMemEnsureRelayConfigInsertOnly(t *testing.T) {
+	ctx := context.Background()
+	s := NewMem()
+	first := RelayConfig{Region: "seed-1", MaxReservations: 7, CircuitDurationSec: 30, CircuitDataBytes: 1 << 20}
+	created, err := s.EnsureRelayConfig(ctx, first)
+	if err != nil || !created {
+		t.Fatalf("EnsureRelayConfig(first) = %v, %v", created, err)
+	}
+	second := RelayConfig{Region: "seed-2", MaxReservations: 9, CircuitDurationSec: 60, CircuitDataBytes: 2 << 20}
+	created, err = s.EnsureRelayConfig(ctx, second)
+	if err != nil || created {
+		t.Fatalf("EnsureRelayConfig(second) = %v, %v, want false", created, err)
+	}
+	got, _ := s.GetRelayConfig(ctx)
+	if got != first {
+		t.Fatalf("relay config overwritten: %+v", got)
+	}
+	// 平台/API 修改后（source=platform），后续部署种子（重启）不得覆盖。
+	platformCfg := RelayConfig{Region: "platform", MaxReservations: 11, CircuitDurationSec: 45, CircuitDataBytes: 3 << 20}
+	if err := s.UpdateRelayConfig(ctx, platformCfg); err != nil {
+		t.Fatalf("UpdateRelayConfig: %v", err)
+	}
+	created, err = s.EnsureRelayConfig(ctx, second)
+	if err != nil || created {
+		t.Fatalf("EnsureRelayConfig(after platform update) = %v, %v, want false", created, err)
+	}
+	if got, _ := s.GetRelayConfig(ctx); got != platformCfg {
+		t.Fatalf("platform relay config overwritten by seed: %+v", got)
+	}
 }
 
 // TestMemCapsConcurrent 验证上限检查与写入在同一锁内，不会并发超限。

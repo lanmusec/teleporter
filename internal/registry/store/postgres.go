@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -819,6 +820,29 @@ func (p *Postgres) ListTokens(ctx context.Context) ([]Token, error) {
 	return out, rows.Err()
 }
 
+func (p *Postgres) GetTokenByHash(ctx context.Context, tokenHash []byte) (Token, error) {
+	var (
+		t         Token
+		createdBy sql.NullInt64
+		usedBy    []byte
+	)
+	err := p.db.QueryRowContext(ctx, `
+		SELECT id, network_uid, created_by, expires_at, uses_left, used_by, created_at
+		FROM overlink_tokens WHERE token_hash = $1`, tokenHash).
+		Scan(&t.ID, &t.NetworkUID, &createdBy, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Token{}, ErrNotFound
+	}
+	if err != nil {
+		return Token{}, fmt.Errorf("get token by hash: %w", err)
+	}
+	t.CreatedBy = uint64OrZero(createdBy)
+	if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
+		return Token{}, fmt.Errorf("decode used_by: %w", err)
+	}
+	return t, nil
+}
+
 func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
 	var (
 		t         Token
@@ -1029,12 +1053,33 @@ func (p *Postgres) UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO overlink_relay_config (id, config) VALUES (1, $1)
-		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config`, cfgJSON)
+		INSERT INTO overlink_relay_config (id, config, source) VALUES (1, $1, 'platform')
+		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, source = 'platform'`, cfgJSON)
 	if err != nil {
 		return fmt.Errorf("update relay config: %w", err)
 	}
 	return nil
+}
+
+func (p *Postgres) EnsureRelayConfig(ctx context.Context, cfg RelayConfig) (bool, error) {
+	cfgJSON, err := json.Marshal(cfg)
+	if err != nil {
+		return false, err
+	}
+	// 0006 迁移会预置系统默认行（source=default）；部署种子允许覆盖一次，
+	// 写入后标记 deployment，重启/平台修改不再覆盖。
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_relay_config (id, config, source) VALUES (1, $1, 'deployment')
+		ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, source = 'deployment'
+		WHERE overlink_relay_config.source = 'default'`, cfgJSON)
+	if err != nil {
+		return false, fmt.Errorf("ensure relay config: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 // GetAdminPasswordHash 读取 T1 遗留的 meta 管理员密码 hash。T2 迁移（0011）已
@@ -1636,6 +1681,103 @@ func (p *Postgres) TouchUserLogin(ctx context.Context, id uint64, at time.Time) 
 	return nil
 }
 
+// —— 平台管理员 ——
+
+func (p *Postgres) AddPlatformAdmin(ctx context.Context, userID, grantedBy uint64) error {
+	if userID == 0 {
+		return ErrInvalidArgument
+	}
+	var disabled bool
+	err := p.db.QueryRowContext(ctx,
+		`SELECT disabled FROM overlink_users WHERE id = $1`, userID).Scan(&disabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if disabled {
+		return ErrUserDisabled
+	}
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_platform_admins (user_id, granted_by, created_at)
+		VALUES ($1, $2, now())
+		ON CONFLICT (user_id) DO NOTHING`, userID, nullUint64(grantedBy))
+	if err != nil {
+		return fmt.Errorf("add platform admin: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+func (p *Postgres) RemovePlatformAdmin(ctx context.Context, userID uint64) error {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	// 表级排他锁串行化并发撤销，保证"最后一个平台管理员"判断与删除原子。
+	if _, err := tx.ExecContext(ctx, `LOCK TABLE overlink_platform_admins IN EXCLUSIVE MODE`); err != nil {
+		return fmt.Errorf("lock platform admins: %w", err)
+	}
+	var exists bool
+	if err := tx.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM overlink_platform_admins WHERE user_id = $1)`, userID).Scan(&exists); err != nil {
+		return err
+	}
+	if !exists {
+		return ErrNotFound
+	}
+	var count int
+	if err := tx.QueryRowContext(ctx,
+		`SELECT count(*) FROM overlink_platform_admins`).Scan(&count); err != nil {
+		return err
+	}
+	if count <= 1 {
+		return ErrLastPlatformAdmin
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM overlink_platform_admins WHERE user_id = $1`, userID); err != nil {
+		return fmt.Errorf("remove platform admin: %w", err)
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) ListPlatformAdmins(ctx context.Context) ([]PlatformAdmin, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT user_id, COALESCE(granted_by, 0), created_at
+		FROM overlink_platform_admins ORDER BY user_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []PlatformAdmin
+	for rows.Next() {
+		var a PlatformAdmin
+		if err := rows.Scan(&a.UserID, &a.GrantedBy, &a.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) IsPlatformAdmin(ctx context.Context, userID uint64) (bool, error) {
+	var ok bool
+	err := p.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM overlink_platform_admins WHERE user_id = $1)`, userID).Scan(&ok)
+	if err != nil {
+		return false, err
+	}
+	return ok, nil
+}
+
 // —— 用户令牌 ——
 
 func (p *Postgres) CreateUserToken(ctx context.Context, t UserToken, tokenHash []byte) error {
@@ -1705,15 +1847,27 @@ func (p *Postgres) DeleteUserTokens(ctx context.Context, userID uint64, kind Use
 
 // —— 团队 ——
 
+// teamColumns 与 scanTeam 的顺序一致（suspended_* 见迁移 0013）。
+const teamColumns = `id, slug, name, kind, created_by, created_at,
+	suspended_at, suspended_reason, suspended_by`
+
 func scanTeam(row scanner) (Team, error) {
 	var (
-		t         Team
-		createdBy sql.NullInt64
+		t           Team
+		createdBy   sql.NullInt64
+		suspendedAt sql.NullTime
+		suspendedBy sql.NullInt64
 	)
-	if err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Kind, &createdBy, &t.CreatedAt); err != nil {
+	if err := row.Scan(&t.ID, &t.Slug, &t.Name, &t.Kind, &createdBy, &t.CreatedAt,
+		&suspendedAt, &t.SuspendedReason, &suspendedBy); err != nil {
 		return Team{}, err
 	}
 	t.CreatedBy = uint64OrZero(createdBy)
+	if suspendedAt.Valid {
+		at := suspendedAt.Time
+		t.SuspendedAt = &at
+	}
+	t.SuspendedBy = uint64OrZero(suspendedBy)
 	return t, nil
 }
 
@@ -1837,7 +1991,7 @@ func (p *Postgres) CreateTeamWithOwnerCapped(ctx context.Context, team Team, own
 
 func (p *Postgres) GetTeam(ctx context.Context, id uint64) (Team, error) {
 	t, err := scanTeam(p.db.QueryRowContext(ctx,
-		`SELECT id, slug, name, kind, created_by, created_at FROM overlink_teams WHERE id = $1`, id))
+		`SELECT `+teamColumns+` FROM overlink_teams WHERE id = $1`, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Team{}, ErrNotFound
 	}
@@ -1849,7 +2003,8 @@ func (p *Postgres) GetTeam(ctx context.Context, id uint64) (Team, error) {
 
 func (p *Postgres) ListTeamsForUser(ctx context.Context, userID uint64) ([]Team, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT t.id, t.slug, t.name, t.kind, t.created_by, t.created_at
+		SELECT t.id, t.slug, t.name, t.kind, t.created_by, t.created_at,
+		       t.suspended_at, t.suspended_reason, t.suspended_by
 		FROM overlink_teams t
 		JOIN overlink_team_members m ON m.team_id = t.id
 		WHERE m.user_id = $1
@@ -1874,6 +2029,38 @@ func (p *Postgres) UpdateTeam(ctx context.Context, id uint64, name string) error
 	res, err := p.db.ExecContext(ctx, `UPDATE overlink_teams SET name = $2 WHERE id = $1`, id, name)
 	if err != nil {
 		return fmt.Errorf("update team: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) SetTeamSuspended(ctx context.Context, id uint64, suspended bool, reason string, by uint64, at time.Time) error {
+	var (
+		res sql.Result
+		err error
+	)
+	if suspended {
+		if at.IsZero() {
+			at = time.Now().UTC()
+		}
+		res, err = p.db.ExecContext(ctx, `
+			UPDATE overlink_teams
+			SET suspended_at = $2, suspended_reason = $3, suspended_by = $4
+			WHERE id = $1`, id, at, reason, nullUint64(by))
+	} else {
+		res, err = p.db.ExecContext(ctx, `
+			UPDATE overlink_teams
+			SET suspended_at = NULL, suspended_reason = '', suspended_by = NULL
+			WHERE id = $1`, id)
+	}
+	if err != nil {
+		return fmt.Errorf("set team suspended: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -2520,7 +2707,7 @@ func (p *Postgres) CountTeamMembers(ctx context.Context, teamID uint64) (int, er
 
 func (p *Postgres) ListTeams(ctx context.Context) ([]Team, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, slug, name, kind, created_by, created_at FROM overlink_teams ORDER BY id`)
+		`SELECT `+teamColumns+` FROM overlink_teams ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
@@ -2573,11 +2760,96 @@ func (p *Postgres) DeleteTokensCreatedBy(ctx context.Context, teamID, userID uin
 	return int(n), nil
 }
 
+func (p *Postgres) DeleteTokensForTeam(ctx context.Context, teamID uint64) (int, error) {
+	res, err := p.db.ExecContext(ctx, `
+		DELETE FROM overlink_tokens
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID)
+	if err != nil {
+		return 0, fmt.Errorf("delete team tokens: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// RevokeTeamNodes 在事务内删除团队全部网络的节点/路由/known_peers/节点配置/
+// enroll token，递增 revision；返回删除的节点数。团队不存在 → ErrNotFound。
+func (p *Postgres) RevokeTeamNodes(ctx context.Context, teamID uint64) (int, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var got uint64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	// 先清路由（含级联之外的防御）、节点配置，再删节点。
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM overlink_routes
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		return 0, fmt.Errorf("revoke team routes: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM overlink_node_config
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		return 0, fmt.Errorf("revoke team node configs: %w", err)
+	}
+	res, err := tx.ExecContext(ctx, `
+		DELETE FROM overlink_nodes
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID)
+	if err != nil {
+		return 0, fmt.Errorf("revoke team nodes: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM overlink_known_peers
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		return 0, fmt.Errorf("revoke team known peers: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM overlink_tokens
+		WHERE network_uid IN (SELECT uid FROM overlink_networks WHERE team_id = $1)`, teamID); err != nil {
+		return 0, fmt.Errorf("revoke team enroll tokens: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return 0, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
 func (p *Postgres) DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userID uint64) (int, error) {
 	res, err := p.db.ExecContext(ctx,
 		`DELETE FROM overlink_team_invites WHERE team_id = $1 AND created_by = $2`, teamID, userID)
 	if err != nil {
 		return 0, fmt.Errorf("delete invites created by user: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+func (p *Postgres) DeleteTeamInvites(ctx context.Context, teamID uint64) (int, error) {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM overlink_team_invites WHERE team_id = $1`, teamID)
+	if err != nil {
+		return 0, fmt.Errorf("delete team invites: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -2766,6 +3038,19 @@ func (p *Postgres) DeleteAPITokensForUserTeam(ctx context.Context, userID, teamI
 	return int(n), nil
 }
 
+func (p *Postgres) DeleteAPITokensForTeam(ctx context.Context, teamID uint64) (int, error) {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM overlink_api_tokens WHERE team_id = $1`, teamID)
+	if err != nil {
+		return 0, fmt.Errorf("delete api tokens for team: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
 // —— TOTP 恢复码 ——
 
 func (p *Postgres) SetUserRecoveryCodes(ctx context.Context, userID uint64, codeHashes [][]byte) error {
@@ -2827,6 +3112,7 @@ func (p *Postgres) DeleteUserRecoveryCodes(ctx context.Context, userID uint64) e
 // DeleteUnverifiedUsersBefore 删除 email_verified=false 且 created_at<before 的用户。
 // 决策与 Mem 实现一致：
 //   - 仍是任一非个人团队 owner 的用户跳过（会破坏"每团队恰 1 owner"不变量）。
+//   - 平台管理员跳过（最后一个平台管理员不可被隐式删除）。
 //   - 其拥有的个人团队连同网络级联删除（个人团队按设计单成员；未验证用户无法
 //     通过业务 API 邀请他人）。
 //   - 其余引用按外键语义处理（created_by → NULL），审计保留。
@@ -2844,6 +3130,8 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 			SELECT 1 FROM overlink_team_members m
 			JOIN overlink_teams t ON t.id = m.team_id
 			WHERE m.user_id = u.id AND m.role = 'owner' AND t.kind <> 'personal')
+		  AND NOT EXISTS (
+			SELECT 1 FROM overlink_platform_admins a WHERE a.user_id = u.id)
 		ORDER BY u.id
 		FOR UPDATE OF u`, before)
 	if err != nil {
@@ -2929,6 +3217,9 @@ func (p *Postgres) AppendAudit(ctx context.Context, ev AuditEvent) error {
 	if ev.At.IsZero() {
 		ev.At = time.Now()
 	}
+	if ev.Scope == "" {
+		ev.Scope = DeriveAuditScope(ev.TeamID)
+	}
 	roles := ev.Roles
 	if roles == nil {
 		roles = []string{}
@@ -2946,9 +3237,9 @@ func (p *Postgres) AppendAudit(ctx context.Context, ev AuditEvent) error {
 		return err
 	}
 	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO overlink_audit (at, team_id, actor_user_id, actor, roles, method, action, target, detail, ip)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-		ev.At, nullUint64(ev.TeamID), nullUint64(ev.ActorUserID), ev.Actor,
+		INSERT INTO overlink_audit (at, scope, team_id, actor_user_id, actor, roles, method, action, target, detail, ip)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		ev.At, ev.Scope, nullUint64(ev.TeamID), nullUint64(ev.ActorUserID), ev.Actor,
 		rolesJSON, ev.Method, ev.Action, ev.Target, detailJSON, ev.IP)
 	if err != nil {
 		return fmt.Errorf("append audit: %w", err)
@@ -2959,7 +3250,7 @@ func (p *Postgres) AppendAudit(ctx context.Context, ev AuditEvent) error {
 func (p *Postgres) ListTeamAudit(ctx context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error) {
 	limit = clampAuditLimit(limit)
 	q := `
-		SELECT id, at, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
+		SELECT id, at, scope, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
 		       method, action, target, detail, ip
 		FROM overlink_audit
 		WHERE team_id = $1`
@@ -2974,7 +3265,49 @@ func (p *Postgres) ListTeamAudit(ctx context.Context, teamID uint64, limit int, 
 		return nil, err
 	}
 	defer rows.Close()
+	return scanAuditRows(rows)
+}
 
+func (p *Postgres) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, error) {
+	limit := clampAuditLimit(f.Limit)
+	args := make([]any, 0, 5)
+	conds := make([]string, 0, 5)
+	add := func(cond string, v any) {
+		args = append(args, v)
+		conds = append(conds, fmt.Sprintf(cond, len(args)))
+	}
+	if f.Scope != "" {
+		add("scope = $%d", f.Scope)
+	}
+	if f.TeamID != 0 {
+		add("team_id = $%d", f.TeamID)
+	}
+	if f.Actor != "" {
+		add("actor = $%d", f.Actor)
+	}
+	if f.Action != "" {
+		add("action = $%d", f.Action)
+	}
+	if f.BeforeID > 0 {
+		add("id < $%d", f.BeforeID)
+	}
+	q := `
+		SELECT id, at, scope, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
+		       method, action, target, detail, ip
+		FROM overlink_audit`
+	if len(conds) > 0 {
+		q += " WHERE " + strings.Join(conds, " AND ")
+	}
+	q += fmt.Sprintf(` ORDER BY id DESC LIMIT %d`, limit)
+	rows, err := p.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAuditRows(rows)
+}
+
+func scanAuditRows(rows *sql.Rows) ([]AuditEvent, error) {
 	var out []AuditEvent
 	for rows.Next() {
 		var (
@@ -2982,7 +3315,7 @@ func (p *Postgres) ListTeamAudit(ctx context.Context, teamID uint64, limit int, 
 			rolesRaw  []byte
 			detailRaw []byte
 		)
-		if err := rows.Scan(&ev.ID, &ev.At, &ev.TeamID, &ev.ActorUserID, &ev.Actor, &rolesRaw,
+		if err := rows.Scan(&ev.ID, &ev.At, &ev.Scope, &ev.TeamID, &ev.ActorUserID, &ev.Actor, &rolesRaw,
 			&ev.Method, &ev.Action, &ev.Target, &detailRaw, &ev.IP); err != nil {
 			return nil, err
 		}

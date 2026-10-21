@@ -238,6 +238,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
+	if resp := s.suspendedResponse(ctx, network.TeamID); resp != nil {
+		return resp
+	}
 
 	existing, err := s.store.GetNode(ctx, remote.String())
 	hasExisting := err == nil
@@ -439,6 +442,10 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 			s.log.Debug("enroll token ignored: peer already enrolled",
 				"peer", remote.String(), "network_uid", known.NetworkUID)
 		}
+		// known-peer 路径同样先校验团队停用：停用期间不得注册（不产生消费/绑定）。
+		if resp := s.networkSuspendedResponse(ctx, known.NetworkUID); resp != nil {
+			return 0, resp
+		}
 		return known.NetworkUID, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
@@ -450,6 +457,18 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	}
 
 	sum := sha256.Sum256([]byte(token))
+	// 消费前做非消费性查找：团队已停用时直接拒绝，保证 token 配额与
+	// known_peers 绑定均不受影响。
+	pre, err := s.store.GetTokenByHash(ctx, sum[:])
+	switch {
+	case err == nil:
+		if resp := s.networkSuspendedResponse(ctx, pre.NetworkUID); resp != nil {
+			return 0, resp
+		}
+	case !errors.Is(err, store.ErrNotFound):
+		s.log.Error("lookup token", "peer", remote.String(), "err", err)
+		return 0, errResp("internal", "store failure")
+	}
 	consumed, err := s.store.ConsumeToken(ctx, sum[:], remote.String(), time.Now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -461,6 +480,10 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	case err != nil:
 		s.log.Error("consume token", "peer", remote.String(), "err", err)
 		return 0, errResp("internal", "store failure")
+	}
+	// 消费与停用检查之间的竞态兜底：已停用则不绑定 known_peers。
+	if resp := s.networkSuspendedResponse(ctx, consumed.NetworkUID); resp != nil {
+		return 0, resp
 	}
 	if err := s.store.PutKnownPeer(ctx, store.KnownPeer{
 		PeerID:          remote.String(),
@@ -512,6 +535,40 @@ func equalStrings(a, b []string) bool {
 		}
 	}
 	return true
+}
+
+// networkSuspendedResponse 按网络定位所属团队并检查停用；网络不存在时返回
+// network_not_found（与注册主流程一致）。
+func (s *Server) networkSuspendedResponse(ctx context.Context, networkUID uint64) *protocol.Response {
+	network, err := s.store.GetNetworkByUID(ctx, networkUID)
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
+	}
+	if err != nil {
+		s.log.Error("load network for suspension check", "network_uid", networkUID, "err", err)
+		return errResp("internal", "store failure")
+	}
+	return s.suspendedResponse(ctx, network.TeamID)
+}
+
+// suspendedResponse 检查网络所属团队是否被平台停用（控制面语义）：停用后
+// Register/Sync 返回 network_suspended；网关可在中心不可达时继续按缓存运行，
+// T4-A1 不承诺立即断流（硬处置须吊销节点）。
+func (s *Server) suspendedResponse(ctx context.Context, teamID uint64) *protocol.Response {
+	team, err := s.store.GetTeam(ctx, teamID)
+	if errors.Is(err, store.ErrNotFound) {
+		// 生产外键保证团队存在；缺失视为存储不一致并拒绝。
+		s.log.Error("load team for network", "team_id", teamID, "err", err)
+		return errResp("internal", "store failure")
+	}
+	if err != nil {
+		s.log.Error("load team for network", "team_id", teamID, "err", err)
+		return errResp("internal", "store failure")
+	}
+	if team.Suspended() {
+		return errResp("network_suspended", fmt.Sprintf("team %d is suspended", teamID))
+	}
+	return nil
 }
 
 func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {
@@ -657,6 +714,9 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 	if err != nil {
 		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
+	}
+	if resp := s.suspendedResponse(ctx, network.TeamID); resp != nil {
+		return resp
 	}
 
 	routes, err := s.store.Routes(ctx)

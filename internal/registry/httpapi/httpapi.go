@@ -97,6 +97,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerAPITokenRoutes(mux, authState, log)
 	registerTOTPRoutes(mux, authState, log)
 	registerPasswordResetRoutes(mux, authState, log)
+	registerPlatformRoutes(mux, authState, log)
 
 	// —— 中继（列表全局只读；配置 saas 禁用）——
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
@@ -116,7 +117,8 @@ func Handler(opts Options) (http.Handler, error) {
 
 	mux.HandleFunc("GET /v1/relays/config", func(w http.ResponseWriter, r *http.Request) {
 		if authState.mode == ModeSaaS {
-			// saas 以部署配置 relay_config 为唯一权威。
+			// saas 中继配置由平台 API/DB 管理（/v1/platform/relays/config），
+			// 租户端点不暴露。
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 			return
 		}

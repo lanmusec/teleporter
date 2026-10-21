@@ -200,6 +200,19 @@ func TestSeedRelayConfig(t *testing.T) {
 		t.Fatalf("relay config = %+v, %v", rc, err)
 	}
 
+	// DB/平台修改后重启（再次 seed）不得覆盖；部署配置变更被忽略。
+	platformCfg := store.RelayConfig{Region: "platform-set", MaxReservations: 12, CircuitDurationSec: 90, CircuitDataBytes: 2 << 20}
+	if err := st.UpdateRelayConfig(ctx, platformCfg); err != nil {
+		t.Fatal(err)
+	}
+	cfg.RelayConfig = RelayConfig{Region: "changed-deploy", MaxReservations: 3, CircuitDurationSec: 30, CircuitDataBytes: 1 << 10}
+	if err := seedRelayConfig(ctx, st, cfg, testLogger()); err != nil {
+		t.Fatal(err)
+	}
+	if rc, _ := st.GetRelayConfig(ctx); rc != platformCfg {
+		t.Fatalf("restart overwrote relay config: %+v, want %+v", rc, platformCfg)
+	}
+
 	// private 不写入。
 	priv := store.NewMem()
 	if err := seedRelayConfig(ctx, priv, &Config{DeploymentMode: "private", RelayConfig: cfg.RelayConfig}, testLogger()); err != nil {
@@ -373,5 +386,54 @@ func TestLoadFileDeploymentConfig(t *testing.T) {
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)
+	}
+}
+
+// TestBootstrapPlatformAdminSeed 平台管理员配置只在 users 表为空的首启种子；
+// 存量部署（已有用户）重启不重复授予，忽略配置变更。
+func TestBootstrapPlatformAdminSeed(t *testing.T) {
+	ctx := context.Background()
+	st := store.NewMem()
+	cfg := &Config{
+		DeploymentMode:     "saas",
+		AdminUser:          "root",
+		AdminPassword:      "secret123",
+		PlatformAdminUsers: []string{"root", "ghost"},
+	}
+	if err := bootstrap(ctx, st, cfg, testLogger()); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	u, err := st.GetUserByUsernameOrEmail(ctx, "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := st.IsPlatformAdmin(ctx, u.ID); err != nil || !ok {
+		t.Fatalf("seeded platform admin = %v, %v", ok, err)
+	}
+	admins, _ := st.ListPlatformAdmins(ctx)
+	if len(admins) != 1 || admins[0].UserID != u.ID || admins[0].GrantedBy != u.ID {
+		t.Fatalf("admins = %+v", admins)
+	}
+
+	// 存量部署：bootstrap 提前返回，不再读取 platform_admin_users。
+	otherID, err := st.CreateUser(ctx, store.User{Username: "other-admin", Email: "other@example.com"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.AddPlatformAdmin(ctx, otherID, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RemovePlatformAdmin(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	cfg2 := &Config{DeploymentMode: "saas", PlatformAdminUsers: []string{"root"}}
+	if err := bootstrap(ctx, st, cfg2, testLogger()); err != nil {
+		t.Fatalf("second bootstrap: %v", err)
+	}
+	if ok, _ := st.IsPlatformAdmin(ctx, u.ID); ok {
+		t.Fatal("platform_admin_users re-granted on existing deployment")
+	}
+	if admins, _ := st.ListPlatformAdmins(ctx); len(admins) != 1 || admins[0].UserID != otherID {
+		t.Fatalf("platform admins changed on restart: %+v", admins)
 	}
 }

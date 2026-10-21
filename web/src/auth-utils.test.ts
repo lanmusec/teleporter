@@ -10,6 +10,7 @@ import {
   inviteRoleOptions,
   isCurrentMember,
   isOwnerRole,
+  landingPath,
   loginErrorMessage,
   normalizeMember,
   oidcErrorMessage,
@@ -17,6 +18,7 @@ import {
   recoveryCodesText,
   roleLabel,
 } from './auth-utils'
+import type { AuthResponse } from './types'
 
 describe('parseFragmentToken', () => {
   it('reads a raw token from the fragment', () => {
@@ -77,6 +79,37 @@ describe('oidcErrorMessage', () => {
     expect(oidcErrorMessage('')).toBe('')
     expect(oidcErrorMessage(null)).toBe('')
     expect(oidcErrorMessage('unknown_code')).toBe('企业登录失败，请稍后重试')
+  })
+})
+
+describe('landingPath', () => {
+  const team = { id: 7, name: 'ops', kind: 'org' as const, role: 'owner' as const }
+
+  it('routes platform admins without an active team to /platform', () => {
+    expect(landingPath({ platform_admin: true }, null)).toBe('/platform')
+    expect(landingPath({ platform_admin: true }, undefined)).toBe('/platform')
+  })
+
+  it('keeps tenant users and team-backed admins on the tenant home', () => {
+    expect(landingPath({ platform_admin: false }, null)).toBe('/')
+    expect(landingPath(null, null)).toBe('/')
+    expect(landingPath(undefined, undefined)).toBe('/')
+    expect(landingPath({ platform_admin: true }, team)).toBe('/')
+  })
+
+  it('accepts an AuthResponse whose active_team is null and teams is omitted', () => {
+    const res: AuthResponse = {
+      user: {
+        id: 1,
+        username: 'admin',
+        email_verified: true,
+        must_change_password: false,
+        platform_admin: true,
+      },
+      active_team: null,
+    }
+    expect(res.teams).toBeUndefined()
+    expect(landingPath(res.user, res.active_team)).toBe('/platform')
   })
 })
 

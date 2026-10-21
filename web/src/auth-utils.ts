@@ -1,5 +1,5 @@
 import { ApiError } from './api'
-import type { AuthUser, TeamMember, TeamRole } from './types'
+import type { AuthUser, Team, TeamMember, TeamRole } from './types'
 
 export const INVITE_TOKEN_KEY = 'overlink_invite_token'
 
@@ -57,6 +57,15 @@ export function oidcErrorMessage(code?: string | null): string {
   const key = (code ?? '').trim().toLowerCase().replace(/\s+/g, '_')
   if (!key) return ''
   return OIDC_ERROR_TEXT[key] ?? '企业登录失败，请稍后重试'
+}
+
+// 登录后的默认落地页：无可用团队的平台管理员只能进入平台控制台；
+// 其余用户（包括有团队的平台管理员）仍进租户控制台。
+export function landingPath(
+  user: Pick<AuthUser, 'platform_admin'> | null | undefined,
+  activeTeam: Pick<Team, 'id'> | null | undefined,
+): '/platform' | '/' {
+  return !activeTeam && user?.platform_admin === true ? '/platform' : '/'
 }
 
 export function roleLabel(role?: TeamRole | null): string {

@@ -48,15 +48,7 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		}
 		out := make([]auditEventView, 0, len(events))
 		for _, ev := range events {
-			roles := ev.Roles
-			if roles == nil {
-				roles = []string{}
-			}
-			out = append(out, auditEventView{
-				ID: ev.ID, At: ev.At, Actor: ev.Actor, ActorUserID: ev.ActorUserID,
-				Roles: roles, Method: ev.Method, Action: ev.Action,
-				Target: ev.Target, Detail: ev.Detail, IP: ev.IP,
-			})
+			out = append(out, viewAuditEvent(ev))
 		}
 		body := map[string]any{"events": out}
 		// 满页时提示下一页游标（前端以最后一条 id 作为 before_id）。
@@ -81,6 +73,8 @@ func clampViewLimit(limit int) int {
 type auditEventView struct {
 	ID          uint64         `json:"id"`
 	At          time.Time      `json:"at"`
+	Scope       string         `json:"scope"`
+	TeamID      uint64         `json:"team_id,omitempty"`
 	Actor       string         `json:"actor"`
 	ActorUserID uint64         `json:"actor_user_id,omitempty"`
 	Roles       []string       `json:"roles"`
@@ -89,6 +83,23 @@ type auditEventView struct {
 	Target      string         `json:"target"`
 	Detail      map[string]any `json:"detail,omitempty"`
 	IP          string         `json:"ip,omitempty"`
+}
+
+// viewAuditEvent 统一团队/平台审计响应形状（scope 由存储回填）。
+func viewAuditEvent(ev store.AuditEvent) auditEventView {
+	roles := ev.Roles
+	if roles == nil {
+		roles = []string{}
+	}
+	scope := ev.Scope
+	if scope == "" {
+		scope = store.DeriveAuditScope(ev.TeamID)
+	}
+	return auditEventView{
+		ID: ev.ID, At: ev.At, Scope: scope, TeamID: ev.TeamID,
+		Actor: ev.Actor, ActorUserID: ev.ActorUserID, Roles: roles,
+		Method: ev.Method, Action: ev.Action, Target: ev.Target, Detail: ev.Detail, IP: ev.IP,
+	}
 }
 
 // audit 追加一条团队维度审计（操作者取当前会话；失败仅记日志，不阻断业务）。
@@ -155,6 +166,27 @@ func (a *authState) appendAudit(ctx context.Context, ev store.AuditEvent) {
 	if err := a.store.AppendAudit(cctx, ev); err != nil {
 		a.log.Warn("append audit", "action", ev.Action, "err", err)
 	}
+}
+
+// auditPlatform 追加一条平台作用域审计（TeamID=0、scope=platform；不记录
+// 任何 secret/TOTP/恢复码）。失败仅记日志，不阻断业务。
+func (a *authState) auditPlatform(r *http.Request, action, target string, detail map[string]any) {
+	ev := store.AuditEvent{
+		Scope:  "platform",
+		Method: r.Method,
+		Action: action,
+		Target: target,
+		Detail: detail,
+		IP:     clientIP(r),
+	}
+	if si, ok := sessionFrom(r); ok {
+		ev.ActorUserID = si.User.ID
+		ev.Actor = si.User.Username
+		ev.Roles = []string{"platform_admin"}
+	} else {
+		ev.Actor = "system"
+	}
+	a.appendAudit(r.Context(), ev)
 }
 
 func auditTargetUser(id uint64) string { return fmt.Sprintf("user:%d", id) }

@@ -37,8 +37,9 @@ type SMTPConfig struct {
 	From string `yaml:"from"`
 }
 
-// RelayConfig 是 saas 部署的权威中继配置（启动时同步到 store）；
-// private 以 store/API 为权威。
+// RelayConfig 是 saas 部署的中继首启种子（仅当配置行缺失或仍为迁移预置
+// 默认 source=default 时写入一次）；此后 DB/平台 API 为唯一权威，
+// 重启/配置变更不覆盖。
 type RelayConfig struct {
 	Region             string `yaml:"region"`
 	MaxReservations    uint32 `yaml:"max_reservations"`
@@ -84,6 +85,15 @@ type Config struct {
 	AdminPassword     string `yaml:"admin_password"`
 	AdminPasswordHash string `yaml:"admin_password_hash"`
 	AdminCookieSecure bool   `yaml:"admin_cookie_secure"`
+
+	// PlatformAdminUsers 仅在 users 表为空的首启（admin bootstrap 之后）种子为
+	// 平台管理员。存量部署永远忽略该配置（平台权限以 DB/CLI 为权威）。
+	PlatformAdminUsers []string `yaml:"platform_admin_users"`
+
+	// PlatformStepUpSecret 是平台 step-up 签名 Cookie 的 HMAC 共享密钥
+	// （hex 或 base64，至少 16 字节）。HA 部署必须所有实例配置相同值；
+	// 留空时每实例随机生成（写入告警，仅适合单实例）。
+	PlatformStepUpSecret string `yaml:"platform_stepup_secret"`
 }
 
 type file struct {
@@ -149,6 +159,11 @@ func (c *Config) Validate() error {
 	}
 	if err := c.validateOIDC(); err != nil {
 		return err
+	}
+	if strings.TrimSpace(c.PlatformStepUpSecret) != "" {
+		if _, err := httpapi.ParsePlatformStepUpSecret(c.PlatformStepUpSecret); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -363,9 +378,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Store: st,
 		Log:   log,
 		Auth: httpapi.AuthConfig{
-			Mode:          httpapi.DeploymentMode(cfg.deploymentMode()),
-			PublicBaseURL: cfg.PublicBaseURL,
-			CookieSecure:  cfg.AdminCookieSecure,
+			Mode:                 httpapi.DeploymentMode(cfg.deploymentMode()),
+			PublicBaseURL:        cfg.PublicBaseURL,
+			CookieSecure:         cfg.AdminCookieSecure,
+			PlatformStepUpSecret: cfg.PlatformStepUpSecret,
 			SMTP: httpapi.SMTPConfig{
 				Host: cfg.SMTP.Host,
 				Port: cfg.SMTP.Port,

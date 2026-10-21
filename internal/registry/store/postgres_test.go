@@ -36,6 +36,7 @@ func TestPostgresStore(t *testing.T) {
 	if _, err := p.db.ExecContext(ctx,
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
+			overlink_platform_admins,
 			overlink_users, overlink_user_tokens, overlink_user_recovery_codes, overlink_user_identities,
 			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
 			RESTART IDENTITY CASCADE;
@@ -46,6 +47,8 @@ func TestPostgresStore(t *testing.T) {
 	testCappedLimits(t, p)
 	testT2Behavior(t, p)
 	testIdentityBehavior(t, p)
+	testPlatformBehavior(t, p)
+	testRevokeTeamNodes(t, p)
 }
 
 // TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。
@@ -567,5 +570,64 @@ func TestPostgresDeleteUnverifiedUsersBefore(t *testing.T) {
 	}
 	if _, err := p.GetTeam(ctx, orgTeamID); err != nil {
 		t.Fatalf("org team removed: %v", err)
+	}
+}
+
+// TestPostgresEnsureRelayConfigSource 验证 0006 预置默认行（source=default）
+// 可被部署种子覆盖一次；之后重启种子/平台 API 修改均不被覆盖。
+func TestPostgresEnsureRelayConfigSource(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	// 复原 0006 迁移预置行：不写 source，验证 0013 的列默认值为 default。
+	if _, err := p.db.ExecContext(ctx, `
+		DELETE FROM overlink_relay_config;
+		INSERT INTO overlink_relay_config (id, config)
+		VALUES (1, '{"region":"default","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'::jsonb)`); err != nil {
+		t.Fatalf("reset relay config: %v", err)
+	}
+	var source string
+	if err := p.db.QueryRowContext(ctx, `SELECT source FROM overlink_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "default" {
+		t.Fatalf("migration default source = %q, %v, want default", source, err)
+	}
+
+	seed := RelayConfig{Region: "deploy-1", MaxReservations: 12, CircuitDurationSec: 90, CircuitDataBytes: 2 << 20}
+	created, err := p.EnsureRelayConfig(ctx, seed)
+	if err != nil || !created {
+		t.Fatalf("EnsureRelayConfig(seed) = %v, %v, want true", created, err)
+	}
+	if got, _ := p.GetRelayConfig(ctx); got != seed {
+		t.Fatalf("relay config after seed = %+v, want %+v", got, seed)
+	}
+
+	// 重启（部署配置变化）不得覆盖已应用的种子。
+	changed := RelayConfig{Region: "deploy-2", MaxReservations: 3, CircuitDurationSec: 30, CircuitDataBytes: 1 << 20}
+	created, err = p.EnsureRelayConfig(ctx, changed)
+	if err != nil || created {
+		t.Fatalf("EnsureRelayConfig(restart) = %v, %v, want false", created, err)
+	}
+	if got, _ := p.GetRelayConfig(ctx); got != seed {
+		t.Fatalf("restart seed overwrote deployment seed: %+v", got)
+	}
+
+	// 平台 API 修改（source=platform）后，重启种子同样不得覆盖。
+	platform := RelayConfig{Region: "platform", MaxReservations: 11, CircuitDurationSec: 45, CircuitDataBytes: 3 << 20}
+	if err := p.UpdateRelayConfig(ctx, platform); err != nil {
+		t.Fatalf("UpdateRelayConfig: %v", err)
+	}
+	created, err = p.EnsureRelayConfig(ctx, changed)
+	if err != nil || created {
+		t.Fatalf("EnsureRelayConfig(after platform update) = %v, %v, want false", created, err)
+	}
+	if got, _ := p.GetRelayConfig(ctx); got != platform {
+		t.Fatalf("platform relay config overwritten by seed: %+v", got)
+	}
+	if err := p.db.QueryRowContext(ctx, `SELECT source FROM overlink_relay_config WHERE id = 1`).Scan(&source); err != nil || source != "platform" {
+		t.Fatalf("source after platform update = %q, %v", source, err)
 	}
 }

@@ -2,6 +2,7 @@ package registry
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -127,9 +128,46 @@ Recovery: run 'olreg admin reset-password --user <username>' offline, then resta
 	if err := st.SetAdminPasswordHash(ctx, ""); err != nil {
 		return fmt.Errorf("bootstrap: clear meta admin_password_hash after bootstrap: %w", err)
 	}
+	// 平台管理员配置种子只在此处（users 表原本为空的首启）生效；存量部署由
+	// CLI/平台 API 管理，重启不会重复授予。
+	if err := seedPlatformAdmins(ctx, st, cfg.PlatformAdminUsers, userID, log); err != nil {
+		return err
+	}
 	log.Info("bootstrap admin created",
 		"user", u.Username, "user_id", userID, "team_id", teamID,
 		"created_team", createdTeam, "email_verified", u.EmailVerified)
+	return nil
+}
+
+// seedPlatformAdmins 把配置中的用户名授予平台管理员（首启专用）。未知/已禁用
+// 用户跳过并告警，避免因可选种子配置阻断启动；已授予视为幂等成功。
+func seedPlatformAdmins(ctx context.Context, st store.Store, names []string, grantedBy uint64, log *slog.Logger) error {
+	for _, raw := range names {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			continue
+		}
+		u, err := st.GetUserByUsernameOrEmail(ctx, name)
+		if errors.Is(err, store.ErrNotFound) {
+			log.Warn("platform_admin_users: user not found; skipped", "user", name)
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("bootstrap: resolve platform_admin_users %q: %w", name, err)
+		}
+		if err := st.AddPlatformAdmin(ctx, u.ID, grantedBy); err != nil {
+			switch {
+			case errors.Is(err, store.ErrExists):
+				continue
+			case errors.Is(err, store.ErrUserDisabled):
+				log.Warn("platform_admin_users: user disabled; skipped", "user", name)
+				continue
+			default:
+				return fmt.Errorf("bootstrap: grant platform admin %q: %w", name, err)
+			}
+		}
+		log.Info("platform admin seeded from config", "user", u.Username, "user_id", u.ID)
+	}
 	return nil
 }
 
@@ -212,13 +250,13 @@ func ValidateStartupState(ctx context.Context, st store.Store, cfg *Config) erro
 	return validateStartupState(ctx, st, cfg)
 }
 
-// seedRelayConfig 在 saas 下把部署配置 relay_config 写为 store 唯一权威。
+// seedRelayConfig 在 saas 下把部署配置 relay_config 作为首启种子写入 store：
+// 仅当配置行缺失或仍为迁移预置的系统默认（source=default）时写入一次；
+// 之后 DB/平台 API 为唯一权威，重启不得覆盖。
 func seedRelayConfig(ctx context.Context, st store.Store, cfg *Config, log *slog.Logger) error {
 	if cfg.deploymentMode() != "saas" {
 		return nil
 	}
-	// saas 以部署配置为唯一权威：即使未配置 relay_config 也覆盖为系统默认，
-	// 避免继承上一次部署/private 时期遗留的自定义值。
 	rc := store.SystemDefaultRelayConfig()
 	if cfg.RelayConfig.Region != "" {
 		rc.Region = cfg.RelayConfig.Region
@@ -232,9 +270,23 @@ func seedRelayConfig(ctx context.Context, st store.Store, cfg *Config, log *slog
 	if cfg.RelayConfig.CircuitDataBytes != 0 {
 		rc.CircuitDataBytes = cfg.RelayConfig.CircuitDataBytes
 	}
-	if err := st.UpdateRelayConfig(ctx, rc); err != nil {
+	created, err := st.EnsureRelayConfig(ctx, rc)
+	if err != nil {
 		return fmt.Errorf("seed relay_config: %w", err)
 	}
-	log.Info("relay config seeded from deployment config", "region", rc.Region)
+	if created {
+		log.Info("relay config seeded from deployment config", "region", rc.Region)
+		return nil
+	}
+	cur, err := st.GetRelayConfig(ctx)
+	if err != nil {
+		return fmt.Errorf("seed relay_config: read existing: %w", err)
+	}
+	if cur != rc {
+		log.Warn("relay_config already present in store; deployment config ignored (DB/platform API authoritative)",
+			"store_region", cur.Region, "deployment_region", rc.Region)
+	} else {
+		log.Info("relay_config already present in store; deployment config ignored")
+	}
 	return nil
 }

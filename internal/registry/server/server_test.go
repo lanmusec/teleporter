@@ -30,8 +30,8 @@ type testEnv struct {
 	store   *store.Mem
 }
 
-// testTeamID 是测试用团队 ID：Mem 不做团队存在性校验，认证关闭的协议测试
-// 只要求 TeamID 非零。
+// testTeamID 是测试用团队 ID（newTestEnv 首启创建，Mem 自增从 1 开始）：
+// 认证关闭的协议测试只要求 TeamID 非零，但停用语义需要真实团队记录。
 const testTeamID = 1
 
 func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
@@ -51,6 +51,15 @@ func newTestEnv(t *testing.T, ttl time.Duration) *testEnv {
 		t.Fatal(err)
 	}
 	st := store.NewMem()
+	// 种子团队 ID=1，供 Register/Sync 的团队停用检查使用。
+	ownerID, err := st.CreateUser(context.Background(), store.User{Username: "test-owner"})
+	if err != nil {
+		t.Fatalf("seed owner: %v", err)
+	}
+	if _, err := st.CreateTeamWithOwner(context.Background(),
+		store.Team{Slug: "test-team", Name: "Test Team", Kind: store.TeamOrg}, ownerID); err != nil {
+		t.Fatalf("seed team: %v", err)
+	}
 	srv, err := New(Options{
 		Host:       node.Host,
 		Store:      st,
@@ -682,5 +691,127 @@ func TestNetworkIsolation(t *testing.T) {
 	}
 	if n := len(syncB.GetSync().Acl); n != 1 || syncB.GetSync().Acl[0].Protocol != "any" {
 		t.Fatalf("net-b sync acl = %+v, want 仅本网 any 规则", syncB.GetSync().Acl)
+	}
+}
+
+// TestSuspendedTeamRejectsRegisterAndSync 覆盖 T4-A1 控制面停用：团队停用后
+// Register/Sync 返回 network_suspended；恢复后重新注册/同步成功（会话/令牌
+// 撤销属 HTTP 层，见 httpapi 平台测试）。
+func TestSuspendedTeamRejectsRegisterAndSync(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, _ := newTestClient(t, env)
+	ctx := context.Background()
+	var regErr *regclient.RegistryError
+
+	resp, err := cli.Register(ctx, regclient.Params{
+		EnrollToken:      env.mintToken(t, "net-a"),
+		ReachableSubnets: []string{"192.168.1.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("initial register: %v", err)
+	}
+	if err := env.store.SetTeamSuspended(ctx, testTeamID, true, "abuse", 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	_, err = cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "network_suspended" {
+		t.Fatalf("register suspended = %v, want network_suspended", err)
+	}
+	_, err = cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{
+		Sync: &protocol.SyncReq{SinceRevision: resp.Revision},
+	}})
+	if !errors.As(err, &regErr) || regErr.Code != "network_suspended" {
+		t.Fatalf("sync suspended = %v, want network_suspended", err)
+	}
+	// 停用不删除节点/路由；恢复后按 known peer 重新注册并同步。
+	if err := env.store.SetTeamSuspended(ctx, testTeamID, false, "", 0, time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.1.0/24"}}); err != nil {
+		t.Fatalf("register after resume: %v", err)
+	}
+	if _, err := cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{
+		Sync: &protocol.SyncReq{},
+	}}); err != nil {
+		t.Fatalf("sync after resume: %v", err)
+	}
+}
+
+// TestSuspendedTeamEnrollmentDoesNotConsumeToken 停用团队在注册解析阶段即拒绝：
+// 不消耗 enroll token，也不创建 known_peers 绑定。
+func TestSuspendedTeamEnrollmentDoesNotConsumeToken(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, cliNode := newTestClient(t, env)
+	ctx := context.Background()
+	tok := env.mintToken(t, "net-a")
+	if err := env.store.SetTeamSuspended(ctx, testTeamID, true, "abuse", 1, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var regErr *regclient.RegistryError
+	_, err := cli.Register(ctx, regclient.Params{
+		EnrollToken:      tok,
+		ReachableSubnets: []string{"192.168.1.0/24"},
+	})
+	if !errors.As(err, &regErr) || regErr.Code != "network_suspended" {
+		t.Fatalf("register suspended team = %v, want network_suspended", err)
+	}
+	sum := sha256.Sum256([]byte(tok))
+	pre, err := env.store.GetTokenByHash(ctx, sum[:])
+	if err != nil {
+		t.Fatalf("token disappeared: %v", err)
+	}
+	if pre.UsesLeft != 100 || len(pre.UsedBy) != 0 {
+		t.Fatalf("token consumed on suspended team: %+v", pre)
+	}
+	if _, err := env.store.GetKnownPeer(ctx, cliNode.Host.ID().String()); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("known peer bound on suspended team: %v", err)
+	}
+}
+
+// TestRevokeTeamNodesRejectsReRegister 显式硬处置后：节点/路由/known_peers/
+// enroll token 全部清除，网关重注册被拒（须新 token）。
+func TestRevokeTeamNodesRejectsReRegister(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	cli, cliNode := newTestClient(t, env)
+	tok := env.mintToken(t, "revoke-net")
+	if _, err := cli.Register(ctx, regclient.Params{
+		EnrollToken:      tok,
+		ReachableSubnets: []string{"192.168.77.0/24"},
+	}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	peerID := cliNode.Host.ID().String()
+	if _, err := env.store.GetKnownPeer(ctx, peerID); err != nil {
+		t.Fatalf("known peer after register: %v", err)
+	}
+
+	n, err := env.store.RevokeTeamNodes(ctx, testTeamID)
+	if err != nil || n != 1 {
+		t.Fatalf("RevokeTeamNodes = %d, %v; want 1, nil", n, err)
+	}
+	if nodes, _ := env.store.ListNodes(ctx); len(nodes) != 0 {
+		t.Fatalf("nodes after revoke = %+v", nodes)
+	}
+	if routes, _ := env.store.Routes(ctx); len(routes) != 0 {
+		t.Fatalf("routes after revoke = %+v", routes)
+	}
+	if known, _ := env.store.ListKnownPeers(ctx); len(known) != 0 {
+		t.Fatalf("known peers after revoke = %+v", known)
+	}
+
+	var regErr *regclient.RegistryError
+	// 无 token 重注册 → not_enrolled（known_peers 已删）。
+	_, err = cli.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.77.0/24"}})
+	if !errors.As(err, &regErr) || regErr.Code != "not_enrolled" {
+		t.Fatalf("re-register after revoke = %v, want not_enrolled", err)
+	}
+	// 旧 enroll token 一并撤销 → token_invalid。
+	_, err = cli.Register(ctx, regclient.Params{
+		EnrollToken:      tok,
+		ReachableSubnets: []string{"192.168.77.0/24"},
+	})
+	if !errors.As(err, &regErr) || regErr.Code != "token_invalid" {
+		t.Fatalf("register with revoked token = %v, want token_invalid", err)
 	}
 }

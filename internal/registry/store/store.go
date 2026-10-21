@@ -251,12 +251,27 @@ func memberRoleValid(r TeamRole) bool {
 	return r == RoleAdmin || r == RoleOperator || r == RoleViewer
 }
 
+// Team 团队（租户）。SuspendedAt 非 nil 表示团队已被平台停用（控制面语义：
+// 撤销会话/API Token/邀请，协议 Register/Sync 拒绝；不承诺数据面立即断流）。
 type Team struct {
-	ID        uint64    `json:"id"`
-	Slug      string    `json:"slug"`
-	Name      string    `json:"name"`
-	Kind      TeamKind  `json:"kind"`
-	CreatedBy uint64    `json:"created_by,omitempty"`
+	ID              uint64     `json:"id"`
+	Slug            string     `json:"slug"`
+	Name            string     `json:"name"`
+	Kind            TeamKind   `json:"kind"`
+	CreatedBy       uint64     `json:"created_by,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	SuspendedAt     *time.Time `json:"suspended_at,omitempty"`
+	SuspendedReason string     `json:"suspended_reason,omitempty"`
+	SuspendedBy     uint64     `json:"suspended_by,omitempty"`
+}
+
+// Suspended 报告团队是否已停用。
+func (t Team) Suspended() bool { return t.SuspendedAt != nil }
+
+// PlatformAdmin 是平台管理员授权记录（平台权限与团队角色完全分离）。
+type PlatformAdmin struct {
+	UserID    uint64    `json:"user_id"`
+	GrantedBy uint64    `json:"granted_by,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
@@ -302,10 +317,13 @@ type APIToken struct {
 }
 
 // AuditEvent 是一条 append-only 审计记录（T1 由恢复 CLI 写入；HTTP 审计为 T2）。
-// TeamID=0 表示账户级事件。ID 由存储分配（单调递增），用于团队审计分页。
+// TeamID=0 表示账户级事件。Scope 取值 team/account/platform；写入时为空则按
+// TeamID 推导（非 0=team，0=account），平台事件显式写 platform。
+// ID 由存储分配（单调递增），用于团队/平台审计分页。
 type AuditEvent struct {
 	ID          uint64         `json:"id"`
 	At          time.Time      `json:"at"`
+	Scope       string         `json:"scope,omitempty"`
 	TeamID      uint64         `json:"team_id,omitempty"`
 	ActorUserID uint64         `json:"actor_user_id,omitempty"`
 	Actor       string         `json:"actor"`
@@ -315,6 +333,24 @@ type AuditEvent struct {
 	Target      string         `json:"target"`
 	Detail      map[string]any `json:"detail,omitempty"`
 	IP          string         `json:"ip"`
+}
+
+// AuditFilter 是跨团队/平台审计查询条件（零值字段不参与过滤）。
+type AuditFilter struct {
+	Scope    string // team|account|platform；空 = 全部
+	TeamID   uint64
+	Actor    string
+	Action   string
+	Limit    int
+	BeforeID uint64
+}
+
+// DeriveAuditScope 按 TeamID 推导缺省审计 scope（平台事件必须显式写 platform）。
+func DeriveAuditScope(teamID uint64) string {
+	if teamID != 0 {
+		return "team"
+	}
+	return "account"
 }
 
 var ErrNotFound = errors.New("store: not found")
@@ -344,6 +380,9 @@ var ErrUserDisabled = errors.New("store: user is disabled")
 // ErrLimit 表示已达到硬上限（团队/成员/网络/enroll token 等）。
 // 上限检查与写入在同一事务/锁内完成，调用方直接返回该错误即可。
 var ErrLimit = errors.New("store: limit exceeded")
+
+// ErrLastPlatformAdmin 表示撤销会移除最后一个平台管理员（原子校验）。
+var ErrLastPlatformAdmin = errors.New("store: last platform admin cannot be removed")
 
 // normalizeEmail 统一小写并去空白；空值表示未设置邮箱。
 func normalizeEmail(email string) string {
@@ -402,7 +441,13 @@ type Store interface {
 
 	// GetRelayConfig 返回中心中继业务配置（未设置时回退系统默认）。
 	GetRelayConfig(ctx context.Context) (RelayConfig, error)
+	// UpdateRelayConfig 写入平台/私有管理员配置（source=platform）；
+	// 此后部署配置种子（EnsureRelayConfig）不得覆盖。
 	UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error
+	// EnsureRelayConfig 应用部署配置首启种子：仅当配置行缺失或仍为迁移预置
+	// 的系统默认（source=default）时写入（source=deployment），返回是否写入。
+	// 已有部署种子/平台修改绝不被覆盖。
+	EnsureRelayConfig(ctx context.Context, cfg RelayConfig) (bool, error)
 
 	// PutNode 写入/替换节点记录并递增 revision，返回新 revision。
 	PutNode(ctx context.Context, n Node) (uint64, error)
@@ -432,6 +477,9 @@ type Store interface {
 	CreateTokenCapped(ctx context.Context, teamID uint64, t Token, tokenHash []byte, max int) error
 	// ListTokens 返回全部令牌（不含 hash 与明文）。
 	ListTokens(ctx context.Context) ([]Token, error)
+	// GetTokenByHash 按 hash 读取令牌但不消费（用于消费前的团队停用检查）；
+	// 未知/已吊销 → ErrNotFound。过期/耗尽分类仍由 ConsumeToken 判定。
+	GetTokenByHash(ctx context.Context, tokenHash []byte) (Token, error)
 	// ConsumeToken 按 hash 原子扣减一次使用并追加使用 PeerID。
 	// 未知/已吊销 → ErrNotFound；过期 → ErrTokenExpired；耗尽 → ErrTokenExhausted。
 	ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error)
@@ -451,6 +499,17 @@ type Store interface {
 	// DeleteACL 删除规则并递增 revision；不存在返回 ErrNotFound。
 	DeleteACL(ctx context.Context, id uint64) (uint64, error)
 	ListACL(ctx context.Context) ([]acl.Rule, error)
+
+	// —— 平台管理员（平台权限，与团队角色分离；GrantedBy=0 表示 CLI/system）——
+
+	// AddPlatformAdmin 授予平台管理员；用户不存在 → ErrNotFound，已禁用 →
+	// ErrUserDisabled，已是平台管理员 → ErrExists。
+	AddPlatformAdmin(ctx context.Context, userID, grantedBy uint64) error
+	// RemovePlatformAdmin 撤销平台管理员；不存在 → ErrNotFound，撤销会移除最后
+	// 一个平台管理员 → ErrLastPlatformAdmin（计数与删除在同一事务/锁内）。
+	RemovePlatformAdmin(ctx context.Context, userID uint64) error
+	ListPlatformAdmins(ctx context.Context) ([]PlatformAdmin, error)
+	IsPlatformAdmin(ctx context.Context, userID uint64) (bool, error)
 
 	// —— 用户（全局个人身份）——
 
@@ -520,6 +579,9 @@ type Store interface {
 	// DeleteTeam 删除团队（须无网络、无未使用的邀请、除 owner 外无其他成员）；
 	// 成员/邀请/API Token 级联删除。检查在团队行锁内完成，避免与并发成员变更竞态。
 	DeleteTeam(ctx context.Context, id uint64) error
+	// SetTeamSuspended 设置/解除团队停用；suspended=true 时写入 at（零值取当前
+	// 时间）、reason、by，false 时清空三列。团队不存在 → ErrNotFound。
+	SetTeamSuspended(ctx context.Context, id uint64, suspended bool, reason string, by uint64, at time.Time) error
 	// CreateTeamInvite 写入邀请记录（tokenHash 为明文邀请令牌的 sha256）。
 	// role 仅 admin/operator/viewer；team 不存在 → ErrNotFound；哈希重复 → ErrExists。
 	CreateTeamInvite(ctx context.Context, inv TeamInvite, tokenHash []byte) (uint64, error)
@@ -563,8 +625,17 @@ type Store interface {
 	// DeleteTokensCreatedBy 撤销该用户在团队各网络创建的 enroll token（离职回收）。
 	// 返回删除条数。
 	DeleteTokensCreatedBy(ctx context.Context, teamID, userID uint64) (int, error)
+	// DeleteTokensForTeam 撤销团队全部 enroll token（团队停用处置），返回条数。
+	DeleteTokensForTeam(ctx context.Context, teamID uint64) (int, error)
+	// RevokeTeamNodes 是显式硬处置：在事务/写锁内删除团队全部网络的节点、
+	// 路由、known_peers、节点配置与 enroll token（使网关重新入网须新 token），
+	// 递增 revision，返回被删除的节点数。团队不存在 → ErrNotFound。
+	// 停用团队仍是控制面语义；本操作用于需要立即断流的场景。
+	RevokeTeamNodes(ctx context.Context, teamID uint64) (int, error)
 	// DeleteTeamInvitesCreatedBy 撤销该用户在团队创建的邀请（离职回收/T2 预留）。
 	DeleteTeamInvitesCreatedBy(ctx context.Context, teamID, userID uint64) (int, error)
+	// DeleteTeamInvites 撤销团队全部邀请（含未使用；团队停用处置），返回条数。
+	DeleteTeamInvites(ctx context.Context, teamID uint64) (int, error)
 
 	// —— API Token（机器凭据；角色每次请求实时解析）——
 
@@ -585,6 +656,8 @@ type Store interface {
 	DeleteAPITokensForUser(ctx context.Context, userID uint64) (int, error)
 	// DeleteAPITokensForUserTeam 删除该用户在该团队的全部 API Token，返回条数。
 	DeleteAPITokensForUserTeam(ctx context.Context, userID, teamID uint64) (int, error)
+	// DeleteAPITokensForTeam 删除团队全部 API Token（团队停用处置），返回条数。
+	DeleteAPITokensForTeam(ctx context.Context, teamID uint64) (int, error)
 
 	// —— TOTP 恢复码（仅存哈希、单次使用）——
 
@@ -607,6 +680,9 @@ type Store interface {
 	// ListTeamAudit 返回团队维度审计（不含账户级行），按 id 降序；limit 默认
 	// 100、上限 500；beforeID>0 时仅返回 id<beforeID 的记录（分页）。
 	ListTeamAudit(ctx context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error)
+	// ListAudit 返回跨团队/平台审计（scope/team/actor/action 过滤），按 id 降序；
+	// limit 默认 100、上限 500；beforeID>0 时仅返回 id<beforeID 的记录。
+	ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, error)
 
 	Close() error
 }

@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -25,6 +27,12 @@ import (
 
 const (
 	sessionCookieName = "olreg_session"
+
+	// 平台 step-up：无状态签名 Cookie（绑定会话 token），仅随 /v1/platform
+	// 发送。HA 下各实例须共享 platform_stepup_secret 才能互相认可。
+	platformStepUpCookieName = "olreg_platform_stepup"
+	platformStepUpCookiePath = "/v1/platform"
+	platformStepUpVersion    = "v1"
 
 	// 会话：空闲 30m（请求刷新）/ 绝对 12h / 单用户并发 5（淘汰最旧）。
 	sessionIdleTTL     = 30 * time.Minute
@@ -54,6 +62,9 @@ const (
 
 	// T2：密码重置令牌 TTL。
 	resetTokenTTL = time.Hour
+
+	// T4-A1：平台 step-up 有效期（TOTP/恢复码二次验证）。
+	platformStepUpWindow = 15 * time.Minute
 )
 
 // T2 硬上限与邀请/令牌 TTL 约束（private 不启用上限；上限检查由 store 在
@@ -117,6 +128,10 @@ type AuthConfig struct {
 	SMTP          SMTPConfig
 	SendMail      SendMailFunc // 非 nil 时替代 SMTP（测试/外部通道）
 	OIDC          *OIDCConfig
+
+	// PlatformStepUpSecret 是平台 step-up Cookie 的 HMAC 共享密钥（hex 或
+	// base64）。HA 部署必须配置相同值；为空时每实例随机生成（仅适合单实例）。
+	PlatformStepUpSecret string
 }
 
 type authState struct {
@@ -129,6 +144,7 @@ type authState struct {
 	log           *slog.Logger
 	store         store.Store
 	oidc          *oidcRuntime // nil = OIDC 未启用
+	stepUpKey     []byte       // 平台 step-up Cookie 的 HMAC 密钥
 
 	mu       sync.Mutex
 	sessions map[string]*session      // token → 会话
@@ -142,6 +158,8 @@ type rateBucket struct {
 }
 
 // session 是内存会话记录；角色每次请求按团队成员关系实时解析。
+// 平台 step-up 不再存于会话内存（HA 边界）：由签名 Cookie 承载，见
+// signPlatformStepUp / verifyPlatformStepUp。
 type session struct {
 	UserID       uint64
 	Username     string
@@ -204,6 +222,20 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 	default:
 		return nil, fmt.Errorf("deployment_mode: must be %q or %q", ModePrivate, ModeSaaS)
 	}
+	stepUpKey, err := ParsePlatformStepUpSecret(cfg.PlatformStepUpSecret)
+	if err != nil {
+		return nil, err
+	}
+	if len(stepUpKey) == 0 {
+		stepUpKey = make([]byte, 32)
+		if _, err := rand.Read(stepUpKey); err != nil {
+			return nil, fmt.Errorf("generate platform step-up secret: %w", err)
+		}
+		if mode == ModeSaaS {
+			log.Warn("platform_stepup_secret is not configured: generated an ephemeral secret; " +
+				"HA deployments must configure the same shared secret on every instance")
+		}
+	}
 	a := &authState{
 		mode:          mode,
 		publicBaseURL: strings.TrimRight(cfg.PublicBaseURL, "/"),
@@ -213,6 +245,7 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 		mailSlots:     make(chan struct{}, maxConcurrentMailSends),
 		log:           log,
 		store:         st,
+		stepUpKey:     stepUpKey,
 		sessions:      make(map[string]*session),
 		failures:      make(map[string]*loginFailure),
 		rates:         make(map[string]*rateBucket),
@@ -223,6 +256,114 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 	}
 	a.oidc = oidc
 	return a, nil
+}
+
+// ParsePlatformStepUpSecret 解码 platform_stepup_secret（hex 或 base64，
+// 至少 16 字节）；空值返回 nil（调用方生成临时随机密钥）。
+func ParsePlatformStepUpSecret(raw string) ([]byte, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	if b, err := hex.DecodeString(s); err == nil && len(b) >= 16 {
+		return b, nil
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding,
+		base64.URLEncoding, base64.RawURLEncoding} {
+		if b, err := enc.DecodeString(s); err == nil && len(b) >= 16 {
+			return b, nil
+		}
+	}
+	return nil, errors.New("platform_stepup_secret: must be hex or base64 encoding at least 16 bytes")
+}
+
+// sessionTokenHash 是 step-up Cookie 对会话 Cookie token 的绑定值。
+func sessionTokenHash(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+type platformStepUpPayload struct {
+	UserID    uint64 `json:"uid"`
+	ExpiresAt int64  `json:"exp"` // Unix 秒
+	Session   string `json:"sid"` // hex(sha256(session token))
+}
+
+// signPlatformStepUp 生成 step-up Cookie 值：v1.<base64url(payload)>.<base64url(hmac)>。
+func (a *authState) signPlatformStepUp(userID uint64, sessionToken string, expiresAt time.Time) string {
+	raw, _ := json.Marshal(platformStepUpPayload{
+		UserID:    userID,
+		ExpiresAt: expiresAt.Unix(),
+		Session:   sessionTokenHash(sessionToken),
+	})
+	payload := base64.RawURLEncoding.EncodeToString(raw)
+	mac := hmac.New(sha256.New, a.stepUpKey)
+	mac.Write([]byte(platformStepUpVersion))
+	mac.Write([]byte("."))
+	mac.Write([]byte(payload))
+	return platformStepUpVersion + "." + payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// verifyPlatformStepUp 校验签名、有效期、用户与当前会话绑定；任何失败均
+// 视为未 step-up（不泄露具体原因）。
+func (a *authState) verifyPlatformStepUp(r *http.Request, userID uint64, sessionToken string, now time.Time) bool {
+	c, err := r.Cookie(platformStepUpCookieName)
+	if err != nil || c.Value == "" {
+		return false
+	}
+	parts := strings.Split(c.Value, ".")
+	if len(parts) != 3 || parts[0] != platformStepUpVersion {
+		return false
+	}
+	mac := hmac.New(sha256.New, a.stepUpKey)
+	mac.Write([]byte(parts[0]))
+	mac.Write([]byte("."))
+	mac.Write([]byte(parts[1]))
+	want := mac.Sum(nil)
+	got, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || !hmac.Equal(got, want) {
+		return false
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return false
+	}
+	var p platformStepUpPayload
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return false
+	}
+	if p.UserID != userID || p.Session != sessionTokenHash(sessionToken) {
+		return false
+	}
+	return now.Unix() <= p.ExpiresAt
+}
+
+// setPlatformStepUpCookie 下发平台 step-up Cookie（HttpOnly、SameSite=Lax、
+// 仅 /v1/platform；Secure 跟随部署配置）。
+func (a *authState) setPlatformStepUpCookie(w http.ResponseWriter, userID uint64, sessionToken string, now time.Time) time.Time {
+	expires := now.Add(platformStepUpWindow)
+	http.SetCookie(w, &http.Cookie{
+		Name:     platformStepUpCookieName,
+		Value:    a.signPlatformStepUp(userID, sessionToken, expires),
+		Path:     platformStepUpCookiePath,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   a.secure,
+		MaxAge:   int(platformStepUpWindow / time.Second),
+	})
+	return expires
+}
+
+func clearPlatformStepUpCookie(w http.ResponseWriter, secure bool) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     platformStepUpCookieName,
+		Value:    "",
+		Path:     platformStepUpCookiePath,
+		HttpOnly: true,
+		SameSite: http.SameSiteLaxMode,
+		Secure:   secure,
+		MaxAge:   -1,
+	})
 }
 
 func (a *authState) mailEnabled() bool {
@@ -269,6 +410,19 @@ func allowedWhileRestricted(path string, mustChange bool) bool {
 	return false
 }
 
+// platformOnlyAllowed 报告 platform-only 会话（ActiveTeamID=0）可访问的路径：
+// 账户/平台自身路径放行，其余租户业务路径一律 403 no_active_team。
+func platformOnlyAllowed(path string) bool {
+	switch path {
+	case "/v1/logout", "/v1/auth/me", "/v1/auth/password", "/v1/auth/switch-team":
+		return true
+	}
+	if strings.HasPrefix(path, "/v1/auth/totp/") {
+		return true
+	}
+	return isPlatformPath(path)
+}
+
 // wrap 保护全部非公开路径：解析 Cookie 会话、实时解析团队角色并执行
 // 未验证邮箱 / 必须改密限制。所有非公开路径都必须是已登录会话。
 //
@@ -278,6 +432,12 @@ func allowedWhileRestricted(path string, mustChange bool) bool {
 func (a *authState) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
+		// 模式边界：平台/billing API 仅 saas 暴露；private 一律 404（在认证
+		// 之前返回，避免泄露平台端点存在性）。
+		if a.mode == ModePrivate && isPlatformPath(path) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+			return
+		}
 		public := isPublicPath(path)
 
 		if raw, ok := bearerCredential(r); ok {
@@ -293,6 +453,13 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 			si, ok := a.loadBearerSession(r.Context(), raw)
 			if !ok {
 				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			if si.Team.Suspended() {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "team_suspended",
+					"message": "团队已被停用",
+				})
 				return
 			}
 			if si.User.MustChangePassword {
@@ -340,21 +507,56 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
-		// 角色按团队成员关系实时解析：改角色/移交无需撤销会话。
-		member, err := a.store.GetTeamMember(ctx, sess.ActiveTeamID, sess.UserID)
-		if err != nil {
-			a.revokeSession(token)
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
+		var team store.Team
+		if sess.ActiveTeamID == 0 {
+			// platform-only 会话：无租户上下文，仅平台管理员可用。角色/成员
+			// 关系不存在，跳过团队解析；平台权限每次请求实时校验。
+			admin, err := a.store.IsPlatformAdmin(ctx, sess.UserID)
+			if err != nil {
+				a.log.Error("platform-only session: check admin", "err", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+				return
+			}
+			if !admin {
+				a.revokeSession(token)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			if !platformOnlyAllowed(path) {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "no_active_team",
+					"message": "当前会话无活动团队，请先切换到团队",
+				})
+				return
+			}
+			sess.Username = user.Username
+			sess.Role = ""
+		} else {
+			// 角色按团队成员关系实时解析：改角色/移交无需撤销会话。
+			member, err := a.store.GetTeamMember(ctx, sess.ActiveTeamID, sess.UserID)
+			if err != nil {
+				a.revokeSession(token)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			team, err = a.store.GetTeam(ctx, sess.ActiveTeamID)
+			if err != nil {
+				a.revokeSession(token)
+				writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+				return
+			}
+			// 停用团队：租户 API 一律 403 team_suspended；平台端点例外（平台权限
+			// 与租户 active_team 分离，管理员仍可恢复团队）。
+			if team.Suspended() && !isPlatformPath(path) {
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "team_suspended",
+					"message": "团队已被停用，请联系平台管理员",
+				})
+				return
+			}
+			sess.Username = user.Username
+			sess.Role = member.Role
 		}
-		team, err := a.store.GetTeam(ctx, sess.ActiveTeamID)
-		if err != nil {
-			a.revokeSession(token)
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
-			return
-		}
-		sess.Username = user.Username
-		sess.Role = member.Role
 
 		if user.MustChangePassword && !allowedWhileRestricted(r.URL.Path, true) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
@@ -414,6 +616,10 @@ func (a *authState) issueSession(w http.ResponseWriter, user store.User, team st
 	token, err := newSessionToken()
 	if err != nil {
 		return "", err
+	}
+	// team 0 = platform-only 会话（无租户角色）；防御性清空角色。
+	if team.ID == 0 {
+		role = ""
 	}
 	now := time.Now()
 	a.mu.Lock()
@@ -653,17 +859,19 @@ type authUserView struct {
 	EmailVerified      bool   `json:"email_verified"`
 	MustChangePassword bool   `json:"must_change_password"`
 	TOTPEnabled        bool   `json:"totp_enabled"`
+	PlatformAdmin      bool   `json:"platform_admin"`
 }
 
 type teamView struct {
-	ID   uint64         `json:"id"`
-	Name string         `json:"name"`
-	Kind store.TeamKind `json:"kind"`
-	Role store.TeamRole `json:"role"`
+	ID        uint64         `json:"id"`
+	Name      string         `json:"name"`
+	Kind      store.TeamKind `json:"kind"`
+	Role      store.TeamRole `json:"role"`
+	Suspended bool           `json:"suspended"`
 }
 
-func userView(u store.User) authUserView {
-	return authUserView{
+func (a *authState) userView(ctx context.Context, u store.User) authUserView {
+	v := authUserView{
 		ID:                 u.ID,
 		Username:           u.Username,
 		Email:              u.Email,
@@ -671,6 +879,11 @@ func userView(u store.User) authUserView {
 		MustChangePassword: u.MustChangePassword,
 		TOTPEnabled:        u.TOTPEnabled,
 	}
+	// 平台标记只用于控制台导航；平台 API 每次请求仍独立校验（fail-closed）。
+	if ok, err := a.store.IsPlatformAdmin(ctx, u.ID); err == nil {
+		v.PlatformAdmin = ok
+	}
+	return v
 }
 
 func (a *authState) teamsForUser(ctx context.Context, userID uint64) ([]teamView, error) {
@@ -684,30 +897,39 @@ func (a *authState) teamsForUser(ctx context.Context, userID uint64) ([]teamView
 		if err != nil {
 			continue
 		}
-		out = append(out, teamView{ID: t.ID, Name: t.Name, Kind: t.Kind, Role: m.Role})
+		out = append(out, teamView{ID: t.ID, Name: t.Name, Kind: t.Kind, Role: m.Role, Suspended: t.Suspended()})
 	}
 	return out, nil
 }
 
+// authPayload 构造登录/me/切换团队响应。activeTeamID=0 表示 platform-only
+// 会话：active_team 为 null（teams 列表仍包含该用户的全部团队，含已停用）。
 func (a *authState) authPayload(ctx context.Context, u store.User, activeTeamID uint64) (map[string]any, error) {
 	teams, err := a.teamsForUser(ctx, u.ID)
 	if err != nil {
 		return nil, err
 	}
 	var active *teamView
-	for i := range teams {
-		if teams[i].ID == activeTeamID {
-			active = &teams[i]
-			break
+	if activeTeamID != 0 {
+		for i := range teams {
+			if teams[i].ID == activeTeamID {
+				active = &teams[i]
+				break
+			}
+		}
+		if active == nil {
+			return nil, store.ErrNotFound
 		}
 	}
-	if active == nil {
-		return nil, store.ErrNotFound
-	}
-	return map[string]any{"user": userView(u), "teams": teams, "active_team": active}, nil
+	return map[string]any{"user": a.userView(ctx, u), "teams": teams, "active_team": active}, nil
 }
 
-// pickActiveTeam 选择登录后的默认团队：saas 优先个人团队，否则首个团队。
+// errTeamSuspended 表示用户的团队均已被平台停用（登录时区分 no_team）。
+var errTeamSuspended = errors.New("team suspended")
+
+// pickActiveTeam 选择登录后的默认团队：saas 优先个人团队，否则首个团队；
+// 已停用团队一律跳过。全部团队停用时返回 errTeamSuspended，无团队返回
+// store.ErrNotFound（调用方映射 team_suspended / no_team）。
 func (a *authState) pickActiveTeam(ctx context.Context, userID uint64) (teamView, error) {
 	teams, err := a.teamsForUser(ctx, userID)
 	if err != nil {
@@ -716,14 +938,23 @@ func (a *authState) pickActiveTeam(ctx context.Context, userID uint64) (teamView
 	if len(teams) == 0 {
 		return teamView{}, store.ErrNotFound
 	}
+	eligible := make([]teamView, 0, len(teams))
+	for _, t := range teams {
+		if !t.Suspended {
+			eligible = append(eligible, t)
+		}
+	}
+	if len(eligible) == 0 {
+		return teamView{}, errTeamSuspended
+	}
 	if a.mode == ModeSaaS {
-		for _, t := range teams {
+		for _, t := range eligible {
 			if t.Kind == store.TeamPersonal {
 				return t, nil
 			}
 		}
 	}
-	return teams[0], nil
+	return eligible[0], nil
 }
 
 // —— 公开认证端点 ——
@@ -1006,7 +1237,43 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	team, err := a.pickActiveTeam(ctx, u.ID)
+	if err != nil && (errors.Is(err, errTeamSuspended) || errors.Is(err, store.ErrNotFound)) {
+		// 平台管理员不因租户状态被锁死：无可用团队（全部停用/无团队）时签发
+		// platform-only 会话（ActiveTeamID=0），仅可访问账户与平台端点。
+		admin, aerr := a.store.IsPlatformAdmin(ctx, u.ID)
+		if aerr != nil {
+			a.log.Error("login: check platform admin", "err", aerr)
+			generic(http.StatusInternalServerError, "internal", "登录失败")
+			return
+		}
+		if admin && (a.mode != ModeSaaS || u.EmailVerified) {
+			if _, err := a.issueSession(w, u, store.Team{}, "", "local"); err != nil {
+				a.log.Error("issue platform-only session", "err", err)
+				generic(http.StatusInternalServerError, "internal", "会话创建失败")
+				return
+			}
+			payload, perr := a.authPayload(ctx, u, 0)
+			if perr != nil {
+				a.log.Error("auth payload (platform-only)", "err", perr)
+				generic(http.StatusInternalServerError, "internal", "登录失败")
+				return
+			}
+			a.resetFailures("ip:"+ip, "user:"+fmt.Sprint(u.ID))
+			_ = a.store.TouchUserLogin(ctx, u.ID, time.Now())
+			a.auditAccount(ctx, r, u.ID, u.Username, "login.success", "user:"+fmt.Sprint(u.ID),
+				map[string]any{"method": loginMethod, "team_id": 0, "platform_only": true})
+			a.log.Info("login ok (platform-only)", "user", u.Username, "ip", ip)
+			writeJSON(w, http.StatusOK, payload)
+			return
+		}
+	}
 	if err != nil {
+		if errors.Is(err, errTeamSuspended) {
+			a.log.Warn("login: all teams suspended", "user_id", u.ID)
+			a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "team_suspended"})
+			generic(http.StatusForbidden, "team_suspended", "团队已被停用，请联系平台管理员")
+			return
+		}
 		a.log.Warn("login: user has no team", "user_id", u.ID, "err", err)
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "no_team"})
 		generic(http.StatusForbidden, "no_team", "账号未归属任何团队，请联系管理员")
@@ -1023,7 +1290,7 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"method": loginMethod, "team_id": team.ID})
 	a.log.Info("login ok", "user", u.Username, "team_id", team.ID, "ip", ip)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"user":        userView(u),
+		"user":        a.userView(ctx, u),
 		"active_team": team,
 	})
 }
@@ -1033,6 +1300,7 @@ func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 		a.revokeSession(c.Value)
 	}
 	clearSessionCookie(w, a.secure)
+	clearPlatformStepUpCookie(w, a.secure)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
@@ -1075,8 +1343,16 @@ func (a *authState) handleSwitchTeam(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "team not found"})
 		return
 	}
-	if _, err := a.store.GetTeam(r.Context(), req.TeamID); err != nil {
+	team, err := a.store.GetTeam(r.Context(), req.TeamID)
+	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "team not found"})
+		return
+	}
+	if team.Suspended() {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error":   "team_suspended",
+			"message": "团队已被停用，无法切换",
+		})
 		return
 	}
 	err = a.rotateSession(w, si.Token, func(s *session) {

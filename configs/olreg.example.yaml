@@ -19,6 +19,9 @@ olreg:
   # public_base_url: https://console.example.com   # 邮件链接基址（saas 启用 SMTP 时必填且须 https）
   admin_user: admin
   # admin_email: ops@example.com     # 可选：首启种子邮箱（置 email_verified=true）
+  # platform_admin_users: [admin]    # 仅 users 表为空的首启种子；之后用 CLI/平台 API
+  # platform_stepup_secret: "..."     # 平台 step-up Cookie 的 HMAC 共享密钥（hex 或 base64，≥16 字节）
+  #                                   # HA 多实例必须配置相同值；留空则每实例随机生成（仅适合单实例）
   # admin_password: "changeme"        # 明文（开发用）；与 hash 二选一
   # admin_password_hash: "$2a$10$.."  # bcrypt（推荐）；生成：htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
   # admin_cookie_secure: true         # 置于 nginx TLS 之后时开启
@@ -29,7 +32,7 @@ olreg:
   #   user: no-reply@example.com
   #   pass: "smtp-password"
   #   from: no-reply@example.com
-  # —— saas 中继配置（部署配置为唯一权威，启动时写入 store；private 请勿设置）——
+  # —— saas 中继配置（仅作首启种子；之后平台 API/DB 权威，重启不覆盖；private 请勿设置）——
   # relay_config:
   #   region: cn-east
   #   max_reservations: 4096

@@ -17,6 +17,7 @@ olreg:
   # public_base_url: https://console.example.com
   admin_user: admin
   # admin_email: ops@example.com
+  # platform_stepup_secret: "..."        # 平台 step-up HMAC 共享密钥（hex/base64，≥16B）；HA 必须一致
   # admin_password_hash: "$2a$10$..."   # htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
   # admin_cookie_secure: true           # 置于 TLS 之后时开启
   # smtp:
@@ -25,7 +26,7 @@ olreg:
   #   user: no-reply@example.com
   #   pass: "smtp-password"
   #   from: no-reply@example.com
-  # relay_config:  # 仅 saas：部署配置为权威
+  # relay_config:  # 仅 saas：仅作首启种子；之后 DB/平台 API 权威，重启不覆盖
   #   region: cn-east
   #   max_reservations: 4096
   #   circuit_duration_sec: 120
