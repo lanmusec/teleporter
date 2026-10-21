@@ -16,6 +16,7 @@ func TestMemStore(t *testing.T) {
 	testStoreBehavior(t, s)
 	testCappedLimits(t, s)
 	testT2Behavior(t, s)
+	testIdentityBehavior(t, s)
 }
 
 // TestMemCapsConcurrent 验证上限检查与写入在同一锁内，不会并发超限。

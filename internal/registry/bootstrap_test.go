@@ -255,6 +255,72 @@ func TestConfigValidateDeployment(t *testing.T) {
 	}
 }
 
+// TestConfigValidateOIDC 校验 OIDC 必填项、绝对 URL 与 default_role。
+func TestConfigValidateOIDC(t *testing.T) {
+	valid := func() *Config {
+		c := DefaultConfig()
+		c.IdentityKey = "/tmp/olreg.key"
+		c.OIDC = OIDCConfig{
+			Enabled:      true,
+			Issuer:       "https://idp.example.com",
+			ClientID:     "overlink",
+			ClientSecret: "secret",
+			RedirectURL:  "https://console.example.com/v1/auth/oidc/callback",
+		}
+		return c
+	}
+	if err := valid().Validate(); err != nil {
+		t.Fatalf("valid oidc config = %v", err)
+	}
+	for name, mutate := range map[string]func(*Config){
+		"issuer":       func(c *Config) { c.OIDC.Issuer = "" },
+		"client_id":    func(c *Config) { c.OIDC.ClientID = "" },
+		"secret":       func(c *Config) { c.OIDC.ClientSecret = "" },
+		"redirect":     func(c *Config) { c.OIDC.RedirectURL = "" },
+		"issuer abs":   func(c *Config) { c.OIDC.Issuer = "idp.example.com" },
+		"redirect rel": func(c *Config) { c.OIDC.RedirectURL = "/v1/auth/oidc/callback" },
+		"issuer http":  func(c *Config) { c.OIDC.Issuer = "http://idp.example.com" },
+		"redirect http": func(c *Config) {
+			c.OIDC.RedirectURL = "http://console.example.com/v1/auth/oidc/callback"
+		},
+		"role":  func(c *Config) { c.OIDC.DefaultRole = "owner" },
+		"scope": func(c *Config) { c.OIDC.Scopes = []string{""} },
+	} {
+		c := valid()
+		mutate(c)
+		if err := c.Validate(); err == nil {
+			t.Fatalf("oidc %s invalid value accepted", name)
+		}
+	}
+	// 公网 http 拒绝，但回环 http 允许（开发/测试）。
+	for _, host := range []string{"127.0.0.1", "localhost", "[::1]"} {
+		c := valid()
+		c.OIDC.Issuer = "http://" + host + ":8080"
+		c.OIDC.RedirectURL = "http://" + host + ":8090/v1/auth/oidc/callback"
+		if err := c.Validate(); err != nil {
+			t.Fatalf("loopback http %s rejected: %v", host, err)
+		}
+	}
+	// 未启用时不校验其余字段。
+	disabled := valid()
+	disabled.OIDC = OIDCConfig{Enabled: false, DefaultRole: "owner"}
+	if err := disabled.Validate(); err != nil {
+		t.Fatalf("disabled oidc config = %v", err)
+	}
+	// auto_provision 指针可显式关闭 saas 默认。
+	no := false
+	c := valid()
+	c.DeploymentMode = "saas"
+	c.OIDC.AutoProvision = &no
+	c.OIDC.DefaultRole = "operator"
+	if err := c.Validate(); err != nil {
+		t.Fatalf("saas oidc config = %v", err)
+	}
+	if c.OIDC.AutoProvision == nil || *c.OIDC.AutoProvision {
+		t.Fatal("auto_provision pointer not preserved")
+	}
+}
+
 func TestLoadFileDeploymentConfig(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "olreg.yaml")
@@ -274,6 +340,16 @@ func TestLoadFileDeploymentConfig(t *testing.T) {
     max_reservations: 10
     circuit_duration_sec: 30
     circuit_data_bytes: 1024
+  oidc:
+    enabled: true
+    issuer: https://idp.example.com
+    client_id: overlink
+    client_secret: secret
+    redirect_url: https://console.example.com/v1/auth/oidc/callback
+    scopes: [openid, email, profile]
+    label: 企业登录
+    auto_provision: false
+    default_role: operator
 `
 	if err := os.WriteFile(path, []byte(yml), 0o600); err != nil {
 		t.Fatal(err)
@@ -287,6 +363,13 @@ func TestLoadFileDeploymentConfig(t *testing.T) {
 		cfg.SMTP.Port != 587 || cfg.SMTP.From != "no-reply@example.com" ||
 		cfg.RelayConfig.Region != "cn-east" || cfg.RelayConfig.MaxReservations != 10 {
 		t.Fatalf("loaded config = %+v (smtp %+v relay %+v)", cfg, cfg.SMTP, cfg.RelayConfig)
+	}
+	if !cfg.OIDC.Enabled || cfg.OIDC.Issuer != "https://idp.example.com" || cfg.OIDC.ClientID != "overlink" ||
+		cfg.OIDC.RedirectURL != "https://console.example.com/v1/auth/oidc/callback" ||
+		cfg.OIDC.Label != "企业登录" || cfg.OIDC.DefaultRole != "operator" ||
+		cfg.OIDC.AutoProvision == nil || *cfg.OIDC.AutoProvision ||
+		len(cfg.OIDC.Scopes) != 3 {
+		t.Fatalf("loaded oidc config = %+v", cfg.OIDC)
 	}
 	if err := cfg.Validate(); err != nil {
 		t.Fatalf("Validate: %v", err)

@@ -1442,3 +1442,131 @@ func TestMemDisableTransferRace(t *testing.T) {
 		}
 	}
 }
+
+// testIdentityBehavior 覆盖 OIDC 身份绑定的唯一性/原子建号（mem + PG 共用）。
+func testIdentityBehavior(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	const issuer = "https://idp.example.com"
+
+	daveID, err := s.CreateUser(ctx, User{Username: "dave-oidc", Email: "Dave-OIDC@Example.com"})
+	if err != nil {
+		t.Fatalf("create dave: %v", err)
+	}
+	erinID, err := s.CreateUser(ctx, User{Username: "erin-oidc", Email: "erin-oidc@example.com"})
+	if err != nil {
+		t.Fatalf("create erin: %v", err)
+	}
+
+	if err := s.CreateUserIdentity(ctx, UserIdentity{
+		Issuer: issuer, Subject: "sub-1", UserID: daveID, Email: "Dave-OIDC@Example.com",
+	}); err != nil {
+		t.Fatalf("CreateUserIdentity: %v", err)
+	}
+	got, err := s.GetUserIdentity(ctx, issuer, "sub-1")
+	if err != nil || got.UserID != daveID || got.Email != "dave-oidc@example.com" || got.CreatedAt.IsZero() {
+		t.Fatalf("GetUserIdentity = %+v, %v", got, err)
+	}
+	if got, err := s.GetUserIdentityByUser(ctx, daveID, issuer); err != nil || got.Subject != "sub-1" {
+		t.Fatalf("GetUserIdentityByUser = %+v, %v", got, err)
+	}
+	if _, err := s.GetUserIdentity(ctx, issuer, "absent"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUserIdentity(absent) err = %v, want ErrNotFound", err)
+	}
+	if _, err := s.GetUserIdentityByUser(ctx, daveID, "https://other.example.com"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUserIdentityByUser(other issuer) err = %v, want ErrNotFound", err)
+	}
+	// 同一 (issuer,subject) 被其他用户占用。
+	if err := s.CreateUserIdentity(ctx, UserIdentity{Issuer: issuer, Subject: "sub-1", UserID: erinID}); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateUserIdentity(dup subject) err = %v, want ErrExists", err)
+	}
+	// 同一用户在同一 issuer 下只能绑定一个 subject。
+	if err := s.CreateUserIdentity(ctx, UserIdentity{Issuer: issuer, Subject: "sub-1b", UserID: daveID}); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateUserIdentity(dup user+issuer) err = %v, want ErrExists", err)
+	}
+	if err := s.CreateUserIdentity(ctx, UserIdentity{Issuer: "", Subject: "s", UserID: daveID}); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("CreateUserIdentity(empty issuer) err = %v, want ErrInvalidArgument", err)
+	}
+	if err := s.CreateUserIdentity(ctx, UserIdentity{Issuer: issuer, Subject: "sub-ghost", UserID: 999999}); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreateUserIdentity(absent user) err = %v, want ErrNotFound", err)
+	}
+
+	usersBefore, err := s.ListUsers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamsBefore, err := s.ListTeams(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 原子建号（saas 个人团队 owner）+ 身份绑定。
+	ownerID, teamID, err := s.CreateOIDCUserWithTeamOwner(ctx,
+		User{Username: "oidc-owner", Email: "oidc-owner@example.com", EmailVerified: true},
+		Team{Slug: "oidc-owner-team", Name: "oidc-owner", Kind: TeamPersonal},
+		UserIdentity{Issuer: issuer, Subject: "sub-owner", Email: "oidc-owner@example.com"})
+	if err != nil {
+		t.Fatalf("CreateOIDCUserWithTeamOwner: %v", err)
+	}
+	if m, err := s.GetTeamMember(ctx, teamID, ownerID); err != nil || m.Role != RoleOwner {
+		t.Fatalf("atomic owner member = %+v, %v", m, err)
+	}
+	if ident, err := s.GetUserIdentity(ctx, issuer, "sub-owner"); err != nil || ident.UserID != ownerID {
+		t.Fatalf("atomic owner identity = %+v, %v", ident, err)
+	}
+
+	// 身份冲突时原子建号必须整体回滚（不留孤儿用户/团队）。
+	if _, _, err := s.CreateOIDCUserWithTeamOwner(ctx,
+		User{Username: "oidc-orphan", Email: "oidc-orphan@example.com"},
+		Team{Slug: "oidc-orphan-team", Name: "oidc-orphan", Kind: TeamPersonal},
+		UserIdentity{Issuer: issuer, Subject: "sub-1", Email: "oidc-orphan@example.com"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("atomic owner duplicate identity err = %v, want ErrExists", err)
+	}
+	if _, err := s.GetUserByUsernameOrEmail(ctx, "oidc-orphan"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan user leaked: err = %v", err)
+	}
+	if users, _ := s.ListUsers(ctx); len(users) != len(usersBefore)+1 {
+		t.Fatalf("users after failed atomic create = %d, want %d", len(users), len(usersBefore)+1)
+	}
+	if teams, _ := s.ListTeams(ctx); len(teams) != len(teamsBefore)+1 {
+		t.Fatalf("teams after failed atomic create = %d, want %d", len(teams), len(teamsBefore)+1)
+	}
+
+	// 原子建号（private 加入既有团队，default_role）。
+	memberID, err := s.CreateOIDCUserWithTeamMember(ctx,
+		User{Username: "oidc-member", Email: "oidc-member@example.com", EmailVerified: true},
+		teamID, RoleViewer,
+		UserIdentity{Issuer: issuer, Subject: "sub-member", Email: "oidc-member@example.com"})
+	if err != nil {
+		t.Fatalf("CreateOIDCUserWithTeamMember: %v", err)
+	}
+	if m, err := s.GetTeamMember(ctx, teamID, memberID); err != nil || m.Role != RoleViewer {
+		t.Fatalf("atomic member = %+v, %v", m, err)
+	}
+	if _, err := s.CreateOIDCUserWithTeamMember(ctx,
+		User{Username: "oidc-orphan-member", Email: "oidc-orphan-member@example.com"},
+		teamID, RoleViewer,
+		UserIdentity{Issuer: issuer, Subject: "sub-1"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("atomic member duplicate identity err = %v, want ErrExists", err)
+	}
+	if _, err := s.GetUserByUsernameOrEmail(ctx, "oidc-orphan-member"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("orphan member leaked: err = %v", err)
+	}
+	if _, err := s.CreateOIDCUserWithTeamMember(ctx,
+		User{Username: "oidc-bad-role", Email: "oidc-bad-role@example.com"},
+		teamID, RoleOwner,
+		UserIdentity{Issuer: issuer, Subject: "sub-role"}); !errors.Is(err, ErrOwnerImmutable) {
+		t.Fatalf("atomic member owner role err = %v, want ErrOwnerImmutable", err)
+	}
+
+	if err := s.DeleteUserIdentity(ctx, issuer, "sub-member"); err != nil {
+		t.Fatalf("DeleteUserIdentity: %v", err)
+	}
+	if _, err := s.GetUserIdentity(ctx, issuer, "sub-member"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetUserIdentity(deleted) err = %v, want ErrNotFound", err)
+	}
+	if err := s.DeleteUserIdentity(ctx, issuer, "sub-member"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteUserIdentity(again) err = %v, want ErrNotFound", err)
+	}
+	_ = erinID
+}

@@ -35,5 +35,23 @@ olreg:
   #   max_reservations: 4096
   #   circuit_duration_sec: 120
   #   circuit_data_bytes: 134217728
+  # —— 可选：OIDC / 企业 IdP 登录（saas/private 均可）——
+  # 启用后 GET /v1/auth/methods 暴露 oidc；回调地址须与控制台同源
+  # （https://console.example.com/v1/auth/oidc/callback，由 nginx 反代到 olreg）。
+  # issuer 与 redirect_url 必须为 https（仅开发/测试允许回环 http：
+  # 127.0.0.1/localhost/[::1]）；scopes 始终自动补齐 openid 与 email。
+  # private 默认 auto_provision=false：须先由主管理员建号，再由用户显式绑定；
+  # 开启时自动建号并加入唯一默认团队（default_role，默认 viewer）。
+  # saas 默认 auto_provision=true：自动建号并创建个人团队。
+  # oidc:
+  #   enabled: true
+  #   issuer: https://idp.example.com
+  #   client_id: overlink
+  #   client_secret: "client-secret"
+  #   redirect_url: https://console.example.com/v1/auth/oidc/callback
+  #   scopes: [openid, email, profile]
+  #   label: 企业登录
+  #   auto_provision: false          # 可选；缺省 saas=true / private=false
+  #   default_role: viewer           # private 自动建号入队角色（admin/operator/viewer）
   log:
     level: info

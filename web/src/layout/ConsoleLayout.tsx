@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button, Dropdown, Layout, Menu, Space, Tag, message } from 'antd'
+import type { MenuProps } from 'antd'
 import {
   ApiOutlined,
   ClusterOutlined,
   DashboardOutlined,
   DownOutlined,
   KeyOutlined,
+  LinkOutlined,
   LockOutlined,
   LogoutOutlined,
   SafetyOutlined,
@@ -100,6 +102,18 @@ export default function ConsoleLayout() {
     disabled: t.id === activeTeam?.id,
   }))
 
+  // 绑定入口由 methods 驱动；仅已登录且后端启用 OIDC 时展示，不做解绑。
+  const userMenuItems: MenuProps['items'] = [
+    { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
+    { key: 'totp', icon: <SafetyOutlined />, label: '双因素认证' },
+    { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
+    ...(user && methods?.oidc?.enabled
+      ? [{ key: 'oidc-link', icon: <LinkOutlined />, label: '绑定企业账号' }]
+      : []),
+    { type: 'divider' },
+    { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+  ]
+
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Sider width={208} theme="light" style={{ background: '#fff', borderRight: '1px solid #e4e7ec' }}>
@@ -143,17 +157,13 @@ export default function ConsoleLayout() {
             {role && <Tag>{roleLabel(role)}</Tag>}
             <Dropdown
               menu={{
-                items: [
-                  { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
-                  { key: 'totp', icon: <SafetyOutlined />, label: '双因素认证' },
-                  { key: 'api-tokens', icon: <KeyOutlined />, label: 'API Token' },
-                  { type: 'divider' },
-                  { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
-                ],
+                items: userMenuItems,
                 onClick: ({ key }) => {
                   if (key === 'pwd') setPwdOpen(true)
                   if (key === 'totp') setTotpOpen(true)
                   if (key === 'api-tokens') nav('/api-tokens')
+                  // 经后端发起显式绑定，IdP 回调后由后端重定向回控制台首页。
+                  if (key === 'oidc-link') window.location.assign('/v1/auth/oidc/link/start')
                   if (key === 'logout') void doLogout()
                 },
               }}

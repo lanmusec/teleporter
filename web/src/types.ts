@@ -121,6 +121,12 @@ export interface AuthMethods {
   mail_enabled: boolean
   reset_enabled: boolean
   deployment_mode: DeploymentMode
+  // T3：企业 OIDC 登录（后端未启用时缺省）。
+  oidc?: {
+    enabled: boolean
+    label: string
+    start_url: string
+  }
 }
 
 export interface AuthUser {

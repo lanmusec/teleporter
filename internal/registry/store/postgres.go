@@ -1308,6 +1308,199 @@ func (p *Postgres) CreateUserWithTeamMember(ctx context.Context, u User, teamID 
 	return userID, nil
 }
 
+// —— OIDC 身份绑定 ——
+
+// insertIdentityTx 在事务内写入绑定；任一唯一约束冲突 → ErrExists。
+func insertIdentityTx(ctx context.Context, tx *sql.Tx, ident UserIdentity) error {
+	if !validIdentityIdent(ident.Issuer, ident.Subject) || ident.UserID == 0 {
+		return ErrInvalidArgument
+	}
+	if ident.CreatedAt.IsZero() {
+		ident.CreatedAt = time.Now()
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO overlink_user_identities (issuer, subject, user_id, email, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT DO NOTHING`,
+		ident.Issuer, ident.Subject, ident.UserID, normalizeEmail(ident.Email), ident.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("create user identity: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrExists
+	}
+	return nil
+}
+
+func scanUserIdentity(row scanner) (UserIdentity, error) {
+	var ident UserIdentity
+	if err := row.Scan(&ident.Issuer, &ident.Subject, &ident.UserID, &ident.Email, &ident.CreatedAt); err != nil {
+		return UserIdentity{}, err
+	}
+	return ident, nil
+}
+
+func (p *Postgres) GetUserIdentity(ctx context.Context, issuer, subject string) (UserIdentity, error) {
+	ident, err := scanUserIdentity(p.db.QueryRowContext(ctx, `
+		SELECT issuer, subject, user_id, email, created_at
+		FROM overlink_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject))
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserIdentity{}, ErrNotFound
+	}
+	if err != nil {
+		return UserIdentity{}, err
+	}
+	return ident, nil
+}
+
+func (p *Postgres) GetUserIdentityByUser(ctx context.Context, userID uint64, issuer string) (UserIdentity, error) {
+	ident, err := scanUserIdentity(p.db.QueryRowContext(ctx, `
+		SELECT issuer, subject, user_id, email, created_at
+		FROM overlink_user_identities WHERE user_id = $1 AND issuer = $2`, userID, issuer))
+	if errors.Is(err, sql.ErrNoRows) {
+		return UserIdentity{}, ErrNotFound
+	}
+	if err != nil {
+		return UserIdentity{}, err
+	}
+	return ident, nil
+}
+
+func (p *Postgres) CreateUserIdentity(ctx context.Context, ident UserIdentity) error {
+	if !validIdentityIdent(ident.Issuer, ident.Subject) || ident.UserID == 0 {
+		return ErrInvalidArgument
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var got uint64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM overlink_users WHERE id = $1`, ident.UserID).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if err := insertIdentityTx(ctx, tx, ident); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) DeleteUserIdentity(ctx context.Context, issuer, subject string) error {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM overlink_user_identities WHERE issuer = $1 AND subject = $2`, issuer, subject)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) CreateOIDCUserWithTeamOwner(ctx context.Context, u User, team Team, ident UserIdentity) (uint64, uint64, error) {
+	if !validIdentityIdent(ident.Issuer, ident.Subject) {
+		return 0, 0, ErrInvalidArgument
+	}
+	if err := validateNewTeam(&team); err != nil {
+		return 0, 0, err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	userID, err := insertUserTx(ctx, tx, u)
+	if err != nil {
+		return 0, 0, err
+	}
+	if team.CreatedBy == 0 {
+		team.CreatedBy = userID
+	}
+	var teamID uint64
+	err = tx.QueryRowContext(ctx, `
+		INSERT INTO overlink_teams (slug, name, kind, created_by, created_at)
+		VALUES ($1, $2, $3, $4, $5)
+		ON CONFLICT (slug) DO NOTHING
+		RETURNING id`,
+		team.Slug, team.Name, team.Kind, nullUint64(team.CreatedBy), team.CreatedAt).Scan(&teamID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, ErrExists
+	}
+	if err != nil {
+		return 0, 0, fmt.Errorf("create team: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		VALUES ($1, $2, 'owner', $3)`, teamID, userID, team.CreatedAt); err != nil {
+		return 0, 0, fmt.Errorf("create team owner: %w", err)
+	}
+	ident.UserID = userID
+	if err := insertIdentityTx(ctx, tx, ident); err != nil {
+		return 0, 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return userID, teamID, nil
+}
+
+func (p *Postgres) CreateOIDCUserWithTeamMember(ctx context.Context, u User, teamID uint64, role TeamRole, ident UserIdentity) (uint64, error) {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return 0, ErrOwnerImmutable
+		}
+		return 0, ErrInvalidArgument
+	}
+	if !validIdentityIdent(ident.Issuer, ident.Subject) {
+		return 0, ErrInvalidArgument
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	var got uint64
+	err = tx.QueryRowContext(ctx,
+		`SELECT id FROM overlink_teams WHERE id = $1 FOR UPDATE`, teamID).Scan(&got)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, err
+	}
+	userID, err := insertUserTx(ctx, tx, u)
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO overlink_team_members (team_id, user_id, role, joined_at)
+		VALUES ($1, $2, $3, now())`, teamID, userID, role); err != nil {
+		return 0, fmt.Errorf("create team member: %w", err)
+	}
+	ident.UserID = userID
+	if err := insertIdentityTx(ctx, tx, ident); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return userID, nil
+}
+
 func (p *Postgres) GetUserByID(ctx context.Context, id uint64) (User, error) {
 	u, err := scanUser(p.db.QueryRowContext(ctx,
 		`SELECT `+userColumns+` FROM overlink_users WHERE id = $1`, id))

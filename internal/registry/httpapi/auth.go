@@ -45,6 +45,10 @@ const (
 	forgotRateLimit       = 5
 	resetRateLimit        = 10
 	acceptInviteRateLimit = 10
+	// OIDC：发起登录/绑定各 10 次/分钟/IP，回调 20 次/分钟/IP（在 discovery
+	// 与 state 处理之前拒绝，避免流程表与 IdP 发现被洪水打满）。
+	oidcStartRateLimit    = 10
+	oidcCallbackRateLimit = 20
 	authRateWindow        = time.Minute
 	maxRateBuckets        = 4096 // 超过时清理过期桶，防止无界增长
 
@@ -91,6 +95,20 @@ func (c SMTPConfig) Enabled() bool {
 // 不会按请求无限增长 goroutine。
 type SendMailFunc func(ctx context.Context, to, subject, body string) error
 
+// OIDCConfig 是 OIDC 登录配置。AutoProvision 为 nil 时默认：saas=true、
+// private=false（仅允许显式绑定）。DefaultRole 用于 private 自动建号入队。
+type OIDCConfig struct {
+	Enabled       bool
+	Issuer        string
+	ClientID      string
+	ClientSecret  string
+	RedirectURL   string
+	Scopes        []string
+	Label         string
+	AutoProvision *bool
+	DefaultRole   store.TeamRole
+}
+
 // AuthConfig 是管理面认证配置。认证始终开启；登录以 users 表为准。
 type AuthConfig struct {
 	Mode          DeploymentMode
@@ -98,6 +116,7 @@ type AuthConfig struct {
 	CookieSecure  bool   // 置于 nginx TLS 之后时开启
 	SMTP          SMTPConfig
 	SendMail      SendMailFunc // 非 nil 时替代 SMTP（测试/外部通道）
+	OIDC          *OIDCConfig
 }
 
 type authState struct {
@@ -109,6 +128,7 @@ type authState struct {
 	mailSlots     chan struct{} // 有界异步发信槽位（挂起的注入实现不会无限增长）
 	log           *slog.Logger
 	store         store.Store
+	oidc          *oidcRuntime // nil = OIDC 未启用
 
 	mu       sync.Mutex
 	sessions map[string]*session      // token → 会话
@@ -197,6 +217,11 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 		failures:      make(map[string]*loginFailure),
 		rates:         make(map[string]*rateBucket),
 	}
+	oidc, err := newOIDCRuntime(cfg.OIDC, mode, cfg.CookieSecure)
+	if err != nil {
+		return nil, err
+	}
+	a.oidc = oidc
 	return a, nil
 }
 
@@ -225,7 +250,9 @@ func isPublicPath(p string) bool {
 		"/v1/auth/verify-email/resend",
 		"/v1/auth/local/login",
 		"/v1/auth/password/forgot",
-		"/v1/auth/password/reset":
+		"/v1/auth/password/reset",
+		"/v1/auth/oidc/start",
+		"/v1/auth/oidc/callback":
 		return true
 	}
 	return false
@@ -702,13 +729,24 @@ func (a *authState) pickActiveTeam(ctx context.Context, userID uint64) (teamView
 // —— 公开认证端点 ——
 
 func (a *authState) handleMethods(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{
-		"methods":         []string{"local"},
+	methods := []string{"local"}
+	body := map[string]any{
+		"methods":         methods,
 		"signup_enabled":  a.signupEnabled(),
 		"mail_enabled":    a.mailEnabled(),
 		"reset_enabled":   a.resetEnabled(),
 		"deployment_mode": string(a.mode),
-	})
+	}
+	if a.oidc != nil {
+		methods = append(methods, "oidc")
+		body["methods"] = methods
+		body["oidc"] = map[string]any{
+			"enabled":   true,
+			"label":     a.oidc.label,
+			"start_url": "/v1/auth/oidc/start",
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func (a *authState) handleSignup(w http.ResponseWriter, r *http.Request) {

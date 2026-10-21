@@ -278,6 +278,17 @@ type TeamInvite struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+// UserIdentity 是外部 OIDC 身份到本地用户的绑定：同一 (issuer, subject) 全局
+// 唯一，且同一用户在同一 issuer 下至多一个 subject（T3）。Email 为该 IdP 声明
+// 的邮箱快照（小写），仅用于审计/展示，不参与自动关联。
+type UserIdentity struct {
+	Issuer    string    `json:"issuer"`
+	Subject   string    `json:"subject"`
+	UserID    uint64    `json:"user_id"`
+	Email     string    `json:"email,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
 // APIToken 是机器凭据（user + team；角色每次请求实时解析）。
 // T2 接入 store 方法；表已在 0010 建立。
 type APIToken struct {
@@ -467,6 +478,25 @@ type Store interface {
 	SetUserTOTP(ctx context.Context, id uint64, enabled bool, secret string) error
 	ListUsers(ctx context.Context) ([]User, error)
 	TouchUserLogin(ctx context.Context, id uint64, at time.Time) error
+
+	// —— OIDC 身份绑定（T3）——
+
+	// GetUserIdentity 按 (issuer, subject) 查找身份；不存在 → ErrNotFound。
+	GetUserIdentity(ctx context.Context, issuer, subject string) (UserIdentity, error)
+	// GetUserIdentityByUser 按 (user, issuer) 查找身份（同一用户在同一 issuer
+	// 下至多一个 subject）；不存在 → ErrNotFound。
+	GetUserIdentityByUser(ctx context.Context, userID uint64, issuer string) (UserIdentity, error)
+	// CreateUserIdentity 绑定外部身份；issuer/subject 为空 → ErrInvalidArgument，
+	// 用户不存在 → ErrNotFound，重复（同 subject 或同 user+issuer）→ ErrExists。
+	CreateUserIdentity(ctx context.Context, ident UserIdentity) error
+	// DeleteUserIdentity 删除绑定（幂等性由调用方保证）；不存在 → ErrNotFound。
+	DeleteUserIdentity(ctx context.Context, issuer, subject string) error
+	// CreateOIDCUserWithTeamOwner 在同一事务内创建用户 + 个人团队 + owner 成员
+	// 关系 + OIDC 身份绑定（saas 自动建号）。任一步失败整体回滚。
+	CreateOIDCUserWithTeamOwner(ctx context.Context, u User, team Team, ident UserIdentity) (uint64, uint64, error)
+	// CreateOIDCUserWithTeamMember 在同一事务内创建用户 + 加入既有团队 +
+	// OIDC 身份绑定（private 自动建号）；role 仅 admin/operator/viewer。
+	CreateOIDCUserWithTeamMember(ctx context.Context, u User, teamID uint64, role TeamRole, ident UserIdentity) (uint64, error)
 
 	// —— 用户令牌（邮箱验证/密码重置）——
 

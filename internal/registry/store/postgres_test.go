@@ -36,7 +36,7 @@ func TestPostgresStore(t *testing.T) {
 	if _, err := p.db.ExecContext(ctx,
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
-			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
+			overlink_users, overlink_user_tokens, overlink_user_recovery_codes, overlink_user_identities,
 			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
 			RESTART IDENTITY CASCADE;
 		 UPDATE overlink_meta SET revision = 0`); err != nil {
@@ -45,6 +45,7 @@ func TestPostgresStore(t *testing.T) {
 	testStoreBehavior(t, p)
 	testCappedLimits(t, p)
 	testT2Behavior(t, p)
+	testIdentityBehavior(t, p)
 }
 
 // TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。

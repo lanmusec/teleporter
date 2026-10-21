@@ -39,6 +39,26 @@ export function loginErrorMessage(codeOrMessage: string): string {
   return LOGIN_ERROR_TEXT[key] ?? '登录失败，请稍后重试'
 }
 
+// OIDC 回调失败时后端重定向到 /login?oidc_error=<code>；未知 code 统一泛化。
+const OIDC_ERROR_TEXT: Record<string, string> = {
+  invalid_state: '企业登录请求已失效，请重新发起登录',
+  idp_error: '企业身份提供方返回错误，请稍后重试',
+  token_exchange: '与企业身份提供方交换令牌失败，请稍后重试',
+  invalid_token: '企业身份提供方返回的凭证无效，请重新登录',
+  email_unverified: '企业账号邮箱尚未验证，请先完成邮箱验证后重试',
+  not_provisioned: '企业账号尚未开通 overlink 账号，请联系管理员',
+  account_exists: '该邮箱已存在本地账号，请先用本地账号登录，再到用户菜单中「绑定企业账号」',
+  disabled: '账号已被禁用，请联系管理员',
+  link_conflict: '该企业账号已绑定其他 overlink 账号，请联系管理员',
+  internal: '企业登录失败，请稍后重试',
+}
+
+export function oidcErrorMessage(code?: string | null): string {
+  const key = (code ?? '').trim().toLowerCase().replace(/\s+/g, '_')
+  if (!key) return ''
+  return OIDC_ERROR_TEXT[key] ?? '企业登录失败，请稍后重试'
+}
+
 export function roleLabel(role?: TeamRole | null): string {
   switch (role) {
     case 'owner':

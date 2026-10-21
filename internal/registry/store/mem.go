@@ -48,6 +48,8 @@ type Mem struct {
 
 	recovery map[uint64]map[string]*time.Time // userID → string(codeHash) → used_at (nil=unused)
 
+	identities map[string]UserIdentity // issuer+"\x00"+subject → identity
+
 	audit     []AuditEvent
 	nextAudit uint64
 }
@@ -97,6 +99,7 @@ func NewMem() *Mem {
 		apiTokens:   make(map[uint64]*memAPIToken),
 		apiTokenIdx: make(map[string]*memAPIToken),
 		recovery:    make(map[uint64]map[string]*time.Time),
+		identities:  make(map[string]UserIdentity),
 	}
 }
 
@@ -730,6 +733,142 @@ func (m *Mem) CreateUserWithTeamMember(_ context.Context, u User, teamID uint64,
 		return 0, err
 	}
 	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: role, JoinedAt: time.Now()}
+	return userID, nil
+}
+
+// —— OIDC 身份绑定 ——
+
+func identityKey(issuer, subject string) string { return issuer + "\x00" + subject }
+
+func validIdentityIdent(issuer, subject string) bool {
+	return issuer != "" && subject != ""
+}
+
+// insertIdentityLocked 校验唯一性后写入 (issuer, subject) 绑定。
+func (m *Mem) insertIdentityLocked(ident UserIdentity) error {
+	if !validIdentityIdent(ident.Issuer, ident.Subject) || ident.UserID == 0 {
+		return ErrInvalidArgument
+	}
+	if _, ok := m.users[ident.UserID]; !ok {
+		return ErrNotFound
+	}
+	if _, ok := m.identities[identityKey(ident.Issuer, ident.Subject)]; ok {
+		return ErrExists
+	}
+	for _, other := range m.identities {
+		if other.UserID == ident.UserID && other.Issuer == ident.Issuer {
+			return ErrExists
+		}
+	}
+	ident.Email = normalizeEmail(ident.Email)
+	if ident.CreatedAt.IsZero() {
+		ident.CreatedAt = time.Now()
+	}
+	m.identities[identityKey(ident.Issuer, ident.Subject)] = ident
+	return nil
+}
+
+func (m *Mem) GetUserIdentity(_ context.Context, issuer, subject string) (UserIdentity, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	ident, ok := m.identities[identityKey(issuer, subject)]
+	if !ok {
+		return UserIdentity{}, ErrNotFound
+	}
+	return ident, nil
+}
+
+func (m *Mem) GetUserIdentityByUser(_ context.Context, userID uint64, issuer string) (UserIdentity, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, ident := range m.identities {
+		if ident.UserID == userID && ident.Issuer == issuer {
+			return ident, nil
+		}
+	}
+	return UserIdentity{}, ErrNotFound
+}
+
+func (m *Mem) CreateUserIdentity(_ context.Context, ident UserIdentity) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.insertIdentityLocked(ident)
+}
+
+func (m *Mem) DeleteUserIdentity(_ context.Context, issuer, subject string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := identityKey(issuer, subject)
+	if _, ok := m.identities[key]; !ok {
+		return ErrNotFound
+	}
+	delete(m.identities, key)
+	return nil
+}
+
+// CreateOIDCUserWithTeamOwner 原子创建用户 + 个人团队 + owner 关系 + 身份绑定。
+// 失败时回滚已写入的行，避免留下孤儿用户/团队。
+func (m *Mem) CreateOIDCUserWithTeamOwner(_ context.Context, u User, team Team, ident UserIdentity) (uint64, uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !validIdentityIdent(ident.Issuer, ident.Subject) {
+		return 0, 0, ErrInvalidArgument
+	}
+	if _, ok := m.identities[identityKey(ident.Issuer, ident.Subject)]; ok {
+		return 0, 0, ErrExists
+	}
+	userID, err := m.createUserLocked(u)
+	if err != nil {
+		return 0, 0, err
+	}
+	teamID, err := m.createTeamWithOwnerLocked(team, userID)
+	if err != nil {
+		delete(m.users, userID)
+		return 0, 0, err
+	}
+	ident.UserID = userID
+	if err := m.insertIdentityLocked(ident); err != nil {
+		delete(m.users, userID)
+		delete(m.teams, teamID)
+		delete(m.members, teamID)
+		return 0, 0, err
+	}
+	return userID, teamID, nil
+}
+
+// CreateOIDCUserWithTeamMember 原子创建用户 + 加入既有团队 + 身份绑定。
+func (m *Mem) CreateOIDCUserWithTeamMember(_ context.Context, u User, teamID uint64, role TeamRole, ident UserIdentity) (uint64, error) {
+	if !memberRoleValid(role) {
+		if role == RoleOwner {
+			return 0, ErrOwnerImmutable
+		}
+		return 0, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !validIdentityIdent(ident.Issuer, ident.Subject) {
+		return 0, ErrInvalidArgument
+	}
+	if _, ok := m.teams[teamID]; !ok {
+		return 0, ErrNotFound
+	}
+	if _, ok := m.identities[identityKey(ident.Issuer, ident.Subject)]; ok {
+		return 0, ErrExists
+	}
+	userID, err := m.createUserLocked(u)
+	if err != nil {
+		return 0, err
+	}
+	if m.members[teamID] == nil {
+		m.members[teamID] = make(map[uint64]TeamMember)
+	}
+	m.members[teamID][userID] = TeamMember{TeamID: teamID, UserID: userID, Role: role, JoinedAt: time.Now()}
+	ident.UserID = userID
+	if err := m.insertIdentityLocked(ident); err != nil {
+		delete(m.users, userID)
+		delete(m.members[teamID], userID)
+		return 0, err
+	}
 	return userID, nil
 }
 

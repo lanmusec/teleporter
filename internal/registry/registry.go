@@ -46,6 +46,20 @@ type RelayConfig struct {
 	CircuitDataBytes   uint64 `yaml:"circuit_data_bytes"`
 }
 
+// OIDCConfig 是 OIDC 登录配置（可选；saas 与 private 均可启用）。
+// AutoProvision 为 nil 时默认：saas=true、private=false（由 httpapi 解析）。
+type OIDCConfig struct {
+	Enabled       bool     `yaml:"enabled"`
+	Issuer        string   `yaml:"issuer"`
+	ClientID      string   `yaml:"client_id"`
+	ClientSecret  string   `yaml:"client_secret"`
+	RedirectURL   string   `yaml:"redirect_url"`
+	Scopes        []string `yaml:"scopes"`
+	Label         string   `yaml:"label"`
+	AutoProvision *bool    `yaml:"auto_provision"`
+	DefaultRole   string   `yaml:"default_role"`
+}
+
 type Config struct {
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
@@ -64,6 +78,7 @@ type Config struct {
 	AdminEmail     string      `yaml:"admin_email"`
 	SMTP           SMTPConfig  `yaml:"smtp"`
 	RelayConfig    RelayConfig `yaml:"relay_config"`
+	OIDC           OIDCConfig  `yaml:"oidc"`
 
 	AdminUser         string `yaml:"admin_user"`
 	AdminPassword     string `yaml:"admin_password"`
@@ -132,7 +147,67 @@ func (c *Config) Validate() error {
 	if err := c.validateDeployment(); err != nil {
 		return err
 	}
+	if err := c.validateOIDC(); err != nil {
+		return err
+	}
 	return nil
+}
+
+// validateOIDC 校验启用 OIDC 时的必填项与取值；未启用时忽略其余字段。
+func (c *Config) validateOIDC() error {
+	o := c.OIDC
+	if !o.Enabled {
+		return nil
+	}
+	if o.Issuer == "" {
+		return errors.New("oidc.issuer: required")
+	}
+	if o.ClientID == "" {
+		return errors.New("oidc.client_id: required")
+	}
+	if o.ClientSecret == "" {
+		return errors.New("oidc.client_secret: required")
+	}
+	if o.RedirectURL == "" {
+		return errors.New("oidc.redirect_url: required")
+	}
+	issuer, err := url.Parse(strings.TrimSpace(o.Issuer))
+	if err != nil || !validOIDCURL(issuer) {
+		return errors.New("oidc.issuer: must be an https URL (http only allowed for loopback hosts)")
+	}
+	redirect, err := url.Parse(strings.TrimSpace(o.RedirectURL))
+	if err != nil || !validOIDCURL(redirect) {
+		return errors.New("oidc.redirect_url: must be an https URL (http only allowed for loopback hosts)")
+	}
+	for _, sc := range o.Scopes {
+		if strings.TrimSpace(sc) == "" {
+			return errors.New("oidc.scopes: empty scope")
+		}
+	}
+	switch o.DefaultRole {
+	case "", "admin", "operator", "viewer":
+	default:
+		return errors.New("oidc.default_role: must be admin, operator or viewer")
+	}
+	return nil
+}
+
+// validOIDCURL 报告 OIDC 端点 URL 是否可接受：必须 https；http 仅允许回环
+// 主机（127.0.0.1/localhost/[::1]），用于开发/测试。
+func validOIDCURL(u *url.URL) bool {
+	if u == nil || u.Host == "" {
+		return false
+	}
+	switch u.Scheme {
+	case "https":
+		return true
+	case "http":
+		switch u.Hostname() {
+		case "127.0.0.1", "localhost", "::1":
+			return true
+		}
+	}
+	return false
 }
 
 func (c *Config) validateDeployment() error {
@@ -297,6 +372,17 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 				User: cfg.SMTP.User,
 				Pass: cfg.SMTP.Pass,
 				From: cfg.SMTP.From,
+			},
+			OIDC: &httpapi.OIDCConfig{
+				Enabled:       cfg.OIDC.Enabled,
+				Issuer:        cfg.OIDC.Issuer,
+				ClientID:      cfg.OIDC.ClientID,
+				ClientSecret:  cfg.OIDC.ClientSecret,
+				RedirectURL:   cfg.OIDC.RedirectURL,
+				Scopes:        cfg.OIDC.Scopes,
+				Label:         cfg.OIDC.Label,
+				AutoProvision: cfg.OIDC.AutoProvision,
+				DefaultRole:   store.TeamRole(cfg.OIDC.DefaultRole),
 			},
 		},
 		PeerID:          node.Host.ID().String(),

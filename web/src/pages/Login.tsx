@@ -1,9 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Button, Form, Input } from 'antd'
+import { Alert, Button, Divider, Form, Input } from 'antd'
 import { ApiError } from '../api'
 import { useAuth } from '../auth'
-import { apiErrorCode, loadInviteToken, loginErrorMessage } from '../auth-utils'
+import {
+  apiErrorCode,
+  loadInviteToken,
+  loginErrorMessage,
+  oidcErrorMessage,
+} from '../auth-utils'
 import AuthShell from '../components/AuthShell'
 import type { LoginPayload } from '../types'
 
@@ -25,8 +30,25 @@ export default function Login() {
 
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [oidcError, setOidcError] = useState('')
   const [needTotp, setNeedTotp] = useState(false)
   const [recoveryMode, setRecoveryMode] = useState(false)
+
+  useEffect(() => {
+    // OIDC 回调失败时后端重定向到 /login?oidc_error=…：读取一次并立即从地址栏移除，
+    // 避免刷新/重渲染反复提示（state 保证本次渲染只显示一次）。
+    const params = new URLSearchParams(window.location.search)
+    const code = params.get('oidc_error')
+    if (!code) return
+    setOidcError(oidcErrorMessage(code))
+    params.delete('oidc_error')
+    const search = params.toString()
+    history.replaceState(
+      null,
+      '',
+      window.location.pathname + (search ? `?${search}` : '') + window.location.hash,
+    )
+  }, [])
 
   if (authed) return <Navigate to={dest} replace />
 
@@ -66,6 +88,7 @@ export default function Login() {
   const signupEnabled = !isPrivate && methods?.signup_enabled === true
   // 找回入口由 methods 驱动（private 下后端通常为 false）。
   const resetEnabled = methods?.reset_enabled === true
+  const oidc = methods?.oidc
 
   return (
     <AuthShell
@@ -77,6 +100,9 @@ export default function Login() {
         </>
       }
     >
+      {oidcError && (
+        <Alert type="warning" showIcon message={oidcError} style={{ marginBottom: 12 }} />
+      )}
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form<Fields>
         layout="vertical"
@@ -124,6 +150,20 @@ export default function Login() {
           登 录
         </Button>
       </Form>
+
+      {oidc?.enabled && (
+        <>
+          <Divider plain style={{ margin: '16px 0 12px', fontSize: 12, color: '#667085' }}>
+            或
+          </Divider>
+          <Button
+            block
+            onClick={() => window.location.assign(oidc.start_url || '/v1/auth/oidc/start')}
+          >
+            通过 {oidc.label || '企业登录'} 登录
+          </Button>
+        </>
+      )}
     </AuthShell>
   )
 }

@@ -12,6 +12,7 @@ import {
   isOwnerRole,
   loginErrorMessage,
   normalizeMember,
+  oidcErrorMessage,
   parseFragmentToken,
   recoveryCodesText,
   roleLabel,
@@ -42,6 +43,40 @@ describe('loginErrorMessage', () => {
   })
   it('does not leak unknown server messages', () => {
     expect(loginErrorMessage('user bob does not exist')).toBe('登录失败，请稍后重试')
+  })
+})
+
+describe('oidcErrorMessage', () => {
+  it('maps all callback error codes to non-empty friendly text', () => {
+    for (const code of [
+      'invalid_state',
+      'idp_error',
+      'token_exchange',
+      'invalid_token',
+      'email_unverified',
+      'not_provisioned',
+      'account_exists',
+      'disabled',
+      'link_conflict',
+      'internal',
+    ]) {
+      expect(oidcErrorMessage(code)).not.toBe('')
+    }
+  })
+  it('guides account_exists to local login + binding', () => {
+    expect(oidcErrorMessage('account_exists')).toContain('本地账号登录')
+    expect(oidcErrorMessage('account_exists')).toContain('绑定企业账号')
+  })
+  it('maps provisioning and verification failures', () => {
+    expect(oidcErrorMessage('not_provisioned')).toContain('开通')
+    expect(oidcErrorMessage('email_unverified')).toContain('邮箱')
+    expect(oidcErrorMessage('link_conflict')).toContain('已绑定')
+  })
+  it('normalizes spacing and handles empty/unknown codes generically', () => {
+    expect(oidcErrorMessage(' account exists ')).toContain('本地账号登录')
+    expect(oidcErrorMessage('')).toBe('')
+    expect(oidcErrorMessage(null)).toBe('')
+    expect(oidcErrorMessage('unknown_code')).toBe('企业登录失败，请稍后重试')
   })
 })
 
