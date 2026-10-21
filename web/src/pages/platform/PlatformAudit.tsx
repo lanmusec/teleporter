@@ -3,6 +3,7 @@ import {
   Alert,
   Button,
   Card,
+  DatePicker,
   Form,
   Input,
   InputNumber,
@@ -11,10 +12,16 @@ import {
   Table,
   Tag,
   Typography,
+  message,
 } from 'antd'
-import { ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { usePlatform } from '../../platform'
 import { buildPlatformQuery, platformErrorMessage } from '../../platform-api'
+import {
+  AUDIT_EXPORT_TRUNCATED_WARNING,
+  downloadAuditExport,
+  type AuditExportFormat,
+} from '../../audit-export'
 import type { AuditEvent } from '../../types'
 import { fmtTime } from '../../utils'
 
@@ -58,7 +65,7 @@ function scopeTag(scope?: string) {
 }
 
 export default function PlatformAuditPage() {
-  const { platformApi } = usePlatform()
+  const { platformApi, runWithStepUp } = usePlatform()
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [nextBeforeId, setNextBeforeId] = useState<number | undefined>()
   const [limit, setLimit] = useState(50)
@@ -67,6 +74,8 @@ export default function PlatformAuditPage() {
   const [filters, setFilters] = useState<AppliedFilters>(EMPTY_FILTERS)
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
+  const [exporting, setExporting] = useState<AuditExportFormat | null>(null)
+  const [exportRange, setExportRange] = useState<[string, string] | null>(null)
   const [form] = Form.useForm<FilterFields>()
 
   const beforeId = pageIndex === 0 ? undefined : cursors[pageIndex - 1]
@@ -138,6 +147,38 @@ export default function PlatformAuditPage() {
     setPageIndex((i) => Math.max(0, i - 1))
   }
 
+  const exportAudit = async (format: AuditExportFormat) => {
+    setExporting(format)
+    setErr('')
+    try {
+      // 导出端点支持 scope/team_id/from/to；actor/action 仅用于列表过滤。
+      // 403 step_up_required 由 runWithStepUp 复用平台二次验证弹窗后重试一次。
+      const result = await runWithStepUp(() =>
+        downloadAuditExport({
+          path: '/v1/platform/audit/export',
+          format,
+          params: {
+            scope: filters.scope || undefined,
+            team_id: filters.teamId ?? undefined,
+            from: exportRange?.[0] || undefined,
+            to: exportRange?.[1] || undefined,
+          },
+          fallbackFilename: `overlink-audit-platform.${format}`,
+        }),
+      )
+      if (result.truncated) {
+        message.warning({
+          content: AUDIT_EXPORT_TRUNCATED_WARNING,
+          key: 'audit-export-truncated',
+        })
+      }
+    } catch (e) {
+      setErr(platformErrorMessage(e))
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <>
       <Typography.Title level={4} style={{ marginTop: 0 }}>
@@ -184,6 +225,47 @@ export default function PlatformAuditPage() {
             </Space>
           </Form.Item>
         </Form>
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            marginTop: 12,
+            paddingTop: 12,
+            borderTop: '1px solid rgba(5, 5, 5, 0.06)',
+          }}
+        >
+          <span className="kicker">导出当前范围/团队筛选，可选时间范围：</span>
+          <DatePicker.RangePicker
+            size="small"
+            format="YYYY-MM-DD"
+            allowClear
+            placeholder={['开始日期', '结束日期']}
+            onChange={(_, dates) =>
+              setExportRange(dates[0] || dates[1] ? [dates[0], dates[1]] : null)
+            }
+          />
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            loading={exporting === 'jsonl'}
+            disabled={exporting !== null && exporting !== 'jsonl'}
+            onClick={() => void exportAudit('jsonl')}
+          >
+            导出 JSONL
+          </Button>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            loading={exporting === 'csv'}
+            disabled={exporting !== null && exporting !== 'csv'}
+            onClick={() => void exportAudit('csv')}
+          >
+            导出 CSV
+          </Button>
+          <span className="kicker">操作者/动作筛选不适用于导出；单次最多 10 万条。</span>
+        </div>
       </Card>
 
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}

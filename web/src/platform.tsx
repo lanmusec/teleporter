@@ -18,6 +18,8 @@ import { callWithStepUp } from './platform-api'
 interface PlatformContextValue {
   // 平台 API：自动处理 403 step_up_required（弹窗后重试一次）与 platform_mfa_required。
   platformApi: <T>(path: string, init?: RequestInit) => Promise<T>
+  // 复用同一 step-up 弹窗执行非 JSON 请求（如流式审计导出）。
+  runWithStepUp: <T>(run: () => Promise<T>) => Promise<T>
   // 平台管理员未启用 TOTP：布局展示启用指引。
   mfaRequired: boolean
   // 重试计数：变更后重新挂载当前页，重新发起平台请求。
@@ -74,10 +76,16 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
 
   const onMfaRequired = useCallback(() => setMfaRequired(true), [])
 
+  const runWithStepUp = useCallback(
+    <T,>(run: () => Promise<T>): Promise<T> =>
+      callWithStepUp(run, { requestStepUp, onMfaRequired }),
+    [requestStepUp, onMfaRequired],
+  )
+
   const platformApi = useCallback(
     <T,>(path: string, init?: RequestInit): Promise<T> =>
-      callWithStepUp(() => api<T>(path, init), { requestStepUp, onMfaRequired }),
-    [requestStepUp, onMfaRequired],
+      runWithStepUp(() => api<T>(path, init)),
+    [runWithStepUp],
   )
 
   const retry = useCallback(() => {
@@ -86,8 +94,8 @@ export function PlatformProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const value = useMemo<PlatformContextValue>(
-    () => ({ platformApi, mfaRequired, retryNonce, retry }),
-    [platformApi, mfaRequired, retryNonce, retry],
+    () => ({ platformApi, runWithStepUp, mfaRequired, retryNonce, retry }),
+    [platformApi, runWithStepUp, mfaRequired, retryNonce, retry],
   )
 
   return (

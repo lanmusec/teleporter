@@ -1592,11 +1592,12 @@ func newTeamSlug(name string, suffixBytes int) string {
 // clientIP 取客户端真实 IP：olreg 仅经 nginx/本机可达（http_listen 绑回环）。
 // nginx 以 `X-Forwarded-For $remote_addr` 覆盖该头（不追加）；若部署在多级
 // 代理后仍收到多值，取最右（最后一个受信代理追加）值——左侧条目可由客户端
-// 伪造，不能用于信任判断或限流键。缺失时回退 RemoteAddr。
+// 伪造，不能用于信任判断或限流键。最右值必须是合法 IP（net.ParseIP），否则
+// 视为头不可信并回退 RemoteAddr。缺失时同样回退 RemoteAddr。
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")
-		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" {
+		if ip := strings.TrimSpace(parts[len(parts)-1]); ip != "" && net.ParseIP(ip) != nil {
 			return ip
 		}
 	}

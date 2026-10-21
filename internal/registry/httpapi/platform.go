@@ -134,6 +134,7 @@ func registerPlatformRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) 
 	mux.HandleFunc("POST /v1/platform/teams/{id}/revoke-nodes", a.requirePlatform(true, a.handlePlatformTeamRevokeNodes))
 
 	mux.HandleFunc("GET /v1/platform/audit", a.requirePlatform(true, a.handlePlatformAudit))
+	mux.HandleFunc("GET /v1/platform/audit/export", a.requirePlatform(true, a.handlePlatformAuditExport))
 
 	mux.HandleFunc("GET /v1/platform/relays/config", a.requirePlatform(true, func(w http.ResponseWriter, r *http.Request) {
 		rc, err := a.store.GetRelayConfig(r.Context())
@@ -941,6 +942,39 @@ func (a *authState) handlePlatformAudit(w http.ResponseWriter, r *http.Request) 
 		body["next_before_id"] = events[len(events)-1].ID
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// handlePlatformAuditExport 流式导出平台/团队/账户审计（平台管理员 + step-up）。
+// 导出本身写审计（非关键，直接追链）。
+func (a *authState) handlePlatformAuditExport(w http.ResponseWriter, r *http.Request) {
+	params, ok := parseAuditExportParams(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	f := store.AuditRangeFilter{From: params.from, To: params.to}
+	if raw := strings.TrimSpace(q.Get("scope")); raw != "" {
+		switch raw {
+		case "team", "account", "platform":
+			f.Scope = raw
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid scope"})
+			return
+		}
+	}
+	if raw := q.Get("team_id"); raw != "" {
+		n, err := strconv.ParseUint(raw, 10, 64)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid team_id"})
+			return
+		}
+		f.TeamID = n
+	}
+	a.auditNonCritical(r, 0, "platform.audit.export", "audit-export", map[string]any{
+		"format": params.format, "scope": f.Scope, "team_id": f.TeamID,
+		"from": formatOptionalTime(params.from), "to": formatOptionalTime(params.to),
+	})
+	streamAuditExport(w, r, a.log, a.store, f, params, "overlink-audit-platform")
 }
 
 // —— 平台管理员 ——

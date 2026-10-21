@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -3790,45 +3791,343 @@ func (p *Postgres) DeleteUnverifiedUsersBefore(ctx context.Context, before time.
 	return len(ids), nil
 }
 
-func (p *Postgres) AppendAudit(ctx context.Context, ev AuditEvent) error {
-	if ev.At.IsZero() {
-		ev.At = time.Now()
-	}
-	if ev.Scope == "" {
-		ev.Scope = DeriveAuditScope(ev.TeamID)
-	}
-	roles := ev.Roles
-	if roles == nil {
-		roles = []string{}
-	}
-	rolesJSON, err := json.Marshal(roles)
+const auditSelectColumns = `
+	id, at, scope, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
+	method, action, target, detail, ip,
+	COALESCE(chain_seq, 0), hash_version, prev_hash, hash`
+
+// appendAuditTx 在调用方事务内串行链化一条审计：链头 insert-if-absent →
+// SELECT ... FOR UPDATE → seq+1 → canonical → hash → 插入行 → 更新链头。
+func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent) (AuditEvent, error) {
+	ev, scopeID, err := normalizeAuditEvent(ev)
 	if err != nil {
-		return err
+		return AuditEvent{}, err
 	}
-	detail := ev.Detail
-	if detail == nil {
-		detail = map[string]any{}
+	ev.ChainSeq, ev.HashVersion, ev.PrevHash, ev.Hash = 0, 0, nil, nil
+
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO overlink_audit_heads (scope, scope_id) VALUES ($1, $2)
+		ON CONFLICT (scope, scope_id) DO NOTHING`, ev.Scope, scopeID); err != nil {
+		return AuditEvent{}, fmt.Errorf("ensure audit head: %w", err)
 	}
-	detailJSON, err := json.Marshal(detail)
+	var (
+		lastHash []byte
+		lastSeq  sql.NullInt64
+	)
+	if err := tx.QueryRowContext(ctx, `
+		SELECT last_hash, last_seq FROM overlink_audit_heads
+		WHERE scope = $1 AND scope_id = $2 FOR UPDATE`, ev.Scope, scopeID).Scan(&lastHash, &lastSeq); err != nil {
+		return AuditEvent{}, fmt.Errorf("lock audit head: %w", err)
+	}
+	prev := normalizeHash(lastHash)
+	seq := int64(1)
+	if lastSeq.Valid {
+		seq = lastSeq.Int64 + 1
+	}
+	ev.ChainSeq = seq
+	ev.HashVersion = auditHashVersionV1
+	ev.PrevHash = prev
+
+	detailJSON, err := auditDetailJSON(ev.Detail)
 	if err != nil {
-		return err
+		return AuditEvent{}, err
 	}
-	_, err = p.db.ExecContext(ctx, `
-		INSERT INTO overlink_audit (at, scope, team_id, actor_user_id, actor, roles, method, action, target, detail, ip)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+	// 用 PostgreSQL 的 jsonb 规范文本参与哈希：追加与校验读取同一列文本，
+	// 避免 Go 数字/空白表示差异导致误报。
+	var detailText string
+	if err := tx.QueryRowContext(ctx, `SELECT ($1::jsonb)::text`, detailJSON).Scan(&detailText); err != nil {
+		return AuditEvent{}, fmt.Errorf("canonicalize audit detail: %w", err)
+	}
+	canonical, err := canonicalAuditBytes(ev, []byte(detailText))
+	if err != nil {
+		return AuditEvent{}, err
+	}
+	ev.Hash = auditChainHash(prev, canonical)
+
+	rolesJSON, err := json.Marshal(ev.Roles)
+	if err != nil {
+		return AuditEvent{}, err
+	}
+	if err := tx.QueryRowContext(ctx, `
+		INSERT INTO overlink_audit
+			(at, scope, team_id, actor_user_id, actor, roles, method, action, target, detail, ip,
+			 prev_hash, hash, chain_seq, hash_version)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+		RETURNING id`,
 		ev.At, ev.Scope, nullUint64(ev.TeamID), nullUint64(ev.ActorUserID), ev.Actor,
-		rolesJSON, ev.Method, ev.Action, ev.Target, detailJSON, ev.IP)
+		rolesJSON, ev.Method, ev.Action, ev.Target, detailJSON, ev.IP,
+		ev.PrevHash, ev.Hash, ev.ChainSeq, ev.HashVersion).Scan(&ev.ID); err != nil {
+		return AuditEvent{}, fmt.Errorf("append audit: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE overlink_audit_heads
+		SET last_hash = $3, last_seq = $4, hash_version = $5, updated_at = now()
+		WHERE scope = $1 AND scope_id = $2`,
+		ev.Scope, scopeID, ev.Hash, ev.ChainSeq, ev.HashVersion); err != nil {
+		return AuditEvent{}, fmt.Errorf("update audit head: %w", err)
+	}
+	return ev, nil
+}
+
+func (p *Postgres) AppendAudit(ctx context.Context, ev AuditEvent) error {
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("append audit: %w", err)
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := p.appendAuditTx(ctx, tx, ev); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) AppendAuditOutbox(ctx context.Context, ev AuditEvent) error {
+	ev, scopeID, err := normalizeAuditEvent(ev)
+	if err != nil {
+		return err
+	}
+	ev.ChainSeq, ev.HashVersion, ev.PrevHash, ev.Hash = 0, 0, nil, nil
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	if _, err := p.db.ExecContext(ctx, `
+		INSERT INTO overlink_audit_outbox (scope, scope_id, payload)
+		VALUES ($1, $2, $3)`, ev.Scope, scopeID, payload); err != nil {
+		return fmt.Errorf("append audit outbox: %w", err)
 	}
 	return nil
+}
+
+// ProcessAuditOutbox 逐行事务：链化 + 标记 processed 同事务提交（崩溃时不丢
+// 不重）；失败回滚后单独累加 attempts/last_error，本轮跳过该行继续下一条。
+// attempts 达到 auditOutboxMaxAttempts 的毒行不再被选中，后续行不会被饿死。
+func (p *Postgres) ProcessAuditOutbox(ctx context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = defaultAuditOutboxBatch
+	}
+	processed := 0
+	attempted := 0
+	var firstErr error
+	cursor := uint64(0)
+	for processed < limit && attempted < limit {
+		attempted++
+		tx, err := p.db.BeginTx(ctx, nil)
+		if err != nil {
+			return processed, err
+		}
+		var (
+			id      uint64
+			payload []byte
+		)
+		err = tx.QueryRowContext(ctx, `
+			SELECT id, payload FROM overlink_audit_outbox
+			WHERE processed_at IS NULL AND attempts < $2 AND id > $1
+			ORDER BY id LIMIT 1
+			FOR UPDATE SKIP LOCKED`, cursor, auditOutboxMaxAttempts).Scan(&id, &payload)
+		if errors.Is(err, sql.ErrNoRows) {
+			_ = tx.Rollback()
+			return processed, firstErr
+		}
+		if err != nil {
+			_ = tx.Rollback()
+			return processed, err
+		}
+		cursor = id
+		var ev AuditEvent
+		if err := decodeAuditEventJSON(payload, &ev); err != nil {
+			_ = tx.Rollback()
+			p.markAuditOutboxFailure(ctx, id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if _, err := p.appendAuditTx(ctx, tx, ev); err != nil {
+			_ = tx.Rollback()
+			p.markAuditOutboxFailure(ctx, id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE overlink_audit_outbox SET processed_at = now() WHERE id = $1`, id); err != nil {
+			_ = tx.Rollback()
+			p.markAuditOutboxFailure(ctx, id, err)
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		if err := tx.Commit(); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		processed++
+	}
+	return processed, firstErr
+}
+
+func (p *Postgres) markAuditOutboxFailure(ctx context.Context, id uint64, cause error) {
+	msg := cause.Error()
+	if len(msg) > 1000 {
+		msg = msg[:1000]
+	}
+	_, _ = p.db.ExecContext(ctx, `
+		UPDATE overlink_audit_outbox
+		SET attempts = attempts + 1, last_error = $2
+		WHERE id = $1 AND processed_at IS NULL`, id, msg)
+}
+
+func (p *Postgres) VerifyAudit(ctx context.Context, scope string, scopeID uint64) ([]AuditBreak, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT `+auditSelectColumns+`
+		FROM overlink_audit
+		WHERE scope = $1 AND COALESCE(team_id, 0) = $2
+		  AND hash_version > 0 AND chain_seq IS NOT NULL
+		ORDER BY chain_seq ASC`, scope, scopeID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	v := newAuditVerifier(scope, scopeID)
+	for rows.Next() {
+		ev, detailRaw, err := scanAuditChainRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		v.add(ev, detailRaw)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	var (
+		lastHash []byte
+		lastSeq  sql.NullInt64
+		version  sql.NullInt64
+	)
+	err = p.db.QueryRowContext(ctx, `
+		SELECT last_hash, last_seq, hash_version FROM overlink_audit_heads
+		WHERE scope = $1 AND scope_id = $2`, scope, scopeID).Scan(&lastHash, &lastSeq, &version)
+	var head *auditHead
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		return nil, err
+	default:
+		head = &auditHead{LastHash: lastHash, LastSeq: lastSeq.Int64, HashVersion: int(version.Int64)}
+	}
+	return v.finish(head), nil
+}
+
+func (p *Postgres) VerifyAll(ctx context.Context) ([]AuditBreak, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT scope, COALESCE(team_id, 0) FROM overlink_audit
+		WHERE hash_version > 0 AND chain_seq IS NOT NULL
+		UNION
+		SELECT scope, scope_id FROM overlink_audit_heads
+		ORDER BY 1, 2`)
+	if err != nil {
+		return nil, err
+	}
+	type chainRef struct {
+		scope   string
+		scopeID uint64
+	}
+	var refs []chainRef
+	for rows.Next() {
+		var ref chainRef
+		if err := rows.Scan(&ref.scope, &ref.scopeID); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	var breaks []AuditBreak
+	for _, ref := range refs {
+		b, err := p.VerifyAudit(ctx, ref.scope, ref.scopeID)
+		if err != nil {
+			return nil, err
+		}
+		breaks = append(breaks, b...)
+	}
+	return breaks, nil
+}
+
+// auditRangeWhere 构造导出范围过滤的 WHERE 子句与参数（$n 从 1 开始）。
+func auditRangeWhere(f AuditRangeFilter) (string, []any) {
+	args := make([]any, 0, 6)
+	conds := make([]string, 0, 6)
+	add := func(cond string, v any) {
+		args = append(args, v)
+		conds = append(conds, fmt.Sprintf(cond, len(args)))
+	}
+	if f.Scope != "" {
+		add("scope = $%d", f.Scope)
+	}
+	if f.TeamID != 0 {
+		add("team_id = $%d", f.TeamID)
+	}
+	if !f.From.IsZero() {
+		add("at >= $%d", f.From)
+	}
+	if !f.To.IsZero() {
+		add("at <= $%d", f.To)
+	}
+	if f.AfterID > 0 {
+		add("id > $%d", f.AfterID)
+	}
+	if len(conds) == 0 {
+		return "", args
+	}
+	return " WHERE " + strings.Join(conds, " AND "), args
+}
+
+func (p *Postgres) ListAuditRange(ctx context.Context, f AuditRangeFilter) ([]AuditEvent, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultAuditRangeLimit
+	}
+	if limit > maxAuditRangeLimit {
+		limit = maxAuditRangeLimit
+	}
+	where, args := auditRangeWhere(f)
+	q := `SELECT ` + auditSelectColumns + ` FROM overlink_audit` + where +
+		fmt.Sprintf(` ORDER BY id ASC LIMIT %d`, limit)
+	rows, err := p.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return scanAuditRows(rows)
+}
+
+func (p *Postgres) CountAuditRange(ctx context.Context, f AuditRangeFilter, limit int) (int, error) {
+	if limit <= 0 {
+		limit = defaultAuditRangeLimit
+	}
+	where, args := auditRangeWhere(f)
+	var n int
+	if err := p.db.QueryRowContext(ctx,
+		fmt.Sprintf(`SELECT count(*) FROM (SELECT 1 FROM overlink_audit%s ORDER BY id ASC LIMIT %d) t`,
+			where, limit+1), args...).Scan(&n); err != nil {
+		return 0, err
+	}
+	return n, nil
 }
 
 func (p *Postgres) ListTeamAudit(ctx context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error) {
 	limit = clampAuditLimit(limit)
 	q := `
-		SELECT id, at, scope, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
-		       method, action, target, detail, ip
+		SELECT ` + auditSelectColumns + `
 		FROM overlink_audit
 		WHERE team_id = $1`
 	args := []any{teamID}
@@ -3869,8 +4168,7 @@ func (p *Postgres) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, 
 		add("id < $%d", f.BeforeID)
 	}
 	q := `
-		SELECT id, at, scope, COALESCE(team_id, 0), COALESCE(actor_user_id, 0), actor, roles,
-		       method, action, target, detail, ip
+		SELECT ` + auditSelectColumns + `
 		FROM overlink_audit`
 	if len(conds) > 0 {
 		q += " WHERE " + strings.Join(conds, " AND ")
@@ -3884,23 +4182,39 @@ func (p *Postgres) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, 
 	return scanAuditRows(rows)
 }
 
+// scanAuditChainRow 扫描一行并保留 detail 的原始 jsonb 文本（哈希校验用）。
+func scanAuditChainRow(row scanner) (AuditEvent, []byte, error) {
+	var (
+		ev        AuditEvent
+		rolesRaw  []byte
+		detailRaw []byte
+	)
+	if err := row.Scan(&ev.ID, &ev.At, &ev.Scope, &ev.TeamID, &ev.ActorUserID, &ev.Actor, &rolesRaw,
+		&ev.Method, &ev.Action, &ev.Target, &detailRaw, &ev.IP,
+		&ev.ChainSeq, &ev.HashVersion, &ev.PrevHash, &ev.Hash); err != nil {
+		return AuditEvent{}, nil, err
+	}
+	if err := json.Unmarshal(rolesRaw, &ev.Roles); err != nil {
+		return AuditEvent{}, nil, fmt.Errorf("decode audit roles: %w", err)
+	}
+	if len(detailRaw) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(detailRaw))
+		dec.UseNumber()
+		if err := dec.Decode(&ev.Detail); err != nil {
+			return AuditEvent{}, nil, fmt.Errorf("decode audit detail: %w", err)
+		}
+	} else {
+		ev.Detail = map[string]any{}
+	}
+	return ev, detailRaw, nil
+}
+
 func scanAuditRows(rows *sql.Rows) ([]AuditEvent, error) {
 	var out []AuditEvent
 	for rows.Next() {
-		var (
-			ev        AuditEvent
-			rolesRaw  []byte
-			detailRaw []byte
-		)
-		if err := rows.Scan(&ev.ID, &ev.At, &ev.Scope, &ev.TeamID, &ev.ActorUserID, &ev.Actor, &rolesRaw,
-			&ev.Method, &ev.Action, &ev.Target, &detailRaw, &ev.IP); err != nil {
+		ev, _, err := scanAuditChainRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		if err := json.Unmarshal(rolesRaw, &ev.Roles); err != nil {
-			return nil, fmt.Errorf("decode audit roles: %w", err)
-		}
-		if err := json.Unmarshal(detailRaw, &ev.Detail); err != nil {
-			return nil, fmt.Errorf("decode audit detail: %w", err)
 		}
 		out = append(out, ev)
 	}

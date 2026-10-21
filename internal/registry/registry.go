@@ -387,6 +387,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return fmt.Errorf("cleanup lock: %w", err)
 	}
 	go runUnverifiedCleanup(ctx, st, cleanupLock, log)
+	// T4-D 审计 outbox 分发器：每 5s 将关键操作串行追链（失败重试/多实例安全）。
+	go runAuditOutboxDispatcher(ctx, st, log)
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:   cfg.IdentityKey,
@@ -495,6 +497,36 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	log.Info("olreg shutting down")
 	return nil
+}
+
+// —— 审计 outbox 分发 ——
+
+const auditOutboxInterval = 5 * time.Second
+
+// runAuditOutboxDispatcher 每 5s 处理一批 pending outbox；启动即执行一次追赶。
+// 处理为逐行原子事务（链化 + 标记 processed），多实例由 SKIP LOCKED/链头锁
+// 串行化。ctx 取消即优雅退出。
+func runAuditOutboxDispatcher(ctx context.Context, st store.Store, log *slog.Logger) {
+	dispatch := func() {
+		n, err := st.ProcessAuditOutbox(ctx, 100)
+		if n > 0 {
+			log.Info("audit outbox dispatched", "processed", n)
+		}
+		if err != nil {
+			log.Warn("audit outbox dispatch failed", "processed", n, "err", err)
+		}
+	}
+	dispatch()
+	t := time.NewTicker(auditOutboxInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			dispatch()
+		}
+	}
 }
 
 // —— 未验证账号清理 ——

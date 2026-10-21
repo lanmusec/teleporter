@@ -38,7 +38,7 @@ func TestPostgresStore(t *testing.T) {
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
 			overlink_platform_admins,
 			overlink_users, overlink_user_tokens, overlink_user_recovery_codes, overlink_user_identities,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
 			RESTART IDENTITY CASCADE;
 		 UPDATE overlink_meta SET revision = 0`); err != nil {
 		t.Fatalf("reset: %v", err)
@@ -294,7 +294,7 @@ func TestPostgresDisableTransferRace(t *testing.T) {
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
 			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
 			RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
@@ -364,7 +364,7 @@ func TestPostgresMigration0011(t *testing.T) {
 		if err := p.db.QueryRowContext(ctx, `
 			SELECT EXISTS (
 				SELECT 1 FROM information_schema.columns
-				WHERE table_name = 'overlink_meta' AND column_name = $1
+				WHERE table_schema = current_schema() AND table_name = 'overlink_meta' AND column_name = $1
 			)`, name).Scan(&ok); err != nil {
 			t.Fatalf("check column %s: %v", name, err)
 		}
@@ -374,7 +374,8 @@ func TestPostgresMigration0011(t *testing.T) {
 		t.Helper()
 		var ok bool
 		if err := p.db.QueryRowContext(ctx,
-			`SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = $1)`, name).Scan(&ok); err != nil {
+			`SELECT EXISTS (SELECT 1 FROM information_schema.tables
+			 WHERE table_schema = current_schema() AND table_name = $1)`, name).Scan(&ok); err != nil {
 			t.Fatalf("check table %s: %v", name, err)
 		}
 		return ok
@@ -607,7 +608,7 @@ func TestPostgresDeleteUnverifiedUsersBefore(t *testing.T) {
 		`TRUNCATE overlink_nodes, overlink_routes, overlink_acl, overlink_networks, overlink_tokens,
 			overlink_known_peers, overlink_node_config, overlink_relay_config,
 			overlink_users, overlink_user_tokens, overlink_user_recovery_codes,
-			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit
+			overlink_teams, overlink_team_members, overlink_team_invites, overlink_api_tokens, overlink_audit, overlink_audit_heads, overlink_audit_outbox
 			RESTART IDENTITY CASCADE`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}

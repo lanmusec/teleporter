@@ -397,6 +397,42 @@ type AuditEvent struct {
 	Target      string         `json:"target"`
 	Detail      map[string]any `json:"detail,omitempty"`
 	IP          string         `json:"ip"`
+
+	// T4-D 链字段。Legacy 行 hash_version=0 且其余为空；链化行 hash_version=1。
+	ChainSeq    int64  `json:"chain_seq,omitempty"`
+	HashVersion int    `json:"hash_version"`
+	PrevHash    []byte `json:"prev_hash,omitempty"`
+	Hash        []byte `json:"hash,omitempty"`
+}
+
+// AuditBreak 是哈希链校验发现的一处断点/不一致（RowID=0 表示链尾/链头缺失）。
+type AuditBreak struct {
+	Scope   string `json:"scope"`
+	ScopeID uint64 `json:"scope_id"`
+	RowID   uint64 `json:"row_id,omitempty"`
+	Seq     int64  `json:"seq"`
+	Kind    string `json:"kind"`
+	Detail  string `json:"detail,omitempty"`
+}
+
+// AuditBreak 的 Kind 取值。
+const (
+	AuditBreakMissingSeq  = "missing_seq"
+	AuditBreakPrevHash    = "prev_hash_mismatch"
+	AuditBreakHash        = "hash_mismatch"
+	AuditBreakHead        = "head_mismatch"
+	AuditBreakHashVersion = "unsupported_hash_version"
+)
+
+// AuditRangeFilter 是导出用范围查询条件：Scope 空=全部；TeamID>0 限定团队；
+// From/To 为零值表示不限；AfterID 用于按 id 升序流式分页。
+type AuditRangeFilter struct {
+	Scope   string
+	TeamID  uint64
+	From    time.Time
+	To      time.Time
+	AfterID uint64
+	Limit   int
 }
 
 // AuditFilter 是跨团队/平台审计查询条件（零值字段不参与过滤）。
@@ -496,6 +532,17 @@ func cidrsOverlap(a, b string) bool {
 const (
 	defaultAuditLimit = 100
 	maxAuditLimit     = 500
+)
+
+// 审计范围导出分页：单批缺省 500、上限 1000；outbox 分发单轮缺省 100。
+// auditOutboxMaxAttempts 是 outbox 行最大尝试次数：达到上限后不再自动重试
+// （避免毒行永久占用每轮分发额度、饿死后续行）；该行保持 pending 且
+// last_error 保留最后错误，需人工排查后修复 payload 或重置 attempts。
+const (
+	defaultAuditRangeLimit  = 500
+	maxAuditRangeLimit      = 1000
+	defaultAuditOutboxBatch = 100
+	auditOutboxMaxAttempts  = 20
 )
 
 func clampAuditLimit(limit int) int {
@@ -816,8 +863,31 @@ type Store interface {
 	// 团队 owner 的用户被跳过，避免产生无 owner 团队。
 	DeleteUnverifiedUsersBefore(ctx context.Context, before time.Time) (int, error)
 
-	// AppendAudit 追加一条审计记录（append-only；失败不应阻断业务，由调用方记录）。
+	// AppendAudit 在 (scope, scope_id) 链上事务性追加一条审计记录：
+	// 锁链头 → chain_seq+1 → hash=sha256(prev||canonical(event)) → 插入 →
+	// 更新链头（提交）。失败不应阻断业务，由调用方记录。
 	AppendAudit(ctx context.Context, ev AuditEvent) error
+	// AppendAuditOutbox 持久化"待追链"事件（关键操作）：payload 存 JSON，
+	// 分发器（ProcessAuditOutbox）串行链化后标记 processed。幂等由 processed_at
+	// 与链化同事务保证。
+	AppendAuditOutbox(ctx context.Context, ev AuditEvent) error
+	// ProcessAuditOutbox 取至多 limit 条待处理事件，逐行事务内链化并标记
+	// processed；失败该行 attempts+1、记录 last_error 并保持 pending。
+	// attempts 达到 auditOutboxMaxAttempts 的行不再被选中（避免毒行饿死后续
+	// 事件）。返回本轮成功处理条数；遇错时返回已处理数与首个错误。
+	ProcessAuditOutbox(ctx context.Context, limit int) (int, error)
+	// VerifyAudit 重算 (scope, scope_id) 链：缺失 chain_seq、prev_hash 不匹配、
+	// hash 不匹配、链头与末行不一致均返回断点；legacy（hash_version=0）跳过。
+	VerifyAudit(ctx context.Context, scope string, scopeID uint64) ([]AuditBreak, error)
+	// VerifyAll 校验全部链（链头 + 链化行涉及的 scope/scope_id）。
+	VerifyAll(ctx context.Context) ([]AuditBreak, error)
+	// ListAuditRange 按范围返回审计（chained+legacy），按 id 升序；AfterID 为
+	// 流式导出游标。limit 缺省 500、上限 1000。
+	ListAuditRange(ctx context.Context, f AuditRangeFilter) ([]AuditEvent, error)
+	// CountAuditRange 统计范围内审计行数，最多扫描 limit+1 行：返回值 > limit
+	// 表示存在额外行（用于导出在开始流式输出前判断是否截断，避免恰好 limit
+	// 行被误报）。limit<=0 时使用 defaultAuditRangeLimit。
+	CountAuditRange(ctx context.Context, f AuditRangeFilter, limit int) (int, error)
 	// ListTeamAudit 返回团队维度审计（不含账户级行），按 id 降序；limit 默认
 	// 100、上限 500；beforeID>0 时仅返回 id<beforeID 的记录（分页）。
 	ListTeamAudit(ctx context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error)

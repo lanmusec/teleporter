@@ -53,6 +53,7 @@ func newRootCmd() *cobra.Command {
 	_ = cmd.MarkPersistentFlagRequired("config")
 	cmd.AddCommand(newAdminCmd(&configPath))
 	cmd.AddCommand(newPlatformCmd(&configPath))
+	cmd.AddCommand(newAuditCmd(&configPath))
 
 	return cmd
 }

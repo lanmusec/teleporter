@@ -1,0 +1,144 @@
+import { ApiError } from './api'
+import { apiErrorCode } from './auth-utils'
+import { buildPlatformQuery, type QueryValue } from './platform-api'
+
+// T4-D 审计导出的公共封装：同源 Cookie 拉取 Blob、解析 Content-Disposition
+// 文件名并触发下载；失败时把 JSON 错误体转成 ApiError，供调用方展示。
+// 导出接口为流式响应，只有完整读取后才能区分成功与错误，因此先整体读取 Blob。
+
+export type AuditExportFormat = 'jsonl' | 'csv'
+
+// format 固定带上；from/to/scope/team_id 等空值省略（与列表查询一致）。
+export function buildAuditExportQuery(
+  format: AuditExportFormat,
+  params: Record<string, QueryValue> = {},
+): string {
+  return buildPlatformQuery({ format, ...params })
+}
+
+function sanitizeFilename(raw: string): string {
+  let name = raw.trim()
+  if (
+    (name.startsWith('"') && name.endsWith('"')) ||
+    (name.startsWith("'") && name.endsWith("'"))
+  ) {
+    name = name.slice(1, -1)
+  }
+  // 仅保留文件名部分，避免服务端/代理返回路径导致浏览器拒绝保存。
+  const slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'))
+  if (slash >= 0) name = name.slice(slash + 1)
+  return name.replace(/[\u0000-\u001f]/g, '').trim()
+}
+
+// 解析 attachment 头：优先 RFC 5987 的 filename*=UTF-8''…，其次 filename="…"。
+// 无法解析时返回空串，由调用方使用兜底文件名。
+export function parseContentDispositionFilename(header: string | null | undefined): string {
+  if (!header) return ''
+  const extended = /filename\*\s*=\s*([^;]+)/i.exec(header)
+  if (extended) {
+    const quoted = extended[1].trim().replace(/^["']|["']$/g, '')
+    const parts = quoted.split("'")
+    const encoded = parts.length >= 3 ? parts.slice(2).join("'") : quoted
+    let decoded = encoded
+    try {
+      decoded = decodeURIComponent(encoded)
+    } catch {
+      // 非法百分号编码：退回原始值
+    }
+    const name = sanitizeFilename(decoded)
+    if (name) return name
+  }
+  const plain = /filename\s*=\s*("([^"]*)"|'([^']*)'|([^;]+))/i.exec(header)
+  if (!plain) return ''
+  return sanitizeFilename(plain[2] ?? plain[3] ?? plain[4] ?? '')
+}
+
+interface ExportErrorBody {
+  error?: string
+  code?: string
+  message?: string
+}
+
+// 导出失败响应：后端返回 {"error": "...", "message"?: "..."}；
+// 代理层错误页等非 JSON 响应退回 HTTP 状态码。
+export function parseAuditExportError(status: number, body: string): ApiError {
+  let data: ExportErrorBody | null = null
+  if (body) {
+    try {
+      data = JSON.parse(body) as ExportErrorBody
+    } catch {
+      data = null
+    }
+  }
+  const code = data?.code || data?.error || ''
+  const message = data?.message || data?.error || `HTTP ${status}`
+  return new ApiError(status, message, code)
+}
+
+const EXPORT_ERROR_TEXT: Record<string, string> = {
+  unauthorized: '会话已失效，请重新登录',
+  forbidden: '当前账号无权导出审计日志',
+  team_suspended: '团队已被停用，请联系平台管理员',
+  not_found: '审计导出接口不可用',
+}
+
+export function auditExportErrorMessage(err: unknown): string {
+  const mapped = EXPORT_ERROR_TEXT[apiErrorCode(err)]
+  if (mapped) return mapped
+  return (err as Error)?.message || '导出失败'
+}
+
+export interface AuditExportRequest {
+  // 如 /v1/teams/1/audit/export 或 /v1/platform/audit/export
+  path: string
+  format: AuditExportFormat
+  params?: Record<string, QueryValue>
+  fallbackFilename?: string
+}
+
+export function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  a.rel = 'noopener'
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  // 立即 revoke 在部分浏览器会取消下载，留一个 tick。
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+// 后端在导出超过 100000 行时设置 X-Audit-Truncated: true（同源可直接读取）。
+export const AUDIT_EXPORT_TRUNCATED_WARNING = '导出超过 100000 行，已截断；请缩小时间范围'
+
+export interface AuditExportResult {
+  blob: Blob
+  filename: string
+  truncated: boolean
+}
+
+export async function downloadAuditExport(
+  { path, format, params, fallbackFilename }: AuditExportRequest,
+  fetchImpl: typeof fetch = fetch,
+  downloadImpl: (blob: Blob, filename: string) => void = triggerBlobDownload,
+): Promise<AuditExportResult> {
+  const res = await fetchImpl(path + buildAuditExportQuery(format, params), {
+    method: 'GET',
+    credentials: 'same-origin',
+  })
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw parseAuditExportError(res.status, text)
+  }
+  // 响应头在读取 Blob 前后均可用；先读再消费响应体。
+  const truncated = (res.headers.get('X-Audit-Truncated') ?? '').trim().toLowerCase() === 'true'
+  const blob = await res.blob()
+  const filename =
+    parseContentDispositionFilename(res.headers.get('Content-Disposition')) ||
+    fallbackFilename ||
+    `overlink-audit-export.${format}`
+  downloadImpl(blob, filename)
+  return { blob, filename, truncated }
+}

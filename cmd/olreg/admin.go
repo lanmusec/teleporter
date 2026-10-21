@@ -144,7 +144,7 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			_ = st.DeleteUserTokens(ctx, u.ID, store.UserTokenResetPassword)
 			// T2：管理员重置等同密码重置，撤销该用户全部 API Token。
 			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
-			writeRecoveryAudit(ctx, st, store.AuditEvent{
+			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
 				Actor:  "cli",
 				Method: "cli",
 				Action: "admin.reset_password",
@@ -156,14 +156,17 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			fmt.Printf("password reset for %s (id=%d); must_change_password=true\n", u.Username, u.ID)
 			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
 			if err != nil {
-				return err
+				return errors.Join(auditErr, err)
 			}
 			if shared {
 				fmt.Println("revoked all shared (redis) sessions")
 			} else {
 				fmt.Println("restart olreg to invalidate existing sessions")
 			}
-			return registry.ValidateStartupState(ctx, st, cfg)
+			if err := registry.ValidateStartupState(ctx, st, cfg); err != nil {
+				return errors.Join(auditErr, err)
+			}
+			return auditErr
 		},
 	}
 	cmd.Flags().StringVar(&user, "user", "", "username or email")
@@ -205,7 +208,7 @@ Example:
 			// T2：恢复码随 secret 一并清除；撤销 API Token（会话靠重启失效）。
 			_ = st.DeleteUserRecoveryCodes(ctx, u.ID)
 			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
-			writeRecoveryAudit(ctx, st, store.AuditEvent{
+			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
 				Actor:  "cli",
 				Method: "cli",
 				Action: "admin.reset_totp",
@@ -216,14 +219,17 @@ Example:
 			fmt.Printf("TOTP cleared for %s (id=%d)\n", u.Username, u.ID)
 			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
 			if err != nil {
-				return err
+				return errors.Join(auditErr, err)
 			}
 			if shared {
 				fmt.Println("revoked all shared (redis) sessions")
 			} else {
 				fmt.Println("restart olreg to invalidate existing sessions")
 			}
-			return registry.ValidateStartupState(ctx, st, cfg)
+			if err := registry.ValidateStartupState(ctx, st, cfg); err != nil {
+				return errors.Join(auditErr, err)
+			}
+			return auditErr
 		},
 	}
 	cmd.Flags().StringVar(&user, "user", "", "username or email")
@@ -287,7 +293,7 @@ Example:
 			if err := st.TransferTeamOwner(ctx, teamID, userID); err != nil {
 				return fmt.Errorf("transfer owner: %w", err)
 			}
-			writeRecoveryAudit(ctx, st, store.AuditEvent{
+			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
 				TeamID:      teamID,
 				ActorUserID: userID,
 				Actor:       "cli",
@@ -299,9 +305,10 @@ Example:
 			})
 			fmt.Printf("team %d (%s) owner = %s (id=%d)\n", teamID, team.Name, u.Username, userID)
 			if err := registry.ValidateStartupState(ctx, st, cfg); err != nil {
-				return fmt.Errorf("startup invariants still violated (other teams may need repair): %w", err)
+				return errors.Join(auditErr,
+					fmt.Errorf("startup invariants still violated (other teams may need repair): %w", err))
 			}
-			return nil
+			return auditErr
 		},
 	}
 	cmd.Flags().Uint64Var(&teamID, "team", 0, "team id")
@@ -324,15 +331,31 @@ func readPassword() (string, error) {
 	return pw, nil
 }
 
-// writeRecoveryAudit 尽力写入审计（失败只告警，不阻断恢复操作）。
-func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) {
+// writeRecoveryAudit 持久化恢复操作审计（关键动作）：先写 outbox 并立即尝试
+// 分发，确保恢复动作不被静默丢审计。outbox 写入失败时回退一次直接追链；
+// 两者都失败属于不可恢复的审计丢失，打印错误并返回非零（调用方须返回该
+// 错误）。outbox 已写但即时分发失败不算失败：事件保持 pending，olreg 后台
+// 分发器会重试（恢复操作本身已完成，不应回滚）。
+func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) error {
 	log, err := logging.New("warn")
 	if err != nil || log == nil {
 		log = slog.Default()
 	}
-	if err := st.AppendAudit(ctx, ev); err != nil {
-		log.Warn("write recovery audit", "err", err)
+	if err := st.AppendAuditOutbox(ctx, ev); err != nil {
+		fmt.Fprintf(os.Stderr, "audit outbox write failed (%s): %v; trying direct chain\n", ev.Action, err)
+		if derr := st.AppendAudit(ctx, ev); derr != nil {
+			fmt.Fprintf(os.Stderr, "ERROR: audit write failed for %s (outbox: %v; direct: %v); "+
+				"recovery action was applied but is not durably audited\n", ev.Action, err, derr)
+			return fmt.Errorf("audit %s: outbox: %v; direct: %v", ev.Action, err, derr)
+		}
+		log.Warn("recovery audit outbox failed; wrote direct chain", "action", ev.Action, "err", err)
+		return nil
 	}
+	if _, err := st.ProcessAuditOutbox(ctx, 100); err != nil {
+		log.Warn("process recovery audit outbox (event remains pending for retry)",
+			"action", ev.Action, "err", err)
+	}
+	return nil
 }
 
 // signalContext 让恢复命令可被 Ctrl-C/SIGTERM 中断。

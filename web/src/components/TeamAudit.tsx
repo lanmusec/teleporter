@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Alert, Button, Space, Table, Tag } from 'antd'
-import { ReloadOutlined } from '@ant-design/icons'
+import { Alert, Button, DatePicker, Space, Table, Tag, message } from 'antd'
+import { DownloadOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import { useAuth } from '../auth'
+import { canAdmin } from '../auth-utils'
+import {
+  AUDIT_EXPORT_TRUNCATED_WARNING,
+  auditExportErrorMessage,
+  downloadAuditExport,
+  type AuditExportFormat,
+} from '../audit-export'
 import type { AuditEvent } from '../types'
 import { fmtTime } from '../utils'
 
@@ -34,11 +42,15 @@ function mergeEvents(prev: AuditEvent[], next: AuditEvent[]): AuditEvent[] {
 }
 
 export default function TeamAudit({ teamId }: Props) {
+  const { role } = useAuth()
+  const canExport = canAdmin(role)
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
   const [moreBusy, setMoreBusy] = useState(false)
   const [hasMore, setHasMore] = useState(false)
+  const [exporting, setExporting] = useState<AuditExportFormat | null>(null)
+  const [exportRange, setExportRange] = useState<[string, string] | null>(null)
 
   const fetchPage = useCallback(
     async (beforeId?: AuditEvent['id']) => {
@@ -85,6 +97,32 @@ export default function TeamAudit({ teamId }: Props) {
     }
   }
 
+  const exportAudit = async (format: AuditExportFormat) => {
+    setExporting(format)
+    setErr('')
+    try {
+      const result = await downloadAuditExport({
+        path: `/v1/teams/${teamId}/audit/export`,
+        format,
+        params: {
+          from: exportRange?.[0] || undefined,
+          to: exportRange?.[1] || undefined,
+        },
+        fallbackFilename: `overlink-audit-team-${teamId}.${format}`,
+      })
+      if (result.truncated) {
+        message.warning({
+          content: AUDIT_EXPORT_TRUNCATED_WARNING,
+          key: 'audit-export-truncated',
+        })
+      }
+    } catch (e) {
+      setErr(auditExportErrorMessage(e))
+    } finally {
+      setExporting(null)
+    }
+  }
+
   return (
     <>
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, marginBottom: 12 }}>
@@ -95,6 +133,47 @@ export default function TeamAudit({ teamId }: Props) {
           刷新
         </Button>
       </div>
+      {canExport && (
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            gap: 8,
+            marginBottom: 12,
+          }}
+        >
+          <span className="kicker">导出时间范围（可选，按事件时间）：</span>
+          <DatePicker.RangePicker
+            size="small"
+            format="YYYY-MM-DD"
+            allowClear
+            placeholder={['开始日期', '结束日期']}
+            onChange={(_, dates) =>
+              setExportRange(dates[0] || dates[1] ? [dates[0], dates[1]] : null)
+            }
+          />
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            loading={exporting === 'jsonl'}
+            disabled={exporting !== null && exporting !== 'jsonl'}
+            onClick={() => void exportAudit('jsonl')}
+          >
+            导出 JSONL
+          </Button>
+          <Button
+            size="small"
+            icon={<DownloadOutlined />}
+            loading={exporting === 'csv'}
+            disabled={exporting !== null && exporting !== 'csv'}
+            onClick={() => void exportAudit('csv')}
+          >
+            导出 CSV
+          </Button>
+          <span className="kicker">单次最多 10 万条；未选范围时导出全部。</span>
+        </div>
+      )}
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Table<AuditEvent>
         rowKey={(r) => String(r.id)}

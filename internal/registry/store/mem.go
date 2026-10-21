@@ -56,8 +56,28 @@ type Mem struct {
 	peerings    map[uint64]Peering // id → peering
 	nextPeering uint64
 
-	audit     []AuditEvent
-	nextAudit uint64
+	audit       []AuditEvent
+	nextAudit   uint64
+	auditHeads  map[string]memAuditHead
+	auditOutbox []*memAuditOutbox
+	nextOutbox  uint64
+}
+
+// memAuditHead 是内存链头。
+type memAuditHead struct {
+	lastHash    []byte
+	lastSeq     int64
+	hashVersion int
+}
+
+// memAuditOutbox 是待追链事件（payload 为 AppendAuditOutbox 时的归一化副本）。
+type memAuditOutbox struct {
+	id        uint64
+	scopeID   uint64
+	payload   AuditEvent
+	processed bool
+	attempts  int
+	lastError string
 }
 
 type memAPIToken struct {
@@ -110,6 +130,8 @@ func NewMem() *Mem {
 		platformAdmins: make(map[uint64]PlatformAdmin),
 
 		peerings: make(map[uint64]Peering),
+
+		auditHeads: make(map[string]memAuditHead),
 	}
 }
 
@@ -2319,19 +2341,240 @@ func (m *Mem) deleteTeamCascadeLocked(teamID uint64) {
 func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if ev.At.IsZero() {
-		ev.At = time.Now()
+	_, err := m.appendAuditLocked(ev)
+	return err
+}
+
+// appendAuditLocked 在写锁内串行链化：seq+1、prev=链头、hash=sha256(prev||canonical)。
+func (m *Mem) appendAuditLocked(ev AuditEvent) (AuditEvent, error) {
+	ev, scopeID, err := normalizeAuditEvent(ev)
+	if err != nil {
+		return AuditEvent{}, err
 	}
-	if ev.Roles == nil {
-		ev.Roles = []string{}
+	detail, err := cloneAuditDetail(ev.Detail)
+	if err != nil {
+		return AuditEvent{}, err
 	}
-	if ev.Scope == "" {
-		ev.Scope = DeriveAuditScope(ev.TeamID)
+	ev.Detail = detail
+
+	key := auditHeadKey(ev.Scope, scopeID)
+	head := m.auditHeads[key]
+	var prev []byte
+	seq := int64(1)
+	if head.lastSeq > 0 {
+		seq = head.lastSeq + 1
+		prev = normalizeHash(head.lastHash)
 	}
+	ev.ChainSeq = seq
+	ev.HashVersion = auditHashVersionV1
+	ev.PrevHash = prev
+
+	raw, err := auditRowsDetailRaw(ev)
+	if err != nil {
+		return AuditEvent{}, err
+	}
+	canonical, err := canonicalAuditBytes(ev, raw)
+	if err != nil {
+		return AuditEvent{}, err
+	}
+	ev.Hash = auditChainHash(prev, canonical)
+
 	m.nextAudit++
 	ev.ID = m.nextAudit
+	ev.PrevHash = normalizeHash(ev.PrevHash)
 	m.audit = append(m.audit, ev)
+	m.auditHeads[key] = memAuditHead{
+		lastHash: ev.Hash, lastSeq: seq, hashVersion: auditHashVersionV1,
+	}
+	return ev, nil
+}
+
+func (m *Mem) AppendAuditOutbox(_ context.Context, ev AuditEvent) error {
+	ev, scopeID, err := normalizeAuditEvent(ev)
+	if err != nil {
+		return err
+	}
+	detail, err := cloneAuditDetail(ev.Detail)
+	if err != nil {
+		return err
+	}
+	ev.Detail = detail
+	ev.ChainSeq, ev.HashVersion, ev.PrevHash, ev.Hash = 0, 0, nil, nil
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.nextOutbox++
+	m.auditOutbox = append(m.auditOutbox, &memAuditOutbox{
+		id: m.nextOutbox, scopeID: scopeID, payload: ev,
+	})
 	return nil
+}
+
+func (m *Mem) ProcessAuditOutbox(_ context.Context, limit int) (int, error) {
+	if limit <= 0 {
+		limit = defaultAuditOutboxBatch
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	processed := 0
+	attempted := 0
+	var firstErr error
+	for _, item := range m.auditOutbox {
+		if item.processed {
+			continue
+		}
+		// 达到尝试上限的毒行不再选中，避免永久占据每轮分发额度。
+		if item.attempts >= auditOutboxMaxAttempts {
+			continue
+		}
+		if attempted >= limit {
+			break
+		}
+		attempted++
+		if _, err := m.appendAuditLocked(item.payload); err != nil {
+			item.attempts++
+			item.lastError = err.Error()
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		item.processed = true
+		processed++
+	}
+	return processed, firstErr
+}
+
+// verifyAuditLocked 要求调用方持有读锁；legacy 行（hash_version=0 或
+// chain_seq 为空）不参与校验。
+func (m *Mem) verifyAuditLocked(scope string, scopeID uint64) []AuditBreak {
+	var rows []AuditEvent
+	for _, ev := range m.audit {
+		if ev.HashVersion <= 0 || ev.ChainSeq <= 0 {
+			continue
+		}
+		if ev.Scope != scope || auditScopeID(ev.Scope, ev.TeamID) != scopeID {
+			continue
+		}
+		rows = append(rows, ev)
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ChainSeq < rows[j].ChainSeq })
+
+	v := newAuditVerifier(scope, scopeID)
+	for _, ev := range rows {
+		raw, err := auditRowsDetailRaw(ev)
+		if err != nil {
+			v.addBreak(ev, AuditBreakHash, "canonicalize: "+err.Error())
+			continue
+		}
+		v.add(ev, raw)
+	}
+	head, ok := m.auditHeads[auditHeadKey(scope, scopeID)]
+	var hp *auditHead
+	if ok {
+		hp = &auditHead{LastHash: head.lastHash, LastSeq: head.lastSeq, HashVersion: head.hashVersion}
+	}
+	return v.finish(hp)
+}
+
+func (m *Mem) VerifyAudit(_ context.Context, scope string, scopeID uint64) ([]AuditBreak, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.verifyAuditLocked(scope, scopeID), nil
+}
+
+func (m *Mem) VerifyAll(_ context.Context) ([]AuditBreak, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	type chainRef struct {
+		scope   string
+		scopeID uint64
+	}
+	refs := make(map[string]chainRef)
+	for key := range m.auditHeads {
+		scope, scopeID := parseAuditHeadKey(key)
+		refs[key] = chainRef{scope, scopeID}
+	}
+	for _, ev := range m.audit {
+		if ev.HashVersion > 0 && ev.ChainSeq > 0 {
+			refs[auditHeadKey(ev.Scope, auditScopeID(ev.Scope, ev.TeamID))] =
+				chainRef{ev.Scope, auditScopeID(ev.Scope, ev.TeamID)}
+		}
+	}
+	ordered := make([]string, 0, len(refs))
+	for key := range refs {
+		ordered = append(ordered, key)
+	}
+	sort.Strings(ordered)
+	var breaks []AuditBreak
+	for _, key := range ordered {
+		ref := refs[key]
+		breaks = append(breaks, m.verifyAuditLocked(ref.scope, ref.scopeID)...)
+	}
+	return breaks, nil
+}
+
+// matchAuditRange 判断事件是否落在导出范围内（scope/team/from/to/after_id）。
+func matchAuditRange(ev AuditEvent, f AuditRangeFilter) bool {
+	if f.Scope != "" && ev.Scope != f.Scope {
+		return false
+	}
+	if f.TeamID != 0 && ev.TeamID != f.TeamID {
+		return false
+	}
+	if f.AfterID > 0 && ev.ID <= f.AfterID {
+		return false
+	}
+	if !f.From.IsZero() && ev.At.Before(f.From) {
+		return false
+	}
+	if !f.To.IsZero() && ev.At.After(f.To) {
+		return false
+	}
+	return true
+}
+
+func (m *Mem) ListAuditRange(_ context.Context, f AuditRangeFilter) ([]AuditEvent, error) {
+	limit := f.Limit
+	if limit <= 0 {
+		limit = defaultAuditRangeLimit
+	}
+	if limit > maxAuditRangeLimit {
+		limit = maxAuditRangeLimit
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]AuditEvent, 0)
+	for _, ev := range m.audit {
+		if !matchAuditRange(ev, f) {
+			continue
+		}
+		out = append(out, ev)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+func (m *Mem) CountAuditRange(_ context.Context, f AuditRangeFilter, limit int) (int, error) {
+	if limit <= 0 {
+		limit = defaultAuditRangeLimit
+	}
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	n := 0
+	for _, ev := range m.audit {
+		if !matchAuditRange(ev, f) {
+			continue
+		}
+		n++
+		if n > limit {
+			break
+		}
+	}
+	return n, nil
 }
 
 func (m *Mem) ListTeamAudit(_ context.Context, teamID uint64, limit int, beforeID uint64) ([]AuditEvent, error) {
