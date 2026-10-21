@@ -7,6 +7,7 @@ import { canAdmin, canOperate } from '../auth-utils'
 import AddRuleModal from '../components/AddRuleModal'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
+import NetworkPeerings from '../components/NetworkPeerings'
 import NodeConfigDrawer from '../components/NodeConfigDrawer'
 import TrustModal from '../components/TrustModal'
 import type { AclRule, GwNode, KnownPeer, Route } from '../types'
@@ -365,6 +366,7 @@ export default function NetworkDetail() {
             { key: 'nodes', label: '网关', children: nodesTable },
             { key: 'routes', label: '路由', children: routesTable },
             { key: 'acl', label: 'ACL 规则', children: aclTable },
+            { key: 'peerings', label: '互联网络', children: <NetworkPeerings network={id} /> },
             ...(admin
               ? [{ key: 'config', label: '配置', children: <NetworkConfigForm network={id} /> }]
               : []),

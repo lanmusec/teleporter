@@ -49,6 +49,7 @@ func TestPostgresStore(t *testing.T) {
 	testIdentityBehavior(t, p)
 	testPlatformBehavior(t, p)
 	testRevokeTeamNodes(t, p)
+	testPlacementPeering(t, p)
 }
 
 // TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。
@@ -100,6 +101,88 @@ func TestPostgresTokenConsumeAtomic(t *testing.T) {
 	wg.Wait()
 	if ok != 10 {
 		t.Fatalf("successful consumes = %d, want 10", ok)
+	}
+}
+
+// TestPostgresPlacementRegistrationRace 验证 BeginNetworkRegistration 与
+// UpdateNetworkPlacement 在 PG 上串行化：注册拿到的 placement 必须等于最终
+// placement，绝不会"update 成功后仍按旧 placement 分配 vnet"。
+func TestPostgresPlacementRegistrationRace(t *testing.T) {
+	dsn := pgDSN(t)
+	ctx := context.Background()
+
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	if _, err := p.db.ExecContext(ctx,
+		`TRUNCATE overlink_nodes, overlink_routes, overlink_networks, overlink_teams, overlink_users RESTART IDENTITY CASCADE`); err != nil {
+		t.Fatalf("reset: %v", err)
+	}
+	uid, err := p.CreateUser(ctx, User{Username: "race-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tid, err := p.CreateTeamWithOwner(ctx, Team{Slug: "race-team", Kind: TeamOrg}, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 10; i++ {
+		oldPlace := fmt.Sprintf("10.%d.0.0/20", 128+i)
+		newPlace := fmt.Sprintf("10.%d.0.0/20", 228+i)
+		if err := p.CreateNetwork(ctx, Network{
+			ID: fmt.Sprintf("race-%d", i), TeamID: tid, VnetPlacement: oldPlace,
+		}); err != nil {
+			t.Fatalf("create network %d: %v", i, err)
+		}
+		net, err := p.GetNetworkByTeamAndID(ctx, tid, fmt.Sprintf("race-%d", i))
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		var (
+			wg         sync.WaitGroup
+			beginPlace string
+			beginErr   error
+			updErr     error
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			beginPlace, beginErr = p.BeginNetworkRegistration(ctx, net.UID)
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			updErr = p.UpdateNetworkPlacement(ctx, net.UID, newPlace)
+		}()
+		close(start)
+		wg.Wait()
+
+		if beginErr != nil {
+			t.Fatalf("iteration %d: BeginNetworkRegistration: %v", i, beginErr)
+		}
+		if updErr != nil && !errors.Is(updErr, ErrLocked) {
+			t.Fatalf("iteration %d: UpdateNetworkPlacement = %v, want nil or ErrLocked", i, updErr)
+		}
+		got, err := p.GetNetworkByUID(ctx, net.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if beginPlace != got.VnetPlacement {
+			t.Fatalf("iteration %d: registration observed %q but network placement is %q (update err=%v)",
+				i, beginPlace, got.VnetPlacement, updErr)
+		}
+		if updErr == nil && beginPlace != newPlace {
+			t.Fatalf("iteration %d: update won but registration observed %q, want %q", i, beginPlace, newPlace)
+		}
+		if errors.Is(updErr, ErrLocked) && beginPlace != oldPlace {
+			t.Fatalf("iteration %d: lock won but registration observed %q, want %q", i, beginPlace, oldPlace)
+		}
 	}
 }
 

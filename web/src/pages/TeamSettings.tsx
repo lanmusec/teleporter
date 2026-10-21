@@ -23,6 +23,7 @@ import { useAuth } from '../auth'
 import { canAdmin, isCurrentMember, normalizeMember, roleLabel, type RawTeamMember } from '../auth-utils'
 import TeamAudit from '../components/TeamAudit'
 import TeamInvites from '../components/TeamInvites'
+import TeamPeerings from '../components/TeamPeerings'
 import { fmtTime } from '../utils'
 import type { AuthResponse, PrivateUser, Team, TeamMember, TeamRole } from '../types'
 
@@ -549,6 +550,11 @@ export default function TeamSettings() {
               key: 'audit',
               label: '审计',
               children: <TeamAudit teamId={teamId} />,
+            },
+            {
+              key: 'peerings',
+              label: '互联请求',
+              children: <TeamPeerings teamId={teamId} role={role} />,
             },
           ]}
         />

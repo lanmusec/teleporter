@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sort"
 	"sync/atomic"
 	"time"
 
@@ -38,6 +39,10 @@ type routeEntry struct {
 	peer       peer.ID
 }
 
+// routeTable 是数据面的虚拟地址视图（本网 + 控制面下发的 active 直连 peer 网络）：
+//   - own 只包含本网关自己的真实网段↔虚拟段映射，因此 DNAT/SNAT 只作用于本网；
+//   - peer 包含本网其它网关与 active peer 网络网关的路由，用于出方向最长前缀
+//     查找与入方向反伪源。控制面只下发直连 peer 的路由，网关不自行推断传递路由。
 type routeTable struct {
 	own  []vnetMapping
 	peer []routeEntry
@@ -105,7 +110,32 @@ func (rt *routeTable) peerIDs() []peer.ID {
 	return out
 }
 
-// matchPeer 最长前缀匹配目标虚拟地址归属的网关。
+// peerIDDiff 返回两个 peer 集合的差集（用于审计日志，不涉及密钥）。
+func peerIDDiff(old, cur []peer.ID) (added, removed []string) {
+	oldSet := make(map[peer.ID]bool, len(old))
+	for _, p := range old {
+		oldSet[p] = true
+	}
+	curSet := make(map[peer.ID]bool, len(cur))
+	for _, p := range cur {
+		curSet[p] = true
+	}
+	for _, p := range cur {
+		if !oldSet[p] {
+			added = append(added, p.String())
+		}
+	}
+	for _, p := range old {
+		if !curSet[p] {
+			removed = append(removed, p.String())
+		}
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
+}
+
+// matchPeer 最长前缀匹配目标虚拟地址归属的网关（本网 + active peer 网络）。
 func (rt *routeTable) matchPeer(dst net.IP) (peer.ID, bool) {
 	var best peer.ID
 	bestOnes := -1
@@ -119,7 +149,7 @@ func (rt *routeTable) matchPeer(dst net.IP) (peer.ID, bool) {
 	return best, bestOnes >= 0
 }
 
-// toVnet 本网真实地址 → 虚拟地址。
+// toVnet 本网真实地址 → 虚拟地址（peer 网络真实网段不参与翻译）。
 func (rt *routeTable) toVnet(ip net.IP) (net.IP, bool) {
 	for _, m := range rt.own {
 		if m.real.Contains(ip) {
@@ -129,7 +159,8 @@ func (rt *routeTable) toVnet(ip net.IP) (net.IP, bool) {
 	return nil, false
 }
 
-// toReal 本网虚拟地址 → 真实地址。
+// toReal 本网虚拟地址 → 真实地址。只映射本网关 own 段；peer 虚拟段绝不
+// DNAT 到本地 LAN（目标不属于本网时由调用方丢弃）。
 func (rt *routeTable) toReal(ip net.IP) (net.IP, bool) {
 	for _, m := range rt.own {
 		if m.vnet.Contains(ip) {
@@ -139,7 +170,9 @@ func (rt *routeTable) toReal(ip net.IP) (net.IP, bool) {
 	return nil, false
 }
 
-// srcBelongsToPeer 校验隧道来包的源地址属于该对端网关的虚拟段（反伪源）。
+// srcBelongsToPeer 校验隧道来包的源地址属于该发送网关名下的已下发虚拟段
+// （本网其它网关或 active peer 网络网关；非本网关自身的 own 段）。未被下发
+// 的网络（非 peer/已撤销/传递 peer）没有路由条目，因此其源地址会被拒绝。
 func (rt *routeTable) srcBelongsToPeer(from peer.ID, src net.IP) bool {
 	for _, e := range rt.peer {
 		if e.peer == from && e.vnetPrefix.Contains(src) {
@@ -147,6 +180,48 @@ func (rt *routeTable) srcBelongsToPeer(from peer.ID, src net.IP) bool {
 		}
 	}
 	return false
+}
+
+// routeInstaller 抽象内核路由注入（TUN 实现；单测用 fake）。
+type routeInstaller interface {
+	AddRoute(ctx context.Context, cidr string) error
+	RemoveRoute(ctx context.Context, cidr string) error
+}
+
+// syncPeerRoutes 把内核中的对端虚拟段路由收敛到 want：peering 建立/撤销/
+// 停用经 Sync 到达后，立即增删对应路由（不等待重启）。单条失败只告警，
+// 保留在 installed 中待下次 revision 变化重试；返回本次成功增删的前缀。
+// 仅记录虚拟段前缀与错误，不含任何凭据/密钥。
+func syncPeerRoutes(ctx context.Context, rm routeInstaller, installed map[string]bool, want []string, log *slog.Logger) (added, removed []string) {
+	wantSet := make(map[string]bool, len(want))
+	for _, r := range want {
+		wantSet[r] = true
+	}
+	for _, r := range want {
+		if installed[r] {
+			continue
+		}
+		if err := rm.AddRoute(ctx, r); err != nil {
+			log.Warn("add peer route failed", "route", r, "err", err)
+			continue
+		}
+		installed[r] = true
+		added = append(added, r)
+	}
+	for r := range installed {
+		if wantSet[r] {
+			continue
+		}
+		if err := rm.RemoveRoute(ctx, r); err != nil {
+			log.Warn("remove peer route failed", "route", r, "err", err)
+			continue
+		}
+		delete(installed, r)
+		removed = append(removed, r)
+	}
+	sort.Strings(added)
+	sort.Strings(removed)
+	return added, removed
 }
 
 type datapathStats struct {
@@ -336,6 +411,11 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 	}
 
 	st := live
+	// 状态缓存降级：启动时若本地快照 revision 不落后于实时快照，按缓存启动
+	// （含缓存时的本网 + active peer 路由/ACL）。此后只接受 revision 更大的
+	// 实时快照：中心不可达/团队停用导致 Sync 被拒时，client.State() 为空或
+	// 保持旧值，已安装的路由/ACL 维持最后已知状态（last known state
+	// retained），不会静默放宽；若要求立即断流须吊销节点/密钥（T4-A1）。
 	if cache := loadStateCache(cfg.StateCache); cache != nil && cache.Revision >= live.Revision {
 		log.Info("using cached control-plane state", "cache_revision", cache.Revision, "live_revision", live.Revision)
 		st = cache
@@ -406,11 +486,9 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 				return
 			case <-t.C:
 			}
-			cur := client.State()
-			if cur == nil {
-				continue
-			}
-			if cur.Revision != lastRev {
+			// cur 为空（注册中心不可达/续约失败）或旧快照时不覆盖已安装状态
+			// （fail-closed，last known state retained）；隧道补建仍按周期进行。
+			if cur := client.State(); cur != nil && cur.Revision > lastRev {
 				lastRev = cur.Revision
 				newTable, err := buildRouteTable(node.Host.ID(), cur)
 				if err != nil {
@@ -420,17 +498,24 @@ func runDatapath(ctx context.Context, node *p2p.Node, client *regclient.Client, 
 					if err != nil {
 						log.Warn("rebuild acl", "err", err)
 					} else {
+						// 先切内存表（撤销后立即 fail-closed），再对齐内核路由：
+						// 撤销的 peer 虚拟段必须立即从 tun 路由中移除。
+						oldTable := d.table.Load()
 						d.setTable(newTable)
 						d.setACL(newEngine)
-						for _, r := range newTable.peerRoutes() {
-							if installed[r] {
-								continue
-							}
-							if err := dev.AddRoute(ctx, r); err != nil {
-								log.Warn("add route failed", "route", r, "err", err)
-								continue
-							}
-							installed[r] = true
+						added, removed := syncPeerRoutes(ctx, dev, installed, newTable.peerRoutes(), log)
+						peersAdded, peersRemoved := peerIDDiff(oldTable.peerIDs(), newTable.peerIDs())
+						if len(added) > 0 || len(removed) > 0 || len(peersAdded) > 0 || len(peersRemoved) > 0 {
+							log.Info("peer routes changed",
+								"revision", cur.Revision,
+								"added", added,
+								"removed", removed,
+								"peers_added", peersAdded,
+								"peers_removed", peersRemoved,
+								"peer_routes", len(newTable.peerRoutes()),
+								"peers", len(newTable.peerIDs()),
+								"acl_rules", newEngine.RuleCount(),
+							)
 						}
 						if err := saveStateCache(cfg.StateCache, cur); err != nil {
 							log.Warn("save state cache failed", "err", err)

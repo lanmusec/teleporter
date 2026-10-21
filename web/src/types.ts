@@ -3,6 +3,55 @@ export interface Network {
   name: string
   nodes: number
   created_at: string
+  // T4-B1：网络独立虚拟段放置；空/缺失 = legacy 网络（不可 peering）。
+  vnet_placement?: string
+}
+
+// ---- T4-B1: vnet placement / peering ----
+
+export interface VnetPlacementUsed {
+  cidr: string
+  network_id: string
+  network_name: string
+}
+
+export interface VnetPlacementOverview {
+  space: string
+  prefix: number
+  used: VnetPlacementUsed[]
+  free: string[]
+  suggested: string
+}
+
+export type PeeringStatus = 'pending' | 'active' | 'rejected' | 'revoked'
+
+export interface PeeringNetworkRef {
+  id: string
+  name: string
+  vnet_placement?: string
+}
+
+// 网络维度 peering：peer 为对端网络。
+export interface Peering {
+  id: number
+  peer: PeeringNetworkRef
+  status: PeeringStatus
+  created_at: string
+  updated_at: string
+  requested_by: number
+  approved_by: number
+}
+
+// 团队维度 peering：同团队双方网络均展示。
+export interface TeamPeering {
+  id: number
+  network_a: PeeringNetworkRef
+  network_b: PeeringNetworkRef
+  status: PeeringStatus
+  created_at: string
+  updated_at: string
+  requested_by: number
+  approved_by: number
 }
 
 export interface Vnet {

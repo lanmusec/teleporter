@@ -19,6 +19,7 @@ func TestMemStore(t *testing.T) {
 	testIdentityBehavior(t, s)
 	testPlatformBehavior(t, s)
 	testRevokeTeamNodes(t, s)
+	testPlacementPeering(t, s)
 }
 
 // TestMemEnsureRelayConfigInsertOnly 首启种子只插入一次，后续值不被覆盖。
@@ -277,5 +278,145 @@ func TestMemAPITokenCapAtomic(t *testing.T) {
 	}
 	if toks, _ := s.ListAPITokens(ctx, userID, teamID); len(toks) != limit {
 		t.Fatalf("api tokens = %d, want %d", len(toks), limit)
+	}
+}
+
+// TestMemPlacementPeeringRace 验证并发建网/建 peering/接受时互斥不变量
+// （-race 下运行），不产生重复 placement 或多个 active 记录。
+func TestMemPlacementPeeringRace(t *testing.T) {
+	ctx := context.Background()
+	s := NewMem()
+	uid, err := s.CreateUser(ctx, User{Username: "race-pp"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "race-pp", Name: "Race", Kind: TeamOrg}, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 16
+	var wg sync.WaitGroup
+	var okCount int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			err := s.CreateNetwork(ctx, Network{
+				ID: fmt.Sprintf("race-net-%d", i), TeamID: teamID, VnetPlacement: "10.240.0.0/20",
+			})
+			switch {
+			case err == nil:
+				atomic.AddInt32(&okCount, 1)
+			case errors.Is(err, ErrExists):
+			default:
+				t.Errorf("CreateNetwork: %v", err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if okCount != 1 {
+		t.Fatalf("concurrent placement create succeeded %d times, want 1", okCount)
+	}
+
+	if err := s.CreateNetwork(ctx, Network{ID: "race-a", TeamID: teamID, VnetPlacement: "10.240.16.0/20"}); err != nil {
+		t.Fatal(err)
+	}
+	a, err := s.GetNetworkByTeamAndID(ctx, teamID, "race-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 并发的获胜者 ID 不确定：按 placement 找到该网络。
+	placements, err := s.ListVnetPlacements(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b Network
+	found := false
+	for _, p := range placements {
+		if p.CIDR == "10.240.0.0/20" {
+			b, err = s.GetNetworkByUID(ctx, p.NetworkUID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("placement 10.240.0.0/20 not found in %+v", placements)
+	}
+
+	var peerID uint64
+	var peerErr error
+	var peerOK int32
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			p, err := s.CreatePeering(ctx, a.UID, b.UID, uid)
+			if err == nil {
+				atomic.AddInt32(&peerOK, 1)
+				peerID = p.ID
+			} else if !errors.Is(err, ErrExists) {
+				peerErr = err
+			}
+		}()
+	}
+	wg.Wait()
+	if peerErr != nil || peerOK != 1 || peerID == 0 {
+		t.Fatalf("concurrent CreatePeering: ok=%d id=%d err=%v", peerOK, peerID, peerErr)
+	}
+
+	var acceptOK int32
+	var acceptErr error
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := s.AcceptPeering(ctx, teamID, peerID, uid); err == nil {
+				atomic.AddInt32(&acceptOK, 1)
+			} else if !errors.Is(err, ErrPeeringNotPending) {
+				acceptErr = err
+			}
+		}()
+	}
+	wg.Wait()
+	if acceptErr != nil || acceptOK != 1 {
+		t.Fatalf("concurrent AcceptPeering: ok=%d err=%v", acceptOK, acceptErr)
+	}
+}
+
+// TestMemPeeringVnetConflictDefense 直接篡改内存 placement（绕过唯一索引）验证
+// peering 创建/接受仍有 CIDR 交集防御，不依赖索引。
+func TestMemPeeringVnetConflictDefense(t *testing.T) {
+	ctx := context.Background()
+	s := NewMem()
+	uid, err := s.CreateUser(ctx, User{Username: "overlap"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamID, err := s.CreateTeamWithOwner(ctx, Team{Slug: "overlap", Name: "Overlap", Kind: TeamOrg}, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []Network{
+		{ID: "ov-a", TeamID: teamID, VnetPlacement: "10.240.0.0/20"},
+		{ID: "ov-b", TeamID: teamID, VnetPlacement: "10.240.16.0/20"},
+	} {
+		if err := s.CreateNetwork(ctx, n); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, _ := s.GetNetworkByTeamAndID(ctx, teamID, "ov-a")
+	b, _ := s.GetNetworkByTeamAndID(ctx, teamID, "ov-b")
+	// 模拟历史/手工数据：b 的 placement 落入 a。
+	s.mu.Lock()
+	bb := s.networks[b.UID]
+	bb.VnetPlacement = "10.240.8.0/20"
+	s.networks[b.UID] = bb
+	s.mu.Unlock()
+
+	if _, err := s.CreatePeering(ctx, a.UID, b.UID, uid); !errors.Is(err, ErrVnetConflict) {
+		t.Fatalf("CreatePeering(overlap) = %v, want ErrVnetConflict", err)
 	}
 }

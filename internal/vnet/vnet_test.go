@@ -189,3 +189,21 @@ func TestContains(t *testing.T) {
 		t.Fatal("disjoint must not be contained")
 	}
 }
+
+func TestFindBlocks(t *testing.T) {
+	// 10.240.0.0/22 中占用 10.240.1.0/24 后，/24 空闲块应为 0、2、3。
+	free := Subtract(mustSubnet(t, "10.240.0.0/22"), []*net.IPNet{mustSubnet(t, "10.240.1.0/24")})
+	blocks := FindBlocks(free, 24)
+	want := []string{"10.240.0.0/24", "10.240.2.0/24", "10.240.3.0/24"}
+	if len(blocks) != len(want) {
+		t.Fatalf("FindBlocks = %v, want %v", blocks, want)
+	}
+	for i, b := range blocks {
+		if b.String() != want[i] {
+			t.Fatalf("FindBlocks[%d] = %s, want %s", i, b, want[i])
+		}
+	}
+	if got := FindBlocks(free, 16); got != nil {
+		t.Fatalf("FindBlocks(too large) = %v, want nil", got)
+	}
+}

@@ -69,9 +69,12 @@ type Config struct {
 	MetricsListen     string          `yaml:"metrics_listen"`
 	LeaseTTL          config.Duration `yaml:"lease_ttl"`
 	VnetSpace         string          `yaml:"vnet_space"`
-	EnrollEndpoints   []string        `yaml:"enroll_endpoints"`
-	Store             StoreConfig     `yaml:"store"`
-	Log               config.Log      `yaml:"log"`
+	// VnetPlacementPrefix 是新网络自动分配的独立虚拟地址块掩码（默认 /20）；
+	// 必须不短于 vnet_space 掩码且 <= /30。
+	VnetPlacementPrefix int         `yaml:"vnet_placement_prefix"`
+	EnrollEndpoints     []string    `yaml:"enroll_endpoints"`
+	Store               StoreConfig `yaml:"store"`
+	Log                 config.Log  `yaml:"log"`
 
 	// T1 部署模式与首启种子。deployment_mode 默认 private。
 	DeploymentMode string      `yaml:"deployment_mode"`
@@ -108,13 +111,15 @@ const (
 
 func DefaultConfig() *Config {
 	return &Config{
-		Listen:         []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		HTTPListen:     "127.0.0.1:8090",
-		LeaseTTL:       config.Duration(60 * time.Second),
-		VnetSpace:      "10.240.0.0/12",
-		DeploymentMode: "private",
-		AdminUser:      "admin",
-		Log:            config.Log{Level: "info"},
+		Listen:     []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
+		HTTPListen: "127.0.0.1:8090",
+		LeaseTTL:   config.Duration(60 * time.Second),
+		VnetSpace:  "10.240.0.0/12",
+
+		VnetPlacementPrefix: 20,
+		DeploymentMode:      "private",
+		AdminUser:           "admin",
+		Log:                 config.Log{Level: "info"},
 	}
 }
 
@@ -139,8 +144,16 @@ func (c *Config) Validate() error {
 	if c.LeaseTTL.D() <= 0 {
 		return errors.New("lease_ttl: must be positive")
 	}
-	if _, err := vnet.ParsePool(c.VnetSpace); err != nil {
+	pool, err := vnet.ParsePool(c.VnetSpace)
+	if err != nil {
 		return fmt.Errorf("vnet_space: %w", err)
+	}
+	if c.VnetPlacementPrefix == 0 {
+		c.VnetPlacementPrefix = 20
+	}
+	spaceMask := vnet.MaskSize(pool.CIDR())
+	if c.VnetPlacementPrefix < spaceMask || c.VnetPlacementPrefix > 30 {
+		return fmt.Errorf("vnet_placement_prefix: must be in [%d, 30] (vnet_space %s)", spaceMask, c.VnetSpace)
 	}
 	for _, ep := range c.EnrollEndpoints {
 		if _, err := ma.NewMultiaddr(ep); err != nil {
@@ -401,8 +414,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 				DefaultRole:   store.TeamRole(cfg.OIDC.DefaultRole),
 			},
 		},
-		PeerID:          node.Host.ID().String(),
-		EnrollEndpoints: cfg.EnrollEndpoints,
+		PeerID:              node.Host.ID().String(),
+		EnrollEndpoints:     cfg.EnrollEndpoints,
+		VnetSpace:           pool,
+		VnetPlacementPrefix: cfg.VnetPlacementPrefix,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)

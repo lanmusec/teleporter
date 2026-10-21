@@ -13,11 +13,13 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/njarr/overlink/internal/acl"
 	"github.com/njarr/overlink/internal/registry/store"
 	"github.com/njarr/overlink/internal/version"
+	"github.com/njarr/overlink/internal/vnet"
 )
 
 // Options 是管理 API 的构造参数。
@@ -27,6 +29,10 @@ type Options struct {
 	Auth            AuthConfig
 	PeerID          string
 	EnrollEndpoints []string
+	// VnetSpace / VnetPlacementPrefix 用于新网络的独立 placement 自动分配与
+	// 只读空闲视图（默认 10.240.0.0/12、/20）。
+	VnetSpace           *vnet.Pool
+	VnetPlacementPrefix int
 }
 
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
@@ -51,6 +57,23 @@ func Handler(opts Options) (http.Handler, error) {
 
 	s := opts.Store
 	log := opts.Log
+
+	space := opts.VnetSpace
+	if space == nil {
+		var err error
+		space, err = vnet.ParsePool("10.240.0.0/12")
+		if err != nil {
+			return nil, err
+		}
+	}
+	placementPrefix := opts.VnetPlacementPrefix
+	if placementPrefix == 0 {
+		placementPrefix = 20
+	}
+	spaceMask := vnet.MaskSize(space.CIDR())
+	if placementPrefix < spaceMask || placementPrefix > 30 {
+		return nil, fmt.Errorf("vnet_placement_prefix: must be in [%d, 30]", spaceMask)
+	}
 
 	// healthz 公开可配置接入端点：未配置时须编码为 []（而非 null），
 	// 控制台据此判断是否可拼接安装命令。
@@ -98,6 +121,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerTOTPRoutes(mux, authState, log)
 	registerPasswordResetRoutes(mux, authState, log)
 	registerPlatformRoutes(mux, authState, log)
+	registerPeeringRoutes(mux, authState, log, space, placementPrefix)
 
 	// —— 中继（列表全局只读；配置 saas 禁用）——
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
@@ -211,8 +235,9 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		var req struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID            string `json:"id"`
+			Name          string `json:"name"`
+			VnetPlacement string `json:"vnet_placement"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
@@ -224,15 +249,74 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		teamID := si.Session.ActiveTeamID
 		net := store.Network{ID: req.ID, Name: req.Name, TeamID: teamID, CreatedAt: time.Now().UTC()}
+		explicitPlacement := strings.TrimSpace(req.VnetPlacement)
+		if explicitPlacement != "" {
+			c, err := validateNetworkPlacement(space, explicitPlacement)
+			if err != nil {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid vnet_placement", "message": err.Error()})
+				return
+			}
+			net.VnetPlacement = c
+		}
 		var err error
-		if authState.mode == ModeSaaS {
-			err = s.CreateNetworkCapped(r.Context(), net, maxNetworksPerTeam)
-		} else {
-			err = s.CreateNetwork(r.Context(), net)
+		created := false
+		// 自动 placement 在并发建网时可能撞上同一空闲块；重新计算并重试
+		// （store 以全局 placement 唯一/不重叠作为 ErrExists 返回）。
+		for attempt := 0; attempt < 5; attempt++ {
+			if explicitPlacement == "" {
+				c, serr := suggestNetworkPlacement(r.Context(), s, space, placementPrefix)
+				if serr != nil {
+					if !errors.Is(serr, errPlacementSpaceExhausted) {
+						storeErr(w, log, "suggest vnet placement", serr)
+						return
+					}
+					writeJSON(w, http.StatusConflict, map[string]string{
+						"error":   "vnet_space_exhausted",
+						"message": fmt.Sprintf("vnet_space %s 已无空闲 /%d placement；请扩展 vnet_space 或改用 legacy 网络", space.CIDR(), placementPrefix),
+					})
+					return
+				}
+				net.VnetPlacement = c
+			}
+			if authState.mode == ModeSaaS {
+				err = s.CreateNetworkCapped(r.Context(), net, maxNetworksPerTeam)
+			} else {
+				err = s.CreateNetwork(r.Context(), net)
+			}
+			if err == nil {
+				created = true
+				break
+			}
+			if !errors.Is(err, store.ErrExists) {
+				break
+			}
+			// 区分 slug 冲突与 placement 冲突：slug 已存在是确定性冲突。
+			if _, gerr := s.GetNetworkByTeamAndID(r.Context(), teamID, req.ID); gerr == nil {
+				break
+			}
+			if explicitPlacement != "" {
+				break
+			}
 		}
 		switch {
+		case created:
+			// 继续返回创建结果。
 		case errors.Is(err, store.ErrExists):
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "network already exists"})
+			if _, gerr := s.GetNetworkByTeamAndID(r.Context(), teamID, req.ID); gerr == nil {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "network already exists"})
+				return
+			}
+			if explicitPlacement != "" {
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error":   "vnet_conflict",
+					"message": fmt.Sprintf("vnet_placement %s 与现有网络重叠", net.VnetPlacement),
+				})
+				return
+			}
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error":   "vnet_conflict",
+				"message": "placement 分配冲突，请重试",
+			})
 			return
 		case errors.Is(err, store.ErrLimit):
 			writeJSON(w, http.StatusConflict, map[string]string{
@@ -242,6 +326,13 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		case err != nil:
 			storeErr(w, log, "create network", err)
+			return
+		default:
+			// 5 次自动 placement 重试均冲突（极端并发）：提示重试。
+			writeJSON(w, http.StatusConflict, map[string]string{
+				"error":   "vnet_conflict",
+				"message": "placement 分配冲突，请重试",
+			})
 			return
 		}
 		saved, err := s.GetNetworkByTeamAndID(r.Context(), teamID, req.ID)

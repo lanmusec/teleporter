@@ -53,6 +53,9 @@ type Mem struct {
 
 	platformAdmins map[uint64]PlatformAdmin // userID → grant
 
+	peerings    map[uint64]Peering // id → peering
+	nextPeering uint64
+
 	audit     []AuditEvent
 	nextAudit uint64
 }
@@ -105,6 +108,8 @@ func NewMem() *Mem {
 		identities:  make(map[string]UserIdentity),
 
 		platformAdmins: make(map[uint64]PlatformAdmin),
+
+		peerings: make(map[uint64]Peering),
 	}
 }
 
@@ -147,6 +152,18 @@ func (m *Mem) CreateNetworkCapped(_ context.Context, n Network, max int) error {
 }
 
 func (m *Mem) insertNetworkLocked(n Network) error {
+	if n.VnetPlacement != "" {
+		c, err := canonicalCIDR(n.VnetPlacement)
+		if err != nil {
+			return err
+		}
+		for _, e := range m.networks {
+			if e.VnetPlacement != "" && cidrsOverlap(c, e.VnetPlacement) {
+				return ErrExists
+			}
+		}
+		n.VnetPlacement = c
+	}
 	m.nextNetworkUID++
 	n.UID = m.nextNetworkUID
 	if n.CreatedAt.IsZero() {
@@ -245,6 +262,11 @@ func (m *Mem) deleteNetworkLocked(uid uint64) {
 		}
 	}
 	m.acl = kept
+	for id, p := range m.peerings {
+		if p.NetworkAUID == uid || p.NetworkBUID == uid {
+			delete(m.peerings, id)
+		}
+	}
 	m.revision++
 }
 
@@ -594,6 +616,276 @@ func (m *Mem) UpdateNetworkConfig(_ context.Context, networkUID uint64, cfg Node
 	m.networks[networkUID] = n
 	m.revision++ // 配置变更走既有 revision 同步通道
 	return n.ConfigRevision, nil
+}
+
+// —— vnet placement / peering ——
+
+func (m *Mem) ListVnetPlacements(_ context.Context) ([]VnetPlacement, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]VnetPlacement, 0)
+	for _, n := range m.networks {
+		if n.VnetPlacement == "" {
+			continue
+		}
+		out = append(out, VnetPlacement{
+			NetworkUID: n.UID, NetworkID: n.ID, NetworkName: n.Name,
+			TeamID: n.TeamID, CIDR: n.VnetPlacement,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].NetworkUID < out[j].NetworkUID })
+	return out, nil
+}
+
+func (m *Mem) BeginNetworkRegistration(_ context.Context, networkUID uint64) (string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.networks[networkUID]
+	if !ok {
+		return "", ErrNotFound
+	}
+	n.PlacementLocked = true
+	m.networks[networkUID] = n
+	return n.VnetPlacement, nil
+}
+
+func (m *Mem) UpdateNetworkPlacement(_ context.Context, networkUID uint64, cidr string) error {
+	c, err := canonicalCIDR(cidr)
+	if err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, ok := m.networks[networkUID]
+	if !ok {
+		return ErrNotFound
+	}
+	if n.PlacementLocked {
+		return ErrLocked
+	}
+	for _, node := range m.nodes {
+		if node.NetworkUID == networkUID {
+			return ErrNotEmpty
+		}
+	}
+	for _, mt := range m.tokens {
+		if mt.tok.NetworkUID == networkUID {
+			return ErrNotEmpty
+		}
+	}
+	// routes 在 Mem 中由节点派生，节点检查已覆盖。
+	for uid, other := range m.networks {
+		if uid == networkUID || other.VnetPlacement == "" {
+			continue
+		}
+		if cidrsOverlap(c, other.VnetPlacement) {
+			return ErrExists
+		}
+	}
+	n.VnetPlacement = c
+	m.networks[networkUID] = n
+	return nil
+}
+
+func (m *Mem) CreatePeering(_ context.Context, networkUID, targetNetworkUID, requestedBy uint64) (Peering, error) {
+	if networkUID == 0 || targetNetworkUID == 0 || networkUID == targetNetworkUID {
+		return Peering{}, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	a, ok := m.networks[networkUID]
+	if !ok {
+		return Peering{}, ErrNotFound
+	}
+	b, ok := m.networks[targetNetworkUID]
+	if !ok {
+		return Peering{}, ErrNotFound
+	}
+	if a.TeamID != b.TeamID {
+		return Peering{}, ErrPeeringCrossTeam
+	}
+	if a.VnetPlacement == "" || b.VnetPlacement == "" {
+		return Peering{}, ErrPlacementRequired
+	}
+	if cidrsOverlap(a.VnetPlacement, b.VnetPlacement) {
+		return Peering{}, ErrVnetConflict
+	}
+	auid, buid := networkUID, targetNetworkUID
+	if auid > buid {
+		auid, buid = buid, auid
+	}
+	now := time.Now().UTC()
+	for id, p := range m.peerings {
+		if p.NetworkAUID != auid || p.NetworkBUID != buid {
+			continue
+		}
+		if p.Status == PeeringPending || p.Status == PeeringActive {
+			return Peering{}, ErrExists
+		}
+		p.Status = PeeringPending
+		p.RequestedBy = requestedBy
+		p.ApprovedBy = 0
+		p.UpdatedAt = now
+		m.peerings[id] = p
+		m.revision++
+		return p, nil
+	}
+	m.nextPeering++
+	p := Peering{
+		ID: m.nextPeering, NetworkAUID: auid, NetworkBUID: buid,
+		Status: PeeringPending, RequestedBy: requestedBy, CreatedAt: now, UpdatedAt: now,
+	}
+	m.peerings[p.ID] = p
+	m.revision++
+	return p, nil
+}
+
+func (m *Mem) GetPeering(_ context.Context, id uint64) (Peering, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	p, ok := m.peerings[id]
+	if !ok {
+		return Peering{}, ErrNotFound
+	}
+	return p, nil
+}
+
+func (m *Mem) ListPeeringsForNetwork(_ context.Context, networkUID uint64) ([]Peering, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.networks[networkUID]; !ok {
+		return nil, ErrNotFound
+	}
+	var out []Peering
+	for _, p := range m.peerings {
+		if p.NetworkAUID == networkUID || p.NetworkBUID == networkUID {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) ListPeeringsForTeam(_ context.Context, teamID uint64, status PeeringStatus) ([]Peering, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.teams[teamID]; !ok {
+		return nil, ErrNotFound
+	}
+	var out []Peering
+	for _, p := range m.peerings {
+		if status != "" && p.Status != status {
+			continue
+		}
+		inTeam := false
+		if n, ok := m.networks[p.NetworkAUID]; ok && n.TeamID == teamID {
+			inTeam = true
+		}
+		if n, ok := m.networks[p.NetworkBUID]; ok && n.TeamID == teamID {
+			inTeam = true
+		}
+		if inTeam {
+			out = append(out, p)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+// peeringInTeamLocked 校验 peering 的任一侧属于团队（否则 ErrNotFound，避免跨团队探测）。
+func (m *Mem) peeringInTeamLocked(teamID uint64, p Peering) bool {
+	if n, ok := m.networks[p.NetworkAUID]; ok && n.TeamID == teamID {
+		return true
+	}
+	if n, ok := m.networks[p.NetworkBUID]; ok && n.TeamID == teamID {
+		return true
+	}
+	return false
+}
+
+func (m *Mem) AcceptPeering(_ context.Context, teamID, peeringID, approvedBy uint64) (Peering, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.peerings[peeringID]
+	if !ok || !m.peeringInTeamLocked(teamID, p) {
+		return Peering{}, ErrNotFound
+	}
+	if p.Status != PeeringPending {
+		return Peering{}, ErrPeeringNotPending
+	}
+	a, okA := m.networks[p.NetworkAUID]
+	b, okB := m.networks[p.NetworkBUID]
+	if !okA || !okB {
+		return Peering{}, ErrNotFound
+	}
+	if a.VnetPlacement == "" || b.VnetPlacement == "" {
+		return Peering{}, ErrPlacementRequired
+	}
+	if cidrsOverlap(a.VnetPlacement, b.VnetPlacement) {
+		return Peering{}, ErrVnetConflict
+	}
+	p.Status = PeeringActive
+	p.ApprovedBy = approvedBy
+	p.UpdatedAt = time.Now().UTC()
+	m.peerings[peeringID] = p
+	m.revision++ // 路由/ACL 视图变化，触发网关 Sync
+	return p, nil
+}
+
+func (m *Mem) RejectPeering(_ context.Context, teamID, peeringID uint64) (Peering, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.peerings[peeringID]
+	if !ok || !m.peeringInTeamLocked(teamID, p) {
+		return Peering{}, ErrNotFound
+	}
+	if p.Status != PeeringPending {
+		return Peering{}, ErrPeeringNotPending
+	}
+	p.Status = PeeringRejected
+	p.UpdatedAt = time.Now().UTC()
+	m.peerings[peeringID] = p
+	m.revision++
+	return p, nil
+}
+
+func (m *Mem) RevokePeering(_ context.Context, teamID, peeringID uint64) (Peering, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	p, ok := m.peerings[peeringID]
+	if !ok || !m.peeringInTeamLocked(teamID, p) {
+		return Peering{}, ErrNotFound
+	}
+	if p.Status == PeeringRevoked {
+		return p, nil // 幂等
+	}
+	p.Status = PeeringRevoked
+	p.UpdatedAt = time.Now().UTC()
+	m.peerings[peeringID] = p
+	m.revision++
+	return p, nil
+}
+
+func (m *Mem) ActivePeerNetworkUIDs(_ context.Context, networkUID uint64) ([]uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if _, ok := m.networks[networkUID]; !ok {
+		return nil, ErrNotFound
+	}
+	var out []uint64
+	for _, p := range m.peerings {
+		if p.Status != PeeringActive {
+			continue
+		}
+		switch networkUID {
+		case p.NetworkAUID:
+			out = append(out, p.NetworkBUID)
+		case p.NetworkBUID:
+			out = append(out, p.NetworkAUID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
 }
 
 func (m *Mem) GetNodeConfig(_ context.Context, peerID string) (NodeConfigOverride, uint64, error) {

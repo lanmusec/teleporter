@@ -137,23 +137,35 @@ func Subtract(container *net.IPNet, allocated []*net.IPNet) []*net.IPNet {
 
 // FindBlock 在空闲段列表中取首个对齐的、掩码为 mask 的块（如建议值生成）；无则 nil。
 func FindBlock(free []*net.IPNet, mask int) *net.IPNet {
+	blocks := FindBlocks(free, mask)
+	if len(blocks) == 0 {
+		return nil
+	}
+	return blocks[0]
+}
+
+// FindBlocks 返回空闲段列表中全部对齐的、掩码为 mask 的块（按地址升序）。
+// 用于 placement 空闲列表展示；无则 nil。
+func FindBlocks(free []*net.IPNet, mask int) []*net.IPNet {
 	if mask < 0 || mask > 32 {
 		return nil
 	}
-	block := uint32(1) << (32 - mask)
+	block := uint64(1) << (32 - mask)
+	var out []*net.IPNet
 	for _, f := range free {
 		fMask := maskSize(f)
 		if fMask > mask {
 			continue // 空闲段比目标块小
 		}
-		fbase := ipToUint32(f.IP)
-		fsize := uint32(1) << (32 - fMask)
+		fbase := uint64(ipToUint32(f.IP))
+		fsize := uint64(1) << (32 - fMask)
 		aligned := (fbase + block - 1) &^ (block - 1)
-		if aligned+block <= fbase+fsize {
-			return &net.IPNet{IP: uint32ToIP(aligned), Mask: net.CIDRMask(mask, 32)}
+		for aligned+block <= fbase+fsize {
+			out = append(out, &net.IPNet{IP: uint32ToIP(uint32(aligned)), Mask: net.CIDRMask(mask, 32)})
+			aligned += block
 		}
 	}
-	return nil
+	return out
 }
 
 func split(n *net.IPNet) (left, right *net.IPNet) {

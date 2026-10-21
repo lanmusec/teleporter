@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 
@@ -18,7 +19,8 @@ type TUNDevice struct {
 	dev       tun.Device
 	name      string
 	log       *slog.Logger
-	routes    []string
+	routeMu   sync.Mutex
+	routes    []string // 已注入的对端虚拟段（Close 时清理）
 	readBufs  [][]byte
 	readSizes []int
 	pending   [][]byte
@@ -109,7 +111,7 @@ func (d *TUNDevice) Configure(ctx context.Context, vipCIDR string, peerRoutes []
 		if err := d.ip(ctx, "route", "replace", r, "dev", d.name); err != nil {
 			return err
 		}
-		d.routes = append(d.routes, r)
+		d.trackRoute(r)
 	}
 	return nil
 }
@@ -119,13 +121,41 @@ func (d *TUNDevice) AddRoute(ctx context.Context, cidr string) error {
 	if err := d.ip(ctx, "route", "replace", cidr, "dev", d.name); err != nil {
 		return err
 	}
-	d.routes = append(d.routes, cidr)
+	d.trackRoute(cidr)
 	return nil
+}
+
+// RemoveRoute 移除对端虚拟段路由（peering 撤销/停用同步时使用）。
+// 路由已不存在（接口重建/外部清理）视为成功，避免反复告警。
+func (d *TUNDevice) RemoveRoute(ctx context.Context, cidr string) error {
+	out, err := exec.CommandContext(ctx, "ip", "route", "del", cidr, "dev", d.name).CombinedOutput()
+	if err != nil {
+		msg := strings.TrimSpace(string(out))
+		if !strings.Contains(msg, "No such process") && !strings.Contains(msg, "Cannot find device") {
+			return fmt.Errorf("ip route del %s dev %s: %v: %s", cidr, d.name, err, msg)
+		}
+	}
+	d.routeMu.Lock()
+	d.routes = slices.DeleteFunc(d.routes, func(r string) bool { return r == cidr })
+	d.routeMu.Unlock()
+	return nil
+}
+
+func (d *TUNDevice) trackRoute(cidr string) {
+	d.routeMu.Lock()
+	defer d.routeMu.Unlock()
+	if !slices.Contains(d.routes, cidr) {
+		d.routes = append(d.routes, cidr)
+	}
 }
 
 func (d *TUNDevice) Close() error {
 	d.closeOnce.Do(func() {
-		for _, r := range d.routes {
+		d.routeMu.Lock()
+		routes := append([]string(nil), d.routes...)
+		d.routes = nil
+		d.routeMu.Unlock()
+		for _, r := range routes {
 			out, err := exec.Command("ip", "route", "del", r, "dev", d.name).CombinedOutput()
 			if err != nil {
 				d.log.Debug("route cleanup failed", "route", r, "err", err, "out", strings.TrimSpace(string(out)))

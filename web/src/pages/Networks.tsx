@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Card, Popconfirm, Table, Typography, message } from 'antd'
+import { Alert, Button, Card, Popconfirm, Table, Tag, Tooltip, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import { useAuth } from '../auth'
 import { canOperate } from '../auth-utils'
@@ -70,6 +70,18 @@ export default function Networks() {
           columns={[
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
             { title: '名称', dataIndex: 'name' },
+            {
+              title: '虚拟段',
+              dataIndex: 'vnet_placement',
+              render: (v?: string) =>
+                v ? (
+                  <Tag className="mono">{v}</Tag>
+                ) : (
+                  <Tooltip title="未设置虚拟段放置（legacy）：不能与其他网络互联">
+                    <Tag color="orange">legacy</Tag>
+                  </Tooltip>
+                ),
+            },
             { title: '网关数', dataIndex: 'nodes' },
             {
               title: '创建时间',
@@ -103,7 +115,7 @@ export default function Networks() {
       </Card>
 
       <div className="kicker" style={{ marginTop: 12 }}>
-        先建网，网关以 network 归属；跨网不可发现 / 不可路由 / 不可放行。
+        组网之间默认隔离；同团队网络可发起互联请求，经主管理员批准后生效（双方均须已设置虚拟段放置）。
       </div>
 
       {writable && (

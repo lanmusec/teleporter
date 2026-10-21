@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -682,15 +683,24 @@ func TestNetworkIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(syncA.GetSync().Acl); n != 1 || syncA.GetSync().Acl[0].Protocol != "icmp" {
-		t.Fatalf("net-a sync acl = %+v, want 仅本网 icmp 规则", syncA.GetSync().Acl)
+	// 本网通配规则展开到本网两个 vnet（2×2），且不包含 net-b 的规则。
+	aclA := syncA.GetSync().Acl
+	if len(aclA) != 4 {
+		t.Fatalf("net-a sync acl = %+v, want 本网 icmp 通配展开为 4 条", aclA)
+	}
+	for _, r := range aclA {
+		if r.Protocol != "icmp" || r.SourceVnet == "*" || r.DestVnet == "*" {
+			t.Fatalf("net-a rule not scoped/expanded: %+v", r)
+		}
 	}
 	syncB, err := cliB1.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(syncB.GetSync().Acl); n != 1 || syncB.GetSync().Acl[0].Protocol != "any" {
-		t.Fatalf("net-b sync acl = %+v, want 仅本网 any 规则", syncB.GetSync().Acl)
+	aclB := syncB.GetSync().Acl
+	if len(aclB) != 1 || aclB[0].Protocol != "any" ||
+		aclB[0].SourceVnet != "10.240.0.0/24" || aclB[0].DestVnet != "10.240.0.0/24" {
+		t.Fatalf("net-b sync acl = %+v, want 本网 any 通配展开为自身 vnet", aclB)
 	}
 }
 
@@ -814,4 +824,383 @@ func TestRevokeTeamNodesRejectsReRegister(t *testing.T) {
 	if !errors.As(err, &regErr) || regErr.Code != "token_invalid" {
 		t.Fatalf("register with revoked token = %v, want token_invalid", err)
 	}
+}
+
+// networkWithPlacement 建网并指定独立 vnet placement（T4-B1）。
+func (e *testEnv) networkWithPlacement(t *testing.T, id, placement string) store.Network {
+	t.Helper()
+	ctx := context.Background()
+	if err := e.store.CreateNetwork(ctx, store.Network{
+		ID: id, Name: id, TeamID: testTeamID, VnetPlacement: placement,
+	}); err != nil {
+		t.Fatalf("create network %s: %v", id, err)
+	}
+	n, err := e.store.GetNetworkByTeamAndID(ctx, testTeamID, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+func routeVnets(routes []*protocol.Route) map[string]string {
+	out := make(map[string]string, len(routes))
+	for _, r := range routes {
+		out[r.VnetCidr] = string(r.PeerId)
+	}
+	return out
+}
+
+func TestPlacementAllocationAndLimit(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	cliA, _ := newTestClient(t, env)
+	cliB, _ := newTestClient(t, env)
+	cliLegacy, nodeLegacy := newTestClient(t, env)
+
+	env.networkWithPlacement(t, "place-a", "10.240.16.0/20")
+	respA, err := cliA.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "place-a"), ReachableSubnets: []string{"192.168.10.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("register placed network: %v", err)
+	}
+	if len(respA.Vnets) != 1 || respA.Vnets[0].VnetCidr != "10.240.16.0/24" || respA.Vnets[0].GatewayVip != "10.240.16.1" {
+		t.Fatalf("placement vnet = %+v", respA.Vnets)
+	}
+	respB, err := cliB.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "place-a"), ReachableSubnets: []string{"192.168.11.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("register second node in placement: %v", err)
+	}
+	if got := respB.Vnets[0].VnetCidr; got != "10.240.17.0/24" {
+		t.Fatalf("second vnet = %s, want 10.240.17.0/24 (inside placement)", got)
+	}
+
+	// legacy 网络保持全局 vnet_space 分配语义。
+	if _, err := cliLegacy.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "legacy"), ReachableSubnets: []string{"192.168.12.0/24"},
+	}); err != nil {
+		t.Fatalf("register legacy: %v", err)
+	}
+	legacyNode, err := env.store.GetNode(ctx, nodeLegacy.Host.ID().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyNode.Vnets[0].Cidr != "10.240.0.0/24" {
+		t.Fatalf("legacy vnet = %s, want 10.240.0.0/24", legacyNode.Vnets[0].Cidr)
+	}
+
+	// 真实网段大于 placement 无法放入：注册报错。
+	env.networkWithPlacement(t, "place-small", "10.240.32.0/20")
+	cliSmall, _ := newTestClient(t, env)
+	tok := env.mintToken(t, "place-small")
+	_, err = cliSmall.Register(ctx, regclient.Params{
+		EnrollToken: tok, ReachableSubnets: []string{"172.16.0.0/16"},
+	})
+	var regErr *regclient.RegistryError
+	if !errors.As(err, &regErr) || regErr.Code != "vnet_placement_too_small" {
+		t.Fatalf("oversized subnet err = %v, want vnet_placement_too_small", err)
+	}
+}
+
+// TestRegistrationLocksPlacement 验证注册在分配 vnet 前锁定并采用最新 placement：
+// 空网络改 placement 后注册使用新值；注册开始后 placement 不可再改。
+func TestRegistrationLocksPlacement(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	netw := env.networkWithPlacement(t, "lock-net", "10.240.48.0/20")
+	if err := env.store.UpdateNetworkPlacement(ctx, netw.UID, "10.240.64.0/20"); err != nil {
+		t.Fatalf("update placement while empty: %v", err)
+	}
+	cli, _ := newTestClient(t, env)
+	resp, err := cli.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "lock-net"), ReachableSubnets: []string{"192.168.50.0/24"},
+	})
+	if err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	if len(resp.Vnets) != 1 || resp.Vnets[0].VnetCidr != "10.240.64.0/24" {
+		t.Fatalf("vnet = %+v, want allocation in updated placement 10.240.64.0/20", resp.Vnets)
+	}
+	if err := env.store.UpdateNetworkPlacement(ctx, netw.UID, "10.240.80.0/20"); !errors.Is(err, store.ErrLocked) {
+		t.Fatalf("update after registration = %v, want ErrLocked", err)
+	}
+}
+
+// TestPeeringWildcardACLScoped 验证 ACL 通配符按下发规则所属网络收敛：
+// peer 网络的 "* -> *" 不得授权本网流量；跨网只能由显式 CIDR 规则放行；
+// 本网通配符仍覆盖本网内部（含本网其它网关 vnet）。
+func TestPeeringWildcardACLScoped(t *testing.T) {
+	t.Run("peer wildcard does not authorize other networks", func(t *testing.T) {
+		env := newTestEnv(t, time.Minute)
+		ctx := context.Background()
+		cliA, _ := newTestClient(t, env)
+		cliB, _ := newTestClient(t, env)
+		netA := env.networkWithPlacement(t, "wild-a1", "10.240.0.0/20")
+		netB := env.networkWithPlacement(t, "wild-b1", "10.240.16.0/20")
+		if _, err := cliA.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-a1"), ReachableSubnets: []string{"192.168.40.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cliB.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-b1"), ReachableSubnets: []string{"192.168.41.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := env.store.PutACL(ctx, acl.Rule{
+			NetworkUID: netB.UID, SourceVNet: "*", DestVNet: "*", Protocol: "any",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		activatePeering(t, env, netA.UID, netB.UID)
+
+		s := syncView(t, ctx, cliA)
+		if len(s.Acl) != 1 {
+			t.Fatalf("A view acl = %+v, want B wildcard expanded once", s.Acl)
+		}
+		if s.Acl[0].SourceVnet != "10.240.16.0/24" || s.Acl[0].DestVnet != "10.240.16.0/24" {
+			t.Fatalf("B wildcard expanded to %s -> %s, want B own vnet only", s.Acl[0].SourceVnet, s.Acl[0].DestVnet)
+		}
+		eng := aclEngineFromProto(t, s.Acl)
+		if _, ok := eng.Allow(net.ParseIP("10.240.0.10"), net.ParseIP("10.240.16.50"), 0, 0); ok {
+			t.Fatal("peer wildcard must not authorize A->B")
+		}
+		if _, ok := eng.Allow(net.ParseIP("10.240.16.50"), net.ParseIP("10.240.16.60"), 0, 0); !ok {
+			t.Fatal("B wildcard must still authorize B intra-network traffic")
+		}
+	})
+
+	t.Run("explicit cross-network rule authorizes", func(t *testing.T) {
+		env := newTestEnv(t, time.Minute)
+		ctx := context.Background()
+		cliA, _ := newTestClient(t, env)
+		cliB, _ := newTestClient(t, env)
+		netA := env.networkWithPlacement(t, "wild-a2", "10.240.0.0/20")
+		netB := env.networkWithPlacement(t, "wild-b2", "10.240.16.0/20")
+		if _, err := cliA.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-a2"), ReachableSubnets: []string{"192.168.40.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cliB.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-b2"), ReachableSubnets: []string{"192.168.41.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := env.store.PutACL(ctx, acl.Rule{
+			NetworkUID: netB.UID, SourceVNet: "*", DestVNet: "*", Protocol: "any",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// 显式跨网规则（B 所属但源为 A 的 vnet）是唯一放行 A->B 的方式。
+		if _, _, err := env.store.PutACL(ctx, acl.Rule{
+			NetworkUID: netB.UID, SourceVNet: "10.240.0.0/24", DestVNet: "10.240.16.0/24", Protocol: "any",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		activatePeering(t, env, netA.UID, netB.UID)
+
+		s := syncView(t, ctx, cliA)
+		eng := aclEngineFromProto(t, s.Acl)
+		if _, ok := eng.Allow(net.ParseIP("10.240.0.10"), net.ParseIP("10.240.16.50"), 0, 0); !ok {
+			t.Fatalf("explicit cross-network rule must authorize A->B (acl=%+v)", s.Acl)
+		}
+	})
+
+	t.Run("own wildcard stays intra-network", func(t *testing.T) {
+		env := newTestEnv(t, time.Minute)
+		ctx := context.Background()
+		cliA1, _ := newTestClient(t, env)
+		cliA2, _ := newTestClient(t, env)
+		netA := env.networkWithPlacement(t, "wild-a3", "10.240.0.0/20")
+		if _, err := cliA1.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-a3"), ReachableSubnets: []string{"192.168.40.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := cliA2.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-a3"), ReachableSubnets: []string{"192.168.42.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := env.store.PutACL(ctx, acl.Rule{
+			NetworkUID: netA.UID, SourceVNet: "*", DestVNet: "*", Protocol: "any",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		s := syncView(t, ctx, cliA1)
+		// 两个本网 vnet 的笛卡尔积（2×2）都应出现，且不含通配符。
+		if len(s.Acl) != 4 {
+			t.Fatalf("own wildcard expansion = %+v, want 4 rules", s.Acl)
+		}
+		for _, r := range s.Acl {
+			if r.SourceVnet == "*" || r.DestVnet == "*" {
+				t.Fatalf("expanded rule still wildcard: %+v", r)
+			}
+		}
+		eng := aclEngineFromProto(t, s.Acl)
+		if _, ok := eng.Allow(net.ParseIP("10.240.0.10"), net.ParseIP("10.240.1.50"), 0, 0); !ok {
+			t.Fatal("own wildcard must authorize A1->A2 intra-network")
+		}
+	})
+
+	t.Run("wildcard rule skipped when network has no vnets", func(t *testing.T) {
+		env := newTestEnv(t, time.Minute)
+		ctx := context.Background()
+		cliA, _ := newTestClient(t, env)
+		netA := env.networkWithPlacement(t, "wild-a4", "10.240.0.0/20")
+		netB := env.networkWithPlacement(t, "wild-b4", "10.240.16.0/20")
+		if _, err := cliA.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "wild-a4"), ReachableSubnets: []string{"192.168.40.0/24"}}); err != nil {
+			t.Fatal(err)
+		}
+		// B 尚未注册节点 → 无 vnet，通配规则不得下发。
+		if _, _, err := env.store.PutACL(ctx, acl.Rule{
+			NetworkUID: netB.UID, SourceVNet: "*", DestVNet: "*", Protocol: "any",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		activatePeering(t, env, netA.UID, netB.UID)
+		s := syncView(t, ctx, cliA)
+		if len(s.Acl) != 0 {
+			t.Fatalf("wildcard from network without vnets must be skipped: %+v", s.Acl)
+		}
+	})
+}
+
+func activatePeering(t *testing.T, env *testEnv, a, b uint64) {
+	t.Helper()
+	p, err := env.store.CreatePeering(context.Background(), a, b, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptPeering(context.Background(), testTeamID, p.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func syncView(t *testing.T, ctx context.Context, cli *regclient.Client) *protocol.SyncResp {
+	t.Helper()
+	resp, err := cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
+	if err != nil {
+		t.Fatalf("sync: %v", err)
+	}
+	return resp.GetSync()
+}
+
+func aclEngineFromProto(t *testing.T, rules []*protocol.AclRule) *acl.Engine {
+	t.Helper()
+	conv := make([]acl.Rule, 0, len(rules))
+	for _, r := range rules {
+		conv = append(conv, aclFromProto(r))
+	}
+	eng, err := acl.New(conv)
+	if err != nil {
+		t.Fatalf("compile acl: %v", err)
+	}
+	return eng
+}
+
+func TestPeeringControlPlane(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	cliA, _ := newTestClient(t, env)
+	cliB, nodeB := newTestClient(t, env)
+	cliC, nodeC := newTestClient(t, env)
+
+	netA := env.networkWithPlacement(t, "peer-a", "10.240.0.0/20")
+	netB := env.networkWithPlacement(t, "peer-b", "10.240.16.0/20")
+	netC := env.networkWithPlacement(t, "peer-c", "10.240.32.0/20")
+
+	if _, err := cliA.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "peer-a"), ReachableSubnets: []string{"192.168.20.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cliB.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "peer-b"), ReachableSubnets: []string{"192.168.21.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cliC.Register(ctx, regclient.Params{EnrollToken: env.mintToken(t, "peer-c"), ReachableSubnets: []string{"192.168.22.0/24"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{
+		NetworkUID: netA.UID, SourceVNet: "10.240.0.0/20", DestVNet: "10.240.16.0/20", Protocol: "any",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := env.store.PutACL(ctx, acl.Rule{
+		NetworkUID: netB.UID, SourceVNet: "10.240.16.0/20", DestVNet: "10.240.0.0/20", Protocol: "any",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	syncNow := func(cli *regclient.Client) *protocol.SyncResp {
+		t.Helper()
+		resp, err := cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_Sync{Sync: &protocol.SyncReq{}}})
+		if err != nil {
+			t.Fatalf("sync: %v", err)
+		}
+		return resp.GetSync()
+	}
+	assertNotFound := func(cli *regclient.Client, target peer.ID) {
+		t.Helper()
+		_, err := cli.LookupPeer(ctx, target)
+		var regErr *regclient.RegistryError
+		if !errors.As(err, &regErr) || regErr.Code != "not_found" {
+			t.Fatalf("lookup %s = %v, want not_found", target, err)
+		}
+	}
+
+	// 未 peering：A 只看到自己的路由与 ACL，lookup B 不可见。
+	s := syncNow(cliA)
+	if _, ok := routeVnets(s.Routes)["10.240.16.0/24"]; ok {
+		t.Fatalf("pre-peering A routes leaked B: %+v", s.Routes)
+	}
+	if len(s.Acl) != 1 {
+		t.Fatalf("pre-peering A acl = %+v", s.Acl)
+	}
+	assertNotFound(cliA, nodeB.Host.ID())
+
+	// A-B active 后：Sync/Register 均包含 B 的路由与 ACL，lookup 可见。
+	pab, err := env.store.CreatePeering(ctx, netA.UID, netB.UID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptPeering(ctx, testTeamID, pab.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	s = syncNow(cliA)
+	rv := routeVnets(s.Routes)
+	if len(s.Routes) != 2 || rv["10.240.16.0/24"] == "" || rv["10.240.0.0/24"] == "" {
+		t.Fatalf("A routes after peering = %+v", s.Routes)
+	}
+	if len(s.Acl) != 2 {
+		t.Fatalf("A acl after peering = %+v", s.Acl)
+	}
+	if _, err := cliA.LookupPeer(ctx, nodeB.Host.ID()); err != nil {
+		t.Fatalf("lookup peer B after peering: %v", err)
+	}
+	regA, err := cliA.Register(ctx, regclient.Params{ReachableSubnets: []string{"192.168.20.0/24"}})
+	if err != nil {
+		t.Fatalf("re-register A: %v", err)
+	}
+	if len(regA.Routes) != 2 {
+		t.Fatalf("register A routes after peering = %+v", regA.Routes)
+	}
+
+	// 非传递：B-C active 不向 A 泄漏 C；A lookup C 仍 not_found。
+	pbc, err := env.store.CreatePeering(ctx, netB.UID, netC.UID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.store.AcceptPeering(ctx, testTeamID, pbc.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	s = syncNow(cliA)
+	if _, ok := routeVnets(s.Routes)["10.240.32.0/24"]; ok || len(s.Routes) != 2 {
+		t.Fatalf("transitive route leaked to A: %+v", s.Routes)
+	}
+	assertNotFound(cliA, nodeC.Host.ID())
+	sB := syncNow(cliB)
+	if len(sB.Routes) != 3 {
+		t.Fatalf("B routes (direct A+C) = %+v", sB.Routes)
+	}
+
+	// 撤销 A-B 后立即从 Sync 视图移除；lookup 重新不可见。
+	if _, err := env.store.RevokePeering(ctx, testTeamID, pab.ID); err != nil {
+		t.Fatal(err)
+	}
+	s = syncNow(cliA)
+	if len(s.Routes) != 1 || s.Routes[0].VnetCidr != "10.240.0.0/24" || len(s.Acl) != 1 {
+		t.Fatalf("A view after revoke = routes %+v acl %+v", s.Routes, s.Acl)
+	}
+	assertNotFound(cliA, nodeB.Host.ID())
 }

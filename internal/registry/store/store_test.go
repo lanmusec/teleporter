@@ -1926,3 +1926,208 @@ func testRevokeTeamNodes(t *testing.T, s Store) {
 		t.Fatalf("RevokeTeamNodes(absent) = %v, want ErrNotFound", err)
 	}
 }
+
+// testPlacementPeering 覆盖 T4-B1 数据层：placement 唯一/规范化/空网络更新、
+// peering 状态机、同团队约束、legacy 拒绝、冲突防御与非传递直连视图。
+func testPlacementPeering(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+
+	ua, err := s.CreateUser(ctx, User{Username: "pp-alice", Email: "pp-alice@example.com"})
+	if err != nil {
+		t.Fatalf("create user a: %v", err)
+	}
+	ub, err := s.CreateUser(ctx, User{Username: "pp-bob", Email: "pp-bob@example.com"})
+	if err != nil {
+		t.Fatalf("create user b: %v", err)
+	}
+	teamA, err := s.CreateTeamWithOwner(ctx, Team{Slug: "pp-team-a", Name: "PP A", Kind: TeamOrg}, ua)
+	if err != nil {
+		t.Fatalf("create team a: %v", err)
+	}
+	teamB, err := s.CreateTeamWithOwner(ctx, Team{Slug: "pp-team-b", Name: "PP B", Kind: TeamOrg}, ub)
+	if err != nil {
+		t.Fatalf("create team b: %v", err)
+	}
+
+	mkNet := func(teamID uint64, id, placement string) Network {
+		t.Helper()
+		if err := s.CreateNetwork(ctx, Network{ID: id, TeamID: teamID, VnetPlacement: placement}); err != nil {
+			t.Fatalf("create network %s: %v", id, err)
+		}
+		n, err := s.GetNetworkByTeamAndID(ctx, teamID, id)
+		if err != nil {
+			t.Fatalf("load network %s: %v", id, err)
+		}
+		return n
+	}
+	a1 := mkNet(teamA, "pp-a1", "10.240.0.0/20")
+	a2 := mkNet(teamA, "pp-a2", "10.240.16.0/20")
+	a3 := mkNet(teamA, "pp-a3", "10.240.32.0/20")
+	b1 := mkNet(teamB, "pp-b1", "10.240.48.0/20")
+	legacy := mkNet(teamA, "pp-legacy", "")
+	empty := mkNet(teamA, "pp-empty", "")
+
+	// placement：全局唯一（完全重叠/包含均 ErrExists）。
+	if err := s.CreateNetwork(ctx, Network{ID: "pp-dup", TeamID: teamA, VnetPlacement: "10.240.0.0/20"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateNetwork(duplicate placement) = %v, want ErrExists", err)
+	}
+	if err := s.CreateNetwork(ctx, Network{ID: "pp-dup2", TeamID: teamA, VnetPlacement: "10.240.0.0/21"}); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateNetwork(overlap placement) = %v, want ErrExists", err)
+	}
+	placements, err := s.ListVnetPlacements(ctx)
+	if err != nil {
+		t.Fatalf("ListVnetPlacements: %v", err)
+	}
+	if len(placements) != 4 {
+		t.Fatalf("ListVnetPlacements = %+v, want 4", placements)
+	}
+	for _, p := range placements {
+		if p.CIDR == "" || p.NetworkID == "" || p.NetworkID == "pp-legacy" || p.TeamID == 0 {
+			t.Fatalf("placement view = %+v", p)
+		}
+	}
+
+	// 仅空网络可更新 placement；冲突返回 ErrExists。
+	if err := s.UpdateNetworkPlacement(ctx, empty.UID, "10.240.64.0/20"); err != nil {
+		t.Fatalf("UpdateNetworkPlacement(empty): %v", err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, empty.UID, "10.240.0.0/20"); !errors.Is(err, ErrExists) {
+		t.Fatalf("UpdateNetworkPlacement(overlap) = %v, want ErrExists", err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, empty.UID, "not-a-cidr"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("UpdateNetworkPlacement(invalid) = %v, want ErrInvalidArgument", err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, 999999, "10.240.80.0/20"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("UpdateNetworkPlacement(absent) = %v, want ErrNotFound", err)
+	}
+	emptyTok := mkNet(teamA, "pp-empty-token", "")
+	sumTok := sha256.Sum256([]byte("pp-empty-token-secret"))
+	if err := s.CreateToken(ctx, Token{
+		ID: "pp-empty-token", NetworkUID: emptyTok.UID,
+		ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 1, CreatedAt: time.Now(),
+	}, sumTok[:]); err != nil {
+		t.Fatalf("CreateToken: %v", err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, emptyTok.UID, "10.240.80.0/20"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("UpdateNetworkPlacement(non-empty token) = %v, want ErrNotEmpty", err)
+	}
+	if _, err := s.PutNode(ctx, Node{PeerID: "pp-node-empty", NetworkUID: empty.UID, Vnets: []Vnet{{
+		RealSubnet: "192.168.50.0/24", Cidr: "10.240.64.0/24", GatewayVIP: "10.240.64.1",
+	}}}); err != nil {
+		t.Fatalf("PutNode: %v", err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, empty.UID, "10.240.80.0/20"); !errors.Is(err, ErrNotEmpty) {
+		t.Fatalf("UpdateNetworkPlacement(non-empty node) = %v, want ErrNotEmpty", err)
+	}
+
+	// BeginNetworkRegistration 原子锁定 placement；锁定后不可再改（幂等）。
+	wireA := mkNet(teamA, "pp-wire-a", "10.240.96.0/20")
+	if got, err := s.BeginNetworkRegistration(ctx, wireA.UID); err != nil || got != "10.240.96.0/20" {
+		t.Fatalf("BeginNetworkRegistration = %q, %v", got, err)
+	}
+	if got, err := s.BeginNetworkRegistration(ctx, wireA.UID); err != nil || got != "10.240.96.0/20" {
+		t.Fatalf("BeginNetworkRegistration (idempotent) = %q, %v", got, err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, wireA.UID, "10.240.112.0/20"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("UpdateNetworkPlacement(locked) = %v, want ErrLocked", err)
+	}
+	wireLegacy := mkNet(teamA, "pp-wire-legacy", "")
+	if got, err := s.BeginNetworkRegistration(ctx, wireLegacy.UID); err != nil || got != "" {
+		t.Fatalf("BeginNetworkRegistration(legacy) = %q, %v", got, err)
+	}
+	if err := s.UpdateNetworkPlacement(ctx, wireLegacy.UID, "10.240.224.0/20"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("UpdateNetworkPlacement(locked legacy) = %v, want ErrLocked", err)
+	}
+	if _, err := s.BeginNetworkRegistration(ctx, 999999); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("BeginNetworkRegistration(absent) = %v, want ErrNotFound", err)
+	}
+
+	// peering：同团队、双方 placed、CIDR 不相交。
+	if _, err := s.CreatePeering(ctx, a1.UID, a1.UID, ua); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("CreatePeering(self) = %v, want ErrInvalidArgument", err)
+	}
+	if _, err := s.CreatePeering(ctx, a1.UID, 999999, ua); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("CreatePeering(absent target) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.CreatePeering(ctx, a1.UID, b1.UID, ua); !errors.Is(err, ErrPeeringCrossTeam) {
+		t.Fatalf("CreatePeering(cross-team) = %v, want ErrPeeringCrossTeam", err)
+	}
+	if _, err := s.CreatePeering(ctx, a1.UID, legacy.UID, ua); !errors.Is(err, ErrPlacementRequired) {
+		t.Fatalf("CreatePeering(legacy) = %v, want ErrPlacementRequired", err)
+	}
+
+	p12, err := s.CreatePeering(ctx, a1.UID, a2.UID, ua)
+	if err != nil {
+		t.Fatalf("CreatePeering: %v", err)
+	}
+	if p12.Status != PeeringPending || p12.NetworkAUID != a1.UID || p12.NetworkBUID != a2.UID || p12.RequestedBy != ua {
+		t.Fatalf("peering = %+v", p12)
+	}
+	if _, err := s.CreatePeering(ctx, a2.UID, a1.UID, ua); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreatePeering(duplicate canonical) = %v, want ErrExists", err)
+	}
+	if got, err := s.ListPeeringsForNetwork(ctx, a1.UID); err != nil || len(got) != 1 || got[0].ID != p12.ID {
+		t.Fatalf("ListPeeringsForNetwork = %+v, %v", got, err)
+	}
+	if got, err := s.ListPeeringsForTeam(ctx, teamA, PeeringPending); err != nil || len(got) != 1 {
+		t.Fatalf("ListPeeringsForTeam(pending) = %+v, %v", got, err)
+	}
+	if got, err := s.ListPeeringsForTeam(ctx, teamB, ""); err != nil || len(got) != 0 {
+		t.Fatalf("ListPeeringsForTeam(team b) = %+v, %v", got, err)
+	}
+	if _, err := s.AcceptPeering(ctx, teamB, p12.ID, ub); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AcceptPeering(wrong team) = %v, want ErrNotFound", err)
+	}
+	active, err := s.AcceptPeering(ctx, teamA, p12.ID, ua)
+	if err != nil || active.Status != PeeringActive || active.ApprovedBy != ua {
+		t.Fatalf("AcceptPeering = %+v, %v", active, err)
+	}
+	if _, err := s.AcceptPeering(ctx, teamA, p12.ID, ua); !errors.Is(err, ErrPeeringNotPending) {
+		t.Fatalf("AcceptPeering(active) = %v, want ErrPeeringNotPending", err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, a1.UID); err != nil || len(got) != 1 || got[0] != a2.UID {
+		t.Fatalf("ActivePeerNetworkUIDs(a1) = %v, %v", got, err)
+	}
+
+	// 非传递：a2 同时 active a3，a1 只看到 a2。
+	p23, err := s.CreatePeering(ctx, a2.UID, a3.UID, ua)
+	if err != nil {
+		t.Fatalf("CreatePeering(a2,a3): %v", err)
+	}
+	if _, err := s.AcceptPeering(ctx, teamA, p23.ID, ua); err != nil {
+		t.Fatalf("AcceptPeering(a2,a3): %v", err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, a1.UID); err != nil || len(got) != 1 || got[0] != a2.UID {
+		t.Fatalf("ActivePeerNetworkUIDs(a1) transitive = %v, %v", got, err)
+	}
+
+	// 撤销：立即从 active 视图移除；rejected/revoked 可重新发起。
+	rev, err := s.RevokePeering(ctx, teamA, p12.ID)
+	if err != nil || rev.Status != PeeringRevoked {
+		t.Fatalf("RevokePeering = %+v, %v", rev, err)
+	}
+	if rev2, err := s.RevokePeering(ctx, teamA, p12.ID); err != nil || rev2.Status != PeeringRevoked {
+		t.Fatalf("RevokePeering(idempotent) = %+v, %v", rev2, err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, a1.UID); err != nil || len(got) != 0 {
+		t.Fatalf("ActivePeerNetworkUIDs after revoke = %v, %v", got, err)
+	}
+	if _, err := s.RevokePeering(ctx, teamB, p12.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RevokePeering(wrong team) = %v, want ErrNotFound", err)
+	}
+	again, err := s.CreatePeering(ctx, a1.UID, a2.UID, ua)
+	if err != nil || again.Status != PeeringPending || again.ID != p12.ID {
+		t.Fatalf("CreatePeering(after revoke) = %+v, %v", again, err)
+	}
+	rej, err := s.RejectPeering(ctx, teamA, again.ID)
+	if err != nil || rej.Status != PeeringRejected {
+		t.Fatalf("RejectPeering = %+v, %v", rej, err)
+	}
+	if _, err := s.RejectPeering(ctx, teamA, again.ID); !errors.Is(err, ErrPeeringNotPending) {
+		t.Fatalf("RejectPeering(rejected) = %v, want ErrPeeringNotPending", err)
+	}
+	if got, err := s.ListPeeringsForTeam(ctx, teamA, PeeringRejected); err != nil || len(got) != 1 || got[0].ID != again.ID {
+		t.Fatalf("ListPeeringsForTeam(rejected) = %+v, %v", got, err)
+	}
+}

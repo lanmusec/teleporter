@@ -63,6 +63,13 @@ func nullUint64(v uint64) any {
 	return v
 }
 
+func nullString(s string) any {
+	if s == "" {
+		return nil
+	}
+	return s
+}
+
 func uint64OrZero(n sql.NullInt64) uint64 {
 	if !n.Valid {
 		return 0
@@ -70,16 +77,51 @@ func uint64OrZero(n sql.NullInt64) uint64 {
 	return uint64(n.Int64)
 }
 
+// placementLockKey 是 vnet placement 写入的事务级 advisory lock（跨团队全局
+// 串行化"检查重叠 + 写入"）。任意常量即可，只需全仓一致。
+const placementLockKey int64 = 0x6f6c706c616365 // "olplace"
+
+func canonicalNetworkPlacement(n *Network) error {
+	if n.VnetPlacement == "" {
+		return nil
+	}
+	c, err := canonicalCIDR(n.VnetPlacement)
+	if err != nil {
+		return err
+	}
+	n.VnetPlacement = c
+	return nil
+}
+
+// ensureNoPlacementOverlapTx 在同一事务内校验 placement 不与其它网络相交
+// （excludeUID=0 表示不排除）。调用方必须先持有 placementLockKey。
+func ensureNoPlacementOverlapTx(ctx context.Context, tx *sql.Tx, cidr string, excludeUID uint64) error {
+	var conflict bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM overlink_networks
+			WHERE vnet_placement IS NOT NULL
+			  AND ($2 = 0 OR uid <> $2)
+			  AND vnet_placement && $1::cidr
+		)`, cidr, excludeUID).Scan(&conflict); err != nil {
+		return fmt.Errorf("check vnet placement overlap: %w", err)
+	}
+	if conflict {
+		return ErrExists
+	}
+	return nil
+}
+
 // —— 网络 ——
 
-const networkColumns = `uid, id, team_id, name, created_at, default_config, config_revision`
+const networkColumns = `uid, id, team_id, name, created_at, default_config, config_revision, COALESCE(vnet_placement::text, ''), placement_locked`
 
 func scanNetwork(row scanner) (Network, error) {
 	var (
 		n      Network
 		cfgRaw []byte
 	)
-	if err := row.Scan(&n.UID, &n.ID, &n.TeamID, &n.Name, &n.CreatedAt, &cfgRaw, &n.ConfigRevision); err != nil {
+	if err := row.Scan(&n.UID, &n.ID, &n.TeamID, &n.Name, &n.CreatedAt, &cfgRaw, &n.ConfigRevision, &n.VnetPlacement, &n.PlacementLocked); err != nil {
 		return Network{}, err
 	}
 	if len(cfgRaw) > 0 {
@@ -94,37 +136,8 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 	if n.TeamID == 0 || n.ID == "" {
 		return ErrInvalidArgument
 	}
-	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
-		n.DefaultConfig = SystemDefaultConfig()
-	}
-	if n.CreatedAt.IsZero() {
-		n.CreatedAt = time.Now()
-	}
-	cfgJSON, err := json.Marshal(n.DefaultConfig)
-	if err != nil {
+	if err := canonicalNetworkPlacement(&n); err != nil {
 		return err
-	}
-	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (team_id, id) DO NOTHING`,
-		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision)
-	if err != nil {
-		return fmt.Errorf("create network: %w", err)
-	}
-	aff, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if aff == 0 {
-		return ErrExists
-	}
-	return nil
-}
-
-func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) error {
-	if n.TeamID == 0 || n.ID == "" {
-		return ErrInvalidArgument
 	}
 	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
 		n.DefaultConfig = SystemDefaultConfig()
@@ -141,6 +154,59 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 		return err
 	}
 	defer tx.Rollback()
+	if n.VnetPlacement != "" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, placementLockKey); err != nil {
+			return fmt.Errorf("lock vnet placements: %w", err)
+		}
+		if err := ensureNoPlacementOverlapTx(ctx, tx, n.VnetPlacement, 0); err != nil {
+			return err
+		}
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::cidr)
+		ON CONFLICT (team_id, id) DO NOTHING`,
+		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision, nullString(n.VnetPlacement))
+	if err != nil {
+		return fmt.Errorf("create network: %w", err)
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if aff == 0 {
+		return ErrExists
+	}
+	return tx.Commit()
+}
+
+func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) error {
+	if n.TeamID == 0 || n.ID == "" {
+		return ErrInvalidArgument
+	}
+	if err := canonicalNetworkPlacement(&n); err != nil {
+		return err
+	}
+	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
+		n.DefaultConfig = SystemDefaultConfig()
+	}
+	if n.CreatedAt.IsZero() {
+		n.CreatedAt = time.Now()
+	}
+	cfgJSON, err := json.Marshal(n.DefaultConfig)
+	if err != nil {
+		return err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if n.VnetPlacement != "" {
+		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, placementLockKey); err != nil {
+			return fmt.Errorf("lock vnet placements: %w", err)
+		}
+	}
 
 	var got uint64
 	err = tx.QueryRowContext(ctx,
@@ -159,11 +225,16 @@ func (p *Postgres) CreateNetworkCapped(ctx context.Context, n Network, max int) 
 	if max > 0 && count >= max {
 		return ErrLimit
 	}
+	if n.VnetPlacement != "" {
+		if err := ensureNoPlacementOverlapTx(ctx, tx, n.VnetPlacement, 0); err != nil {
+			return err
+		}
+	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO overlink_networks (id, team_id, name, created_at, default_config, config_revision, vnet_placement)
+		VALUES ($1, $2, $3, $4, $5, $6, $7::cidr)
 		ON CONFLICT (team_id, id) DO NOTHING`,
-		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision)
+		n.ID, n.TeamID, n.Name, n.CreatedAt, cfgJSON, n.ConfigRevision, nullString(n.VnetPlacement))
 	if err != nil {
 		return fmt.Errorf("create network: %w", err)
 	}
@@ -285,6 +356,460 @@ func (p *Postgres) UpdateNetworkConfig(ctx context.Context, networkUID uint64, c
 		return 0, err
 	}
 	return rev, nil
+}
+
+// —— vnet placement / peering ——
+
+const peeringColumns = `id, network_a_uid, network_b_uid, status, requested_by, approved_by, created_at, updated_at`
+
+func scanPeering(row scanner) (Peering, error) {
+	var (
+		p            Peering
+		status       string
+		reqBy, appBy sql.NullInt64
+	)
+	if err := row.Scan(&p.ID, &p.NetworkAUID, &p.NetworkBUID, &status, &reqBy, &appBy, &p.CreatedAt, &p.UpdatedAt); err != nil {
+		return Peering{}, err
+	}
+	p.Status = PeeringStatus(status)
+	p.RequestedBy = uint64OrZero(reqBy)
+	p.ApprovedBy = uint64OrZero(appBy)
+	return p, nil
+}
+
+func (p *Postgres) ListVnetPlacements(ctx context.Context) ([]VnetPlacement, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT uid, id, name, team_id, vnet_placement::text
+		FROM overlink_networks
+		WHERE vnet_placement IS NOT NULL
+		ORDER BY uid`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []VnetPlacement
+	for rows.Next() {
+		var v VnetPlacement
+		if err := rows.Scan(&v.NetworkUID, &v.NetworkID, &v.NetworkName, &v.TeamID, &v.CIDR); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) BeginNetworkRegistration(ctx context.Context, networkUID uint64) (string, error) {
+	var placement sql.NullString
+	err := p.db.QueryRowContext(ctx, `
+		UPDATE overlink_networks SET placement_locked = true
+		WHERE uid = $1
+		RETURNING vnet_placement::text`, networkUID).Scan(&placement)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("lock vnet placement: %w", err)
+	}
+	if !placement.Valid {
+		return "", nil
+	}
+	return placement.String, nil
+}
+
+func (p *Postgres) UpdateNetworkPlacement(ctx context.Context, networkUID uint64, cidr string) error {
+	c, err := canonicalCIDR(cidr)
+	if err != nil {
+		return err
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, placementLockKey); err != nil {
+		return fmt.Errorf("lock vnet placements: %w", err)
+	}
+	var (
+		got    uint64
+		locked bool
+	)
+	err = tx.QueryRowContext(ctx,
+		`SELECT uid, placement_locked FROM overlink_networks WHERE uid = $1 FOR UPDATE`, networkUID).
+		Scan(&got, &locked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if locked {
+		return ErrLocked
+	}
+	var nonEmpty bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM overlink_nodes WHERE network_uid = $1)
+		    OR EXISTS (SELECT 1 FROM overlink_routes WHERE network_uid = $1)
+		    OR EXISTS (SELECT 1 FROM overlink_tokens WHERE network_uid = $1)`,
+		networkUID).Scan(&nonEmpty); err != nil {
+		return fmt.Errorf("check network empty: %w", err)
+	}
+	if nonEmpty {
+		return ErrNotEmpty
+	}
+	if err := ensureNoPlacementOverlapTx(ctx, tx, c, networkUID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_networks SET vnet_placement = $2::cidr WHERE uid = $1`, networkUID, c); err != nil {
+		return fmt.Errorf("update vnet placement: %w", err)
+	}
+	return tx.Commit()
+}
+
+// loadPeeringEndpointTx 读取参与 peering 的网络（团队与 placement），并持有
+// 共享行锁，避免校验后被并发删除（删除会级联 peering）。
+func loadPeeringEndpointTx(ctx context.Context, tx *sql.Tx, uid uint64) (uint64, string, error) {
+	var (
+		teamID    uint64
+		placement sql.NullString
+	)
+	err := tx.QueryRowContext(ctx,
+		`SELECT team_id, vnet_placement::text FROM overlink_networks WHERE uid = $1 FOR SHARE`, uid).
+		Scan(&teamID, &placement)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	if err != nil {
+		return 0, "", err
+	}
+	if !placement.Valid {
+		return teamID, "", nil
+	}
+	return teamID, placement.String, nil
+}
+
+func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkUID, requestedBy uint64) (Peering, error) {
+	if networkUID == 0 || targetNetworkUID == 0 || networkUID == targetNetworkUID {
+		return Peering{}, ErrInvalidArgument
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Peering{}, err
+	}
+	defer tx.Rollback()
+
+	// 规范化后按 UID 升序锁定两端网络，避免反向并发请求的锁序死锁。
+	auid, buid := networkUID, targetNetworkUID
+	if auid > buid {
+		auid, buid = buid, auid
+	}
+	teamA, placeA, err := loadPeeringEndpointTx(ctx, tx, auid)
+	if err != nil {
+		return Peering{}, err
+	}
+	teamB, placeB, err := loadPeeringEndpointTx(ctx, tx, buid)
+	if err != nil {
+		return Peering{}, err
+	}
+	if teamA != teamB {
+		return Peering{}, ErrPeeringCrossTeam
+	}
+	if placeA == "" || placeB == "" {
+		return Peering{}, ErrPlacementRequired
+	}
+	if cidrsOverlap(placeA, placeB) {
+		return Peering{}, ErrVnetConflict
+	}
+
+	insert := `
+		INSERT INTO overlink_peerings (network_a_uid, network_b_uid, status, requested_by, created_at, updated_at)
+		VALUES ($1, $2, 'pending', $3, now(), now())
+		ON CONFLICT (network_a_uid, network_b_uid) DO NOTHING
+		RETURNING ` + peeringColumns
+	row := tx.QueryRowContext(ctx, insert, auid, buid, nullUint64(requestedBy))
+	peer, err := scanPeering(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		row = tx.QueryRowContext(ctx,
+			`SELECT `+peeringColumns+` FROM overlink_peerings
+			 WHERE network_a_uid = $1 AND network_b_uid = $2 FOR UPDATE`, auid, buid)
+		peer, err = scanPeering(row)
+		if err != nil {
+			return Peering{}, err
+		}
+		if peer.Status == PeeringPending || peer.Status == PeeringActive {
+			return Peering{}, ErrExists
+		}
+		row = tx.QueryRowContext(ctx, `
+			UPDATE overlink_peerings
+			SET status = 'pending', requested_by = $2, approved_by = NULL, updated_at = now()
+			WHERE id = $1 RETURNING `+peeringColumns, peer.ID, nullUint64(requestedBy))
+		peer, err = scanPeering(row)
+	}
+	if err != nil {
+		return Peering{}, fmt.Errorf("create peering: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return Peering{}, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Peering{}, err
+	}
+	return peer, nil
+}
+
+func (p *Postgres) GetPeering(ctx context.Context, id uint64) (Peering, error) {
+	peer, err := scanPeering(p.db.QueryRowContext(ctx,
+		`SELECT `+peeringColumns+` FROM overlink_peerings WHERE id = $1`, id))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Peering{}, ErrNotFound
+	}
+	if err != nil {
+		return Peering{}, err
+	}
+	return peer, nil
+}
+
+func (p *Postgres) ListPeeringsForNetwork(ctx context.Context, networkUID uint64) ([]Peering, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM overlink_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT `+peeringColumns+` FROM overlink_peerings
+		WHERE network_a_uid = $1 OR network_b_uid = $1
+		ORDER BY id`, networkUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Peering
+	for rows.Next() {
+		peer, err := scanPeering(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, peer)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) ListPeeringsForTeam(ctx context.Context, teamID uint64, status PeeringStatus) ([]Peering, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM overlink_teams WHERE id = $1)`, teamID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT p.id, p.network_a_uid, p.network_b_uid, p.status, p.requested_by, p.approved_by, p.created_at, p.updated_at
+		FROM overlink_peerings p
+		JOIN overlink_networks na ON na.uid = p.network_a_uid
+		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
+		WHERE (na.team_id = $1 OR nb.team_id = $1)
+		  AND ($2 = '' OR p.status = $2)
+		ORDER BY p.id`, teamID, string(status))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Peering
+	for rows.Next() {
+		peer, err := scanPeering(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, peer)
+	}
+	return out, rows.Err()
+}
+
+// peeringEndpointsTx 锁定 peering 行（FOR UPDATE），并返回其两端网络的团队与
+// placement（网络被删时级联删除 peering，行为 ErrNotFound）。
+type peeringEndpoints struct {
+	Peer       Peering
+	TeamA      uint64
+	TeamB      uint64
+	PlacementA string
+	PlacementB string
+}
+
+func lockPeeringTx(ctx context.Context, tx *sql.Tx, id uint64) (peeringEndpoints, error) {
+	var (
+		e              peeringEndpoints
+		status         string
+		reqBy, appBy   sql.NullInt64
+		placeA, placeB sql.NullString
+	)
+	err := tx.QueryRowContext(ctx, `
+		SELECT p.id, p.network_a_uid, p.network_b_uid, p.status, p.requested_by, p.approved_by,
+		       p.created_at, p.updated_at, na.team_id, nb.team_id,
+		       na.vnet_placement::text, nb.vnet_placement::text
+		FROM overlink_peerings p
+		JOIN overlink_networks na ON na.uid = p.network_a_uid
+		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
+		WHERE p.id = $1
+		FOR UPDATE OF p`, id).
+		Scan(&e.Peer.ID, &e.Peer.NetworkAUID, &e.Peer.NetworkBUID, &status, &reqBy, &appBy,
+			&e.Peer.CreatedAt, &e.Peer.UpdatedAt, &e.TeamA, &e.TeamB, &placeA, &placeB)
+	if errors.Is(err, sql.ErrNoRows) {
+		return peeringEndpoints{}, ErrNotFound
+	}
+	if err != nil {
+		return peeringEndpoints{}, err
+	}
+	e.Peer.Status = PeeringStatus(status)
+	e.Peer.RequestedBy = uint64OrZero(reqBy)
+	e.Peer.ApprovedBy = uint64OrZero(appBy)
+	if placeA.Valid {
+		e.PlacementA = placeA.String
+	}
+	if placeB.Valid {
+		e.PlacementB = placeB.String
+	}
+	return e, nil
+}
+
+func (p *Postgres) AcceptPeering(ctx context.Context, teamID, peeringID, approvedBy uint64) (Peering, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Peering{}, err
+	}
+	defer tx.Rollback()
+
+	e, err := lockPeeringTx(ctx, tx, peeringID)
+	if err != nil {
+		return Peering{}, err
+	}
+	if e.TeamA != teamID && e.TeamB != teamID {
+		return Peering{}, ErrNotFound
+	}
+	if e.Peer.Status != PeeringPending {
+		return Peering{}, ErrPeeringNotPending
+	}
+	if e.PlacementA == "" || e.PlacementB == "" {
+		return Peering{}, ErrPlacementRequired
+	}
+	if cidrsOverlap(e.PlacementA, e.PlacementB) {
+		return Peering{}, ErrVnetConflict
+	}
+	peer, err := scanPeering(tx.QueryRowContext(ctx, `
+		UPDATE overlink_peerings
+		SET status = 'active', approved_by = $2, updated_at = now()
+		WHERE id = $1 RETURNING `+peeringColumns, peeringID, nullUint64(approvedBy)))
+	if err != nil {
+		return Peering{}, fmt.Errorf("accept peering: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return Peering{}, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Peering{}, err
+	}
+	return peer, nil
+}
+
+func (p *Postgres) RejectPeering(ctx context.Context, teamID, peeringID uint64) (Peering, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Peering{}, err
+	}
+	defer tx.Rollback()
+
+	e, err := lockPeeringTx(ctx, tx, peeringID)
+	if err != nil {
+		return Peering{}, err
+	}
+	if e.TeamA != teamID && e.TeamB != teamID {
+		return Peering{}, ErrNotFound
+	}
+	if e.Peer.Status != PeeringPending {
+		return Peering{}, ErrPeeringNotPending
+	}
+	peer, err := scanPeering(tx.QueryRowContext(ctx, `
+		UPDATE overlink_peerings SET status = 'rejected', updated_at = now()
+		WHERE id = $1 RETURNING `+peeringColumns, peeringID))
+	if err != nil {
+		return Peering{}, fmt.Errorf("reject peering: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return Peering{}, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Peering{}, err
+	}
+	return peer, nil
+}
+
+func (p *Postgres) RevokePeering(ctx context.Context, teamID, peeringID uint64) (Peering, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Peering{}, err
+	}
+	defer tx.Rollback()
+
+	e, err := lockPeeringTx(ctx, tx, peeringID)
+	if err != nil {
+		return Peering{}, err
+	}
+	if e.TeamA != teamID && e.TeamB != teamID {
+		return Peering{}, ErrNotFound
+	}
+	if e.Peer.Status == PeeringRevoked {
+		return e.Peer, nil // 幂等
+	}
+	peer, err := scanPeering(tx.QueryRowContext(ctx, `
+		UPDATE overlink_peerings SET status = 'revoked', updated_at = now()
+		WHERE id = $1 RETURNING `+peeringColumns, peeringID))
+	if err != nil {
+		return Peering{}, fmt.Errorf("revoke peering: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE overlink_meta SET revision = revision + 1`); err != nil {
+		return Peering{}, fmt.Errorf("bump revision: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return Peering{}, err
+	}
+	return peer, nil
+}
+
+func (p *Postgres) ActivePeerNetworkUIDs(ctx context.Context, networkUID uint64) ([]uint64, error) {
+	var exists bool
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT EXISTS (SELECT 1 FROM overlink_networks WHERE uid = $1)`, networkUID).Scan(&exists); err != nil {
+		return nil, err
+	}
+	if !exists {
+		return nil, ErrNotFound
+	}
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT CASE WHEN network_a_uid = $1 THEN network_b_uid ELSE network_a_uid END
+		FROM overlink_peerings
+		WHERE status = 'active' AND ($1 = network_a_uid OR $1 = network_b_uid)
+		ORDER BY 1`, networkUID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []uint64
+	for rows.Next() {
+		var uid uint64
+		if err := rows.Scan(&uid); err != nil {
+			return nil, err
+		}
+		out = append(out, uid)
+	}
+	return out, rows.Err()
 }
 
 // —— 节点 / 路由 ——

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"net"
 	"strings"
 	"time"
 
@@ -29,6 +30,52 @@ type Network struct {
 	CreatedAt      time.Time  `json:"created_at"`
 	DefaultConfig  NodeConfig `json:"default_config"`
 	ConfigRevision uint64     `json:"config_revision"`
+	// VnetPlacement 是网络的独立虚拟地址块（规范 CIDR）；空 = legacy 网络
+	// （沿用网络内复用 vnet_space 语义，不可 peering）。
+	VnetPlacement string `json:"vnet_placement"`
+	// PlacementLocked 表示网络已开始节点注册，placement 不再允许修改。
+	// 仅内部使用（不通过 API 暴露）。
+	PlacementLocked bool `json:"-"`
+}
+
+// VnetPlacement 是 placement 的只读视图（分配建议/已用列表用）。
+type VnetPlacement struct {
+	NetworkUID  uint64 `json:"network_uid"`
+	NetworkID   string `json:"network_id"`
+	NetworkName string `json:"network_name"`
+	TeamID      uint64 `json:"-"`
+	CIDR        string `json:"cidr"`
+}
+
+// PeeringStatus 是 peering 状态机取值。
+type PeeringStatus string
+
+const (
+	PeeringPending  PeeringStatus = "pending"
+	PeeringActive   PeeringStatus = "active"
+	PeeringRejected PeeringStatus = "rejected"
+	PeeringRevoked  PeeringStatus = "revoked"
+)
+
+func (s PeeringStatus) Valid() bool {
+	switch s {
+	case PeeringPending, PeeringActive, PeeringRejected, PeeringRevoked:
+		return true
+	}
+	return false
+}
+
+// Peering 是两网络间的 peering 记录。NetworkAUID < NetworkBUID（规范化），
+// 与发起方无关；RequestedBy/ApprovedBy 为用户 ID。
+type Peering struct {
+	ID          uint64        `json:"id"`
+	NetworkAUID uint64        `json:"network_a_uid"`
+	NetworkBUID uint64        `json:"network_b_uid"`
+	Status      PeeringStatus `json:"status"`
+	RequestedBy uint64        `json:"requested_by,omitempty"`
+	ApprovedBy  uint64        `json:"approved_by,omitempty"`
+	CreatedAt   time.Time     `json:"created_at"`
+	UpdatedAt   time.Time     `json:"updated_at"`
 }
 
 // NodeConfig 是中心下发的完整业务配置（网络默认配置与节点生效配置共用此形状）。
@@ -374,6 +421,21 @@ var ErrOwnerImmutable = errors.New("store: team owner cannot be modified")
 // ErrNotEmpty 表示目标仍被引用（如删除仍有网络的团队）。
 var ErrNotEmpty = errors.New("store: not empty")
 
+// ErrPlacementRequired 表示网络没有 vnet placement（legacy 网络不可 peering）。
+var ErrPlacementRequired = errors.New("store: vnet placement required")
+
+// ErrLocked 表示网络已开始节点注册（placement_locked=true），placement 不可修改。
+var ErrLocked = errors.New("store: vnet placement locked")
+
+// ErrVnetConflict 表示 placement 或 peering 的虚拟地址空间冲突。
+var ErrVnetConflict = errors.New("store: vnet conflict")
+
+// ErrPeeringCrossTeam 表示跨团队 peering 尚未启用（T4-B2）。
+var ErrPeeringCrossTeam = errors.New("store: cross-team peering is not enabled")
+
+// ErrPeeringNotPending 表示 peering 不处于 pending（接受/拒绝的前提不满足）。
+var ErrPeeringNotPending = errors.New("store: peering is not pending")
+
 // ErrUserDisabled 表示目标用户已被禁用（如不能成为团队 owner）。
 var ErrUserDisabled = errors.New("store: user is disabled")
 
@@ -387,6 +449,33 @@ var ErrLastPlatformAdmin = errors.New("store: last platform admin cannot be remo
 // normalizeEmail 统一小写并去空白；空值表示未设置邮箱。
 func normalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
+}
+
+// canonicalCIDR 校验并规范化 IPv4 CIDR（vnet placement 存储格式）。
+// 非 IPv4 / 非法输入返回 ErrInvalidArgument。
+func canonicalCIDR(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", ErrInvalidArgument
+	}
+	ip, n, err := net.ParseCIDR(raw)
+	if err != nil || ip.To4() == nil || n.IP.To4() == nil {
+		return "", ErrInvalidArgument
+	}
+	return n.String(), nil
+}
+
+// cidrsOverlap 报告两个规范 IPv4 CIDR 是否相交（解析失败视为相交，fail-closed）。
+func cidrsOverlap(a, b string) bool {
+	_, na, err := net.ParseCIDR(a)
+	if err != nil {
+		return true
+	}
+	_, nb, err := net.ParseCIDR(b)
+	if err != nil {
+		return true
+	}
+	return na.Contains(nb.IP) || nb.Contains(na.IP)
 }
 
 // 审计查询分页：limit 缺省 100，硬上限 500（防止一次拉取过多）。
@@ -425,6 +514,41 @@ type Store interface {
 	DeleteNetwork(ctx context.Context, uid uint64) error
 	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
 	UpdateNetworkConfig(ctx context.Context, networkUID uint64, cfg NodeConfig) (uint64, error)
+
+	// —— vnet placement / peering（T4-B1）——
+
+	// ListVnetPlacements 返回全部已设置 placement 的网络（按网络 UID 升序）。
+	ListVnetPlacements(ctx context.Context) ([]VnetPlacement, error)
+	// BeginNetworkRegistration 原子锁定网络的 placement（placement_locked=true）
+	// 并返回锁定时的 vnet placement（空 = legacy 网络，注册沿用全局 vnet_space）。
+	// 节点注册必须在分配 vnet 前调用，以与 UpdateNetworkPlacement 串行化；
+	// 锁定后 placement 直至网络删除都不可再改（幂等）。
+	// 网络不存在 → ErrNotFound。
+	BeginNetworkRegistration(ctx context.Context, networkUID uint64) (string, error)
+	// UpdateNetworkPlacement 为"空网络"（未开始注册、无节点/路由/enroll token）
+	// 设置 placement；已锁定（注册已开始）→ ErrLocked；非空 → ErrNotEmpty；
+	// 与其它网络 placement 重叠（含完全相同）→ ErrExists；CIDR 非法 →
+	// ErrInvalidArgument；网络不存在 → ErrNotFound。
+	UpdateNetworkPlacement(ctx context.Context, networkUID uint64, cidr string) error
+	// CreatePeering 以 (network_a,network_b) 规范化创建 peering（a<b）。双方必须
+	// 同团队（否则 ErrPeeringCrossTeam）、均有 placement（否则 ErrPlacementRequired）、
+	// placement 不相交（防御校验，否则 ErrVnetConflict）。已存在 pending/active →
+	// ErrExists；rejected/revoked 可重新发起（状态回到 pending）。
+	CreatePeering(ctx context.Context, networkUID, targetNetworkUID, requestedBy uint64) (Peering, error)
+	GetPeering(ctx context.Context, id uint64) (Peering, error)
+	ListPeeringsForNetwork(ctx context.Context, networkUID uint64) ([]Peering, error)
+	// ListPeeringsForTeam 返回团队任一网络参与的 peering；status 非空时过滤。
+	ListPeeringsForTeam(ctx context.Context, teamID uint64, status PeeringStatus) ([]Peering, error)
+	// AcceptPeering 由目标团队成员（HTTP 层限定 owner）接受 pending peering：
+	// 重新校验 placement 存在且不相交后置 active。团队不匹配 → ErrNotFound。
+	AcceptPeering(ctx context.Context, teamID, peeringID, approvedBy uint64) (Peering, error)
+	// RejectPeering 将 pending 置 rejected（团队不匹配 → ErrNotFound）。
+	RejectPeering(ctx context.Context, teamID, peeringID uint64) (Peering, error)
+	// RevokePeering 将 pending/active/rejected 置 revoked（幂等；团队不匹配 →
+	// ErrNotFound）。任一侧 owner 均可撤销（HTTP 层校验网络归属）。
+	RevokePeering(ctx context.Context, teamID, peeringID uint64) (Peering, error)
+	// ActivePeerNetworkUIDs 返回与网络直接 active peering 的对端网络 UID（非传递）。
+	ActivePeerNetworkUIDs(ctx context.Context, networkUID uint64) ([]uint64, error)
 
 	// GetAdminPasswordHash 返回运行时修改的管理员密码 hash（空 = 未设置，回退配置）。
 	// 仅供首启 bootstrap 使用；用户上线后该值应被清空（T2 删除列）。
