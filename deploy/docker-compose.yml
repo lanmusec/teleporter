@@ -33,14 +33,14 @@ services:
   olreg:
     build:
       context: ..
-      dockerfile: deploy/Dockerfile
+      dockerfile: deploy/center/Dockerfile
       args:
         VERSION: ${VERSION:-dev}
         COMMIT: ${COMMIT:-none}
     image: overlink:dev
     command: ["/usr/local/bin/olreg", "-c", "/etc/overlink/olreg.yaml"]
     volumes:
-      - ./configs/olreg.compose.yaml:/etc/overlink/olreg.yaml:ro
+      - ./center/configs/olreg.compose.yaml:/etc/overlink/olreg.yaml:ro
       - ./data/olreg:/var/lib/overlink
     ports:
       - "4001:4001/udp"          # libp2p（QUIC）
@@ -71,8 +71,8 @@ services:
   console:
     image: nginx:1.27-alpine
     volumes:
-      - ./nginx/console.conf:/etc/nginx/conf.d/default.conf:ro
-      - ../web/dist:/srv/console:ro
+      - ./center/nginx/console.conf:/etc/nginx/conf.d/default.conf:ro
+      - ../center/console/dist:/srv/console:ro
       - ./certs:/etc/nginx/certs:ro
     ports:
       # 控制台 HTTPS：证书默认自签（up.sh 生成），可将自备证书放入 certs/；

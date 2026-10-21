@@ -17,15 +17,15 @@ rm -rf "$OUT"
 mkdir -p "$OUT"/{images,configs,nginx,web/dist}
 
 echo "-- 构建 olreg/olrel 镜像 overlink:$VERSION"
-docker build -q -f deploy/Dockerfile \
+docker build -q -f deploy/center/Dockerfile \
   --build-arg VERSION="$VERSION" --build-arg COMMIT="$COMMIT" \
   -t "overlink:$VERSION" . >/dev/null
 
 echo "-- 构建控制台前端（VERSION 注入，与 olreg 镜像同源）"
-if [ ! -d web/node_modules ]; then
-  (cd web && npm ci --no-audit --no-fund)
+if [ ! -d center/console/node_modules ]; then
+  (cd center/console && npm ci --no-audit --no-fund)
 fi
-(cd web && VERSION="$VERSION" npm run build >/dev/null)
+(cd center/console && VERSION="$VERSION" npm run build >/dev/null)
 
 echo "-- 拉取并保存基础镜像"
 docker pull -q "$PG_IMG" >/dev/null
@@ -37,18 +37,20 @@ docker save "$NGX_IMG" | gzip > "$OUT/images/nginx-1.27-alpine.tar.gz"
 docker save "$REDIS_IMG" | gzip > "$OUT/images/redis-7-alpine.tar.gz"
 
 echo "-- 拷贝部署文件"
-cp -r web/dist/. "$OUT/web/dist/"
-cp deploy/configs/olreg.compose.yaml "$OUT/configs/"
-cp deploy/configs/olrel.compose.yaml.tpl "$OUT/configs/"
-cp deploy/nginx/console.conf "$OUT/nginx/"
-cp deploy/offline/up.sh "$OUT/up.sh"
-cp deploy/offline/README.md "$OUT/README.md"
+cp -r center/console/dist/. "$OUT/web/dist/"
+cp deploy/center/configs/olreg.compose.yaml "$OUT/configs/"
+cp deploy/relay/configs/olrel.compose.yaml.tpl "$OUT/configs/"
+cp deploy/center/nginx/console.conf "$OUT/nginx/"
+cp deploy/center/offline/up.sh "$OUT/up.sh"
+cp deploy/center/offline/README.md "$OUT/README.md"
 chmod +x "$OUT/up.sh"
 
 echo "-- 生成离线 compose（去 build 段、镜像固定版本 tag、dist 路径本地化）"
 sed -e '/^    build:$/,/^    image:/{ /^    image:/!d; }' \
     -e "s|image: overlink:dev|image: overlink:$VERSION|" \
-    -e 's|\.\./web/dist|./web/dist|' \
+    -e 's|\./center/configs/|./configs/|' \
+    -e 's|\./center/nginx/|./nginx/|' \
+    -e 's|\.\./center/console/dist|./web/dist|' \
     deploy/docker-compose.yml > "$OUT/docker-compose.yml"
 sed -i "s|__VERSION__|$VERSION|" "$OUT/up.sh"
 

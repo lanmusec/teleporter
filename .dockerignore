@@ -1,5 +1,6 @@
 .git
 bin
 deploy/data
-web/node_modules
-web/dist
+deploy/certs
+center/console/node_modules
+center/console/dist

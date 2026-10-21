@@ -86,8 +86,8 @@ HTTP 会话、登录限流/锁定、OIDC flow 默认存进程内（`session_back
 
 ## 控制台（olreg 管理面 Web UI）
 
-前端为独立工程 `web/`（React + Vite + TS + Ant Design），nginx 前后端分离部署：
-`up.sh` 在 `web/dist` 缺失时自动构建（`make web` 亦可），nginx 容器静态托管 dist
+前端为独立工程 `center/console/`（React + Vite + TS + Ant Design），nginx 前后端分离部署：
+`up.sh` 在 `center/console/dist` 缺失时自动构建（`make web` 亦可），nginx 容器静态托管 dist
 并把 `/v1` 同源反代到 olreg（会话 Cookie 直接可用，无需 CORS 调整）。
 
 - 入口：`https://127.0.0.1:8443`（HTTP `:8080` 301 跳 HTTPS）。证书：`up.sh` 在
@@ -166,8 +166,8 @@ tar xzf overlink-control-*.tar.gz && cd overlink-control-* && ./up.sh
 ```bash
 install -m0755 bin/olgw /usr/local/bin/olgw
 install -d /etc/overlink
-cp configs/olgw.example.yaml /etc/overlink/olgw.yaml   # 按实际修改
-cp deploy/systemd/olgw.service /etc/systemd/system/
+cp deploy/gateway/configs/olgw.example.yaml /etc/overlink/olgw.yaml   # 按实际修改
+cp deploy/gateway/olgw.service /etc/systemd/system/
 systemctl daemon-reload && systemctl enable --now olgw
 ```
 
@@ -192,5 +192,6 @@ systemctl daemon-reload && systemctl enable --now olgw
 
 ## olreg / olrel systemd（非容器部署）
 
-复制 `deploy/systemd/{olreg,olrel}.service`，配置 `/etc/overlink/{olreg,olrel}.yaml`
-（参考 `configs/*.example.yaml`），`useradd --system overlink` 后即可启用。
+复制 `deploy/center/systemd/olreg.service` 与 `deploy/relay/systemd/olrel.service`，
+配置 `/etc/overlink/{olreg,olrel}.yaml`
+（参考 `deploy/{center,relay}/configs/*.example.yaml`），`useradd --system overlink` 后即可启用。

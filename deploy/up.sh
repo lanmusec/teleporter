@@ -5,7 +5,8 @@ cd "$(dirname "$0")"
 mkdir -p data/olreg data/olrel
 
 VERSION=$(git describe --tags --always --dirty 2>/dev/null || echo dev)
-export VERSION
+COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo none)
+export VERSION COMMIT
 
 # 控制台 HTTPS 证书：certs/ 无证书时自动生成自签（可放自备证书覆盖）
 mkdir -p certs
@@ -20,10 +21,10 @@ if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
   chmod 600 certs/server.key
 fi
 
-# 构建控制台静态产物（web/dist，由 nginx 容器挂载；版本与 olreg 镜像同源）
-if [ ! -f ../web/dist/index.html ]; then
-  echo "构建控制台前端（web/dist，VERSION=$VERSION）…"
-  (cd ../web && npm ci --no-audit --no-fund && VERSION="$VERSION" npm run build)
+# 构建控制台静态产物（center/console/dist，由 nginx 容器挂载；版本与 olreg 镜像同源）
+if [ ! -f ../center/console/dist/index.html ]; then
+  echo "构建控制台前端（center/console/dist，VERSION=$VERSION）…"
+  (cd ../center/console && npm ci --no-audit --no-fund && VERSION="$VERSION" npm run build)
 fi
 
 docker compose build
@@ -38,7 +39,7 @@ done
 PEER=$(docker compose logs olreg 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
 [ -n "$PEER" ] || { echo "未取到 olreg PeerID："; docker compose logs olreg | tail -10; exit 1; }
 
-sed "s|__OLREG_PEER__|$PEER|" configs/olrel.compose.yaml.tpl > data/olrel.yaml
+sed "s|__OLREG_PEER__|$PEER|" relay/configs/olrel.compose.yaml.tpl > data/olrel.yaml
 docker compose up -d olrel
 docker compose up -d console
 

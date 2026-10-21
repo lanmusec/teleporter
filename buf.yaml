@@ -1,6 +1,6 @@
 version: v2
 modules:
-  - path: internal/protocol
+  - path: proto
 lint:
   use:
     - STANDARD
