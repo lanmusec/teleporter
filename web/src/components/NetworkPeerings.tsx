@@ -4,9 +4,9 @@ import {
   Alert,
   AutoComplete,
   Button,
+  Input,
   Modal,
   Popconfirm,
-  Select,
   Space,
   Table,
   Tag,
@@ -16,7 +16,7 @@ import { api, enc } from '../api'
 import { useAuth } from '../auth'
 import { canAdmin, isOwnerRole } from '../auth-utils'
 import { peeringErrorMessage, peeringStatusColor, peeringStatusLabel } from '../peering'
-import type { Network, Peering, VnetPlacementOverview } from '../types'
+import type { CreatePeeringPayload, Network, Peering, VnetPlacementOverview } from '../types'
 import { fmtTime } from '../utils'
 
 interface Props {
@@ -35,7 +35,8 @@ export default function NetworkPeerings({ network }: Props) {
   const [err, setErr] = useState('')
   const [actionErr, setActionErr] = useState('')
 
-  const [createTarget, setCreateTarget] = useState<string>()
+  const [createTarget, setCreateTarget] = useState('')
+  const [createTeamId, setCreateTeamId] = useState('')
   const [createBusy, setCreateBusy] = useState(false)
 
   const [placements, setPlacements] = useState<VnetPlacementOverview | null>(null)
@@ -84,10 +85,16 @@ export default function NetworkPeerings({ network }: Props) {
 
   const own = networks.find((n) => n.id === network)
   const ownPlacement = (own?.vnet_placement ?? '').trim()
+
+  const peerNetworkOf = (p: Peering) => p.peer_network ?? p.peer
+  const isSameTeamPeer = (p: Peering) => !p.peer_team || p.peer_team.id === teamId
+
+  // 网络 id（slug）仅在团队内唯一：跨团队对端网络可能与本地候选同名，
+  // 只有同团队 peering 才占用本地网络候选（peer_team 缺省视为同团队）。
   const busyPeers = new Set(
     peerings
-      .filter((p) => p.status === 'pending' || p.status === 'active')
-      .map((p) => p.peer.id),
+      .filter((p) => (p.status === 'pending' || p.status === 'active') && isSameTeamPeer(p))
+      .map((p) => peerNetworkOf(p).id),
   )
   const candidates = networks.filter(
     (n) =>
@@ -96,17 +103,48 @@ export default function NetworkPeerings({ network }: Props) {
       !busyPeers.has(n.id),
   )
 
+  // 目标团队 ID 留空 = 本团队；填写其他团队即为跨团队（仅 owner 可发起）。
+  const targetTeamRaw = createTeamId.trim()
+  const targetTeamNum = targetTeamRaw === '' ? undefined : Number(targetTeamRaw)
+  const targetTeamInvalid =
+    targetTeamNum !== undefined && (!Number.isSafeInteger(targetTeamNum) || targetTeamNum <= 0)
+  const crossTeam =
+    targetTeamNum !== undefined && Number.isFinite(targetTeamNum) && targetTeamNum !== teamId
+
   const create = async () => {
-    if (!createTarget) return
+    const target = createTarget.trim()
+    if (!target) {
+      setActionErr('请输入目标网络 ID')
+      return
+    }
+    if (targetTeamInvalid) {
+      setActionErr('目标团队 ID 须为正整数；留空表示本团队')
+      return
+    }
+    if (crossTeam && !owner) {
+      setActionErr('跨团队互联仅主管理员（owner）可发起，请由目标团队提供团队 ID 与网络 ID')
+      return
+    }
+    const payload: CreatePeeringPayload = {
+      target_network: target,
+      ...(targetTeamNum !== undefined && Number.isFinite(targetTeamNum)
+        ? { target_team_id: targetTeamNum }
+        : {}),
+    }
     setCreateBusy(true)
     setActionErr('')
     try {
       await api(`/v1/networks/${enc(network)}/peerings`, {
         method: 'POST',
-        body: JSON.stringify({ target_network: createTarget }),
+        body: JSON.stringify(payload),
       })
-      message.success('互联请求已创建，待主管理员批准')
-      setCreateTarget(undefined)
+      message.success(
+        crossTeam
+          ? '跨团队互联请求已创建，待目标团队主管理员批准'
+          : '互联请求已创建，待主管理员批准',
+      )
+      setCreateTarget('')
+      setCreateTeamId('')
       void load()
     } catch (e) {
       setActionErr(peeringErrorMessage(e))
@@ -122,7 +160,9 @@ export default function NetworkPeerings({ network }: Props) {
       await api(`/v1/teams/${teamId}/peerings/${p.id}/${accept ? 'accept' : 'reject'}`, {
         method: 'POST',
       })
-      message.success(accept ? `已批准与 ${p.peer.name || p.peer.id} 的互联` : '已拒绝互联请求')
+      message.success(
+        accept ? `已批准与 ${peerNetworkOf(p).name || peerNetworkOf(p).id} 的互联` : '已拒绝互联请求',
+      )
       void load()
     } catch (e) {
       setActionErr(peeringErrorMessage(e))
@@ -133,7 +173,7 @@ export default function NetworkPeerings({ network }: Props) {
     setActionErr('')
     try {
       await api(`/v1/networks/${enc(network)}/peerings/${p.id}`, { method: 'DELETE' })
-      message.success(`已撤销与 ${p.peer.name || p.peer.id} 的互联`)
+      message.success(`已撤销与 ${peerNetworkOf(p).name || peerNetworkOf(p).id} 的互联`)
       void load()
     } catch (e) {
       setActionErr(peeringErrorMessage(e))
@@ -201,34 +241,63 @@ export default function NetworkPeerings({ network }: Props) {
         {admin &&
           (own ? (
             ownPlacement ? (
-              candidates.length > 0 ? (
-                <Space>
-                  <Select
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'flex-end',
+                  gap: 4,
+                }}
+              >
+                <Space wrap>
+                  <Input
+                    size="small"
+                    style={{ width: 180 }}
+                    placeholder="目标团队 ID（可选）"
+                    value={createTeamId}
+                    onChange={(e) => setCreateTeamId(e.target.value)}
+                    allowClear
+                  />
+                  <AutoComplete
                     size="small"
                     style={{ width: 280 }}
-                    placeholder="选择同团队对端网络"
+                    placeholder={
+                      crossTeam ? '输入对方网络 ID（由对方提供）' : '选择或输入对端网络 ID'
+                    }
                     value={createTarget}
-                    onChange={setCreateTarget}
-                    options={candidates.map((n) => ({
-                      value: n.id,
-                      label: `${n.name || n.id}（${n.id} · ${n.vnet_placement}）`,
-                    }))}
+                    onChange={(v) => setCreateTarget(typeof v === 'string' ? v : '')}
+                    options={
+                      crossTeam
+                        ? []
+                        : candidates.map((n) => ({
+                            value: n.id,
+                            label: `${n.name || n.id}（${n.id} · ${n.vnet_placement}）`,
+                          }))
+                    }
                   />
                   <Button
                     type="primary"
                     size="small"
                     loading={createBusy}
-                    disabled={!createTarget}
+                    disabled={
+                      createBusy || !createTarget.trim() || targetTeamInvalid || (crossTeam && !owner)
+                    }
                     onClick={() => void create()}
                   >
                     发起互联
                   </Button>
                 </Space>
-              ) : (
                 <span className="kicker">
-                  无可选对端（需同团队、已设置虚拟段放置且尚未互联的网络）
+                  目标团队 ID 留空 = 本团队；跨团队需 owner，团队 ID 与网络 ID 由对方提供。
                 </span>
-              )
+                {crossTeam && (
+                  <span className="kicker" style={{ color: owner ? undefined : '#cf1322' }}>
+                    {owner
+                      ? `跨团队请求将以待批准状态发送，需目标团队 #${targetTeamNum} 的主管理员批准。`
+                      : `跨团队互联仅主管理员（owner）可发起；当前角色不能向团队 #${targetTeamNum} 发起。`}
+                  </span>
+                )}
+              </div>
             ) : (
               <span className="kicker">请先设置虚拟段放置后再发起互联</span>
             )
@@ -258,30 +327,52 @@ export default function NetworkPeerings({ network }: Props) {
         locale={{
           emptyText: (
             <div className="kicker">
-              暂无互联记录；发起后需主管理员批准（双方网络均须已设置虚拟段放置）
+              暂无互联记录；发起后需主管理员批准（双方网络均须已设置虚拟段放置，跨团队由目标团队主管理员批准）
             </div>
           ),
         }}
         columns={[
           {
             title: '对端网络',
-            key: 'peer',
-            render: (_, r) => (
-              <Space size={6} wrap>
-                <Link to={`/networks/${enc(r.peer.id)}`}>{r.peer.name || r.peer.id}</Link>
-                <span className="kicker mono">{r.peer.id}</span>
-              </Space>
-            ),
+            key: 'peer_network',
+            render: (_, r) => {
+              const pn = peerNetworkOf(r)
+              return (
+                <Space size={6} wrap>
+                  {isSameTeamPeer(r) ? (
+                    <Link to={`/networks/${enc(pn.id)}`}>{pn.name || pn.id}</Link>
+                  ) : (
+                    <span>{pn.name || pn.id}</span>
+                  )}
+                  <span className="kicker mono">{pn.id}</span>
+                </Space>
+              )
+            },
+          },
+          {
+            title: '对端团队',
+            key: 'peer_team',
+            render: (_, r) => {
+              if (!r.peer_team) return <span className="kicker">—</span>
+              if (isSameTeamPeer(r)) return <Tag>本团队</Tag>
+              return (
+                <Tag color="purple">
+                  {r.peer_team.name || '团队'} · #{r.peer_team.id}
+                </Tag>
+              )
+            },
           },
           {
             title: '对端虚拟段',
             key: 'peer_placement',
-            render: (_, r) =>
-              r.peer.vnet_placement ? (
-                <Tag className="mono">{r.peer.vnet_placement}</Tag>
+            render: (_, r) => {
+              const placement = peerNetworkOf(r).vnet_placement
+              return placement ? (
+                <Tag className="mono">{placement}</Tag>
               ) : (
                 <span className="kicker">—</span>
-              ),
+              )
+            },
           },
           {
             title: '状态',
@@ -314,15 +405,18 @@ export default function NetworkPeerings({ network }: Props) {
             key: 'ops',
             align: 'right',
             render: (_, r) => {
-              // 批准/拒绝仅团队主管理员；撤销（含 pending/active）同样仅 owner。
+              // 批准/拒绝仅本团队主管理员且限同团队；跨团队由目标团队 owner 在团队设置处理。
+              // 撤销（含 pending/active）任一侧 owner 均可。
               if (!owner) return null
               if (r.status !== 'pending' && r.status !== 'active') return null
+              const peerName = peerNetworkOf(r).name || peerNetworkOf(r).id
+              const sameTeam = isSameTeamPeer(r)
               return (
                 <Space size={0}>
-                  {r.status === 'pending' && teamId !== undefined && (
+                  {r.status === 'pending' && sameTeam && teamId !== undefined && (
                     <>
                       <Popconfirm
-                        title={`批准与 ${r.peer.name || r.peer.id} 的互联？`}
+                        title={`批准与 ${peerName} 的互联？`}
                         okText="批准"
                         cancelText="取消"
                         onConfirm={() => void decide(r, true)}
@@ -332,7 +426,7 @@ export default function NetworkPeerings({ network }: Props) {
                         </Button>
                       </Popconfirm>
                       <Popconfirm
-                        title={`拒绝与 ${r.peer.name || r.peer.id} 的互联请求？`}
+                        title={`拒绝与 ${peerName} 的互联请求？`}
                         okText="拒绝"
                         cancelText="取消"
                         onConfirm={() => void decide(r, false)}
@@ -343,10 +437,13 @@ export default function NetworkPeerings({ network }: Props) {
                       </Popconfirm>
                     </>
                   )}
+                  {r.status === 'pending' && !sameTeam && (
+                    <span className="kicker">跨团队请求待目标团队 owner 在团队设置中处理</span>
+                  )}
                   <Popconfirm
                     title={
                       r.status === 'active'
-                        ? `撤销与 ${r.peer.name || r.peer.id} 的互联？流量将立即中断`
+                        ? `撤销与 ${peerName} 的互联？流量将立即中断`
                         : '撤销该互联请求？'
                     }
                     okText="撤销"

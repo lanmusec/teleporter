@@ -104,10 +104,23 @@ func networkViewOf(n store.Network) peeringNetworkView {
 	return peeringNetworkView{ID: n.ID, Name: n.Name, VnetPlacement: n.VnetPlacement}
 }
 
-// peeringView 是网络维度 peering 列表项（peer 为对端网络）。
+// peeringTeamView 是 peering 视图中的团队最小摘要（仅 id/name，不含成员）。
+type peeringTeamView struct {
+	ID   uint64 `json:"id"`
+	Name string `json:"name"`
+}
+
+func teamViewOf(t store.Team) peeringTeamView {
+	return peeringTeamView{ID: t.ID, Name: t.Name}
+}
+
+// peeringView 是网络维度 peering 列表项（peer 为对端网络）。peer 保留以
+// 兼容 B1 客户端；peer_network/peer_team 为 T4-B2 显式字段。
 type peeringView struct {
 	ID          uint64              `json:"id"`
 	Peer        peeringNetworkView  `json:"peer"`
+	PeerTeam    peeringTeamView     `json:"peer_team"`
+	PeerNetwork peeringNetworkView  `json:"peer_network"`
 	Status      store.PeeringStatus `json:"status"`
 	CreatedAt   time.Time           `json:"created_at"`
 	UpdatedAt   time.Time           `json:"updated_at"`
@@ -115,16 +128,24 @@ type peeringView struct {
 	ApprovedBy  uint64              `json:"approved_by"`
 }
 
-// teamPeeringView 是团队维度 peering 列表项（同团队 B1：两端网络均展示）。
+// teamPeeringView 是团队维度 peering 列表项。direction 以当前团队视角：
+// internal（同团队）/outgoing（本团队发起）/incoming（对端团队发起，待审批）。
+// local_network/peer_network 是当前团队视角的两侧（网络 id 仅在团队内唯一，
+// 双方同名 slug 时仍可区分）；network_a/network_b 保留以兼容 B1 客户端。
+// 跨团队行的 requested_by/approved_by 置 0，避免跨租户暴露用户 ID。
 type teamPeeringView struct {
-	ID          uint64              `json:"id"`
-	NetworkA    peeringNetworkView  `json:"network_a"`
-	NetworkB    peeringNetworkView  `json:"network_b"`
-	Status      store.PeeringStatus `json:"status"`
-	CreatedAt   time.Time           `json:"created_at"`
-	UpdatedAt   time.Time           `json:"updated_at"`
-	RequestedBy uint64              `json:"requested_by"`
-	ApprovedBy  uint64              `json:"approved_by"`
+	ID           uint64              `json:"id"`
+	Direction    string              `json:"direction"`
+	LocalNetwork peeringNetworkView  `json:"local_network"`
+	NetworkA     peeringNetworkView  `json:"network_a"`
+	NetworkB     peeringNetworkView  `json:"network_b"`
+	PeerTeam     peeringTeamView     `json:"peer_team"`
+	PeerNetwork  peeringNetworkView  `json:"peer_network"`
+	Status       store.PeeringStatus `json:"status"`
+	CreatedAt    time.Time           `json:"created_at"`
+	UpdatedAt    time.Time           `json:"updated_at"`
+	RequestedBy  uint64              `json:"requested_by"`
+	ApprovedBy   uint64              `json:"approved_by"`
 }
 
 func peeringInvolves(p store.Peering, networkUID uint64) bool {
@@ -136,6 +157,105 @@ func peerNetworkUID(p store.Peering, networkUID uint64) uint64 {
 		return p.NetworkBUID
 	}
 	return p.NetworkAUID
+}
+
+// peeringDirection 以 teamID 视角推导方向：同团队 internal；本团队网络为
+// 发起方 outgoing；否则 incoming。RequestedNetworkUID=0 的存量跨团队行不存在
+// （迁移回填），兜底按 outgoing 处理。
+func peeringDirection(p store.Peering, teamID uint64, a, b store.Network) string {
+	if a.TeamID == b.TeamID {
+		return "internal"
+	}
+	var viewing store.Network
+	switch teamID {
+	case a.TeamID:
+		viewing = a
+	case b.TeamID:
+		viewing = b
+	default:
+		return "outgoing"
+	}
+	if p.RequestedNetworkUID != 0 && viewing.UID == p.RequestedNetworkUID {
+		return "outgoing"
+	}
+	return "incoming"
+}
+
+// teamPeerNetwork 返回当前团队视角的对端网络：跨团队取另一侧；同团队取
+// 与发起方相对的一侧（默认 network_b）。
+func teamPeerNetwork(p store.Peering, teamID uint64, a, b store.Network) store.Network {
+	switch {
+	case a.TeamID == teamID && b.TeamID != teamID:
+		return b
+	case b.TeamID == teamID && a.TeamID != teamID:
+		return a
+	}
+	if p.RequestedNetworkUID == a.UID {
+		return b
+	}
+	if p.RequestedNetworkUID == b.UID {
+		return a
+	}
+	return b
+}
+
+// networkPeeringView 组装网络维度视图（对端为另一侧网络/团队）。
+func networkPeeringView(ctx context.Context, s store.Store, p store.Peering, networkUID uint64) (peeringView, error) {
+	local, err := s.GetNetworkByUID(ctx, networkUID)
+	if err != nil {
+		return peeringView{}, err
+	}
+	peer, err := s.GetNetworkByUID(ctx, peerNetworkUID(p, networkUID))
+	if err != nil {
+		return peeringView{}, err
+	}
+	team, err := s.GetTeam(ctx, peer.TeamID)
+	if err != nil {
+		return peeringView{}, err
+	}
+	// 跨团队不暴露对端用户 ID（与团队维度视图一致）。
+	reqBy, appBy := p.RequestedBy, p.ApprovedBy
+	if local.TeamID != peer.TeamID {
+		reqBy, appBy = 0, 0
+	}
+	return peeringView{
+		ID: p.ID, Peer: networkViewOf(peer), PeerTeam: teamViewOf(team),
+		PeerNetwork: networkViewOf(peer), Status: p.Status,
+		CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+		RequestedBy: reqBy, ApprovedBy: appBy,
+	}, nil
+}
+
+// teamLocalNetwork 返回当前团队视角的本侧网络：对端网络之外的另一侧。
+func teamLocalNetwork(peer, a, b store.Network) store.Network {
+	if a.UID != peer.UID {
+		return a
+	}
+	return b
+}
+
+// teamPeeringListView 组装团队维度视图（含 direction、local/peer 与对端团队）。
+// 跨团队行隐去发起/批准用户 ID（跨租户不可见）。
+func teamPeeringListView(ctx context.Context, s store.Store, p store.Peering, teamID uint64,
+	na, nb store.Network) (teamPeeringView, error) {
+	peerNet := teamPeerNetwork(p, teamID, na, nb)
+	localNet := teamLocalNetwork(peerNet, na, nb)
+	team, err := s.GetTeam(ctx, peerNet.TeamID)
+	if err != nil {
+		return teamPeeringView{}, err
+	}
+	view := teamPeeringView{
+		ID: p.ID, Direction: peeringDirection(p, teamID, na, nb),
+		LocalNetwork: networkViewOf(localNet),
+		NetworkA:     networkViewOf(na), NetworkB: networkViewOf(nb),
+		PeerTeam: teamViewOf(team), PeerNetwork: networkViewOf(peerNet),
+		Status: p.Status, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
+	}
+	if na.TeamID == nb.TeamID {
+		view.RequestedBy = p.RequestedBy
+		view.ApprovedBy = p.ApprovedBy
+	}
+	return view, nil
 }
 
 // registerPeeringRoutes 注册 vnet placement 只读/设置与同团队 peering 端点。
@@ -275,10 +395,13 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 		writeJSON(w, http.StatusOK, map[string]any{"network": saved})
 	})
 
-	// POST /v1/networks/{network}/peerings（admin+；同团队、双方 placed）
+	// POST /v1/networks/{network}/peerings
+	// 同团队（target_team_id 为空或当前团队）：admin+ 发起；跨团队：仅 owner
+	// 发起，目标网络按（target_team_id, target_network）解析，缺失一律 404。
 	mux.HandleFunc("POST /v1/networks/{network}/peerings", func(w http.ResponseWriter, r *http.Request) {
-		si, ok := requireActiveRole(w, r, store.RoleAdmin)
+		si, ok := sessionFrom(r)
 		if !ok {
+			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 			return
 		}
 		netw, ok := resolveNetwork(w, r, s)
@@ -287,12 +410,13 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 		}
 		teamID := si.Session.ActiveTeamID
 		target := "network:" + netw.ID
+		op := "peering.create"
 		fail := func(code string, detail map[string]any) {
 			if detail == nil {
 				detail = map[string]any{}
 			}
 			detail["network_uid"] = netw.UID
-			a.auditPeeringFailure(r, teamID, "peering.create", target, code, detail)
+			a.auditPeeringFailure(r, teamID, op, target, code, detail)
 		}
 		if !a.allowRate(fmt.Sprintf("peering-create:user:%d:team:%d", si.User.ID, teamID),
 			peeringCreateRateLimit, time.Minute) {
@@ -312,11 +436,28 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 			return
 		}
-		if req.TargetTeamID != 0 && req.TargetTeamID != teamID {
-			fail("cross_team_peering_not_enabled", map[string]any{"target_team_id": req.TargetTeamID})
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error":   "cross_team_peering_not_enabled",
-				"message": "跨团队 peering 尚未启用（T4-B2）",
+		targetTeamID := req.TargetTeamID
+		if targetTeamID == 0 {
+			targetTeamID = teamID
+		}
+		crossTeam := targetTeamID != teamID
+		if crossTeam {
+			// 跨团队只允许请求方团队 owner 发起；admin/operator/viewer 一律
+			// owner_required（先于目标解析，避免任何团队/网络枚举）。
+			op = "peering.request"
+			if !roleAtLeast(si.Session.Role, store.RoleOwner) {
+				fail("owner_required", map[string]any{"target_team_id": targetTeamID})
+				writeJSON(w, http.StatusForbidden, map[string]string{
+					"error":   "owner_required",
+					"message": "跨团队 peering 仅团队 owner 可发起",
+				})
+				return
+			}
+		} else if !roleAtLeast(si.Session.Role, store.RoleAdmin) {
+			fail("forbidden", nil)
+			writeJSON(w, http.StatusForbidden, map[string]string{
+				"error":   "forbidden",
+				"message": "当前团队角色无权执行该操作",
 			})
 			return
 		}
@@ -325,14 +466,15 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "target_network: required"})
 			return
 		}
-		targetNet, err := lookupNetwork(r.Context(), s, teamID, req.TargetNetwork)
+		targetNet, err := lookupNetwork(r.Context(), s, targetTeamID, req.TargetNetwork)
 		if errors.Is(err, store.ErrNotFound) {
-			fail("not_found", map[string]any{"target_network": req.TargetNetwork})
-			writeJSON(w, http.StatusNotFound, map[string]string{"error": "target network not found"})
+			// 团队不存在/非成员/网络不存在统一 404，不泄露目标团队存在性。
+			fail("not_found", map[string]any{"target_network": req.TargetNetwork, "target_team_id": targetTeamID})
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found", "message": "target network not found"})
 			return
 		}
 		if err != nil {
-			fail("internal", map[string]any{"target_network": req.TargetNetwork})
+			fail("internal", map[string]any{"target_network": req.TargetNetwork, "target_team_id": targetTeamID})
 			storeErr(w, log, "load target network", err)
 			return
 		}
@@ -343,19 +485,35 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 		}
 		peer, err := s.CreatePeering(r.Context(), netw.UID, targetNet.UID, si.User.ID)
 		if err != nil {
-			fail(peeringErrorCode(err), map[string]any{"target_network_uid": targetNet.UID})
+			fail(peeringErrorCode(err), map[string]any{"target_network_uid": targetNet.UID, "target_team_id": targetTeamID})
 			writePeeringErr(w, log, err)
 			return
 		}
-		a.audit(r, teamID, "peering.create", fmt.Sprintf("peering:%d", peer.ID), map[string]any{
-			"network": netw.ID, "network_uid": netw.UID,
+		targetTeam, err := s.GetTeam(r.Context(), targetNet.TeamID)
+		if err != nil {
+			storeErr(w, log, "load target team", err)
+			return
+		}
+		detail := map[string]any{
+			"peering_id": peer.ID, "status": peer.Status,
+			"requester_team_id": teamID,
+			"requester_network": netw.ID, "requester_network_uid": netw.UID,
+			"target_team_id": targetNet.TeamID,
 			"target_network": targetNet.ID, "target_network_uid": targetNet.UID,
-			"status": peer.Status,
-		})
+		}
+		if crossTeam {
+			// 发起方与目标团队各记一条（目标团队可见待审批请求）。
+			a.audit(r, teamID, "peering.request", fmt.Sprintf("peering:%d", peer.ID), detail)
+			a.audit(r, targetNet.TeamID, "peering.request", fmt.Sprintf("peering:%d", peer.ID), detail)
+		} else {
+			a.audit(r, teamID, "peering.create", fmt.Sprintf("peering:%d", peer.ID), detail)
+		}
 		log.Info("peering requested", "user", userOf(r), "peering_id", peer.ID,
-			"network", netw.ID, "network_uid", netw.UID, "target", targetNet.ID, "target_uid", targetNet.UID)
+			"network", netw.ID, "network_uid", netw.UID, "target", targetNet.ID, "target_uid", targetNet.UID,
+			"cross_team", crossTeam)
 		writeJSON(w, http.StatusOK, map[string]any{"peering": peeringView{
-			ID: peer.ID, Peer: networkViewOf(targetNet), Status: peer.Status,
+			ID: peer.ID, Peer: networkViewOf(targetNet), PeerTeam: teamViewOf(targetTeam),
+			PeerNetwork: networkViewOf(targetNet), Status: peer.Status,
 			CreatedAt: peer.CreatedAt, UpdatedAt: peer.UpdatedAt,
 			RequestedBy: peer.RequestedBy, ApprovedBy: peer.ApprovedBy,
 		}})
@@ -377,16 +535,12 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 		}
 		views := make([]peeringView, 0, len(peerings))
 		for _, p := range peerings {
-			peerNet, err := s.GetNetworkByUID(r.Context(), peerNetworkUID(p, netw.UID))
+			v, err := networkPeeringView(r.Context(), s, p, netw.UID)
 			if err != nil {
 				storeErr(w, log, "load peer network", err)
 				return
 			}
-			views = append(views, peeringView{
-				ID: p.ID, Peer: networkViewOf(peerNet), Status: p.Status,
-				CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
-				RequestedBy: p.RequestedBy, ApprovedBy: p.ApprovedBy,
-			})
+			views = append(views, v)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"peerings": views})
 	})
@@ -419,11 +573,12 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 				storeErr(w, log, "load peering network b", err)
 				return
 			}
-			views = append(views, teamPeeringView{
-				ID: p.ID, NetworkA: networkViewOf(na), NetworkB: networkViewOf(nb),
-				Status: p.Status, CreatedAt: p.CreatedAt, UpdatedAt: p.UpdatedAt,
-				RequestedBy: p.RequestedBy, ApprovedBy: p.ApprovedBy,
-			})
+			v, err := teamPeeringListView(r.Context(), s, p, team.ID, na, nb)
+			if err != nil {
+				storeErr(w, log, "load peering peer team", err)
+				return
+			}
+			views = append(views, v)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"peerings": views})
 	})
@@ -467,17 +622,33 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 				storeErr(w, log, "load peering network b", err)
 				return
 			}
-			a.audit(r, team.ID, act, fmt.Sprintf("peering:%d", peer.ID), map[string]any{
+			view, err := teamPeeringListView(r.Context(), s, peer, team.ID, na, nb)
+			if err != nil {
+				storeErr(w, log, "load peering peer team", err)
+				return
+			}
+			crossTeam := na.TeamID != nb.TeamID
+			reqTeamID, targetTeamID := na.TeamID, nb.TeamID
+			reqUID := peer.RequestedNetworkUID
+			if reqUID == nb.UID {
+				reqTeamID, targetTeamID = nb.TeamID, na.TeamID
+			}
+			detail := map[string]any{
 				"peering_id": peer.ID, "status": peer.Status,
 				"network_a_uid": peer.NetworkAUID, "network_b_uid": peer.NetworkBUID,
-			})
+				"requester_team_id": reqTeamID, "target_team_id": targetTeamID,
+				"requester_network_uid": reqUID,
+			}
+			if crossTeam {
+				// 审批/拒绝同时通知发起方与目标团队（双方可见状态变化）。
+				a.audit(r, reqTeamID, act, fmt.Sprintf("peering:%d", peer.ID), detail)
+				a.audit(r, targetTeamID, act, fmt.Sprintf("peering:%d", peer.ID), detail)
+			} else {
+				a.audit(r, team.ID, act, fmt.Sprintf("peering:%d", peer.ID), detail)
+			}
 			log.Info("peering decision", "user", userOf(r), "action", act,
-				"team_id", team.ID, "peering_id", peer.ID, "status", peer.Status)
-			writeJSON(w, http.StatusOK, map[string]any{"peering": teamPeeringView{
-				ID: peer.ID, NetworkA: networkViewOf(na), NetworkB: networkViewOf(nb),
-				Status: peer.Status, CreatedAt: peer.CreatedAt, UpdatedAt: peer.UpdatedAt,
-				RequestedBy: peer.RequestedBy, ApprovedBy: peer.ApprovedBy,
-			}})
+				"team_id", team.ID, "peering_id", peer.ID, "status", peer.Status, "cross_team", crossTeam)
+			writeJSON(w, http.StatusOK, map[string]any{"peering": view})
 		}
 	}
 	mux.HandleFunc("POST /v1/teams/{id}/peerings/{pid}/accept", handleDecision(true))
@@ -525,15 +696,36 @@ func registerPeeringRoutes(mux *http.ServeMux, a *authState, log *slog.Logger, s
 			storeErr(w, log, "load peer network", err)
 			return
 		}
-		a.audit(r, si.Session.ActiveTeamID, "peering.revoke", fmt.Sprintf("peering:%d", peer.ID), map[string]any{
+		peerTeam, err := s.GetTeam(r.Context(), peerNet.TeamID)
+		if err != nil {
+			storeErr(w, log, "load peer team", err)
+			return
+		}
+		crossTeam := peerNet.TeamID != netw.TeamID
+		reqTeamID, targetTeamID := netw.TeamID, peerNet.TeamID
+		if peer.RequestedNetworkUID == peerNet.UID {
+			reqTeamID, targetTeamID = peerNet.TeamID, netw.TeamID
+		}
+		detail := map[string]any{
 			"peering_id": peer.ID, "status": peer.Status,
 			"network": netw.ID, "network_uid": netw.UID,
 			"peer_network": peerNet.ID, "peer_network_uid": peerNet.UID,
-		})
+			"requester_team_id": reqTeamID, "target_team_id": targetTeamID,
+			"requester_network_uid": peer.RequestedNetworkUID,
+		}
+		if crossTeam {
+			// 任一侧 owner 可撤销；双方团队均记录。
+			a.audit(r, reqTeamID, "peering.revoke", fmt.Sprintf("peering:%d", peer.ID), detail)
+			a.audit(r, targetTeamID, "peering.revoke", fmt.Sprintf("peering:%d", peer.ID), detail)
+		} else {
+			a.audit(r, si.Session.ActiveTeamID, "peering.revoke", fmt.Sprintf("peering:%d", peer.ID), detail)
+		}
 		log.Info("peering revoked", "user", userOf(r), "peering_id", peer.ID,
-			"network", netw.ID, "network_uid", netw.UID, "peer", peerNet.ID, "peer_uid", peerNet.UID)
+			"network", netw.ID, "network_uid", netw.UID, "peer", peerNet.ID, "peer_uid", peerNet.UID,
+			"cross_team", crossTeam)
 		writeJSON(w, http.StatusOK, map[string]any{"peering": peeringView{
-			ID: peer.ID, Peer: networkViewOf(peerNet), Status: peer.Status,
+			ID: peer.ID, Peer: networkViewOf(peerNet), PeerTeam: teamViewOf(peerTeam),
+			PeerNetwork: networkViewOf(peerNet), Status: peer.Status,
 			CreatedAt: peer.CreatedAt, UpdatedAt: peer.UpdatedAt,
 			RequestedBy: peer.RequestedBy, ApprovedBy: peer.ApprovedBy,
 		}})
@@ -556,8 +748,6 @@ func peeringErrorCode(err error) string {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return "not_found"
-	case errors.Is(err, store.ErrPeeringCrossTeam):
-		return "cross_team_peering_not_enabled"
 	case errors.Is(err, store.ErrPlacementRequired):
 		return "vnet_placement_required"
 	case errors.Is(err, store.ErrVnetConflict):
@@ -580,11 +770,6 @@ func writePeeringErr(w http.ResponseWriter, log *slog.Logger, err error) {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-	case errors.Is(err, store.ErrPeeringCrossTeam):
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":   "cross_team_peering_not_enabled",
-			"message": "跨团队 peering 尚未启用（T4-B2）",
-		})
 	case errors.Is(err, store.ErrPlacementRequired):
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":   "vnet_placement_required",

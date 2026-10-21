@@ -209,9 +209,10 @@ func TestPeeringAPI(t *testing.T) {
 		`{"target_network":"net-a"}`); code != http.StatusBadRequest || body["error"] != "vnet_placement_required" {
 		t.Fatalf("legacy peering = %d %v", code, body)
 	}
+	// 跨团队目标团队/网络无法解析时统一 404（不泄露团队存在性）。
 	if code, body := do(http.MethodPost, "/v1/networks/net-a/peerings",
-		`{"target_network":"net-b","target_team_id":999}`); code != http.StatusBadRequest || body["error"] != "cross_team_peering_not_enabled" {
-		t.Fatalf("cross-team peering = %d %v", code, body)
+		`{"target_network":"net-b","target_team_id":999}`); code != http.StatusNotFound || body["error"] != "not_found" {
+		t.Fatalf("cross-team peering absent target = %d %v", code, body)
 	}
 	if code, body := do(http.MethodPost, "/v1/networks/net-a/peerings",
 		`{"target_network":"net-a"}`); code != http.StatusBadRequest {

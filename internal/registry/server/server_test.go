@@ -1204,3 +1204,77 @@ func TestPeeringControlPlane(t *testing.T) {
 	}
 	assertNotFound(cliA, nodeB.Host.ID())
 }
+
+// TestCrossTeamPeeringControlPlane 验证跨团队 peering 在目标团队接受后进入
+// 数据面（复用 B1 active 直连视图），pending 不泄露路由。
+func TestCrossTeamPeeringControlPlane(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	ctx := context.Background()
+	cliA, _ := newTestClient(t, env)
+	cliB, nodeB := newTestClient(t, env)
+
+	netA := env.networkWithPlacement(t, "xteam-a", "10.240.0.0/20")
+	ownerBID, err := env.store.CreateUser(ctx, store.User{Username: "xteam-b-owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	teamBID, err := env.store.CreateTeamWithOwner(ctx,
+		store.Team{Slug: "xteam-b", Name: "XTeam B", Kind: store.TeamOrg}, ownerBID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.CreateNetwork(ctx, store.Network{
+		ID: "xteam-b", Name: "xteam-b", TeamID: teamBID, VnetPlacement: "10.240.16.0/20",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	netB, err := env.store.GetNetworkByTeamAndID(ctx, teamBID, "xteam-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tokenB := fmt.Sprintf("ol-enr-xteam-b-%d", time.Now().UnixNano())
+	sum := sha256.Sum256([]byte(tokenB))
+	if err := env.store.CreateToken(ctx, store.Token{
+		ID: tokenB, NetworkUID: netB.UID, ExpiresAt: time.Now().Add(time.Hour),
+		UsesLeft: 10, CreatedAt: time.Now(),
+	}, sum[:]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cliA.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "xteam-a"), ReachableSubnets: []string{"192.168.60.0/24"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cliB.Register(ctx, regclient.Params{
+		EnrollToken: tokenB, ReachableSubnets: []string{"192.168.61.0/24"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 跨团队 pending：目标团队未接受前，双方数据面均不可见。
+	p, err := env.store.CreatePeering(ctx, netA.UID, netB.UID, ownerBID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.RequestedNetworkUID != netA.UID {
+		t.Fatalf("requested network = %d, want %d", p.RequestedNetworkUID, netA.UID)
+	}
+	if s := syncView(t, ctx, cliA); len(s.Routes) != 1 {
+		t.Fatalf("pending cross-team leaked routes: %+v", s.Routes)
+	}
+	// 目标团队 owner 接受 -> A/B 互相可见路由并可 lookup。
+	if _, err := env.store.AcceptPeering(ctx, teamBID, p.ID, ownerBID); err != nil {
+		t.Fatal(err)
+	}
+	sA := syncView(t, ctx, cliA)
+	if rv := routeVnets(sA.Routes); len(sA.Routes) != 2 || rv["10.240.16.0/24"] == "" {
+		t.Fatalf("A routes after cross-team accept = %+v", sA.Routes)
+	}
+	if _, err := cliA.LookupPeer(ctx, nodeB.Host.ID()); err != nil {
+		t.Fatalf("lookup cross-team B: %v", err)
+	}
+	sB := syncView(t, ctx, cliB)
+	if rv := routeVnets(sB.Routes); len(sB.Routes) != 2 || rv["10.240.0.0/24"] == "" {
+		t.Fatalf("B routes after cross-team accept = %+v", sB.Routes)
+	}
+}

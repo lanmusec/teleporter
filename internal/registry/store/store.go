@@ -66,16 +66,33 @@ func (s PeeringStatus) Valid() bool {
 }
 
 // Peering 是两网络间的 peering 记录。NetworkAUID < NetworkBUID（规范化），
-// 与发起方无关；RequestedBy/ApprovedBy 为用户 ID。
+// 与发起方无关；RequestedNetworkUID 记录发起方网络（请求方向，0 = 迁移前
+// 未记录），RequestedBy/ApprovedBy 为用户 ID。
 type Peering struct {
-	ID          uint64        `json:"id"`
-	NetworkAUID uint64        `json:"network_a_uid"`
-	NetworkBUID uint64        `json:"network_b_uid"`
-	Status      PeeringStatus `json:"status"`
-	RequestedBy uint64        `json:"requested_by,omitempty"`
-	ApprovedBy  uint64        `json:"approved_by,omitempty"`
-	CreatedAt   time.Time     `json:"created_at"`
-	UpdatedAt   time.Time     `json:"updated_at"`
+	ID                  uint64        `json:"id"`
+	NetworkAUID         uint64        `json:"network_a_uid"`
+	NetworkBUID         uint64        `json:"network_b_uid"`
+	RequestedNetworkUID uint64        `json:"requested_network_uid,omitempty"`
+	Status              PeeringStatus `json:"status"`
+	RequestedBy         uint64        `json:"requested_by,omitempty"`
+	ApprovedBy          uint64        `json:"approved_by,omitempty"`
+	CreatedAt           time.Time     `json:"created_at"`
+	UpdatedAt           time.Time     `json:"updated_at"`
+}
+
+// TargetNetworkUID 返回非发起方（目标）网络 UID。RequestedNetworkUID 为 0 时
+// 无法判断方向，返回 0（跨团队语义下视为不可审批）。
+func (p Peering) TargetNetworkUID() uint64 {
+	switch p.RequestedNetworkUID {
+	case 0:
+		return 0
+	case p.NetworkAUID:
+		return p.NetworkBUID
+	case p.NetworkBUID:
+		return p.NetworkAUID
+	default:
+		return 0
+	}
 }
 
 // NodeConfig 是中心下发的完整业务配置（网络默认配置与节点生效配置共用此形状）。
@@ -430,9 +447,6 @@ var ErrLocked = errors.New("store: vnet placement locked")
 // ErrVnetConflict 表示 placement 或 peering 的虚拟地址空间冲突。
 var ErrVnetConflict = errors.New("store: vnet conflict")
 
-// ErrPeeringCrossTeam 表示跨团队 peering 尚未启用（T4-B2）。
-var ErrPeeringCrossTeam = errors.New("store: cross-team peering is not enabled")
-
 // ErrPeeringNotPending 表示 peering 不处于 pending（接受/拒绝的前提不满足）。
 var ErrPeeringNotPending = errors.New("store: peering is not pending")
 
@@ -530,19 +544,22 @@ type Store interface {
 	// 与其它网络 placement 重叠（含完全相同）→ ErrExists；CIDR 非法 →
 	// ErrInvalidArgument；网络不存在 → ErrNotFound。
 	UpdateNetworkPlacement(ctx context.Context, networkUID uint64, cidr string) error
-	// CreatePeering 以 (network_a,network_b) 规范化创建 peering（a<b）。双方必须
-	// 同团队（否则 ErrPeeringCrossTeam）、均有 placement（否则 ErrPlacementRequired）、
-	// placement 不相交（防御校验，否则 ErrVnetConflict）。已存在 pending/active →
-	// ErrExists；rejected/revoked 可重新发起（状态回到 pending）。
+	// CreatePeering 以 (network_a,network_b) 规范化创建 peering（a<b），并记录
+	// 发起方网络 requested_network_uid=networkUID。允许同团队/跨团队；双方均须
+	// 有 placement（否则 ErrPlacementRequired）、placement 不相交（防御校验，
+	// 否则 ErrVnetConflict）。已存在 pending/active → ErrExists；rejected/revoked
+	// 可重新发起（状态回到 pending，并更新发起方网络）。
 	CreatePeering(ctx context.Context, networkUID, targetNetworkUID, requestedBy uint64) (Peering, error)
 	GetPeering(ctx context.Context, id uint64) (Peering, error)
 	ListPeeringsForNetwork(ctx context.Context, networkUID uint64) ([]Peering, error)
 	// ListPeeringsForTeam 返回团队任一网络参与的 peering；status 非空时过滤。
+	// 方向由 RequestedNetworkUID 与网络团队推导（internal/outgoing/incoming）。
 	ListPeeringsForTeam(ctx context.Context, teamID uint64, status PeeringStatus) ([]Peering, error)
-	// AcceptPeering 由目标团队成员（HTTP 层限定 owner）接受 pending peering：
-	// 重新校验 placement 存在且不相交后置 active。团队不匹配 → ErrNotFound。
+	// AcceptPeering 由目标团队 owner（HTTP 层限定）接受 pending peering：
+	// 同团队任一侧成员均可（HTTP 层限定 owner）；跨团队仅非发起方网络所属
+	// 团队可接受（发起方团队 → ErrNotFound，不泄露）。校验 placement 后置 active。
 	AcceptPeering(ctx context.Context, teamID, peeringID, approvedBy uint64) (Peering, error)
-	// RejectPeering 将 pending 置 rejected（团队不匹配 → ErrNotFound）。
+	// RejectPeering 将 pending 置 rejected；可见性/团队约束同 AcceptPeering。
 	RejectPeering(ctx context.Context, teamID, peeringID uint64) (Peering, error)
 	// RevokePeering 将 pending/active/rejected 置 revoked（幂等；团队不匹配 →
 	// ErrNotFound）。任一侧 owner 均可撤销（HTTP 层校验网络归属）。

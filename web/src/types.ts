@@ -31,10 +31,21 @@ export interface PeeringNetworkRef {
   vnet_placement?: string
 }
 
-// 网络维度 peering：peer 为对端网络。
+export interface PeeringTeamRef {
+  id: number
+  name: string
+}
+
+// 团队维度视角：internal=同团队；outgoing=本团队发起；incoming=对端团队发起。
+export type PeeringDirection = 'incoming' | 'outgoing' | 'internal'
+
+// 网络维度 peering：peer 为对端网络（兼容 B1）；peer_team/peer_network 为
+// T4-B2 显式字段，旧后端可能缺省（消费方需回退 peer）。
 export interface Peering {
   id: number
   peer: PeeringNetworkRef
+  peer_team?: PeeringTeamRef
+  peer_network?: PeeringNetworkRef
   status: PeeringStatus
   created_at: string
   updated_at: string
@@ -42,16 +53,28 @@ export interface Peering {
   approved_by: number
 }
 
-// 团队维度 peering：同团队双方网络均展示。
+// 团队维度 peering：local_network 为当前团队一侧，peer_* 为当前团队视角对端
+// （T4-B2；网络 id 仅在团队内唯一，双方同名 slug 时须使用显式字段区分）。
+// 旧后端/旧行可能缺省 local_network/peer_*，前端回退 network_a/network_b。
 export interface TeamPeering {
   id: number
+  direction: PeeringDirection
+  local_network?: PeeringNetworkRef
   network_a: PeeringNetworkRef
   network_b: PeeringNetworkRef
+  peer_team?: PeeringTeamRef
+  peer_network?: PeeringNetworkRef
   status: PeeringStatus
   created_at: string
   updated_at: string
   requested_by: number
   approved_by: number
+}
+
+// 发起互联：target_team_id 省略或等于当前团队 = 同团队；不同团队 = 跨团队（仅 owner）。
+export interface CreatePeeringPayload {
+  target_network: string
+  target_team_id?: number
 }
 
 export interface Vnet {

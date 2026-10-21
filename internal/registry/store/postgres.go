@@ -360,18 +360,20 @@ func (p *Postgres) UpdateNetworkConfig(ctx context.Context, networkUID uint64, c
 
 // —— vnet placement / peering ——
 
-const peeringColumns = `id, network_a_uid, network_b_uid, status, requested_by, approved_by, created_at, updated_at`
+const peeringColumns = `id, network_a_uid, network_b_uid, requested_network_uid, status, requested_by, approved_by, created_at, updated_at`
 
 func scanPeering(row scanner) (Peering, error) {
 	var (
-		p            Peering
-		status       string
-		reqBy, appBy sql.NullInt64
+		p             Peering
+		status        string
+		reqNet, reqBy sql.NullInt64
+		appBy         sql.NullInt64
 	)
-	if err := row.Scan(&p.ID, &p.NetworkAUID, &p.NetworkBUID, &status, &reqBy, &appBy, &p.CreatedAt, &p.UpdatedAt); err != nil {
+	if err := row.Scan(&p.ID, &p.NetworkAUID, &p.NetworkBUID, &reqNet, &status, &reqBy, &appBy, &p.CreatedAt, &p.UpdatedAt); err != nil {
 		return Peering{}, err
 	}
 	p.Status = PeeringStatus(status)
+	p.RequestedNetworkUID = uint64OrZero(reqNet)
 	p.RequestedBy = uint64OrZero(reqBy)
 	p.ApprovedBy = uint64OrZero(appBy)
 	return p, nil
@@ -504,17 +506,16 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 	if auid > buid {
 		auid, buid = buid, auid
 	}
-	teamA, placeA, err := loadPeeringEndpointTx(ctx, tx, auid)
+	_, placeA, err := loadPeeringEndpointTx(ctx, tx, auid)
 	if err != nil {
 		return Peering{}, err
 	}
-	teamB, placeB, err := loadPeeringEndpointTx(ctx, tx, buid)
+	_, placeB, err := loadPeeringEndpointTx(ctx, tx, buid)
 	if err != nil {
 		return Peering{}, err
 	}
-	if teamA != teamB {
-		return Peering{}, ErrPeeringCrossTeam
-	}
+	// 同团队/跨团队均可创建；RequestedNetworkUID 记录发起方网络，供跨团队
+	// 仅目标团队审批。
 	if placeA == "" || placeB == "" {
 		return Peering{}, ErrPlacementRequired
 	}
@@ -523,11 +524,11 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 	}
 
 	insert := `
-		INSERT INTO overlink_peerings (network_a_uid, network_b_uid, status, requested_by, created_at, updated_at)
-		VALUES ($1, $2, 'pending', $3, now(), now())
+		INSERT INTO overlink_peerings (network_a_uid, network_b_uid, requested_network_uid, status, requested_by, created_at, updated_at)
+		VALUES ($1, $2, $3, 'pending', $4, now(), now())
 		ON CONFLICT (network_a_uid, network_b_uid) DO NOTHING
 		RETURNING ` + peeringColumns
-	row := tx.QueryRowContext(ctx, insert, auid, buid, nullUint64(requestedBy))
+	row := tx.QueryRowContext(ctx, insert, auid, buid, networkUID, nullUint64(requestedBy))
 	peer, err := scanPeering(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		row = tx.QueryRowContext(ctx,
@@ -542,8 +543,9 @@ func (p *Postgres) CreatePeering(ctx context.Context, networkUID, targetNetworkU
 		}
 		row = tx.QueryRowContext(ctx, `
 			UPDATE overlink_peerings
-			SET status = 'pending', requested_by = $2, approved_by = NULL, updated_at = now()
-			WHERE id = $1 RETURNING `+peeringColumns, peer.ID, nullUint64(requestedBy))
+			SET status = 'pending', requested_network_uid = $2, requested_by = $3,
+			    approved_by = NULL, updated_at = now()
+			WHERE id = $1 RETURNING `+peeringColumns, peer.ID, networkUID, nullUint64(requestedBy))
 		peer, err = scanPeering(row)
 	}
 	if err != nil {
@@ -609,7 +611,8 @@ func (p *Postgres) ListPeeringsForTeam(ctx context.Context, teamID uint64, statu
 		return nil, ErrNotFound
 	}
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT p.id, p.network_a_uid, p.network_b_uid, p.status, p.requested_by, p.approved_by, p.created_at, p.updated_at
+		SELECT p.id, p.network_a_uid, p.network_b_uid, p.requested_network_uid,
+		       p.status, p.requested_by, p.approved_by, p.created_at, p.updated_at
 		FROM overlink_peerings p
 		JOIN overlink_networks na ON na.uid = p.network_a_uid
 		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
@@ -641,15 +644,35 @@ type peeringEndpoints struct {
 	PlacementB string
 }
 
+// decisionAllowed 报告团队能否接受/拒绝该 peering：同团队允许；跨团队只
+// 允许目标（非发起方）网络所属团队；RequestedNetworkUID=0 仅回退同团队。
+func (e peeringEndpoints) decisionAllowed(teamID uint64) bool {
+	if e.TeamA == e.TeamB {
+		return e.TeamA == teamID
+	}
+	switch e.Peer.RequestedNetworkUID {
+	case 0:
+		return false
+	case e.Peer.NetworkAUID:
+		return e.TeamB == teamID
+	case e.Peer.NetworkBUID:
+		return e.TeamA == teamID
+	default:
+		return false
+	}
+}
+
 func lockPeeringTx(ctx context.Context, tx *sql.Tx, id uint64) (peeringEndpoints, error) {
 	var (
 		e              peeringEndpoints
 		status         string
-		reqBy, appBy   sql.NullInt64
+		reqNet, reqBy  sql.NullInt64
+		appBy          sql.NullInt64
 		placeA, placeB sql.NullString
 	)
 	err := tx.QueryRowContext(ctx, `
-		SELECT p.id, p.network_a_uid, p.network_b_uid, p.status, p.requested_by, p.approved_by,
+		SELECT p.id, p.network_a_uid, p.network_b_uid, p.requested_network_uid,
+		       p.status, p.requested_by, p.approved_by,
 		       p.created_at, p.updated_at, na.team_id, nb.team_id,
 		       na.vnet_placement::text, nb.vnet_placement::text
 		FROM overlink_peerings p
@@ -657,7 +680,7 @@ func lockPeeringTx(ctx context.Context, tx *sql.Tx, id uint64) (peeringEndpoints
 		JOIN overlink_networks nb ON nb.uid = p.network_b_uid
 		WHERE p.id = $1
 		FOR UPDATE OF p`, id).
-		Scan(&e.Peer.ID, &e.Peer.NetworkAUID, &e.Peer.NetworkBUID, &status, &reqBy, &appBy,
+		Scan(&e.Peer.ID, &e.Peer.NetworkAUID, &e.Peer.NetworkBUID, &reqNet, &status, &reqBy, &appBy,
 			&e.Peer.CreatedAt, &e.Peer.UpdatedAt, &e.TeamA, &e.TeamB, &placeA, &placeB)
 	if errors.Is(err, sql.ErrNoRows) {
 		return peeringEndpoints{}, ErrNotFound
@@ -666,6 +689,7 @@ func lockPeeringTx(ctx context.Context, tx *sql.Tx, id uint64) (peeringEndpoints
 		return peeringEndpoints{}, err
 	}
 	e.Peer.Status = PeeringStatus(status)
+	e.Peer.RequestedNetworkUID = uint64OrZero(reqNet)
 	e.Peer.RequestedBy = uint64OrZero(reqBy)
 	e.Peer.ApprovedBy = uint64OrZero(appBy)
 	if placeA.Valid {
@@ -688,7 +712,7 @@ func (p *Postgres) AcceptPeering(ctx context.Context, teamID, peeringID, approve
 	if err != nil {
 		return Peering{}, err
 	}
-	if e.TeamA != teamID && e.TeamB != teamID {
+	if !e.decisionAllowed(teamID) {
 		return Peering{}, ErrNotFound
 	}
 	if e.Peer.Status != PeeringPending {
@@ -728,7 +752,7 @@ func (p *Postgres) RejectPeering(ctx context.Context, teamID, peeringID uint64) 
 	if err != nil {
 		return Peering{}, err
 	}
-	if e.TeamA != teamID && e.TeamB != teamID {
+	if !e.decisionAllowed(teamID) {
 		return Peering{}, ErrNotFound
 	}
 	if e.Peer.Status != PeeringPending {

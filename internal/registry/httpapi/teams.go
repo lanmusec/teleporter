@@ -681,6 +681,15 @@ func (a *authState) teamAccess(w http.ResponseWriter, r *http.Request, min store
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "team not found"})
 		return store.Team{}, store.TeamMember{}, sessionInfo{}, false
 	}
+	// 停用团队：任何团队作用域端点一律 403 team_suspended（成员校验在前，
+	// 非成员仍为 404，不泄露团队存在性/停用状态）。平台端点不走本辅助函数。
+	if team.Suspended() {
+		writeJSON(w, http.StatusForbidden, map[string]string{
+			"error":   "team_suspended",
+			"message": "团队已被停用，请联系平台管理员",
+		})
+		return store.Team{}, store.TeamMember{}, sessionInfo{}, false
+	}
 	if !roleAtLeast(member.Role, min) {
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":   "forbidden",

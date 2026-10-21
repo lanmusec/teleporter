@@ -2050,8 +2050,9 @@ func testPlacementPeering(t *testing.T, s Store) {
 	if _, err := s.CreatePeering(ctx, a1.UID, 999999, ua); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("CreatePeering(absent target) = %v, want ErrNotFound", err)
 	}
-	if _, err := s.CreatePeering(ctx, a1.UID, b1.UID, ua); !errors.Is(err, ErrPeeringCrossTeam) {
-		t.Fatalf("CreatePeering(cross-team) = %v, want ErrPeeringCrossTeam", err)
+	legacyB := mkNet(teamB, "pp-legacy-b", "")
+	if _, err := s.CreatePeering(ctx, a1.UID, legacyB.UID, ua); !errors.Is(err, ErrPlacementRequired) {
+		t.Fatalf("CreatePeering(cross-team legacy) = %v, want ErrPlacementRequired", err)
 	}
 	if _, err := s.CreatePeering(ctx, a1.UID, legacy.UID, ua); !errors.Is(err, ErrPlacementRequired) {
 		t.Fatalf("CreatePeering(legacy) = %v, want ErrPlacementRequired", err)
@@ -2129,5 +2130,74 @@ func testPlacementPeering(t *testing.T, s Store) {
 	}
 	if got, err := s.ListPeeringsForTeam(ctx, teamA, PeeringRejected); err != nil || len(got) != 1 || got[0].ID != again.ID {
 		t.Fatalf("ListPeeringsForTeam(rejected) = %+v, %v", got, err)
+	}
+
+	// —— T4-B2 跨团队：发起方 teamA，目标团队 teamB（仅目标可审批）——
+	// a1 与 b1 的旧同团队用例已结束；此处 a1 不再有 pending/active。
+	xp, err := s.CreatePeering(ctx, a1.UID, b1.UID, ua)
+	if err != nil {
+		t.Fatalf("CreatePeering(cross-team): %v", err)
+	}
+	if xp.Status != PeeringPending || xp.RequestedNetworkUID != a1.UID {
+		t.Fatalf("cross-team peering = %+v", xp)
+	}
+	if _, err := s.CreatePeering(ctx, b1.UID, a1.UID, ub); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreatePeering(cross-team duplicate canonical) = %v, want ErrExists", err)
+	}
+	if got, err := s.ListPeeringsForTeam(ctx, teamA, PeeringPending); err != nil || len(got) != 1 || got[0].RequestedNetworkUID != a1.UID {
+		t.Fatalf("ListPeeringsForTeam(teamA cross pending) = %+v, %v", got, err)
+	}
+	if got, err := s.ListPeeringsForTeam(ctx, teamB, PeeringPending); err != nil || len(got) != 1 || got[0].ID != xp.ID {
+		t.Fatalf("ListPeeringsForTeam(teamB cross pending) = %+v, %v", got, err)
+	}
+	// 发起方团队不能接受/拒绝（ErrNotFound，不泄露）；无关团队同理。
+	if _, err := s.AcceptPeering(ctx, teamA, xp.ID, ua); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AcceptPeering(requester team) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.RejectPeering(ctx, teamA, xp.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RejectPeering(requester team) = %v, want ErrNotFound", err)
+	}
+	activeCross, err := s.AcceptPeering(ctx, teamB, xp.ID, ub)
+	if err != nil || activeCross.Status != PeeringActive || activeCross.ApprovedBy != ub {
+		t.Fatalf("AcceptPeering(target team) = %+v, %v", activeCross, err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, a1.UID); err != nil || len(got) != 1 || got[0] != b1.UID {
+		t.Fatalf("ActivePeerNetworkUIDs(cross) = %v, %v", got, err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, b1.UID); err != nil || len(got) != 1 || got[0] != a1.UID {
+		t.Fatalf("ActivePeerNetworkUIDs(cross reverse) = %v, %v", got, err)
+	}
+	// 任一侧 owner 可撤销（此处发起方 teamA）。
+	if rev, err := s.RevokePeering(ctx, teamA, xp.ID); err != nil || rev.Status != PeeringRevoked {
+		t.Fatalf("RevokePeering(requester team cross) = %+v, %v", rev, err)
+	}
+	// 反方向重新发起：b1 -> a1，方向随 RequestedNetworkUID 翻转；目标 teamA 审批。
+	xp2, err := s.CreatePeering(ctx, b1.UID, a1.UID, ub)
+	if err != nil || xp2.Status != PeeringPending || xp2.RequestedNetworkUID != b1.UID {
+		t.Fatalf("CreatePeering(cross reverse) = %+v, %v", xp2, err)
+	}
+	if _, err := s.AcceptPeering(ctx, teamB, xp2.ID, ub); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("AcceptPeering(reverse requester team) = %v, want ErrNotFound", err)
+	}
+	if _, err := s.AcceptPeering(ctx, teamA, xp2.ID, ua); err != nil {
+		t.Fatalf("AcceptPeering(reverse target team): %v", err)
+	}
+	// 目标侧（teamA）也可撤销。
+	if rev, err := s.RevokePeering(ctx, teamA, xp2.ID); err != nil || rev.Status != PeeringRevoked {
+		t.Fatalf("RevokePeering(target team cross) = %+v, %v", rev, err)
+	}
+	// 拒绝：仅目标团队；发起方团队 404。
+	xp3, err := s.CreatePeering(ctx, a1.UID, b1.UID, ua)
+	if err != nil {
+		t.Fatalf("CreatePeering(cross again): %v", err)
+	}
+	if _, err := s.RejectPeering(ctx, teamA, xp3.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RejectPeering(requester team cross) = %v, want ErrNotFound", err)
+	}
+	if rej, err := s.RejectPeering(ctx, teamB, xp3.ID); err != nil || rej.Status != PeeringRejected {
+		t.Fatalf("RejectPeering(target team cross) = %+v, %v", rej, err)
+	}
+	if got, err := s.ActivePeerNetworkUIDs(ctx, a1.UID); err != nil || len(got) != 0 {
+		t.Fatalf("ActivePeerNetworkUIDs after cross reject = %v, %v", got, err)
 	}
 }

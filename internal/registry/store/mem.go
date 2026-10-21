@@ -701,9 +701,6 @@ func (m *Mem) CreatePeering(_ context.Context, networkUID, targetNetworkUID, req
 	if !ok {
 		return Peering{}, ErrNotFound
 	}
-	if a.TeamID != b.TeamID {
-		return Peering{}, ErrPeeringCrossTeam
-	}
 	if a.VnetPlacement == "" || b.VnetPlacement == "" {
 		return Peering{}, ErrPlacementRequired
 	}
@@ -723,6 +720,7 @@ func (m *Mem) CreatePeering(_ context.Context, networkUID, targetNetworkUID, req
 			return Peering{}, ErrExists
 		}
 		p.Status = PeeringPending
+		p.RequestedNetworkUID = networkUID
 		p.RequestedBy = requestedBy
 		p.ApprovedBy = 0
 		p.UpdatedAt = now
@@ -733,7 +731,8 @@ func (m *Mem) CreatePeering(_ context.Context, networkUID, targetNetworkUID, req
 	m.nextPeering++
 	p := Peering{
 		ID: m.nextPeering, NetworkAUID: auid, NetworkBUID: buid,
-		Status: PeeringPending, RequestedBy: requestedBy, CreatedAt: now, UpdatedAt: now,
+		RequestedNetworkUID: networkUID,
+		Status:              PeeringPending, RequestedBy: requestedBy, CreatedAt: now, UpdatedAt: now,
 	}
 	m.peerings[p.ID] = p
 	m.revision++
@@ -803,11 +802,37 @@ func (m *Mem) peeringInTeamLocked(teamID uint64, p Peering) bool {
 	return false
 }
 
+// peeringDecisionAllowedLocked 校验团队能否接受/拒绝 peering（HTTP 层再限定
+// owner）：同团队允许；跨团队只允许目标（非发起方）网络所属团队；发起方/
+// 无关团队一律 false（对外 ErrNotFound）。RequestedNetworkUID=0 仅回退同团队。
+func (m *Mem) peeringDecisionAllowedLocked(teamID uint64, p Peering) bool {
+	a, okA := m.networks[p.NetworkAUID]
+	b, okB := m.networks[p.NetworkBUID]
+	if !okA || !okB {
+		return false
+	}
+	if a.TeamID == b.TeamID {
+		return a.TeamID == teamID
+	}
+	if p.RequestedNetworkUID == 0 {
+		return false // 迁移前跨团队行不存在；无法判定目标，按不可审批处理
+	}
+	targetUID := p.TargetNetworkUID()
+	switch targetUID {
+	case p.NetworkAUID:
+		return a.TeamID == teamID
+	case p.NetworkBUID:
+		return b.TeamID == teamID
+	default:
+		return false
+	}
+}
+
 func (m *Mem) AcceptPeering(_ context.Context, teamID, peeringID, approvedBy uint64) (Peering, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p, ok := m.peerings[peeringID]
-	if !ok || !m.peeringInTeamLocked(teamID, p) {
+	if !ok || !m.peeringDecisionAllowedLocked(teamID, p) {
 		return Peering{}, ErrNotFound
 	}
 	if p.Status != PeeringPending {
@@ -836,7 +861,7 @@ func (m *Mem) RejectPeering(_ context.Context, teamID, peeringID uint64) (Peerin
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p, ok := m.peerings[peeringID]
-	if !ok || !m.peeringInTeamLocked(teamID, p) {
+	if !ok || !m.peeringDecisionAllowedLocked(teamID, p) {
 		return Peering{}, ErrNotFound
 	}
 	if p.Status != PeeringPending {
