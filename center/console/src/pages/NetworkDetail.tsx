@@ -10,8 +10,7 @@ import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
 import NetworkMembers from '../components/NetworkMembers'
 import NodeConfigDrawer from '../components/NodeConfigDrawer'
-import TrustModal from '../components/TrustModal'
-import type { AclRule, GwNode, KnownPeer, Network, NetworkAccess, Route } from '../types'
+import type { GwNode, KnownPeer, Network, NetworkAccess, ProxyRule } from '../types'
 import { relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
@@ -58,11 +57,9 @@ export default function NetworkDetail() {
   const writable = canWriteNetwork(network)
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
-  const [routes, setRoutes] = useState<Route[]>([])
-  const [rules, setRules] = useState<AclRule[]>([])
+  const [rules, setRules] = useState<ProxyRule[]>([])
   const [pending, setPending] = useState<KnownPeer[]>([])
   const [err, setErr] = useState('')
-  const [trustOpen, setTrustOpen] = useState(false)
   const [addOpen, setAddOpen] = useState(false)
   const [enrollOpen, setEnrollOpen] = useState(false)
   const [drawerNode, setDrawerNode] = useState<GwNode | null>(null)
@@ -71,16 +68,14 @@ export default function NetworkDetail() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [detail, nd, rt, ac, pd] = await Promise.all([
+      const [detail, nd, ac, pd] = await Promise.all([
         api<{ network: Network; access: NetworkAccess }>(`/v1/networks/${enc(id)}`),
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
-        api<{ routes: Route[] }>(`/v1/networks/${enc(id)}/routes`),
-        api<{ rules: AclRule[] }>(`/v1/networks/${enc(id)}/acl`),
+        api<{ rules: ProxyRule[] }>(`/v1/networks/${enc(id)}/proxy-acl`),
         api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
       ])
       setNetwork({ ...detail.network, access: detail.access ?? detail.network.access })
       setNodes(nd.nodes ?? [])
-      setRoutes(rt.routes ?? [])
       setRules(ac.rules ?? [])
       setPending(pd.pending ?? [])
       setErr('')
@@ -97,7 +92,7 @@ export default function NetworkDetail() {
 
   const delRule = async (rid: number) => {
     try {
-      await api(`/v1/networks/${enc(id)}/acl/${rid}`, { method: 'DELETE' })
+      await api(`/v1/networks/${enc(id)}/proxy-acl/${rid}`, { method: 'DELETE' })
       message.success(`已删除规则 #${rid}`)
       void load()
     } catch (e) {
@@ -158,14 +153,14 @@ export default function NetworkDetail() {
             ),
           },
           {
-            title: '可达网段',
-            dataIndex: 'reachable_subnets',
+            title: '出口 CIDR',
+            dataIndex: 'egress_cidrs',
             render: (v: string[] | null) => <TagList arr={v} />,
           },
           {
-            title: '虚拟段',
-            dataIndex: 'vnets',
-            render: (v: GwNode['vnets']) => <TagList arr={(v ?? []).map((x) => x.vnet_cidr)} />,
+            title: '代理',
+            dataIndex: 'proxy_enabled',
+            render: (v: boolean) => (v ? <Tag color="green">SOCKS5</Tag> : <Tag>未启用</Tag>),
           },
           {
             title: '监听地址',
@@ -223,38 +218,9 @@ export default function NetworkDetail() {
     </>
   )
 
-  const routesTable = (
-    <Table<Route>
-      scroll={{ x: 760 }}
-      rowKey="vnet_cidr"
-      size="small"
-      pagination={false}
-      loading={loading}
-      dataSource={routes}
-      locale={{ emptyText: <div className="kicker">暂无路由</div> }}
-      columns={[
-        {
-          title: '虚拟段（路由目标）',
-          dataIndex: 'vnet_cidr',
-          render: (v: string) => <Tag className="mono">{v}</Tag>,
-        },
-        {
-          title: '真实网段',
-          dataIndex: 'real_subnet',
-          render: (v: string) => <span className="mono">{v}</span>,
-        },
-        {
-          title: '归属网关',
-          dataIndex: 'peer_id',
-          render: (v: string) => <span className="mono">{shortId(v, 18)}</span>,
-        },
-      ]}
-    />
-  )
-
   const aclTable = (
     <>
-      <Table<AclRule>
+      <Table<ProxyRule>
         scroll={{ x: 760 }}
         rowKey="id"
         size="small"
@@ -264,20 +230,15 @@ export default function NetworkDetail() {
         locale={{
           emptyText: (
             <div className="kicker">
-              该组网无 ACL 规则 —— <b>默认拒绝</b>，未授权的跨网流量会被网关丢弃
+              该组网无代理 ACL 规则 —— <b>默认拒绝</b>，成员无法访问任何目标
             </div>
           ),
         }}
         columns={[
           { title: '#', dataIndex: 'id', render: (v: number) => <span className="mono">{v}</span> },
           {
-            title: '源虚拟段',
-            dataIndex: 'source_vnet',
-            render: (v: string) => <Tag className="mono">{v}</Tag>,
-          },
-          {
-            title: '目标虚拟段',
-            dataIndex: 'dest_vnet',
+            title: '目标 CIDR',
+            dataIndex: 'dest_cidr',
             render: (v: string) => <Tag className="mono">{v}</Tag>,
           },
           { title: '协议', dataIndex: 'protocol' },
@@ -286,13 +247,18 @@ export default function NetworkDetail() {
             dataIndex: 'ports',
             render: (v: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">any</span>),
           },
+          {
+            title: '状态',
+            dataIndex: 'enabled',
+            render: (v: boolean) => (v ? <Tag color="green">启用</Tag> : <Tag>停用</Tag>),
+          },
           ...(writable
             ? [
                 {
                   title: '',
                   key: 'ops',
                   align: 'right' as const,
-                  render: (_: unknown, r: AclRule) => (
+                  render: (_: unknown, r: ProxyRule) => (
                     <Popconfirm
                       title={`删除规则 #${r.id}？`}
                       okText="删除"
@@ -311,11 +277,10 @@ export default function NetworkDetail() {
       />
       {writable && (
         <div style={{ display: 'flex', gap: 8, paddingTop: 12, alignItems: 'center' }}>
-          <Button onClick={() => setTrustOpen(true)}>一键互信（生成双向规则）</Button>
           <Button type="primary" onClick={() => setAddOpen(true)}>
             新增规则
           </Button>
-          <span className="kicker">支持通配符 *（如 * → * any 全网互信）</span>
+          <span className="kicker">目标 CIDR + tcp/udp + 端口；默认拒绝，支持端口范围</span>
         </div>
       )}
     </>
@@ -406,8 +371,7 @@ export default function NetworkDetail() {
           onChange={setTab}
           items={[
             { key: 'nodes', label: '网关', children: nodesTable },
-            { key: 'routes', label: '路由', children: routesTable },
-            { key: 'acl', label: 'ACL 规则', children: aclTable },
+            { key: 'acl', label: '代理 ACL', children: aclTable },
             { key: 'pending', label: '待上线', children: pendingTable },
             {
               key: 'config',
@@ -418,11 +382,16 @@ export default function NetworkDetail() {
               key: 'members',
               label: '成员',
               children: (
-                <NetworkMembers
-                  network={id}
-                  writable={writable}
-                  ownerUsername={network?.owner_username}
-                />
+                <>
+                  <div className="kicker" style={{ marginBottom: 8 }}>
+                    成员自动获得本网络的代理访问权；可访问目标由“代理 ACL”逐个授权。
+                  </div>
+                  <NetworkMembers
+                    network={id}
+                    writable={writable}
+                    ownerUsername={network?.owner_username}
+                  />
+                </>
               ),
             },
           ]}
@@ -432,13 +401,6 @@ export default function NetworkDetail() {
 
       {writable && (
         <>
-          <TrustModal
-            network={id}
-            vnetOptions={routes.map((r) => r.vnet_cidr)}
-            open={trustOpen}
-            onClose={() => setTrustOpen(false)}
-            onDone={() => void load()}
-          />
           <AddRuleModal
             network={id}
             open={addOpen}

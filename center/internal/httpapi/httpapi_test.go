@@ -133,8 +133,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 	}
 	for _, path := range []string{
 		"/v1/networks/net-a/nodes",
-		"/v1/networks/net-a/routes",
-		"/v1/networks/net-a/acl",
+		"/v1/networks/net-a/proxy-acl",
 		"/v1/networks/net-a/pending",
 		"/v1/networks/net-a/config",
 		"/v1/networks/net-a/members",
@@ -146,10 +145,9 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 
 	// 成员所有写路由 403（权限判定先于资源校验）。
 	writeCases := []struct{ method, path, body string }{
-		{http.MethodPost, "/v1/networks/net-a/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"any"}`},
-		{http.MethodPost, "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*","protocol":"any"}`},
-		{http.MethodDelete, "/v1/networks/net-a/acl/1", ""},
-		{http.MethodPut, "/v1/networks/net-a/config", `{"renew_interval_sec":20,"tun_mtu":1350,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`},
+		{http.MethodPost, "/v1/networks/net-a/proxy-acl", `{"dest_cidr":"192.168.1.0/24","protocol":"tcp","ports":"443","enabled":true}`},
+		{http.MethodDelete, "/v1/networks/net-a/proxy-acl/1", ""},
+		{http.MethodPut, "/v1/networks/net-a/config", `{"renew_interval_sec":20,"proxy_max_streams":128,"proxy_idle_timeout_sec":300,"proxy_udp_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`},
 		{http.MethodPut, "/v1/networks/net-a/nodes/peer-x/config", `{}`},
 		{http.MethodPost, "/v1/networks/net-a/nodes/peer-x/revoke", ""},
 		{http.MethodPost, "/v1/networks/net-a/members", `{"username":"carol"}`},
@@ -165,27 +163,27 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 	}
 
 	// owner 写入：ACL 与网络配置。
-	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/acl",
-		`{"source_vnet":"*","dest_vnet":"*","protocol":"any"}`)
+	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/proxy-acl",
+		`{"dest_cidr":"192.168.1.0/24","protocol":"tcp","ports":"443","enabled":true}`)
 	if code != http.StatusOK {
 		t.Fatalf("alice put acl = %d %v", code, body)
 	}
 	rules := (func() []any {
-		_, b := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/acl", "")
+		_, b := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/proxy-acl", "")
 		return b["rules"].([]any)
 	})()
 	if len(rules) != 1 {
 		t.Fatalf("member acl view = %v", rules)
 	}
 	code, body = doJSON(t, aliceClient, http.MethodPut, base+"/v1/networks/net-a/config",
-		`{"renew_interval_sec":25,"tun_mtu":1400,"mss_clamp":true,"datapath_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
+		`{"renew_interval_sec":25,"proxy_max_streams":64,"proxy_idle_timeout_sec":120,"proxy_udp_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
 	if code != http.StatusOK || body["config_revision"].(float64) == 0 {
 		t.Fatalf("alice put config = %d %v", code, body)
 	}
 
 	// 管理员可写任意网络。
 	code, body = doJSON(t, env.client, http.MethodPut, base+"/v1/networks/net-a/config",
-		`{"renew_interval_sec":30,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
+		`{"renew_interval_sec":30,"proxy_max_streams":256,"proxy_idle_timeout_sec":300,"proxy_udp_enabled":false,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
 	if code != http.StatusOK {
 		t.Fatalf("admin put config = %d %v", code, body)
 	}
@@ -350,37 +348,34 @@ func TestNetworkNodeResources(t *testing.T) {
 	base := env.srv.URL
 
 	if _, err := env.st.PutNode(ctx, store.Node{
-		PeerID: "peer-a", NetworkUID: net.UID, ReachableSubnets: []string{"192.168.1.0/24"},
-		Vnets: []store.Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
+		PeerID: "peer-a", NetworkUID: net.UID, EgressCIDRs: []string{"192.168.1.0/24"},
+		ProxyEnabled: true, ProxyProtocol: "/teleporter/proxy/1.0.0",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 节点/路由读取。
+	// 节点读取。
 	code, body := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes", "")
 	if code != http.StatusOK || len(body["nodes"].([]any)) != 1 {
 		t.Fatalf("bob nodes = %d %v", code, body)
 	}
-	if body["nodes"].([]any)[0].(map[string]any)["peer_id"] != "peer-a" {
+	nodeView := body["nodes"].([]any)[0].(map[string]any)
+	if nodeView["peer_id"] != "peer-a" || nodeView["egress_cidrs"].([]any)[0] != "192.168.1.0/24" {
 		t.Fatalf("node view = %v", body)
-	}
-	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/routes", "")
-	if code != http.StatusOK || len(body["routes"].([]any)) != 1 {
-		t.Fatalf("bob routes = %d %v", code, body)
 	}
 	// 节点配置：member 读；owner 写；非成员 404。
 	if code, _ := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", ""); code != http.StatusOK {
 		t.Fatalf("bob node config = %d", code)
 	}
-	if code, _ := doJSON(t, bobClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"tun_mtu":1400}`); code != http.StatusForbidden {
+	if code, _ := doJSON(t, bobClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"proxy_idle_timeout_sec":45}`); code != http.StatusForbidden {
 		t.Fatalf("member node config write = %d", code)
 	}
-	code, body = doJSON(t, aliceClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"tun_mtu":1400}`)
+	code, body = doJSON(t, aliceClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"proxy_idle_timeout_sec":45}`)
 	if code != http.StatusOK || body["config_revision"].(float64) == 0 {
 		t.Fatalf("owner node config write = %d %v", code, body)
 	}
 	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", "")
 	eff := body["effective"].(map[string]any)
-	if code != http.StatusOK || eff["tun_mtu"] != float64(1400) {
+	if code != http.StatusOK || eff["proxy_idle_timeout_sec"] != float64(45) {
 		t.Fatalf("effective config = %d %v", code, body)
 	}
 	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", ""); code != http.StatusNotFound {
@@ -419,38 +414,77 @@ func TestNetworkNodeResources(t *testing.T) {
 	}
 }
 
-func TestACLTrustRoute(t *testing.T) {
+func TestProxyACLRoutes(t *testing.T) {
 	env := newAuthedEnv(t)
 	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
 	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
+	mustCreateUser(t, env.st, "carol", store.UserRoleUser)
 	net := createNetworkFor(t, env.st, alice.ID, "net-a")
 	addNetworkMemberFor(t, env.st, net.UID, bob.ID, alice.ID)
 	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
 	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
+	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
 	base := env.srv.URL
 
-	code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/acl/trust",
-		`{"vnet_a":"*","vnet_b":"10.240.0.0/24","protocol":"tcp","ports":"80"}`)
-	if code != http.StatusOK || len(body["rules"].([]any)) != 2 {
-		t.Fatalf("trust = %d %v", code, body)
+	code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/proxy-acl",
+		`{"dest_cidr":"192.168.1.0/24","protocol":"tcp","ports":"443","enabled":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("create proxy acl = %d %v", code, body)
 	}
-	_, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/acl", "")
+	ruleID := uint64(body["rule"].(map[string]any)["id"].(float64))
+	_, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/proxy-acl", "")
 	rules := body["rules"].([]any)
-	if len(rules) != 2 {
-		t.Fatalf("acl list = %v", rules)
+	if len(rules) != 1 || rules[0].(map[string]any)["dest_cidr"] != "192.168.1.0/24" {
+		t.Fatalf("proxy acl list = %v", rules)
 	}
-	ruleID := uint64(rules[0].(map[string]any)["id"].(float64))
 	if code, _ := doJSON(t, bobClient, http.MethodDelete,
-		base+"/v1/networks/net-a/acl/"+itoa(ruleID), ""); code != http.StatusForbidden {
-		t.Fatalf("member acl delete = %d", code)
+		base+"/v1/networks/net-a/proxy-acl/"+itoa(ruleID), ""); code != http.StatusForbidden {
+		t.Fatalf("member proxy acl delete = %d", code)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/proxy-acl",
+		`{"dest_cidr":"192.168.1.0/24","protocol":"icmp","enabled":true}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid protocol = %d", code)
 	}
 	if code, body := doJSON(t, aliceClient, http.MethodDelete,
-		base+"/v1/networks/net-a/acl/"+itoa(ruleID), ""); code != http.StatusOK {
-		t.Fatalf("owner acl delete = %d %v", code, body)
+		base+"/v1/networks/net-a/proxy-acl/"+itoa(ruleID), ""); code != http.StatusOK {
+		t.Fatalf("owner proxy acl delete = %d %v", code, body)
 	}
-	if code, _ := doJSON(t, aliceClient, http.MethodDelete,
-		base+"/v1/networks/net-a/acl/99999", ""); code != http.StatusNotFound {
-		t.Fatalf("unknown acl delete = %d", code)
+	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a/proxy-acl", ""); code != http.StatusNotFound {
+		t.Fatalf("non-member proxy acl = %d, want 404", code)
+	}
+}
+
+func TestDeviceAdminRoutes(t *testing.T) {
+	env := newAuthedEnv(t)
+	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
+	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
+	device, err := env.st.CreateClientDevice(context.Background(), store.ClientDevice{
+		UserID: alice.ID, PeerID: "device-a", Name: "laptop", Platform: "linux",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := env.srv.URL
+
+	code, body := doJSON(t, env.client, http.MethodGet, base+"/v1/devices", "")
+	if code != http.StatusOK || len(body["devices"].([]any)) != 1 {
+		t.Fatalf("admin devices = %d %v", code, body)
+	}
+	if body["devices"].([]any)[0].(map[string]any)["username"] != "alice" {
+		t.Fatalf("device view = %v", body)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodGet, base+"/v1/devices", ""); code != http.StatusForbidden {
+		t.Fatalf("user devices = %d, want 403", code)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), ""); code != http.StatusForbidden {
+		t.Fatalf("user revoke device = %d, want 403", code)
+	}
+	code, body = doJSON(t, env.client, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), "")
+	if code != http.StatusOK || body["epoch"].(float64) != 1 {
+		t.Fatalf("admin revoke device = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, env.client, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), ""); code != http.StatusNotFound {
+		t.Fatalf("revoke again = %d, want 404", code)
 	}
 }
 

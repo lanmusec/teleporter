@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net"
 	"sort"
+	"strings"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -19,17 +21,12 @@ import (
 
 	"github.com/lanmusec/teleporter/center/internal/store"
 	"github.com/lanmusec/teleporter/proto"
-	"github.com/lanmusec/teleporter/shared/acl"
-	"github.com/lanmusec/teleporter/shared/vnet"
 )
 
 type Options struct {
 	Host  host.Host
 	Store store.Store
 	TTL   time.Duration
-
-	// VnetSpace 是每网络独立使用的虚拟地址命名空间（配置 vnet_space）。
-	VnetSpace *vnet.Pool
 
 	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
 	SweepEvery time.Duration
@@ -50,7 +47,7 @@ type Server struct {
 	store      store.Store
 	ttl        time.Duration
 	sweepEvery time.Duration
-	vnetSpace  *vnet.Pool
+	centerPub  []byte
 	log        *slog.Logger
 	metrics    *rpcMetrics
 }
@@ -59,11 +56,16 @@ func New(opts Options) (*Server, error) {
 	if opts.Host == nil || opts.Store == nil || opts.Log == nil {
 		return nil, errors.New("server: host, store and logger are required")
 	}
-	if opts.VnetSpace == nil {
-		return nil, errors.New("server: vnet space is required")
-	}
 	if opts.TTL <= 0 {
 		return nil, errors.New("server: ttl must be positive")
+	}
+	pub, err := opts.Host.ID().ExtractPublicKey()
+	if err != nil {
+		return nil, fmt.Errorf("server: center identity must embed its public key (Ed25519): %w", err)
+	}
+	centerPub, err := crypto.MarshalPublicKey(pub)
+	if err != nil {
+		return nil, fmt.Errorf("server: marshal center public key: %w", err)
 	}
 	every := opts.SweepEvery
 	if every <= 0 {
@@ -74,7 +76,7 @@ func New(opts Options) (*Server, error) {
 		store:      opts.Store,
 		ttl:        opts.TTL,
 		sweepEvery: every,
-		vnetSpace:  opts.VnetSpace,
+		centerPub:  centerPub,
 		log:        opts.Log,
 	}
 	if opts.Metrics != nil {
@@ -208,8 +210,14 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	if peer.ID(req.PeerId) != remote {
 		return errResp("peer_mismatch", "peer_id must match the connection identity")
 	}
-	if len(req.ReachableSubnets) == 0 {
-		return errResp("bad_request", "reachable_subnets is required")
+	if !req.ProxyEnabled {
+		return errResp("proxy_required", "gateway must enable proxy mode")
+	}
+	if req.ProxyProtocol != protocol.ProxyID {
+		return errResp("proxy_protocol", fmt.Sprintf("unsupported proxy protocol %q (want %s)", req.ProxyProtocol, protocol.ProxyID))
+	}
+	if len(req.EgressCidrs) == 0 {
+		return errResp("bad_request", "egress_cidrs is required")
 	}
 	if len(req.Addrs) == 0 {
 		return errResp("bad_request", "addrs is required")
@@ -220,8 +228,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		}
 	}
 
-	declared := req.ReachableSubnets
-	declaredNets, err := parseSubnets(declared)
+	declared, err := normalizeCIDRs(req.EgressCidrs)
 	if err != nil {
 		return errResp("bad_request", err.Error())
 	}
@@ -246,79 +253,42 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	// 网段以中心为准，三级权威：节点覆盖 > 中心既有记录 > 首次声明值。
-	subnets, authoritative := declaredNets, declared
+	// 出口网段以中心为准，三级权威：节点覆盖 > 中心既有记录 > 首次声明值。
+	egress := declared
 	override, _, ovErr := s.store.GetNodeConfig(ctx, remote.String())
 	hasOverride := ovErr == nil
 	if ovErr != nil && !errors.Is(ovErr, store.ErrNotFound) {
 		s.log.Error("load node config", "peer", remote.String(), "err", ovErr)
 		return errResp("internal", "store failure")
 	}
-	if hasOverride && len(override.ReachableSubnets) > 0 {
-		authoritative = override.ReachableSubnets
-		subnets, err = parseSubnets(authoritative)
+	if hasOverride && len(override.EgressCIDRs) > 0 {
+		egress, err = normalizeCIDRs(override.EgressCIDRs)
 		if err != nil {
-			s.log.Error("node config reachable_subnets invalid", "peer", remote.String(), "err", err)
+			s.log.Error("node config egress_cidrs invalid", "peer", remote.String(), "err", err)
 			return errResp("internal", "store failure")
 		}
-		if !equalStrings(declared, authoritative) {
-			s.log.Info("reachable_subnets overridden by node config",
-				"peer", remote.String(), "declared", declared, "center", authoritative)
+		if !equalStrings(declared, egress) {
+			s.log.Info("egress_cidrs overridden by node config",
+				"peer", remote.String(), "declared", declared, "center", egress)
 		}
 	} else if hasExisting {
-		if !equalStrings(declared, existing.ReachableSubnets) {
-			s.log.Warn("reachable_subnets drift: keeping center value",
-				"peer", remote.String(), "declared", declared, "center", existing.ReachableSubnets)
+		if !equalStrings(declared, existing.EgressCIDRs) {
+			s.log.Warn("egress_cidrs drift: keeping center value",
+				"peer", remote.String(), "declared", declared, "center", existing.EgressCIDRs)
 		}
-		authoritative = existing.ReachableSubnets
-		subnets, err = parseSubnets(authoritative)
-		if err != nil {
-			s.log.Error("stored reachable_subnets invalid", "peer", remote.String(), "err", err)
-			return errResp("internal", "store failure")
-		}
-	}
-	if err := s.checkSubnetOverlap(ctx, networkUID, remote.String(), subnets); err != nil {
-		return errResp("subnet_overlap", err.Error())
-	}
-
-	// 单租户部署不再做 placement 分配/锁定：每个网络独立复用全局 vnet_space，
-	// 节点虚拟段只与本网络已用虚拟段比较，网络之间互不可见。
-	used, err := s.allocatedVnets(ctx, networkUID)
-	if err != nil {
-		s.log.Error("list allocated vnets", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-
-	assignments := make([]store.Vnet, 0, len(subnets))
-	for i, sub := range subnets {
-		realSubnet := authoritative[i]
-		if hasExisting {
-			if v, ok := findVnet(existing.Vnets, realSubnet); ok {
-				assignments = append(assignments, v)
-				continue
-			}
-		}
-		vn, err := s.vnetSpace.Allocate(sub, used)
-		if err != nil {
-			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（分配池 %s）", err, s.vnetSpace.CIDR()))
-		}
-		used = append(used, vn)
-		assignments = append(assignments, store.Vnet{
-			RealSubnet: realSubnet,
-			Cidr:       vn.String(),
-			GatewayVIP: vnet.GatewayVIP(vn).String(),
-		})
+		egress = append([]string(nil), existing.EgressCIDRs...)
 	}
 
 	rec := store.Node{
-		PeerID:           remote.String(),
-		NetworkUID:       networkUID,
-		Addrs:            req.Addrs,
-		RelayAddrs:       req.RelayAddrs,
-		ReachableSubnets: authoritative,
-		Vnets:            assignments,
-		Version:          req.Version,
-		LastSeen:         time.Now(),
+		PeerID:        remote.String(),
+		NetworkUID:    networkUID,
+		Addrs:         req.Addrs,
+		RelayAddrs:    req.RelayAddrs,
+		EgressCIDRs:   egress,
+		ProxyEnabled:  true,
+		ProxyProtocol: req.ProxyProtocol,
+		Version:       req.Version,
+		LastSeen:      time.Now(),
 	}
 	if hasExisting {
 		// 保留节点上报的应用状态（续约时维护，重注册不重置）
@@ -331,30 +301,25 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	routes, aclRules, err := s.routesAndACL(ctx, networkUID)
-	if err != nil {
-		s.log.Error("build route/acl view", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
+	resp := &protocol.RegisterResp{
+		Revision:        rev,
+		Network:         network.ID,
+		CenterPublicKey: s.centerPub,
+		ProxyEnabled:    true,
 	}
 
-	resp := &protocol.RegisterResp{Revision: rev, Network: network.ID}
-	for _, v := range assignments {
-		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
-			RealSubnet: v.RealSubnet,
-			VnetCidr:   v.Cidr,
-			GatewayVip: v.GatewayVIP,
-		})
+	aclRules, err := s.proxyACLFor(ctx, networkUID)
+	if err != nil {
+		s.log.Error("build proxy acl view", "network_uid", networkUID, "err", err)
+		return errResp("internal", "store failure")
 	}
-	for _, r := range routes {
-		resp.Routes = append(resp.Routes, &protocol.Route{
-			VnetCidr: r.VnetCIDR,
-			Subnet:   r.Subnet,
-			PeerId:   peerIDBytes(r.PeerID),
-		})
+	resp.ProxyAcl = aclRules
+	revocations, err := s.deviceRevocations(ctx)
+	if err != nil {
+		s.log.Error("build device revocations", "err", err)
+		return errResp("internal", "store failure")
 	}
-	for _, r := range aclRules {
-		resp.Acl = append(resp.Acl, aclToProto(r))
-	}
+	resp.DeviceRevocations = revocations
 
 	cfgP, err := s.effectiveNodeConfig(ctx, rec)
 	if err != nil {
@@ -367,8 +332,8 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		"peer", remote.String(),
 		"network", network.ID,
 		"network_uid", networkUID,
-		"subnets", authoritative,
-		"vnets", vnetStrings(assignments),
+		"egress_cidrs", egress,
+		"proxy_protocol", req.ProxyProtocol,
 		"config_revision", cfgP.ConfigRevision,
 		"revision", rev,
 	)
@@ -376,9 +341,8 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 }
 
 // effectiveNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（完整下发）。
-// 网段三级权威：节点覆盖 > 节点记录 > 空。config_revision = 网络默认 revision
-// + 节点覆盖 revision（任一变更即递增，供"是否落后"指示与热更判定；
-// 注：两层配置变更同时会递增全局 revision，走既有 Sync 通道即时下发）。
+// 出口网段三级权威：节点覆盖 > 节点记录 > 空。config_revision = 网络默认
+// revision + 节点覆盖 revision（任一变更即递增，供"是否落后"指示与热更判定）。
 func (s *Server) effectiveNodeConfig(ctx context.Context, node store.Node) (*protocol.NodeConfig, error) {
 	net, err := s.store.GetNetworkByUID(ctx, node.NetworkUID)
 	if err != nil {
@@ -388,19 +352,21 @@ func (s *Server) effectiveNodeConfig(ctx context.Context, node store.Node) (*pro
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, fmt.Errorf("load node config %s: %w", node.PeerID, err)
 	}
-	merged := store.MergeNodeConfig(net.DefaultConfig, ov, node.ReachableSubnets)
+	merged := store.MergeNodeConfig(net.DefaultConfig, ov, node.EgressCIDRs)
 	return nodeConfigToProto(merged, net.ID, net.ConfigRevision+ovRev), nil
 }
 
 func nodeConfigToProto(c store.NodeConfig, network string, revision uint64) *protocol.NodeConfig {
 	return &protocol.NodeConfig{
-		ConfigRevision:     revision,
-		Network:            network,
-		ReachableSubnets:   c.ReachableSubnets,
-		RenewIntervalSec:   c.RenewIntervalSec,
-		TunMtu:             c.TunMTU,
-		MssClamp:           c.MSSClamp,
-		DatapathEnabled:    c.DatapathEnabled,
+		ConfigRevision:   revision,
+		Network:          network,
+		EgressCidrs:      c.EgressCIDRs,
+		RenewIntervalSec: c.RenewIntervalSec,
+		Proxy: &protocol.ProxyConfig{
+			MaxStreams:     c.ProxyMaxStreams,
+			IdleTimeoutSec: c.ProxyIdleTimeoutSec,
+			UdpEnabled:     c.ProxyUDPEnabled,
+		},
 		Region:             c.Region,
 		MaxReservations:    c.MaxReservations,
 		CircuitDurationSec: c.CircuitDurationSec,
@@ -468,41 +434,6 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	return consumed.NetworkUID, nil
 }
 
-// parseSubnets 解析并去重校验网段列表。
-func parseSubnets(list []string) ([]*net.IPNet, error) {
-	out := make([]*net.IPNet, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for _, sstr := range list {
-		if seen[sstr] {
-			return nil, fmt.Errorf("duplicate reachable_subnet %q", sstr)
-		}
-		seen[sstr] = true
-		n, err := vnet.ParseSubnet(sstr)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, n)
-	}
-	return out, nil
-}
-
-// equalStrings 无序比较（声明漂移判定不关心声明顺序）。
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	as := append([]string(nil), a...)
-	bs := append([]string(nil), b...)
-	sort.Strings(as)
-	sort.Strings(bs)
-	for i := range as {
-		if as[i] != bs[i] {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {
 	if peer.ID(req.PeerId) != remote {
 		return errResp("peer_mismatch", "peer_id must match the connection identity")
@@ -548,17 +479,10 @@ func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol
 	}
 
 	resp := &protocol.LookupPeerResp{
-		PeerId:           peerIDBytes(node.PeerID),
-		Addrs:            node.Addrs,
-		RelayAddrs:       node.RelayAddrs,
-		ReachableSubnets: node.ReachableSubnets,
-	}
-	for _, v := range node.Vnets {
-		resp.Vnets = append(resp.Vnets, &protocol.VnetAssignment{
-			RealSubnet: v.RealSubnet,
-			VnetCidr:   v.Cidr,
-			GatewayVip: v.GatewayVIP,
-		})
+		PeerId:      peerIDBytes(node.PeerID),
+		Addrs:       node.Addrs,
+		RelayAddrs:  node.RelayAddrs,
+		EgressCidrs: node.EgressCIDRs,
 	}
 	s.log.Debug("peer looked up", "from", remote.String(), "target", target.String())
 	return &protocol.Response{Kind: &protocol.Response_LookupPeer{LookupPeer: resp}}
@@ -630,7 +554,7 @@ func (s *Server) handleListRelays(ctx context.Context, remote peer.ID, _ *protoc
 	return &protocol.Response{Kind: &protocol.Response_ListRelays{ListRelays: resp}}
 }
 
-// handleSync 返回最新路由与 ACL 全量快照（MVP：revision 变化即全量，
+// handleSync 返回最新代理 ACL、配置与设备撤销全量快照（revision 变化即全量，
 // 接口形态已为增量预留 since_revision）。
 func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.SyncReq) *protocol.Response {
 	requester, err := s.store.GetNode(ctx, remote.String())
@@ -651,133 +575,116 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		return errResp("internal", "store failure")
 	}
 
-	routes, aclRules, err := s.routesAndACL(ctx, networkUID)
-	if err != nil {
-		s.log.Error("build route/acl view", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
 	rev, err := s.store.Revision(ctx)
 	if err != nil {
 		s.log.Error("read revision", "err", err)
 		return errResp("internal", "store failure")
 	}
-	resp := &protocol.SyncResp{Revision: rev, Network: network.ID}
+	resp := &protocol.SyncResp{
+		Revision:        rev,
+		Network:         network.ID,
+		CenterPublicKey: s.centerPub,
+	}
 	cfgP, err := s.effectiveNodeConfig(ctx, requester)
 	if err != nil {
 		s.log.Error("build effective config", "peer", remote.String(), "err", err)
 		return errResp("internal", "store failure")
 	}
 	resp.Config = cfgP
-	routeCount := len(routes)
-	for _, r := range routes {
-		resp.Routes = append(resp.Routes, &protocol.Route{
-			VnetCidr: r.VnetCIDR,
-			Subnet:   r.Subnet,
-			PeerId:   peerIDBytes(r.PeerID),
-		})
+
+	aclRules, err := s.proxyACLFor(ctx, networkUID)
+	if err != nil {
+		s.log.Error("build proxy acl view", "network_uid", networkUID, "err", err)
+		return errResp("internal", "store failure")
 	}
-	aclCount := len(aclRules)
-	for _, r := range aclRules {
-		resp.Acl = append(resp.Acl, aclToProto(r))
+	resp.ProxyAcl = aclRules
+	revocations, err := s.deviceRevocations(ctx)
+	if err != nil {
+		s.log.Error("build device revocations", "err", err)
+		return errResp("internal", "store failure")
 	}
-	s.log.Debug("sync served", "from", remote.String(), "network", network.ID, "network_uid", networkUID, "revision", rev, "routes", routeCount, "acl", aclCount)
+	resp.DeviceRevocations = revocations
+
+	s.log.Debug("sync served",
+		"from", remote.String(),
+		"network", network.ID,
+		"network_uid", networkUID,
+		"revision", rev,
+		"proxy_acl", len(aclRules),
+		"device_epoch", revocations.Epoch,
+	)
 	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
 }
 
-// routesAndACL 组装控制面视图：严格只返回本网络（networkUID）自己的路由与
-// ACL。单租户部署不再有 peering/跨网络联合视图。
-func (s *Server) routesAndACL(ctx context.Context, networkUID uint64) ([]store.Route, []acl.Rule, error) {
-	routes, err := s.store.Routes(ctx)
+// proxyACLFor 返回本网络的目标型代理规则。
+func (s *Server) proxyACLFor(ctx context.Context, networkUID uint64) ([]*protocol.ProxyAclRule, error) {
+	rules, err := s.store.ListProxyACL(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list routes: %w", err)
+		return nil, fmt.Errorf("list proxy acl: %w", err)
 	}
-	outRoutes := make([]store.Route, 0, len(routes))
-	ownedVnets := make([]string, 0, len(routes))
-	for _, r := range routes {
-		if r.NetworkUID != networkUID {
-			continue
-		}
-		outRoutes = append(outRoutes, r)
-		ownedVnets = append(ownedVnets, r.VnetCIDR)
-	}
-	sort.Strings(ownedVnets)
-	uniq := ownedVnets[:0]
-	for _, v := range ownedVnets {
-		if len(uniq) == 0 || uniq[len(uniq)-1] != v {
-			uniq = append(uniq, v)
-		}
-	}
-	ownedVnets = uniq
-
-	rules, err := s.store.ListACL(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("list acl: %w", err)
-	}
-	outRules := make([]acl.Rule, 0, len(rules))
+	out := make([]*protocol.ProxyAclRule, 0, len(rules))
 	for _, r := range rules {
 		if r.NetworkUID != networkUID {
 			continue
 		}
-		outRules = append(outRules, expandACLWildcards(r, ownedVnets)...)
+		out = append(out, &protocol.ProxyAclRule{
+			Id:         r.ID,
+			NetworkUid: r.NetworkUID,
+			DestCidr:   r.DestCIDR,
+			Protocol:   r.Protocol,
+			Ports:      r.Ports,
+			Enabled:    r.Enabled,
+		})
 	}
-	return outRoutes, outRules, nil
+	return out, nil
 }
 
-// expandACLWildcards 把规则中的 "*" 展开为规则所属网络自身的 vnet 列表：
-// 单侧通配生成 N 条规则，双侧通配生成 N×N 条（笛卡尔积）。显式 CIDR 规则
-// 原样保留。网络尚无已分配 vnet 时跳过含通配符的规则（没有可匹配的地址，
-// 等价于不放行）。
-func expandACLWildcards(r acl.Rule, own []string) []acl.Rule {
-	srcAny := r.SourceVNet == acl.Wildcard
-	dstAny := r.DestVNet == acl.Wildcard
-	if !srcAny && !dstAny {
-		return []acl.Rule{r}
+func (s *Server) deviceRevocations(ctx context.Context) (*protocol.DeviceRevocations, error) {
+	epoch, err := s.store.RevocationEpoch(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("revocation epoch: %w", err)
 	}
-	if len(own) == 0 {
-		return nil
+	ids, err := s.store.ListRevokedDeviceIDs(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list revoked devices: %w", err)
 	}
-	if srcAny && dstAny {
-		out := make([]acl.Rule, 0, len(own)*len(own))
-		for _, src := range own {
-			for _, dst := range own {
-				e := r
-				e.SourceVNet, e.DestVNet = src, dst
-				out = append(out, e)
-			}
+	return &protocol.DeviceRevocations{Epoch: epoch, DeviceIds: ids}, nil
+}
+
+// normalizeCIDRs 解析并规范化出口 CIDR，拒绝重复项。
+func normalizeCIDRs(list []string) ([]string, error) {
+	out := make([]string, 0, len(list))
+	seen := make(map[string]bool, len(list))
+	for _, sstr := range list {
+		_, n, err := net.ParseCIDR(strings.TrimSpace(sstr))
+		if err != nil {
+			return nil, fmt.Errorf("invalid egress CIDR %q", sstr)
 		}
-		return out
-	}
-	out := make([]acl.Rule, 0, len(own))
-	for _, v := range own {
-		e := r
-		if srcAny {
-			e.SourceVNet = v
-		} else {
-			e.DestVNet = v
+		norm := n.String()
+		if seen[norm] {
+			return nil, fmt.Errorf("duplicate egress CIDR %q", norm)
 		}
-		out = append(out, e)
+		seen[norm] = true
+		out = append(out, norm)
 	}
-	return out
+	return out, nil
 }
 
-func aclToProto(r acl.Rule) *protocol.AclRule {
-	return &protocol.AclRule{
-		Id:         r.ID,
-		SourceVnet: r.SourceVNet,
-		DestVnet:   r.DestVNet,
-		Protocol:   r.Protocol,
-		Ports:      r.Ports,
+// equalStrings 无序比较（声明漂移判定不关心声明顺序）。
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
 	}
-}
-
-func aclFromProto(r *protocol.AclRule) acl.Rule {
-	return acl.Rule{
-		ID:         r.Id,
-		SourceVNet: r.SourceVnet,
-		DestVNet:   r.DestVnet,
-		Protocol:   r.Protocol,
-		Ports:      r.Ports,
+	as := append([]string(nil), a...)
+	bs := append([]string(nil), b...)
+	sort.Strings(as)
+	sort.Strings(bs)
+	for i := range as {
+		if as[i] != bs[i] {
+			return false
+		}
 	}
+	return true
 }
 
 // peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。
@@ -787,68 +694,4 @@ func peerIDBytes(s string) []byte {
 		return nil
 	}
 	return []byte(pid)
-}
-
-// checkSubnetOverlap 校验同组网内真实网段不与其它网关注册的网段重叠；
-// 跨组网允许重叠——这正是虚拟段寻址要解决的场景。
-func (s *Server) checkSubnetOverlap(ctx context.Context, networkUID uint64, self string, subnets []*net.IPNet) error {
-	nodes, err := s.store.ListNodes(ctx)
-	if err != nil {
-		return fmt.Errorf("list nodes: %w", err)
-	}
-	for _, n := range nodes {
-		if n.PeerID == self || n.NetworkUID != networkUID {
-			continue
-		}
-		for _, sstr := range n.ReachableSubnets {
-			other, err := vnet.ParseSubnet(sstr)
-			if err != nil {
-				continue
-			}
-			for _, sub := range subnets {
-				if vnet.Overlaps(sub, other) {
-					return fmt.Errorf("subnet %s overlaps %s of peer %s in network %d", sub, sstr, n.PeerID, networkUID)
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func (s *Server) allocatedVnets(ctx context.Context, networkUID uint64) ([]*net.IPNet, error) {
-	nodes, err := s.store.ListNodes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var out []*net.IPNet
-	for _, n := range nodes {
-		if n.NetworkUID != networkUID {
-			continue
-		}
-		for _, v := range n.Vnets {
-			vn, err := vnet.ParseSubnet(v.Cidr)
-			if err != nil {
-				return nil, fmt.Errorf("stored vnet %q: %w", v.Cidr, err)
-			}
-			out = append(out, vn)
-		}
-	}
-	return out, nil
-}
-
-func findVnet(vnets []store.Vnet, realSubnet string) (store.Vnet, bool) {
-	for _, v := range vnets {
-		if v.RealSubnet == realSubnet {
-			return v, true
-		}
-	}
-	return store.Vnet{}, false
-}
-
-func vnetStrings(vnets []store.Vnet) []string {
-	out := make([]string, 0, len(vnets))
-	for _, v := range vnets {
-		out = append(out, v.RealSubnet+" -> "+v.Cidr)
-	}
-	return out
 }

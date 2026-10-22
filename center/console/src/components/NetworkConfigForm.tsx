@@ -9,11 +9,11 @@ interface Props {
 }
 
 interface Fields {
-  reachable_subnets?: string[]
+  egress_cidrs?: string[]
   renew_interval_sec: number
-  tun_mtu: number
-  mss_clamp: boolean
-  datapath_enabled: boolean
+  proxy_max_streams: number
+  proxy_idle_timeout_sec: number
+  proxy_udp_enabled: boolean
 }
 
 // NetworkConfigForm 编辑网络默认配置（生效 = 网络默认 ⊕ 节点覆盖）。
@@ -35,11 +35,11 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
       setFull(res.config)
       setRevision(res.config_revision)
       form.setFieldsValue({
-        reachable_subnets: res.config.reachable_subnets ?? [],
+        egress_cidrs: res.config.egress_cidrs ?? [],
         renew_interval_sec: res.config.renew_interval_sec,
-        tun_mtu: res.config.tun_mtu,
-        mss_clamp: res.config.mss_clamp,
-        datapath_enabled: res.config.datapath_enabled,
+        proxy_max_streams: res.config.proxy_max_streams,
+        proxy_idle_timeout_sec: res.config.proxy_idle_timeout_sec,
+        proxy_udp_enabled: res.config.proxy_udp_enabled,
       })
       setErr('')
     } catch (e) {
@@ -61,11 +61,11 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
     try {
       const merged: NodeConfig = {
         ...full,
-        reachable_subnets: v.reachable_subnets ?? [],
+        egress_cidrs: v.egress_cidrs ?? [],
         renew_interval_sec: v.renew_interval_sec,
-        tun_mtu: v.tun_mtu,
-        mss_clamp: v.mss_clamp,
-        datapath_enabled: v.datapath_enabled,
+        proxy_max_streams: v.proxy_max_streams,
+        proxy_idle_timeout_sec: v.proxy_idle_timeout_sec,
+        proxy_udp_enabled: v.proxy_udp_enabled,
       }
       const res = await api<{ config_revision: number }>(`/v1/networks/${enc(network)}/config`, {
         method: 'PUT',
@@ -91,8 +91,8 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
         style={{ marginBottom: 16 }}
         message={
           <>
-            网络默认配置对网内<strong>未被节点覆盖</strong>的项生效；变更随下次同步下发——
-            续约间隔 / MSS 即时热更，TUN MTU / 数据面开关需节点重启。
+            网络默认配置对网内<strong>未被节点覆盖</strong>的项生效；出口 CIDR 与代理参数
+            随下次 Sync 下发。网络成员自动获得代理访问，具体目标仍由代理 ACL 逐条授权。
             {revision !== null && (
               <span className="kicker" style={{ marginLeft: 8 }}>
                 当前 config_revision {revision}
@@ -111,22 +111,22 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
       )}
       <Form form={form} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }} disabled={readOnly}>
         <Form.Item
-          label="可达网段"
-          name="reachable_subnets"
-          extra="网络级网段缺省（一般留空：各节点以自身声明/覆盖为准）"
+          label="出口 CIDR"
+          name="egress_cidrs"
+          extra="网络级出口缺省（一般留空：各网关以自身声明/覆盖为准）"
         >
-          <Select mode="tags" open={false} suffixIcon={null} placeholder="留空 = 各节点自有" tokenSeparators={[',', ' ']} />
+          <Select mode="tags" open={false} suffixIcon={null} placeholder="留空 = 各网关自有" tokenSeparators={[',', ' ']} />
         </Form.Item>
         <Form.Item label="续约间隔（秒，1–3600）" name="renew_interval_sec">
           <InputNumber min={1} max={3600} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="TUN MTU（576–9000）" name="tun_mtu">
-          <InputNumber min={576} max={9000} style={{ width: '100%' }} />
+        <Form.Item label="最大并发流（1–65535）" name="proxy_max_streams">
+          <InputNumber min={1} max={65535} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="MSS 夹紧" name="mss_clamp" valuePropName="checked">
-          <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+        <Form.Item label="空闲超时（秒，1–86400）" name="proxy_idle_timeout_sec">
+          <InputNumber min={1} max={86400} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="数据面" name="datapath_enabled" valuePropName="checked">
+        <Form.Item label="UDP ASSOCIATE" name="proxy_udp_enabled" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="关闭" />
         </Form.Item>
         {!readOnly && (

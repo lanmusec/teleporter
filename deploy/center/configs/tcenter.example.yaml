@@ -6,7 +6,6 @@ tcenter:
   http_listen: 127.0.0.1:8090
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 60s
-  vnet_space: 10.240.0.0/12
   # 网关接入公网端点（控制台"安装命令"据此拼接；留空则命令显示占位提示）
   # enroll_endpoints: [/ip4/203.0.113.20/udp/4001/quic-v1]
   store:

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lanmusec/teleporter/shared/acl"
+	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 // Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 存在性、
@@ -18,8 +18,11 @@ type Mem struct {
 	nextNetworkUID uint64
 	nodes          map[string]Node
 	relays         map[string]Relay
-	acl            []acl.Rule
+	proxyACL       []proxyacl.Rule
 	nextACL        uint64
+	devices        map[uint64]ClientDevice
+	nextDevice     uint64
+	deviceEpoch    uint64
 	revision       uint64
 
 	tokens   map[string]*memToken // id → token
@@ -74,6 +77,8 @@ func NewMem() *Mem {
 		nodes:          make(map[string]Node),
 		relays:         make(map[string]Relay),
 		nextACL:        1,
+		devices:        make(map[uint64]ClientDevice),
+		nextDevice:     1,
 		tokens:         make(map[string]*memToken),
 		tokenIdx:       make(map[string]*memToken),
 		known:          make(map[string]KnownPeer),
@@ -108,7 +113,7 @@ func (m *Mem) insertNetworkLocked(n Network) error {
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
 	}
-	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
+	if n.DefaultConfig.RenewIntervalSec == 0 {
 		n.DefaultConfig = SystemDefaultConfig()
 	}
 	m.networks[n.UID] = n
@@ -199,13 +204,13 @@ func (m *Mem) deleteNetworkLocked(uid uint64) {
 			delete(m.nodeConfigs, id)
 		}
 	}
-	kept := m.acl[:0]
-	for _, r := range m.acl {
+	kept := m.proxyACL[:0]
+	for _, r := range m.proxyACL {
 		if r.NetworkUID != uid {
 			kept = append(kept, r)
 		}
 	}
-	m.acl = kept
+	m.proxyACL = kept
 	delete(m.networkMembers, uid)
 	m.revision++
 }
@@ -217,7 +222,7 @@ func (m *Mem) UpdateNetworkConfig(_ context.Context, networkUID uint64, cfg Node
 	if !ok {
 		return 0, ErrNotFound
 	}
-	cfg.ReachableSubnets = append([]string(nil), cfg.ReachableSubnets...)
+	cfg.EgressCIDRs = append([]string(nil), cfg.EgressCIDRs...)
 	n.DefaultConfig = cfg
 	n.ConfigRevision++
 	m.networks[networkUID] = n
@@ -379,19 +384,6 @@ func (m *Mem) DeleteNode(_ context.Context, peerID string) error {
 	return nil
 }
 
-func (m *Mem) Routes(_ context.Context) ([]Route, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	var out []Route
-	for id, n := range m.nodes {
-		for _, v := range n.Vnets {
-			out = append(out, Route{VnetCIDR: v.Cidr, Subnet: v.RealSubnet, PeerID: id, NetworkUID: n.NetworkUID})
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].VnetCIDR < out[j].VnetCIDR })
-	return out, nil
-}
-
 func (m *Mem) Revision(_ context.Context) (uint64, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -434,36 +426,37 @@ func (m *Mem) ListRelays(_ context.Context) ([]Relay, error) {
 	return out, nil
 }
 
-func (m *Mem) PutACL(_ context.Context, rule acl.Rule) (acl.Rule, uint64, error) {
+func (m *Mem) PutProxyACL(_ context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error) {
+	rule.Normalize()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if rule.ID == 0 {
 		rule.ID = m.nextACL
 		m.nextACL++
-		m.acl = append(m.acl, rule)
+		m.proxyACL = append(m.proxyACL, rule)
 	} else {
 		found := false
-		for i := range m.acl {
-			if m.acl[i].ID == rule.ID {
-				m.acl[i] = rule
+		for i := range m.proxyACL {
+			if m.proxyACL[i].ID == rule.ID {
+				m.proxyACL[i] = rule
 				found = true
 				break
 			}
 		}
 		if !found {
-			return acl.Rule{}, 0, ErrNotFound
+			return proxyacl.Rule{}, 0, ErrNotFound
 		}
 	}
 	m.revision++
 	return rule, m.revision, nil
 }
 
-func (m *Mem) DeleteACL(_ context.Context, id uint64) (uint64, error) {
+func (m *Mem) DeleteProxyACL(_ context.Context, id uint64) (uint64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	for i := range m.acl {
-		if m.acl[i].ID == id {
-			m.acl = append(m.acl[:i], m.acl[i+1:]...)
+	for i := range m.proxyACL {
+		if m.proxyACL[i].ID == id {
+			m.proxyACL = append(m.proxyACL[:i], m.proxyACL[i+1:]...)
 			m.revision++
 			return m.revision, nil
 		}
@@ -471,19 +464,133 @@ func (m *Mem) DeleteACL(_ context.Context, id uint64) (uint64, error) {
 	return 0, ErrNotFound
 }
 
-func (m *Mem) ListACL(_ context.Context) ([]acl.Rule, error) {
+func (m *Mem) ListProxyACL(_ context.Context) ([]proxyacl.Rule, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := append([]acl.Rule(nil), m.acl...)
+	out := append([]proxyacl.Rule(nil), m.proxyACL...)
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// —— PC 客户端设备 ——
+
+func (m *Mem) CreateClientDevice(_ context.Context, d ClientDevice) (ClientDevice, error) {
+	if d.UserID == 0 || d.PeerID == "" {
+		return ClientDevice{}, ErrInvalidArgument
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, ok := m.users[d.UserID]; !ok {
+		return ClientDevice{}, ErrNotFound
+	}
+	for id, existing := range m.devices {
+		if existing.PeerID != d.PeerID {
+			continue
+		}
+		if existing.UserID != d.UserID {
+			return ClientDevice{}, ErrExists
+		}
+		if existing.Status == ClientDeviceRevoked {
+			return ClientDevice{}, ErrDeviceRevoked
+		}
+		existing.Name = d.Name
+		existing.Platform = d.Platform
+		existing.LastSeenAt = time.Now()
+		m.devices[id] = existing
+		return existing, nil
+	}
+	now := time.Now()
+	d.ID = m.nextDevice
+	m.nextDevice++
+	d.Status = ClientDeviceActive
+	d.CreatedAt = now
+	d.LastSeenAt = now
+	d.RevokedAt = nil
+	m.devices[d.ID] = d
+	return d, nil
+}
+
+func (m *Mem) GetClientDeviceByPeer(_ context.Context, peerID string) (ClientDevice, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, d := range m.devices {
+		if d.PeerID == peerID {
+			return cloneDevice(d), nil
+		}
+	}
+	return ClientDevice{}, ErrNotFound
+}
+
+func (m *Mem) ListClientDevices(_ context.Context) ([]ClientDevice, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]ClientDevice, 0, len(m.devices))
+	for _, d := range m.devices {
+		out = append(out, cloneDevice(d))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}
+
+func (m *Mem) RevokeClientDevice(_ context.Context, id uint64) (uint64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[id]
+	if !ok || d.Status == ClientDeviceRevoked {
+		return 0, ErrNotFound
+	}
+	now := time.Now()
+	d.Status = ClientDeviceRevoked
+	d.RevokedAt = &now
+	m.devices[id] = d
+	m.deviceEpoch++
+	m.revision++
+	return m.deviceEpoch, nil
+}
+
+func (m *Mem) TouchClientDevice(_ context.Context, id uint64, at time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d, ok := m.devices[id]
+	if !ok {
+		return ErrNotFound
+	}
+	d.LastSeenAt = at
+	m.devices[id] = d
+	return nil
+}
+
+func (m *Mem) ListRevokedDeviceIDs(_ context.Context) ([]uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []uint64
+	for id, d := range m.devices {
+		if d.Status == ClientDeviceRevoked {
+			out = append(out, id)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out, nil
+}
+
+func (m *Mem) RevocationEpoch(_ context.Context) (uint64, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.deviceEpoch, nil
+}
+
+func cloneDevice(d ClientDevice) ClientDevice {
+	if d.RevokedAt != nil {
+		t := *d.RevokedAt
+		d.RevokedAt = &t
+	}
+	return d
 }
 
 func cloneNode(n Node) Node {
 	n.Addrs = append([]string(nil), n.Addrs...)
 	n.RelayAddrs = append([]string(nil), n.RelayAddrs...)
-	n.ReachableSubnets = append([]string(nil), n.ReachableSubnets...)
-	n.Vnets = append([]Vnet(nil), n.Vnets...)
+	n.EgressCIDRs = append([]string(nil), n.EgressCIDRs...)
 	return n
 }
 
@@ -663,7 +770,7 @@ func (m *Mem) UpdateRelayConfig(_ context.Context, cfg RelayConfig) error {
 // cloneOverride 复制覆盖结构（切片与字符串指针深拷贝；数值指针不可变共享）。
 func cloneOverride(o NodeConfigOverride) NodeConfigOverride {
 	out := o
-	out.ReachableSubnets = append([]string(nil), o.ReachableSubnets...)
+	out.EgressCIDRs = append([]string(nil), o.EgressCIDRs...)
 	if o.Region != nil {
 		r := *o.Region
 		out.Region = &r

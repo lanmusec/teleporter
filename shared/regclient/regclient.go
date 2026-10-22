@@ -21,10 +21,11 @@ import (
 type Params struct {
 	// EnrollToken 是首次入网令牌（tp-enr-...，控制台签发）；
 	// 重注册/重启可留空（中心凭 known_peers 识别归属）。
-	EnrollToken      string
-	ReachableSubnets []string
-	RelayAddrs       []string
-	Version          string
+	EnrollToken string
+	// EgressCIDRs 是网关可出口的 CIDR；首次注册声明值，此后中心权威。
+	EgressCIDRs []string
+	RelayAddrs  []string
+	Version     string
 }
 
 // RegistryError 是 tcenter 返回的应用层错误（与网络/端点无关）。
@@ -37,15 +38,20 @@ func (e *RegistryError) Error() string {
 	return fmt.Sprintf("registry error %s: %s", e.Code, e.Message)
 }
 
-// State 是注册中心下发状态的本地快照：虚拟段分配、路由表、ACL、业务配置、revision。
-// 由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
+// State 是注册中心下发状态的本地快照：代理 ACL、业务配置、设备撤销与 center
+// 公钥。由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
 type State struct {
-	Network  string
-	Vnets    []*protocol.VnetAssignment
-	Routes   []*protocol.Route
-	ACL      []*protocol.AclRule
-	Config   *protocol.NodeConfig
-	Revision uint64
+	Network         string
+	ProxyACL        []*protocol.ProxyAclRule
+	Config          *protocol.NodeConfig
+	Revocations     *protocol.DeviceRevocations
+	CenterPublicKey []byte
+	Revision        uint64
+
+	// Deprecated: TUN/vnet 数据面遗留字段，代理模式下恒为空；M2 删除。
+	Vnets  []*protocol.VnetAssignment
+	Routes []*protocol.Route
+	ACL    []*protocol.AclRule
 }
 
 type Client struct {
@@ -146,12 +152,14 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 
 	req := &protocol.Request{
 		Kind: &protocol.Request_Register{Register: &protocol.RegisterReq{
-			PeerId:           []byte(c.host.ID()),
-			Addrs:            p2p.AddrStrings(c.host.Addrs()),
-			RelayAddrs:       relayAddrs,
-			ReachableSubnets: p.ReachableSubnets,
-			Version:          p.Version,
-			EnrollToken:      p.EnrollToken,
+			PeerId:        []byte(c.host.ID()),
+			Addrs:         p2p.AddrStrings(c.host.Addrs()),
+			RelayAddrs:    relayAddrs,
+			EgressCidrs:   p.EgressCIDRs,
+			Version:       p.Version,
+			EnrollToken:   p.EnrollToken,
+			ProxyEnabled:  true,
+			ProxyProtocol: protocol.ProxyID,
 		}},
 	}
 	resp, err := c.Call(ctx, req)
@@ -163,12 +171,19 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 		return nil, errors.New("unexpected response type for register")
 	}
 	c.mu.Lock()
-	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision}
+	c.state = &State{
+		Network:         r.Network,
+		ProxyACL:        r.ProxyAcl,
+		Config:          r.Config,
+		Revocations:     r.DeviceRevocations,
+		CenterPublicKey: r.CenterPublicKey,
+		Revision:        r.Revision,
+	}
 	c.mu.Unlock()
 
 	c.log.Info("registered with tcenter",
-		"vnets", vnetStrings(r.Vnets),
-		"routes", len(r.Routes),
+		"egress_cidrs", p.EgressCIDRs,
+		"proxy_acl", len(r.ProxyAcl),
 		"relay_addrs", len(relayAddrs),
 		"revision", r.Revision,
 	)
@@ -210,8 +225,7 @@ func (c *Client) Renew(ctx context.Context) error {
 	return nil
 }
 
-// Sync 拉取最新路由与 ACL；revision 变化时整体替换本地状态（保留虚拟段分配）。
-// 未注册（无本地状态）时不执行——避免发布缺少虚拟段分配的残缺状态。
+// Sync 拉取最新代理 ACL、配置与设备撤销快照；revision 变化时整体替换本地状态。
 func (c *Client) Sync(ctx context.Context) (bool, error) {
 	c.mu.Lock()
 	cur := c.state
@@ -237,7 +251,14 @@ func (c *Client) Sync(ctx context.Context) (bool, error) {
 	if c.state == nil || c.state.Revision == r.Revision {
 		return false, nil
 	}
-	next := &State{Network: r.Network, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision, Vnets: c.state.Vnets}
+	next := &State{
+		Network:         r.Network,
+		ProxyACL:        r.ProxyAcl,
+		Config:          r.Config,
+		Revocations:     r.DeviceRevocations,
+		CenterPublicKey: r.CenterPublicKey,
+		Revision:        r.Revision,
+	}
 	c.state = next
 	return true, nil
 }
@@ -380,7 +401,11 @@ func (c *Client) Run(ctx context.Context, params Params) error {
 			c.log.Warn("state sync failed", "err", err)
 		} else if changed {
 			st := c.State()
-			c.log.Info("state updated", "revision", st.Revision, "routes", len(st.Routes), "acl", len(st.ACL))
+			epoch := uint64(0)
+			if st.Revocations != nil {
+				epoch = st.Revocations.Epoch
+			}
+			c.log.Info("state updated", "revision", st.Revision, "proxy_acl", len(st.ProxyACL), "device_epoch", epoch)
 		}
 	}
 }
@@ -394,12 +419,4 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	case <-t.C:
 		return true
 	}
-}
-
-func vnetStrings(vnets []*protocol.VnetAssignment) []string {
-	out := make([]string, 0, len(vnets))
-	for _, v := range vnets {
-		out = append(out, v.RealSubnet+" -> "+v.VnetCidr)
-	}
-	return out
 }

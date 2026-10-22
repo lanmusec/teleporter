@@ -18,19 +18,14 @@ export interface NetworkMember {
   added_at: string
 }
 
-export interface Vnet {
-  real_subnet: string
-  vnet_cidr: string
-  gateway_vip: string
-}
-
 export interface GwNode {
   peer_id: string
-  network: string
+  network_uid?: number
   addrs: string[] | null
   relay_addrs: string[] | null
-  reachable_subnets: string[] | null
-  vnets: Vnet[] | null
+  egress_cidrs: string[] | null
+  proxy_enabled: boolean
+  proxy_protocol: string
   version: string
   last_seen: string
   config_revision: number
@@ -38,20 +33,14 @@ export interface GwNode {
   restart_pending: boolean
 }
 
-export interface Route {
-  vnet_cidr: string
-  real_subnet: string
-  peer_id: string
-  network: string
-}
-
-export interface AclRule {
+// 目标型代理 ACL：NetworkUID 由后端填充，控制台只编辑目标字段。
+export interface ProxyRule {
   id: number
-  network: string
-  source_vnet: string
-  dest_vnet: string
-  protocol: string
+  network_uid?: number
+  dest_cidr: string
+  protocol: 'tcp' | 'udp'
   ports: string
+  enabled: boolean
 }
 
 export interface Relay {
@@ -91,11 +80,11 @@ export interface KnownPeer {
 }
 
 export interface NodeConfig {
-  reachable_subnets: string[] | null
+  egress_cidrs: string[] | null
   renew_interval_sec: number
-  tun_mtu: number
-  mss_clamp: boolean
-  datapath_enabled: boolean
+  proxy_max_streams: number
+  proxy_idle_timeout_sec: number
+  proxy_udp_enabled: boolean
   region: string
   max_reservations: number
   circuit_duration_sec: number
@@ -103,15 +92,29 @@ export interface NodeConfig {
 }
 
 export interface NodeConfigOverride {
-  reachable_subnets?: string[]
+  egress_cidrs?: string[]
   renew_interval_sec?: number
-  tun_mtu?: number
-  mss_clamp?: boolean
-  datapath_enabled?: boolean
+  proxy_max_streams?: number
+  proxy_idle_timeout_sec?: number
+  proxy_udp_enabled?: boolean
   region?: string
   max_reservations?: number
   circuit_duration_sec?: number
   circuit_data_bytes?: number
+}
+
+// PC 客户端设备（GET /v1/devices，admin）。
+export interface ClientDevice {
+  id: number
+  user_id: number
+  username?: string
+  peer_id: string
+  name: string
+  platform: string
+  status: 'active' | 'revoked'
+  created_at: string
+  last_seen_at: string
+  revoked_at?: string | null
 }
 
 export interface RelayConfig {

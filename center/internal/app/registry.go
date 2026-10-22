@@ -14,14 +14,15 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/lanmusec/teleporter/center/internal/clientapi"
 	"github.com/lanmusec/teleporter/center/internal/httpapi"
 	"github.com/lanmusec/teleporter/center/internal/server"
 	"github.com/lanmusec/teleporter/center/internal/sharedstate"
 	"github.com/lanmusec/teleporter/center/internal/store"
+	"github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/config"
 	"github.com/lanmusec/teleporter/shared/metrics"
 	"github.com/lanmusec/teleporter/shared/p2p"
-	"github.com/lanmusec/teleporter/shared/vnet"
 )
 
 type StoreConfig struct {
@@ -35,7 +36,6 @@ type Config struct {
 	HTTPListen        string          `yaml:"http_listen"`
 	MetricsListen     string          `yaml:"metrics_listen"`
 	LeaseTTL          config.Duration `yaml:"lease_ttl"`
-	VnetSpace         string          `yaml:"vnet_space"`
 	EnrollEndpoints   []string        `yaml:"enroll_endpoints"`
 	Store             StoreConfig     `yaml:"store"`
 	Log               config.Log      `yaml:"log"`
@@ -60,7 +60,6 @@ func DefaultConfig() *Config {
 		Listen:     []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
 		HTTPListen: "127.0.0.1:8090",
 		LeaseTTL:   config.Duration(60 * time.Second),
-		VnetSpace:  "10.240.0.0/12",
 		AdminUser:  "admin",
 		Log:        config.Log{Level: "info"},
 	}
@@ -86,9 +85,6 @@ func (c *Config) Validate() error {
 	}
 	if c.LeaseTTL.D() <= 0 {
 		return errors.New("lease_ttl: must be positive")
-	}
-	if _, err := vnet.ParsePool(c.VnetSpace); err != nil {
-		return fmt.Errorf("vnet_space: %w", err)
 	}
 	for _, ep := range c.EnrollEndpoints {
 		if _, err := ma.NewMultiaddr(ep); err != nil {
@@ -142,11 +138,6 @@ func (c *Config) validateSessionBackend() error {
 }
 
 func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
-	pool, err := vnet.ParsePool(cfg.VnetSpace)
-	if err != nil {
-		return err
-	}
-
 	var st store.Store
 	if cfg.Store.DSN == "" {
 		log.Warn("store.dsn is empty: using in-memory store (dev only)")
@@ -195,11 +186,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 
 	// Metrics 是接口字段：仅在确有 registry 时传入（typed-nil 会被判为非 nil 而 panic）
 	opts := server.Options{
-		Host:      node.Host,
-		Store:     st,
-		TTL:       cfg.LeaseTTL.D(),
-		VnetSpace: pool,
-		Log:       log,
+		Host:  node.Host,
+		Store: st,
+		TTL:   cfg.LeaseTTL.D(),
+		Log:   log,
 	}
 	if metricsReg != nil {
 		opts.Metrics = metricsReg
@@ -213,10 +203,25 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	srv.Start()
 	go srv.Run(ctx)
-	log.Info("registry protocol serving",
-		"lease_ttl", cfg.LeaseTTL.D().String(),
-		"vnet_space", pool.CIDR().String(),
-	)
+
+	limiter, closeLimiter, err := clientLimiter(ctx, cfg)
+	if err != nil {
+		return fmt.Errorf("client auth limiter: %w", err)
+	}
+	defer closeLimiter()
+	clientSrv, err := clientapi.New(clientapi.Options{
+		Host:    node.Host,
+		Store:   st,
+		Limiter: limiter,
+		Log:     log,
+	})
+	if err != nil {
+		return err
+	}
+	clientSrv.Start()
+
+	log.Info("registry protocol serving", "lease_ttl", cfg.LeaseTTL.D().String())
+	log.Info("client protocol serving", "protocol", protocol.ClientID)
 
 	handler, err := httpapi.Handler(httpapi.Options{
 		Store: st,
@@ -284,4 +289,16 @@ func runAuditOutboxDispatcher(ctx context.Context, st store.Store, log *slog.Log
 			dispatch()
 		}
 	}
+}
+
+// clientLimiter 为客户端 libp2p 协议提供与 HTTP 会话后端同源的登录限流。
+func clientLimiter(ctx context.Context, cfg *Config) (sharedstate.Limiter, func(), error) {
+	if cfg.sessionBackend() != httpapi.SessionBackendRedis {
+		return sharedstate.NewMemoryLimiter(), func() {}, nil
+	}
+	rs, err := sharedstate.NewRedisSessionStoreFromConfig(ctx, cfg.Redis)
+	if err != nil {
+		return nil, nil, err
+	}
+	return sharedstate.NewRedisLimiter(rs.Client()), func() { _ = rs.Close(context.Background()) }, nil
 }

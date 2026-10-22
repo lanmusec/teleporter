@@ -31,8 +31,8 @@ type Config struct {
 	IdentityKey       string   `yaml:"identity_key"`
 	PrivateNetworkKey string   `yaml:"private_network_key"`
 	TcenterEndpoints  []string `yaml:"tcenter_endpoints"`
-	// ReachableSubnets 是首次注册的网段声明值；此后中心权威（NodeConfig 下发）。
-	ReachableSubnets []string `yaml:"reachable_subnets"`
+	// EgressCIDRs 是网关可出口的 CIDR；首次注册声明值，此后中心权威（NodeConfig 下发）。
+	EgressCIDRs []string `yaml:"egress_cidrs"`
 	// StateCache 持久化控制面快照（配置+路由+ACL），兼作降级与"曾入网"凭据。
 	StateCache    string     `yaml:"state_cache"`
 	MetricsListen string     `yaml:"metrics_listen"`
@@ -74,12 +74,12 @@ func (c *Config) Validate() error {
 	if c.EnrollToken == "" && loadStateCache(c.StateCache) == nil {
 		return errors.New("enroll_token: required for first enrollment (no cached state found); issue a token via the tcenter admin API")
 	}
-	if len(c.ReachableSubnets) == 0 {
-		return errors.New("reachable_subnets: at least one subnet is required")
+	if len(c.EgressCIDRs) == 0 {
+		return errors.New("egress_cidrs: at least one CIDR is required")
 	}
-	for _, s := range c.ReachableSubnets {
+	for _, s := range c.EgressCIDRs {
 		if _, _, err := net.ParseCIDR(s); err != nil {
-			return fmt.Errorf("reachable_subnets: invalid CIDR %q", s)
+			return fmt.Errorf("egress_cidrs: invalid CIDR %q", s)
 		}
 	}
 	if c.TUN.Name == "" {
@@ -112,7 +112,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	log.Info("tgateway host ready",
 		"peer_id", node.Host.ID().String(),
 		"addrs", node.AddrStrings(),
-		"reachable_subnets", cfg.ReachableSubnets,
+		"egress_cidrs", cfg.EgressCIDRs,
 	)
 
 	// 先启动注册与中继预留（产生首个经中继观测的公网地址，DCUtR 服务由此激活），
@@ -127,9 +127,9 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
 	params := regclient.Params{
-		EnrollToken:      cfg.EnrollToken,
-		ReachableSubnets: cfg.ReachableSubnets,
-		Version:          version.Version,
+		EnrollToken: cfg.EnrollToken,
+		EgressCIDRs: cfg.EgressCIDRs,
+		Version:     version.Version,
 	}
 	go func() {
 		if err := client.Run(ctx, params); err != nil {

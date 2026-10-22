@@ -5,15 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/lanmusec/teleporter/shared/acl"
+	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
-
-// Vnet 是一个真实网段到虚拟段的分配结果。
-type Vnet struct {
-	RealSubnet string `json:"real_subnet"`
-	Cidr       string `json:"vnet_cidr"`
-	GatewayVIP string `json:"gateway_vip"`
-}
 
 // Network 是组网：单租户部署下的资源隔离单元，网关单归属，网络之间不可
 // 发现/不可路由。UID 是内部唯一标识（所有内部引用一律用 UID）；ID（slug）
@@ -44,42 +37,42 @@ type NetworkMember struct {
 // NodeConfig 是中心下发的完整业务配置（网络默认配置与节点生效配置共用此形状）。
 // 字段与注册协议 NodeConfig 对齐；中继字段对网关无意义（反之亦然）。
 type NodeConfig struct {
-	ReachableSubnets   []string `json:"reachable_subnets"`
-	RenewIntervalSec   uint32   `json:"renew_interval_sec"`
-	TunMTU             uint32   `json:"tun_mtu"`
-	MSSClamp           bool     `json:"mss_clamp"`
-	DatapathEnabled    bool     `json:"datapath_enabled"`
-	Region             string   `json:"region"`
-	MaxReservations    uint32   `json:"max_reservations"`
-	CircuitDurationSec uint32   `json:"circuit_duration_sec"`
-	CircuitDataBytes   uint64   `json:"circuit_data_bytes"`
+	EgressCIDRs         []string `json:"egress_cidrs"`
+	RenewIntervalSec    uint32   `json:"renew_interval_sec"`
+	ProxyMaxStreams     uint32   `json:"proxy_max_streams"`
+	ProxyIdleTimeoutSec uint32   `json:"proxy_idle_timeout_sec"`
+	ProxyUDPEnabled     bool     `json:"proxy_udp_enabled"`
+	Region              string   `json:"region"`
+	MaxReservations     uint32   `json:"max_reservations"`
+	CircuitDurationSec  uint32   `json:"circuit_duration_sec"`
+	CircuitDataBytes    uint64   `json:"circuit_data_bytes"`
 }
 
 // SystemDefaultConfig 是系统默认业务配置（建网种子与中继种子同源）。
 func SystemDefaultConfig() NodeConfig {
 	return NodeConfig{
-		RenewIntervalSec:   20,
-		TunMTU:             1350,
-		MSSClamp:           true,
-		DatapathEnabled:    true,
-		MaxReservations:    4096,
-		CircuitDurationSec: 120,
-		CircuitDataBytes:   128 << 20,
+		RenewIntervalSec:    20,
+		ProxyMaxStreams:     256,
+		ProxyIdleTimeoutSec: 300,
+		ProxyUDPEnabled:     true,
+		MaxReservations:     4096,
+		CircuitDurationSec:  120,
+		CircuitDataBytes:    128 << 20,
 	}
 }
 
 // NodeConfigOverride 是节点级覆盖：nil 指针 = 未覆盖（沿用网络默认/节点记录），
-// 支持"只改某一项"。ReachableSubnets 非空时同样覆盖（预置/纠偏场景）。
+// 支持"只改某一项"。EgressCIDRs 非空时覆盖节点声明的出口网段。
 type NodeConfigOverride struct {
-	ReachableSubnets   []string `json:"reachable_subnets,omitempty"`
-	RenewIntervalSec   *uint32  `json:"renew_interval_sec,omitempty"`
-	TunMTU             *uint32  `json:"tun_mtu,omitempty"`
-	MSSClamp           *bool    `json:"mss_clamp,omitempty"`
-	DatapathEnabled    *bool    `json:"datapath_enabled,omitempty"`
-	Region             *string  `json:"region,omitempty"`
-	MaxReservations    *uint32  `json:"max_reservations,omitempty"`
-	CircuitDurationSec *uint32  `json:"circuit_duration_sec,omitempty"`
-	CircuitDataBytes   *uint64  `json:"circuit_data_bytes,omitempty"`
+	EgressCIDRs         []string `json:"egress_cidrs,omitempty"`
+	RenewIntervalSec    *uint32  `json:"renew_interval_sec,omitempty"`
+	ProxyMaxStreams     *uint32  `json:"proxy_max_streams,omitempty"`
+	ProxyIdleTimeoutSec *uint32  `json:"proxy_idle_timeout_sec,omitempty"`
+	ProxyUDPEnabled     *bool    `json:"proxy_udp_enabled,omitempty"`
+	Region              *string  `json:"region,omitempty"`
+	MaxReservations     *uint32  `json:"max_reservations,omitempty"`
+	CircuitDurationSec  *uint32  `json:"circuit_duration_sec,omitempty"`
+	CircuitDataBytes    *uint64  `json:"circuit_data_bytes,omitempty"`
 }
 
 // RelayConfig 是中继业务配置（中心权威；中继不再自报 region/配额）。
@@ -100,20 +93,20 @@ func SystemDefaultRelayConfig() RelayConfig {
 }
 
 // MergeNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（nil = 未覆盖）。
-// 网段三级来源：节点覆盖 > 节点记录（recordSubnets）> 空。
-func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordSubnets []string) NodeConfig {
+// 出口网段来源：节点覆盖 > 节点记录（recordEgress）> 空。
+func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordEgress []string) NodeConfig {
 	out := base
 	if ov.RenewIntervalSec != nil {
 		out.RenewIntervalSec = *ov.RenewIntervalSec
 	}
-	if ov.TunMTU != nil {
-		out.TunMTU = *ov.TunMTU
+	if ov.ProxyMaxStreams != nil {
+		out.ProxyMaxStreams = *ov.ProxyMaxStreams
 	}
-	if ov.MSSClamp != nil {
-		out.MSSClamp = *ov.MSSClamp
+	if ov.ProxyIdleTimeoutSec != nil {
+		out.ProxyIdleTimeoutSec = *ov.ProxyIdleTimeoutSec
 	}
-	if ov.DatapathEnabled != nil {
-		out.DatapathEnabled = *ov.DatapathEnabled
+	if ov.ProxyUDPEnabled != nil {
+		out.ProxyUDPEnabled = *ov.ProxyUDPEnabled
 	}
 	if ov.Region != nil {
 		out.Region = *ov.Region
@@ -127,39 +120,31 @@ func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordSubnets []str
 	if ov.CircuitDataBytes != nil {
 		out.CircuitDataBytes = *ov.CircuitDataBytes
 	}
-	subnets := recordSubnets
-	if len(ov.ReachableSubnets) > 0 {
-		subnets = ov.ReachableSubnets
+	egress := recordEgress
+	if len(ov.EgressCIDRs) > 0 {
+		egress = ov.EgressCIDRs
 	}
-	if subnets == nil {
-		subnets = []string{}
+	if egress == nil {
+		egress = []string{}
 	}
-	out.ReachableSubnets = append([]string(nil), subnets...)
+	out.EgressCIDRs = append([]string(nil), egress...)
 	return out
 }
 
 type Node struct {
-	PeerID           string    `json:"peer_id"`
-	NetworkUID       uint64    `json:"network_uid"`
-	Addrs            []string  `json:"addrs"`
-	RelayAddrs       []string  `json:"relay_addrs"`
-	ReachableSubnets []string  `json:"reachable_subnets"`
-	Vnets            []Vnet    `json:"vnets"`
-	Version          string    `json:"version"`
-	LastSeen         time.Time `json:"last_seen"`
+	PeerID        string    `json:"peer_id"`
+	NetworkUID    uint64    `json:"network_uid"`
+	Addrs         []string  `json:"addrs"`
+	RelayAddrs    []string  `json:"relay_addrs"`
+	EgressCIDRs   []string  `json:"egress_cidrs"`
+	ProxyEnabled  bool      `json:"proxy_enabled"`
+	ProxyProtocol string    `json:"proxy_protocol"`
+	Version       string    `json:"version"`
+	LastSeen      time.Time `json:"last_seen"`
 	// AppliedConfigRevision 是节点最新上报的已应用配置版本（0 = 未报告）；
 	// RestartPending 表示节点存在须重启才能生效的配置变更（控制台标记）。
 	AppliedConfigRevision uint64 `json:"applied_config_revision"`
 	RestartPending        bool   `json:"restart_pending"`
-}
-
-// Route 以虚拟段为路由目标（UNIQUE(network_uid, vnet_cidr)；不同网络可以
-// 复用相同虚拟段与真实网段）。
-type Route struct {
-	VnetCIDR   string `json:"vnet_cidr"`
-	Subnet     string `json:"real_subnet"`
-	PeerID     string `json:"peer_id"`
-	NetworkUID uint64 `json:"network_uid"`
 }
 
 // Relay 是中继节点的登记记录。
@@ -189,6 +174,25 @@ type KnownPeer struct {
 	PeerID          string    `json:"peer_id"`
 	NetworkUID      uint64    `json:"network_uid"`
 	FirstEnrolledAt time.Time `json:"first_enrolled_at"`
+}
+
+// ClientDevice 是 PC 客户端设备（账号密码首次绑定后，以设备密钥续签）。
+// status=revoked 后网关拒绝该设备的新代理连接；撤销 epoch 随网关 Sync 下发。
+const (
+	ClientDeviceActive  = "active"
+	ClientDeviceRevoked = "revoked"
+)
+
+type ClientDevice struct {
+	ID         uint64     `json:"id"`
+	UserID     uint64     `json:"user_id"`
+	PeerID     string     `json:"peer_id"`
+	Name       string     `json:"name"`
+	Platform   string     `json:"platform"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	LastSeenAt time.Time  `json:"last_seen_at"`
+	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
 }
 
 // —— 用户 ——
@@ -292,6 +296,9 @@ var ErrUserDisabled = errors.New("store: user is disabled")
 // 事务/锁内完成（last-admin invariant）。
 var ErrLastAdmin = errors.New("store: last enabled admin cannot be removed")
 
+// ErrDeviceRevoked 表示设备已被吊销，不能重新绑定或续签。
+var ErrDeviceRevoked = errors.New("store: client device revoked")
+
 // 审计查询分页：limit 缺省 100，硬上限 500（防止一次拉取过多）。
 const (
 	defaultAuditLimit = 100
@@ -333,7 +340,7 @@ type Store interface {
 	ListNetworksForUser(ctx context.Context, userID uint64) ([]Network, error)
 	// ListNetworks 返回全部网络（启动校验/管理 API 用）。
 	ListNetworks(ctx context.Context) ([]Network, error)
-	// DeleteNetwork 按 UID 删除组网；级联删除 nodes/routes/acl/known_peers/
+	// DeleteNetwork 按 UID 删除组网；级联删除 nodes/proxy_acl/known_peers/
 	// node_config/tokens/network_members 并递增 revision。
 	DeleteNetwork(ctx context.Context, uid uint64) error
 	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
@@ -371,9 +378,8 @@ type Store interface {
 	ExpireNodes(ctx context.Context, before time.Time) ([]string, error)
 	GetNode(ctx context.Context, peerID string) (Node, error)
 	ListNodes(ctx context.Context) ([]Node, error)
-	// DeleteNode 删除节点记录（含其路由）并递增 revision；不存在返回 ErrNotFound。
+	// DeleteNode 删除节点记录并递增 revision；不存在返回 ErrNotFound。
 	DeleteNode(ctx context.Context, peerID string) error
-	Routes(ctx context.Context) ([]Route, error)
 	Revision(ctx context.Context) (uint64, error)
 
 	// PutRelay 写入/替换中继登记（重复登记即续期；中继不参与 revision）。
@@ -403,12 +409,30 @@ type Store interface {
 	DeleteKnownPeer(ctx context.Context, peerID string) error
 	ListKnownPeers(ctx context.Context) ([]KnownPeer, error)
 
-	// PutACL 新增（ID=0，分配 ID）或替换（ID>0）规则，递增 revision，
+	// —— 目标型代理 ACL ——
+
+	// PutProxyACL 新增（ID=0，分配 ID）或替换（ID>0）规则，递增 revision，
 	// 返回持久化后的规则与新 revision。
-	PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64, error)
-	// DeleteACL 删除规则并递增 revision；不存在返回 ErrNotFound。
-	DeleteACL(ctx context.Context, id uint64) (uint64, error)
-	ListACL(ctx context.Context) ([]acl.Rule, error)
+	PutProxyACL(ctx context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error)
+	// DeleteProxyACL 删除规则并递增 revision；不存在返回 ErrNotFound。
+	DeleteProxyACL(ctx context.Context, id uint64) (uint64, error)
+	// ListProxyACL 返回全部网络的目标型规则（调用方按 network_uid 过滤）。
+	ListProxyACL(ctx context.Context) ([]proxyacl.Rule, error)
+
+	// —— PC 客户端设备 ——
+
+	// CreateClientDevice 创建或更新（同一 peer_id 且属于同一用户）设备绑定。
+	// peer_id 已被其他用户占用 → ErrExists；设备已吊销 → ErrDeviceRevoked。
+	CreateClientDevice(ctx context.Context, d ClientDevice) (ClientDevice, error)
+	GetClientDeviceByPeer(ctx context.Context, peerID string) (ClientDevice, error)
+	ListClientDevices(ctx context.Context) ([]ClientDevice, error)
+	// RevokeClientDevice 吊销设备并返回新的撤销 epoch；不存在/已吊销 → ErrNotFound。
+	RevokeClientDevice(ctx context.Context, id uint64) (uint64, error)
+	TouchClientDevice(ctx context.Context, id uint64, at time.Time) error
+	// ListRevokedDeviceIDs 返回全部已吊销设备 ID（升序）。
+	ListRevokedDeviceIDs(ctx context.Context) ([]uint64, error)
+	// RevocationEpoch 返回设备撤销 epoch（每次吊销递增）。
+	RevocationEpoch(ctx context.Context) (uint64, error)
 
 	// —— 用户（全局身份）——
 

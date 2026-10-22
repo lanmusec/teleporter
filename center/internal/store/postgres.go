@@ -15,7 +15,7 @@ import (
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	"github.com/lanmusec/teleporter/shared/acl"
+	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 //go:embed migrations/*.sql
@@ -128,7 +128,7 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 	if n.OwnerUserID == 0 || n.ID == "" {
 		return ErrInvalidArgument
 	}
-	if n.DefaultConfig.RenewIntervalSec == 0 && n.DefaultConfig.TunMTU == 0 {
+	if n.DefaultConfig.RenewIntervalSec == 0 {
 		n.DefaultConfig = SystemDefaultConfig()
 	}
 	if n.CreatedAt.IsZero() {
@@ -431,11 +431,7 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	subnets, err := json.Marshal(n.ReachableSubnets)
-	if err != nil {
-		return 0, err
-	}
-	vnets, err := json.Marshal(n.Vnets)
+	egress, err := json.Marshal(n.EgressCIDRs)
 	if err != nil {
 		return 0, err
 	}
@@ -448,34 +444,24 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO teleporter_nodes
-			(peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
-			 applied_config_revision, restart_pending)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+			(peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
+			 version, last_seen, applied_config_revision, restart_pending)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		ON CONFLICT (peer_id) DO UPDATE SET
 			network_uid = EXCLUDED.network_uid,
 			addrs = EXCLUDED.addrs,
 			relay_addrs = EXCLUDED.relay_addrs,
-			reachable_subnets = EXCLUDED.reachable_subnets,
-			vnets = EXCLUDED.vnets,
+			egress_cidrs = EXCLUDED.egress_cidrs,
+			proxy_enabled = EXCLUDED.proxy_enabled,
+			proxy_protocol = EXCLUDED.proxy_protocol,
 			version = EXCLUDED.version,
 			last_seen = EXCLUDED.last_seen,
 			applied_config_revision = EXCLUDED.applied_config_revision,
 			restart_pending = EXCLUDED.restart_pending`,
-		n.PeerID, n.NetworkUID, addrs, relayAddrs, subnets, vnets, n.Version, n.LastSeen,
-		n.AppliedConfigRevision, n.RestartPending)
+		n.PeerID, n.NetworkUID, addrs, relayAddrs, egress, n.ProxyEnabled, n.ProxyProtocol,
+		n.Version, n.LastSeen, n.AppliedConfigRevision, n.RestartPending)
 	if err != nil {
 		return 0, fmt.Errorf("upsert node: %w", err)
-	}
-
-	if _, err := tx.ExecContext(ctx, `DELETE FROM teleporter_routes WHERE peer_id = $1`, n.PeerID); err != nil {
-		return 0, fmt.Errorf("clear routes: %w", err)
-	}
-	for _, v := range n.Vnets {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO teleporter_routes (vnet_cidr, real_subnet, peer_id, network_uid) VALUES ($1, $2, $3, $4)`,
-			v.Cidr, v.RealSubnet, n.PeerID, n.NetworkUID); err != nil {
-			return 0, fmt.Errorf("insert route %s: %w", v.Cidr, err)
-		}
 	}
 
 	var rev uint64
@@ -549,23 +535,23 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 
 func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
-		       applied_config_revision, restart_pending
+		SELECT peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
+		       version, last_seen, applied_config_revision, restart_pending
 		FROM teleporter_nodes WHERE peer_id = $1`, peerID)
 
 	var (
-		n                                 Node
-		addrs, relayAddrs, subnets, vnets []byte
+		n                Node
+		addrs, relay, eg []byte
 	)
-	err := row.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
-		&n.AppliedConfigRevision, &n.RestartPending)
+	err := row.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &eg, &n.ProxyEnabled, &n.ProxyProtocol,
+		&n.Version, &n.LastSeen, &n.AppliedConfigRevision, &n.RestartPending)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNotFound
 	}
 	if err != nil {
 		return Node{}, err
 	}
-	if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
+	if err := decodeNodeJSON(&n, addrs, relay, eg); err != nil {
 		return Node{}, err
 	}
 	return n, nil
@@ -573,8 +559,8 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 
 func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, network_uid, addrs, relay_addrs, reachable_subnets, vnets, version, last_seen,
-		       applied_config_revision, restart_pending
+		SELECT peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
+		       version, last_seen, applied_config_revision, restart_pending
 		FROM teleporter_nodes ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
@@ -584,14 +570,14 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n                                 Node
-			addrs, relayAddrs, subnets, vnets []byte
+			n                Node
+			addrs, relay, eg []byte
 		)
-		if err := rows.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relayAddrs, &subnets, &vnets, &n.Version, &n.LastSeen,
-			&n.AppliedConfigRevision, &n.RestartPending); err != nil {
+		if err := rows.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &eg, &n.ProxyEnabled, &n.ProxyProtocol,
+			&n.Version, &n.LastSeen, &n.AppliedConfigRevision, &n.RestartPending); err != nil {
 			return nil, err
 		}
-		if err := decodeNodeJSON(&n, addrs, relayAddrs, subnets, vnets); err != nil {
+		if err := decodeNodeJSON(&n, addrs, relay, eg); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -599,18 +585,15 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	return out, rows.Err()
 }
 
-func decodeNodeJSON(n *Node, addrs, relayAddrs, subnets, vnets []byte) error {
+func decodeNodeJSON(n *Node, addrs, relayAddrs, egress []byte) error {
 	if err := json.Unmarshal(addrs, &n.Addrs); err != nil {
 		return fmt.Errorf("decode addrs: %w", err)
 	}
 	if err := json.Unmarshal(relayAddrs, &n.RelayAddrs); err != nil {
 		return fmt.Errorf("decode relay_addrs: %w", err)
 	}
-	if err := json.Unmarshal(subnets, &n.ReachableSubnets); err != nil {
-		return fmt.Errorf("decode reachable_subnets: %w", err)
-	}
-	if err := json.Unmarshal(vnets, &n.Vnets); err != nil {
-		return fmt.Errorf("decode vnets: %w", err)
+	if err := json.Unmarshal(egress, &n.EgressCIDRs); err != nil {
+		return fmt.Errorf("decode egress_cidrs: %w", err)
 	}
 	return nil
 }
@@ -637,25 +620,6 @@ func (p *Postgres) DeleteNode(ctx context.Context, peerID string) error {
 		return fmt.Errorf("bump revision: %w", err)
 	}
 	return tx.Commit()
-}
-
-func (p *Postgres) Routes(ctx context.Context) ([]Route, error) {
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT vnet_cidr, real_subnet, peer_id, network_uid FROM teleporter_routes ORDER BY vnet_cidr`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Route
-	for rows.Next() {
-		var r Route
-		if err := rows.Scan(&r.VnetCIDR, &r.Subnet, &r.PeerID, &r.NetworkUID); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
 }
 
 func (p *Postgres) Revision(ctx context.Context) (uint64, error) {
@@ -738,60 +702,63 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 	return out, rows.Err()
 }
 
-// —— ACL ——
+// —— 目标型代理 ACL ——
 
-func (p *Postgres) PutACL(ctx context.Context, rule acl.Rule) (acl.Rule, uint64, error) {
+func (p *Postgres) PutProxyACL(ctx context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error) {
+	rule.Normalize()
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
-		return acl.Rule{}, 0, err
+		return proxyacl.Rule{}, 0, err
 	}
 	defer tx.Rollback()
 
 	if rule.ID == 0 {
 		err = tx.QueryRowContext(ctx, `
-			INSERT INTO teleporter_acl (network_uid, source_vnet, dest_vnet, protocol, ports)
+			INSERT INTO teleporter_proxy_acl (network_uid, dest_cidr, protocol, ports, enabled)
 			VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-			rule.NetworkUID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports).Scan(&rule.ID)
+			rule.NetworkUID, rule.DestCIDR, rule.Protocol, rule.Ports, rule.Enabled).Scan(&rule.ID)
 		if err != nil {
-			return acl.Rule{}, 0, fmt.Errorf("insert acl: %w", err)
+			return proxyacl.Rule{}, 0, fmt.Errorf("insert proxy acl: %w", err)
 		}
 	} else {
 		res, err := tx.ExecContext(ctx, `
-			UPDATE teleporter_acl SET network_uid = $6, source_vnet = $2, dest_vnet = $3, protocol = $4, ports = $5 WHERE id = $1`,
-			rule.ID, rule.SourceVNet, rule.DestVNet, rule.Protocol, rule.Ports, rule.NetworkUID)
+			UPDATE teleporter_proxy_acl
+			SET network_uid = $2, dest_cidr = $3, protocol = $4, ports = $5, enabled = $6
+			WHERE id = $1`,
+			rule.ID, rule.NetworkUID, rule.DestCIDR, rule.Protocol, rule.Ports, rule.Enabled)
 		if err != nil {
-			return acl.Rule{}, 0, fmt.Errorf("update acl: %w", err)
+			return proxyacl.Rule{}, 0, fmt.Errorf("update proxy acl: %w", err)
 		}
 		n, err := res.RowsAffected()
 		if err != nil {
-			return acl.Rule{}, 0, err
+			return proxyacl.Rule{}, 0, err
 		}
 		if n == 0 {
-			return acl.Rule{}, 0, ErrNotFound
+			return proxyacl.Rule{}, 0, ErrNotFound
 		}
 	}
 
 	var rev uint64
 	if err := tx.QueryRowContext(ctx,
 		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
-		return acl.Rule{}, 0, fmt.Errorf("bump revision: %w", err)
+		return proxyacl.Rule{}, 0, fmt.Errorf("bump revision: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
-		return acl.Rule{}, 0, err
+		return proxyacl.Rule{}, 0, err
 	}
 	return rule, rev, nil
 }
 
-func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
+func (p *Postgres) DeleteProxyACL(ctx context.Context, id uint64) (uint64, error) {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
 
-	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_acl WHERE id = $1`, id)
+	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_proxy_acl WHERE id = $1`, id)
 	if err != nil {
-		return 0, fmt.Errorf("delete acl: %w", err)
+		return 0, fmt.Errorf("delete proxy acl: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -812,23 +779,221 @@ func (p *Postgres) DeleteACL(ctx context.Context, id uint64) (uint64, error) {
 	return rev, nil
 }
 
-func (p *Postgres) ListACL(ctx context.Context) ([]acl.Rule, error) {
-	rows, err := p.db.QueryContext(ctx,
-		`SELECT id, network_uid, source_vnet, dest_vnet, protocol, ports FROM teleporter_acl ORDER BY id`)
+func (p *Postgres) ListProxyACL(ctx context.Context) ([]proxyacl.Rule, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT id, network_uid, dest_cidr::text, protocol, ports, enabled
+		FROM teleporter_proxy_acl ORDER BY id`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []acl.Rule
+	var out []proxyacl.Rule
 	for rows.Next() {
-		var r acl.Rule
-		if err := rows.Scan(&r.ID, &r.NetworkUID, &r.SourceVNet, &r.DestVNet, &r.Protocol, &r.Ports); err != nil {
+		var r proxyacl.Rule
+		if err := rows.Scan(&r.ID, &r.NetworkUID, &r.DestCIDR, &r.Protocol, &r.Ports, &r.Enabled); err != nil {
 			return nil, err
 		}
 		out = append(out, r)
 	}
 	return out, rows.Err()
+}
+
+// —— PC 客户端设备 ——
+
+const clientDeviceColumns = `id, user_id, peer_id, name, platform, status, created_at, last_seen_at, revoked_at`
+
+func scanClientDevice(row scanner) (ClientDevice, error) {
+	var (
+		d       ClientDevice
+		revoked sql.NullTime
+	)
+	if err := row.Scan(&d.ID, &d.UserID, &d.PeerID, &d.Name, &d.Platform, &d.Status,
+		&d.CreatedAt, &d.LastSeenAt, &revoked); err != nil {
+		return ClientDevice{}, err
+	}
+	if revoked.Valid {
+		t := revoked.Time
+		d.RevokedAt = &t
+	}
+	return d, nil
+}
+
+func (p *Postgres) CreateClientDevice(ctx context.Context, d ClientDevice) (ClientDevice, error) {
+	if d.UserID == 0 || d.PeerID == "" {
+		return ClientDevice{}, ErrInvalidArgument
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return ClientDevice{}, err
+	}
+	defer tx.Rollback()
+
+	var userID uint64
+	err = tx.QueryRowContext(ctx, `SELECT id FROM teleporter_users WHERE id = $1`, d.UserID).Scan(&userID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClientDevice{}, ErrNotFound
+	}
+	if err != nil {
+		return ClientDevice{}, err
+	}
+
+	var (
+		existingID     uint64
+		existingUserID uint64
+		status         string
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, user_id, status FROM teleporter_client_devices
+		WHERE peer_id = $1 FOR UPDATE`, d.PeerID).Scan(&existingID, &existingUserID, &status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		row := tx.QueryRowContext(ctx, `
+			INSERT INTO teleporter_client_devices (user_id, peer_id, name, platform, status)
+			VALUES ($1, $2, $3, $4, 'active')
+			RETURNING `+clientDeviceColumns,
+			d.UserID, d.PeerID, d.Name, d.Platform)
+		saved, err := scanClientDevice(row)
+		if err != nil {
+			return ClientDevice{}, fmt.Errorf("insert client device: %w", err)
+		}
+		if err := tx.Commit(); err != nil {
+			return ClientDevice{}, err
+		}
+		return saved, nil
+	case err != nil:
+		return ClientDevice{}, err
+	}
+	if existingUserID != d.UserID {
+		return ClientDevice{}, ErrExists
+	}
+	if status == ClientDeviceRevoked {
+		return ClientDevice{}, ErrDeviceRevoked
+	}
+	row := tx.QueryRowContext(ctx, `
+		UPDATE teleporter_client_devices
+		SET name = $2, platform = $3, last_seen_at = now()
+		WHERE id = $1
+		RETURNING `+clientDeviceColumns,
+		existingID, d.Name, d.Platform)
+	saved, err := scanClientDevice(row)
+	if err != nil {
+		return ClientDevice{}, fmt.Errorf("update client device: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return ClientDevice{}, err
+	}
+	return saved, nil
+}
+
+func (p *Postgres) GetClientDeviceByPeer(ctx context.Context, peerID string) (ClientDevice, error) {
+	row := p.db.QueryRowContext(ctx,
+		`SELECT `+clientDeviceColumns+` FROM teleporter_client_devices WHERE peer_id = $1`, peerID)
+	d, err := scanClientDevice(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ClientDevice{}, ErrNotFound
+	}
+	if err != nil {
+		return ClientDevice{}, err
+	}
+	return d, nil
+}
+
+func (p *Postgres) ListClientDevices(ctx context.Context) ([]ClientDevice, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT `+clientDeviceColumns+` FROM teleporter_client_devices ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []ClientDevice
+	for rows.Next() {
+		d, err := scanClientDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) RevokeClientDevice(ctx context.Context, id uint64) (uint64, error) {
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.ExecContext(ctx, `
+		UPDATE teleporter_client_devices
+		SET status = 'revoked', revoked_at = now()
+		WHERE id = $1 AND status = 'active'`, id)
+	if err != nil {
+		return 0, fmt.Errorf("revoke client device: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, ErrNotFound
+	}
+	var epoch uint64
+	if err := tx.QueryRowContext(ctx, `
+		UPDATE teleporter_meta
+		SET revision = revision + 1, device_revocation_epoch = device_revocation_epoch + 1
+		RETURNING device_revocation_epoch`).Scan(&epoch); err != nil {
+		return 0, fmt.Errorf("bump device revocation epoch: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return epoch, nil
+}
+
+func (p *Postgres) TouchClientDevice(ctx context.Context, id uint64, at time.Time) error {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE teleporter_client_devices SET last_seen_at = $2 WHERE id = $1`, id, at)
+	if err != nil {
+		return fmt.Errorf("touch client device: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+func (p *Postgres) ListRevokedDeviceIDs(ctx context.Context) ([]uint64, error) {
+	rows, err := p.db.QueryContext(ctx,
+		`SELECT id FROM teleporter_client_devices WHERE status = 'revoked' ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []uint64
+	for rows.Next() {
+		var id uint64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) RevocationEpoch(ctx context.Context) (uint64, error) {
+	var epoch uint64
+	if err := p.db.QueryRowContext(ctx,
+		`SELECT device_revocation_epoch FROM teleporter_meta`).Scan(&epoch); err != nil {
+		return 0, err
+	}
+	return epoch, nil
 }
 
 // —— 准入：enroll token 与 known_peers ——

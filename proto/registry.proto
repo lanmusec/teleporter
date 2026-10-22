@@ -173,6 +173,7 @@ message LookupPeerResp {
   repeated string relay_addrs = 3;
   repeated string reachable_subnets = 4;
   repeated VnetAssignment vnets = 5;
+  repeated string egress_cidrs = 6;
 }
 
 message Relay {

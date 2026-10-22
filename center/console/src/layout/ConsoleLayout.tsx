@@ -7,6 +7,7 @@ import {
   AuditOutlined,
   ClusterOutlined,
   DashboardOutlined,
+  DesktopOutlined,
   DownOutlined,
   KeyOutlined,
   LockOutlined,
@@ -27,6 +28,7 @@ function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
   if (pathname.startsWith('/tokens')) return '/tokens'
   if (pathname.startsWith('/relays')) return '/relays'
+  if (pathname.startsWith('/devices')) return '/devices'
   if (pathname.startsWith('/users')) return '/users'
   if (pathname.startsWith('/audit')) return '/audit'
   return '/'
@@ -106,6 +108,7 @@ export default function ConsoleLayout() {
     { key: '/relays', icon: <ApiOutlined />, label: '中继' },
     ...(admin
       ? [
+          { key: '/devices', icon: <DesktopOutlined />, label: '设备' },
           { key: '/users', icon: <TeamOutlined />, label: '用户' },
           { key: '/audit', icon: <AuditOutlined />, label: '审计' },
         ]

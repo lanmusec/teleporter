@@ -6,7 +6,7 @@ import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import PageHeader from '../components/PageHeader'
 import SignalTopology from '../components/SignalTopology'
-import type { AclRule, GwNode, Healthz, Network, Relay, Route } from '../types'
+import type { GwNode, Healthz, Network, ProxyRule, Relay } from '../types'
 import { fmtTime, isOnline } from '../utils'
 
 function ownerText(n: Network): string {
@@ -44,7 +44,6 @@ export default function Overview() {
   const [networks, setNetworks] = useState<Network[]>([])
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [relays, setRelays] = useState<Relay[]>([])
-  const [routeCount, setRouteCount] = useState(0)
   const [aclCount, setAclCount] = useState(0)
   const [pendingCount, setPendingCount] = useState(0)
   const [health, setHealth] = useState<Healthz | null>(null)
@@ -66,22 +65,19 @@ export default function Overview() {
       setRelays(rl.relays ?? [])
       const agg = await Promise.all(
         list.map(async (n) => {
-          const [nd, rt, ac, pd] = await Promise.all([
+          const [nd, ac, pd] = await Promise.all([
             api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
-            api<{ routes: Route[] }>(`/v1/networks/${enc(n.id)}/routes`),
-            api<{ rules: AclRule[] }>(`/v1/networks/${enc(n.id)}/acl`),
+            api<{ rules: ProxyRule[] }>(`/v1/networks/${enc(n.id)}/proxy-acl`),
             api<{ pending: { peer_id: string }[] }>(`/v1/networks/${enc(n.id)}/pending`),
           ])
           return {
             nodes: nd.nodes ?? [],
-            routes: rt.routes ?? [],
             rules: ac.rules ?? [],
             pending: pd.pending ?? [],
           }
         }),
       )
       setNodes(agg.flatMap((a) => a.nodes))
-      setRouteCount(agg.reduce((s, a) => s + a.routes.length, 0))
       setAclCount(agg.reduce((s, a) => s + a.rules.length, 0))
       setPendingCount(agg.reduce((s, a) => s + a.pending.length, 0))
       setErr('')
@@ -106,7 +102,7 @@ export default function Overview() {
         hero
         eyebrow="Control plane / private fabric"
         title="私有网络，清晰可见。"
-        description="组网、网关与中继的实时状态。创建组网、签发令牌，或进入某个网络查看路由与 ACL。"
+        description="组网、网关与中继的实时状态。创建组网、签发令牌，或进入某个网络查看网关出口与代理 ACL。"
         actions={
           <Button type="primary" onClick={() => setCreateOpen(true)}>
             创建组网
@@ -170,9 +166,9 @@ export default function Overview() {
             warn={restartPending > 0}
           />
           <Metric
-            label="路由 / routes"
-            value={routeCount}
-            note={`${aclCount} 条 ACL 规则`}
+            label="代理 ACL / rules"
+            value={aclCount}
+            note="目标型规则 · 默认拒绝"
           />
         </div>
 

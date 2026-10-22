@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom'
 import { AuthProvider, RequireAuth, RequireSystemAdmin } from './auth'
 import ConsoleLayout from './layout/ConsoleLayout'
 import Audit from './pages/Audit'
+import Devices from './pages/Devices'
 import Login from './pages/Login'
 import NetworkDetail from './pages/NetworkDetail'
 import Networks from './pages/Networks'
@@ -27,6 +28,14 @@ export default function App() {
           <Route path="/networks/:id" element={<NetworkDetail />} />
           <Route path="/tokens" element={<Tokens />} />
           <Route path="/relays" element={<Relays />} />
+          <Route
+            path="/devices"
+            element={
+              <RequireSystemAdmin>
+                <Devices />
+              </RequireSystemAdmin>
+            }
+          />
           <Route
             path="/users"
             element={

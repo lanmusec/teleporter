@@ -28,12 +28,13 @@ func pgDSN(t *testing.T) string {
 func resetPostgresStore(t *testing.T, p *Postgres) {
 	t.Helper()
 	if _, err := p.db.ExecContext(context.Background(),
-		`TRUNCATE teleporter_nodes, teleporter_routes, teleporter_acl, teleporter_networks, teleporter_tokens,
+		`TRUNCATE teleporter_nodes, teleporter_proxy_acl, teleporter_client_devices,
+			teleporter_networks, teleporter_tokens,
 			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
 			teleporter_users, teleporter_network_members,
 			teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox
 			RESTART IDENTITY CASCADE;
-		 UPDATE teleporter_meta SET revision = 0`); err != nil {
+		 UPDATE teleporter_meta SET revision = 0, device_revocation_epoch = 0`); err != nil {
 		t.Fatalf("reset: %v", err)
 	}
 }
@@ -156,6 +157,16 @@ func migrateTo17(t *testing.T, db *sql.DB) error {
 		t.Fatalf("goose dialect: %v", err)
 	}
 	return goose.UpTo(db, "migrations", 17)
+}
+
+func migrateTo18(t *testing.T, db *sql.DB) error {
+	t.Helper()
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	return goose.UpTo(db, "migrations", 18)
 }
 
 func mustExec(t *testing.T, db *sql.DB, q string, args ...any) {
@@ -434,5 +445,95 @@ func TestPostgresMigration0017NetworksWithoutUsers(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "networks exist but no users") {
 		t.Fatalf("unexpected migration error: %v", err)
+	}
+}
+
+func TestPostgresMigration0018ProxyMode(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	if err := migrateTo17(t, db); err != nil {
+		t.Fatalf("migrate 0017: %v", err)
+	}
+
+	userID := mustQueryID(t, db,
+		`INSERT INTO teleporter_users (username, password_hash, role) VALUES ('owner-mig', 'h', 'admin') RETURNING id`)
+	netUID := mustQueryID(t, db, `
+		INSERT INTO teleporter_networks (id, name, owner_user_id, default_config)
+		VALUES ('net-mig', 'Migration', $1,
+		        '{"reachable_subnets":null,"renew_interval_sec":20,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'::jsonb)
+		RETURNING uid`, userID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_nodes (peer_id, network_uid, reachable_subnets, vnets, last_seen)
+		VALUES ('peer-mig', $1, '["192.168.1.0/24"]'::jsonb,
+		        '[{"real_subnet":"192.168.1.0/24","vnet_cidr":"10.240.0.0/24","gateway_vip":"10.240.0.1"}]'::jsonb,
+		        now())`, netUID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_node_config (peer_id, network_uid, config, config_revision)
+		VALUES ('peer-mig', $1,
+		        '{"reachable_subnets":["192.168.7.0/24"],"tun_mtu":1200,"mss_clamp":false,"datapath_enabled":false,"renew_interval_sec":33}'::jsonb,
+		        3)`, netUID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_routes (vnet_cidr, real_subnet, peer_id, network_uid)
+		VALUES ('10.240.0.0/24', '192.168.1.0/24', 'peer-mig', $1)`, netUID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_acl (network_uid, source_vnet, dest_vnet, protocol, ports)
+		VALUES ($1, '10.240.0.0/24', '10.240.1.0/24', 'tcp', '80')`, netUID)
+
+	if err := migrateTo18(t, db); err != nil {
+		t.Fatalf("migrate 0018: %v", err)
+	}
+
+	var egress, overrideEgress string
+	var defaultEgress sql.NullString
+	if err := db.QueryRowContext(ctx,
+		`SELECT n.egress_cidrs->>0,
+		        (SELECT default_config->'egress_cidrs'->>0 FROM teleporter_networks WHERE uid = n.network_uid),
+		        (SELECT config->'egress_cidrs'->>0 FROM teleporter_node_config WHERE peer_id = 'peer-mig')
+		 FROM teleporter_nodes n WHERE n.peer_id = 'peer-mig'`).Scan(&egress, &defaultEgress, &overrideEgress); err != nil {
+		t.Fatalf("query migrated egress: %v", err)
+	}
+	if egress != "192.168.1.0/24" || defaultEgress.Valid || overrideEgress != "192.168.7.0/24" {
+		t.Fatalf("egress node=%q default=%q override=%q", egress, defaultEgress.String, overrideEgress)
+	}
+
+	var staleKeys, hasProxy, hasVnets, routesGone, aclGone bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT default_config ? 'tun_mtu' OR default_config ? 'mss_clamp'
+		       OR default_config ? 'datapath_enabled' OR default_config ? 'reachable_subnets',
+		       default_config ? 'proxy_max_streams',
+		       EXISTS (SELECT 1 FROM information_schema.columns
+		               WHERE table_name = 'teleporter_nodes' AND column_name = 'vnets'),
+		       to_regclass('teleporter_routes') IS NULL,
+		       to_regclass('teleporter_acl') IS NULL
+		FROM teleporter_networks WHERE uid = $1`, netUID).Scan(&staleKeys, &hasProxy, &hasVnets, &routesGone, &aclGone); err != nil {
+		t.Fatalf("query schema: %v", err)
+	}
+	if staleKeys || !hasProxy || hasVnets || !routesGone || !aclGone {
+		t.Fatalf("schema staleKeys=%v proxy=%v vnets=%v routesGone=%v aclGone=%v",
+			staleKeys, hasProxy, hasVnets, routesGone, aclGone)
+	}
+
+	var overrideStale bool
+	if err := db.QueryRowContext(ctx,
+		`SELECT config ? 'tun_mtu' OR config ? 'mss_clamp' OR config ? 'datapath_enabled'
+		 FROM teleporter_node_config WHERE peer_id='peer-mig'`).Scan(&overrideStale); err != nil {
+		t.Fatal(err)
+	}
+	if overrideStale {
+		t.Fatal("node config override retained TUN keys")
+	}
+
+	var devices, proxyRules, epoch uint64
+	if err := db.QueryRowContext(ctx, `
+		SELECT (SELECT count(*) FROM teleporter_client_devices),
+		       (SELECT count(*) FROM teleporter_proxy_acl),
+		       device_revocation_epoch
+		FROM teleporter_meta`).Scan(&devices, &proxyRules, &epoch); err != nil {
+		t.Fatalf("query new tables: %v", err)
+	}
+	if devices != 0 || proxyRules != 0 || epoch != 0 {
+		t.Fatalf("new tables not empty: devices=%d proxy_rules=%d epoch=%d", devices, proxyRules, epoch)
 	}
 }

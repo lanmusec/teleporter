@@ -13,11 +13,11 @@ interface Props {
 }
 
 interface Fields {
-  reachable_subnets?: string[]
+  egress_cidrs?: string[]
   renew_interval_sec?: number | null
-  tun_mtu?: number | null
-  mss_clamp?: 'inherit' | 'on' | 'off'
-  datapath_enabled?: 'inherit' | 'on' | 'off'
+  proxy_max_streams?: number | null
+  proxy_idle_timeout_sec?: number | null
+  proxy_udp_enabled?: 'inherit' | 'on' | 'off'
 }
 
 const TRI_OPTIONS = [
@@ -50,11 +50,11 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
         setEffective(res.effective)
         const ov = res.override ?? {}
         form.setFieldsValue({
-          reachable_subnets: ov.reachable_subnets ?? [],
+          egress_cidrs: ov.egress_cidrs ?? [],
           renew_interval_sec: ov.renew_interval_sec ?? null,
-          tun_mtu: ov.tun_mtu ?? null,
-          mss_clamp: tri(ov.mss_clamp),
-          datapath_enabled: tri(ov.datapath_enabled),
+          proxy_max_streams: ov.proxy_max_streams ?? null,
+          proxy_idle_timeout_sec: ov.proxy_idle_timeout_sec ?? null,
+          proxy_udp_enabled: tri(ov.proxy_udp_enabled),
         })
       })
       .catch((e) => setErr((e as Error).message))
@@ -68,11 +68,11 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
     setErr('')
     try {
       const ov: NodeConfigOverride = {}
-      if (v.reachable_subnets && v.reachable_subnets.length) ov.reachable_subnets = v.reachable_subnets
+      if (v.egress_cidrs && v.egress_cidrs.length) ov.egress_cidrs = v.egress_cidrs
       if (v.renew_interval_sec != null) ov.renew_interval_sec = v.renew_interval_sec
-      if (v.tun_mtu != null) ov.tun_mtu = v.tun_mtu
-      if (v.mss_clamp && v.mss_clamp !== 'inherit') ov.mss_clamp = v.mss_clamp === 'on'
-      if (v.datapath_enabled && v.datapath_enabled !== 'inherit') ov.datapath_enabled = v.datapath_enabled === 'on'
+      if (v.proxy_max_streams != null) ov.proxy_max_streams = v.proxy_max_streams
+      if (v.proxy_idle_timeout_sec != null) ov.proxy_idle_timeout_sec = v.proxy_idle_timeout_sec
+      if (v.proxy_udp_enabled && v.proxy_udp_enabled !== 'inherit') ov.proxy_udp_enabled = v.proxy_udp_enabled === 'on'
       await api(`/v1/networks/${enc(network)}/nodes/${enc(node.peer_id)}/config`, {
         method: 'PUT',
         body: JSON.stringify(ov),
@@ -137,10 +137,10 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
             ),
           },
           {
-            key: 'subnets',
-            label: '生效可达网段',
-            children: effective?.reachable_subnets?.length ? (
-              effective.reachable_subnets.map((s) => (
+            key: 'egress',
+            label: '生效出口 CIDR',
+            children: effective?.egress_cidrs?.length ? (
+              effective.egress_cidrs.map((s) => (
                 <Tag key={s} className="mono">
                   {s}
                 </Tag>
@@ -150,12 +150,9 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
             ),
           },
           { key: 'renew', label: '续约间隔', children: `${effective?.renew_interval_sec ?? '—'} 秒` },
-          {
-            key: 'tun',
-            label: 'TUN MTU / MSS',
-            children: `${effective?.tun_mtu ?? '—'} / ${effective?.mss_clamp ? '夹紧' : '不夹紧'}`,
-          },
-          { key: 'dp', label: '数据面', children: effective?.datapath_enabled ? '启用' : '关闭' },
+          { key: 'streams', label: '最大并发流', children: effective?.proxy_max_streams ?? '—' },
+          { key: 'idle', label: '空闲超时', children: `${effective?.proxy_idle_timeout_sec ?? '—'} 秒` },
+          { key: 'udp', label: 'UDP ASSOCIATE', children: effective?.proxy_udp_enabled ? '启用' : '关闭' },
         ]}
       />
       <Typography.Title level={5} style={{ marginTop: 0 }}>
@@ -163,9 +160,9 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
       </Typography.Title>
       <Form form={form} layout="vertical" requiredMark={false}>
         <Form.Item
-          label="可达网段覆盖"
-          name="reachable_subnets"
-          extra="非空时以覆盖值为准（含虚拟段重分配与反伪源基准）"
+          label="出口 CIDR 覆盖"
+          name="egress_cidrs"
+          extra="非空时以覆盖值为准；网关仅允许访问该范围内的目标"
         >
           <Select
             mode="tags"
@@ -178,14 +175,14 @@ export default function NodeConfigDrawer({ network, node, open, onClose, onSaved
         <Form.Item label="续约间隔（秒，1–3600）" name="renew_interval_sec">
           <InputNumber min={1} max={3600} style={{ width: '100%' }} placeholder={`继承 ${effective?.renew_interval_sec ?? ''}`} />
         </Form.Item>
-        <Form.Item label="TUN MTU（576–9000）" name="tun_mtu">
-          <InputNumber min={576} max={9000} style={{ width: '100%' }} placeholder={`继承 ${effective?.tun_mtu ?? ''}`} />
+        <Form.Item label="最大并发流（1–65535）" name="proxy_max_streams">
+          <InputNumber min={1} max={65535} style={{ width: '100%' }} placeholder={`继承 ${effective?.proxy_max_streams ?? ''}`} />
         </Form.Item>
-        <Form.Item label="MSS 夹紧" name="mss_clamp">
+        <Form.Item label="空闲超时（秒，1–86400）" name="proxy_idle_timeout_sec">
+          <InputNumber min={1} max={86400} style={{ width: '100%' }} placeholder={`继承 ${effective?.proxy_idle_timeout_sec ?? ''}`} />
+        </Form.Item>
+        <Form.Item label="UDP ASSOCIATE" name="proxy_udp_enabled">
           <Select options={TRI_OPTIONS} />
-        </Form.Item>
-        <Form.Item label="数据面" name="datapath_enabled" extra="变更数据面开关或 TUN MTU 需重启网关生效">
-          <Select options={[{ value: 'inherit', label: '继承' }, { value: 'on', label: '启用' }, { value: 'off', label: '关闭' }]} />
         </Form.Item>
       </Form>
       </Spin>

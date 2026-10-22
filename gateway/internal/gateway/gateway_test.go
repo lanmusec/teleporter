@@ -17,7 +17,7 @@ tgateway:
   identity_key: /tmp/tgateway.key
   tcenter_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder
-  reachable_subnets:
+  egress_cidrs:
     - 192.168.1.0/24
 `
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
@@ -45,7 +45,7 @@ func TestValidateEnrollmentGate(t *testing.T) {
 		c := DefaultConfig()
 		c.IdentityKey = "/tmp/tgateway.key"
 		c.TcenterEndpoints = []string{"/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder"}
-		c.ReachableSubnets = []string{"192.168.1.0/24"}
+		c.EgressCIDRs = []string{"192.168.1.0/24"}
 		return c
 	}
 

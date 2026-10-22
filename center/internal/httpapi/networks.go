@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/lanmusec/teleporter/center/internal/store"
-	"github.com/lanmusec/teleporter/shared/acl"
+	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 // 网络访问级别：系统管理员 > 网络所有者 > 只读成员。非成员不可见（404）。
@@ -299,36 +299,17 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	})
 
-	mux.HandleFunc("GET /v1/networks/{network}/routes", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /v1/networks/{network}/proxy-acl", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkRead(w, r)
 		if !ok {
 			return
 		}
-		routes, err := s.Routes(r.Context())
+		rules, err := s.ListProxyACL(r.Context())
 		if err != nil {
-			storeErr(w, log, "list routes", err)
+			storeErr(w, log, "list proxy acl", err)
 			return
 		}
-		out := make([]store.Route, 0, len(routes))
-		for _, rt := range routes {
-			if rt.NetworkUID == net.UID {
-				out = append(out, rt)
-			}
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"routes": out})
-	})
-
-	mux.HandleFunc("GET /v1/networks/{network}/acl", func(w http.ResponseWriter, r *http.Request) {
-		net, _, ok := a.requireNetworkRead(w, r)
-		if !ok {
-			return
-		}
-		rules, err := s.ListACL(r.Context())
-		if err != nil {
-			storeErr(w, log, "list acl", err)
-			return
-		}
-		out := make([]acl.Rule, 0, len(rules))
+		out := make([]proxyacl.Rule, 0, len(rules))
 		for _, rule := range rules {
 			if rule.NetworkUID == net.UID {
 				out = append(out, rule)
@@ -337,18 +318,18 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		writeJSON(w, http.StatusOK, map[string]any{"rules": out})
 	})
 
-	mux.HandleFunc("POST /v1/networks/{network}/acl", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /v1/networks/{network}/proxy-acl", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkWrite(w, r)
 		if !ok {
 			return
 		}
-		var rule acl.Rule
-		if err := json.NewDecoder(r.Body).Decode(&rule); err != nil {
+		var rule proxyacl.Rule
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8192)).Decode(&rule); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
 			return
 		}
 		if rule.ID != 0 {
-			existing, found := findRule(r.Context(), s, rule.ID)
+			existing, found := findProxyRule(r.Context(), s, rule.ID)
 			if !found || existing.NetworkUID != net.UID {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
 				return
@@ -359,25 +340,28 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 			return
 		}
-		saved, rev, err := s.PutACL(r.Context(), rule)
+		saved, rev, err := s.PutProxyACL(r.Context(), rule)
 		if errors.Is(err, store.ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
 			return
 		}
 		if err != nil {
-			storeErr(w, log, "put acl", err)
+			storeErr(w, log, "put proxy acl", err)
 			return
 		}
-		a.audit(r, "acl.put", fmt.Sprintf("acl:%d", saved.ID), map[string]any{
+		a.audit(r, "proxy_acl.put", fmt.Sprintf("proxy_acl:%d", saved.ID), map[string]any{
 			"network": net.ID, "network_uid": net.UID,
-			"source_vnet": saved.SourceVNet, "dest_vnet": saved.DestVNet,
-			"protocol": saved.Protocol, "ports": saved.Ports, "revision": rev,
+			"dest_cidr": saved.DestCIDR, "protocol": saved.Protocol,
+			"ports": saved.Ports, "enabled": saved.Enabled, "revision": rev,
 		})
-		log.Info("acl rule saved", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", saved.ID, "source_vnet", saved.SourceVNet, "dest_vnet", saved.DestVNet, "protocol", saved.Protocol, "ports", saved.Ports, "revision", rev)
+		log.Info("proxy acl rule saved",
+			"user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", saved.ID,
+			"dest_cidr", saved.DestCIDR, "protocol", saved.Protocol, "ports", saved.Ports,
+			"enabled", saved.Enabled, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"rule": saved, "revision": rev})
 	})
 
-	mux.HandleFunc("DELETE /v1/networks/{network}/acl/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("DELETE /v1/networks/{network}/proxy-acl/{id}", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkWrite(w, r)
 		if !ok {
 			return
@@ -387,72 +371,20 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid id"})
 			return
 		}
-		existing, found := findRule(r.Context(), s, id)
+		existing, found := findProxyRule(r.Context(), s, id)
 		if !found || existing.NetworkUID != net.UID {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "rule not found"})
 			return
 		}
-		rev, err := s.DeleteACL(r.Context(), id)
+		rev, err := s.DeleteProxyACL(r.Context(), id)
 		if err != nil {
-			storeErr(w, log, "delete acl", err)
+			storeErr(w, log, "delete proxy acl", err)
 			return
 		}
-		a.audit(r, "acl.delete", fmt.Sprintf("acl:%d", id),
+		a.audit(r, "proxy_acl.delete", fmt.Sprintf("proxy_acl:%d", id),
 			map[string]any{"network": net.ID, "network_uid": net.UID, "revision": rev})
-		log.Info("acl rule deleted", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", id, "revision", rev)
+		log.Info("proxy acl rule deleted", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "id", id, "revision", rev)
 		writeJSON(w, http.StatusOK, map[string]any{"deleted": id, "revision": rev})
-	})
-
-	// 互信便捷入口：一次调用生成两个方向的规则；支持通配符 "*"。
-	mux.HandleFunc("POST /v1/networks/{network}/acl/trust", func(w http.ResponseWriter, r *http.Request) {
-		net, _, ok := a.requireNetworkWrite(w, r)
-		if !ok {
-			return
-		}
-		var req struct {
-			VnetA    string `json:"vnet_a"`
-			VnetB    string `json:"vnet_b"`
-			Protocol string `json:"protocol"`
-			Ports    string `json:"ports"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: " + err.Error()})
-			return
-		}
-		if req.Protocol == "" {
-			req.Protocol = "any"
-		}
-		forward := acl.Rule{NetworkUID: net.UID, SourceVNet: req.VnetA, DestVNet: req.VnetB, Protocol: req.Protocol, Ports: req.Ports}
-		if err := forward.Validate(); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-
-		rules := []acl.Rule{forward}
-		if req.VnetA != req.VnetB {
-			rules = append(rules, forward.Reversed())
-		}
-		var saved []acl.Rule
-		var rev uint64
-		for _, rule := range rules {
-			s2, r2, err := s.PutACL(r.Context(), rule)
-			if err != nil {
-				storeErr(w, log, "put acl (trust)", err)
-				return
-			}
-			saved = append(saved, s2)
-			rev = r2
-		}
-		a.audit(r, "acl.trust", "network:"+net.ID, map[string]any{
-			"network_uid": net.UID, "vnet_a": req.VnetA, "vnet_b": req.VnetB,
-			"protocol": req.Protocol, "ports": req.Ports, "rules": len(saved),
-		})
-		log.Info("acl trust saved",
-			"user", userOf(r),
-			"network", net.ID, "network_uid", net.UID,
-			"vnet_a", req.VnetA, "vnet_b", req.VnetB,
-			"protocol", req.Protocol, "ports", req.Ports, "rules", len(saved), "revision", rev)
-		writeJSON(w, http.StatusOK, map[string]any{"rules": saved, "revision": rev})
 	})
 
 	// 吊销：删 known_peers + 节点记录（再入网须新 token）。
@@ -569,8 +501,10 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		log.Info("network config updated",
 			"user", userOf(r),
 			"network", net.ID, "network_uid", net.UID, "config_revision", rev,
-			"renew_interval_sec", cfg.RenewIntervalSec, "tun_mtu", cfg.TunMTU,
-			"mss_clamp", cfg.MSSClamp, "datapath_enabled", cfg.DatapathEnabled)
+			"renew_interval_sec", cfg.RenewIntervalSec,
+			"proxy_max_streams", cfg.ProxyMaxStreams,
+			"proxy_idle_timeout_sec", cfg.ProxyIdleTimeoutSec,
+			"proxy_udp_enabled", cfg.ProxyUDPEnabled)
 		writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "config_revision": rev})
 	})
 
@@ -588,11 +522,11 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "get node config", err)
 			return
 		}
-		var recordSubnets []string
+		var recordEgress []string
 		if node, nerr := s.GetNode(r.Context(), peerID); nerr == nil && node.NetworkUID == net.UID {
-			recordSubnets = node.ReachableSubnets
+			recordEgress = node.EgressCIDRs
 		}
-		eff := store.MergeNodeConfig(net.DefaultConfig, ov, recordSubnets)
+		eff := store.MergeNodeConfig(net.DefaultConfig, ov, recordEgress)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"effective":       eff,
 			"override":        ov,
@@ -656,8 +590,8 @@ func validateNodeConfig(c store.NodeConfig) error {
 	if c.RenewIntervalSec == 0 || c.RenewIntervalSec > 3600 {
 		return errors.New("renew_interval_sec: must be in [1, 3600]")
 	}
-	if c.TunMTU < 576 || c.TunMTU > 9000 {
-		return errors.New("tun_mtu: must be in [576, 9000]")
+	if err := validateProxyConfig(c.ProxyMaxStreams, c.ProxyIdleTimeoutSec); err != nil {
+		return err
 	}
 	if c.MaxReservations == 0 {
 		return errors.New("max_reservations: must be positive")
@@ -668,18 +602,27 @@ func validateNodeConfig(c store.NodeConfig) error {
 	if c.CircuitDataBytes == 0 {
 		return errors.New("circuit_data_bytes: must be positive")
 	}
-	return validateSubnets(c.ReachableSubnets)
+	return validateCIDRs("egress_cidrs", c.EgressCIDRs)
 }
 
 func validateNodeConfigOverride(ov store.NodeConfigOverride) error {
-	if err := validateSubnets(ov.ReachableSubnets); err != nil {
+	if err := validateCIDRs("egress_cidrs", ov.EgressCIDRs); err != nil {
 		return err
 	}
 	if ov.RenewIntervalSec != nil && (*ov.RenewIntervalSec == 0 || *ov.RenewIntervalSec > 3600) {
 		return errors.New("renew_interval_sec: must be in [1, 3600]")
 	}
-	if ov.TunMTU != nil && (*ov.TunMTU < 576 || *ov.TunMTU > 9000) {
-		return errors.New("tun_mtu: must be in [576, 9000]")
+	if ov.ProxyMaxStreams != nil || ov.ProxyIdleTimeoutSec != nil {
+		maxStreams, idle := uint32(1), uint32(1)
+		if ov.ProxyMaxStreams != nil {
+			maxStreams = *ov.ProxyMaxStreams
+		}
+		if ov.ProxyIdleTimeoutSec != nil {
+			idle = *ov.ProxyIdleTimeoutSec
+		}
+		if err := validateProxyConfig(maxStreams, idle); err != nil {
+			return err
+		}
 	}
 	if ov.MaxReservations != nil && *ov.MaxReservations == 0 {
 		return errors.New("max_reservations: must be positive")
@@ -693,24 +636,34 @@ func validateNodeConfigOverride(ov store.NodeConfigOverride) error {
 	return nil
 }
 
-func validateSubnets(list []string) error {
+func validateProxyConfig(maxStreams, idleTimeoutSec uint32) error {
+	if maxStreams == 0 || maxStreams > 65535 {
+		return errors.New("proxy_max_streams: must be in [1, 65535]")
+	}
+	if idleTimeoutSec == 0 || idleTimeoutSec > 86400 {
+		return errors.New("proxy_idle_timeout_sec: must be in [1, 86400]")
+	}
+	return nil
+}
+
+func validateCIDRs(field string, list []string) error {
 	for _, sstr := range list {
 		if _, _, err := net.ParseCIDR(sstr); err != nil {
-			return fmt.Errorf("reachable_subnets: invalid CIDR %q", sstr)
+			return fmt.Errorf("%s: invalid CIDR %q", field, sstr)
 		}
 	}
 	return nil
 }
 
-func findRule(ctx context.Context, s store.Store, id uint64) (acl.Rule, bool) {
-	rules, err := s.ListACL(ctx)
+func findProxyRule(ctx context.Context, s store.Store, id uint64) (proxyacl.Rule, bool) {
+	rules, err := s.ListProxyACL(ctx)
 	if err != nil {
-		return acl.Rule{}, false
+		return proxyacl.Rule{}, false
 	}
 	for _, r := range rules {
 		if r.ID == id {
 			return r, true
 		}
 	}
-	return acl.Rule{}, false
+	return proxyacl.Rule{}, false
 }

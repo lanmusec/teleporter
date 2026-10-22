@@ -79,6 +79,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerUserRoutes(mux, authState, log)
 	registerNetworkRoutes(mux, authState, log)
 	registerMemberRoutes(mux, authState, log)
+	registerDeviceRoutes(mux, authState, log)
 	registerAuditRoutes(mux, authState, log)
 
 	// —— 中继（列表登录可见；配置仅管理员）——

@@ -555,7 +555,7 @@ tgateway:
   listen: [$EFFECTIVE_LISTEN]
   identity_key: $STATE_DIR/tgateway.key
   tcenter_endpoints: [$REGISTRY]
-  reachable_subnets: [$SUBNETS_YAML]
+  egress_cidrs: [$SUBNETS_YAML]
   tun: {name: $EFFECTIVE_TUN}
   state_cache: $STATE_CACHE
   metrics_listen: 127.0.0.1:9102

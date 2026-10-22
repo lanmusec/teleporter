@@ -1455,6 +1455,7 @@ type LookupPeerResp struct {
 	RelayAddrs       []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
 	ReachableSubnets []string               `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
 	Vnets            []*VnetAssignment      `protobuf:"bytes,5,rep,name=vnets,proto3" json:"vnets,omitempty"`
+	EgressCidrs      []string               `protobuf:"bytes,6,rep,name=egress_cidrs,json=egressCidrs,proto3" json:"egress_cidrs,omitempty"`
 	unknownFields    protoimpl.UnknownFields
 	sizeCache        protoimpl.SizeCache
 }
@@ -1520,6 +1521,13 @@ func (x *LookupPeerResp) GetReachableSubnets() []string {
 func (x *LookupPeerResp) GetVnets() []*VnetAssignment {
 	if x != nil {
 		return x.Vnets
+	}
+	return nil
+}
+
+func (x *LookupPeerResp) GetEgressCidrs() []string {
+	if x != nil {
+		return x.EgressCidrs
 	}
 	return nil
 }
@@ -1899,14 +1907,15 @@ const file_registry_proto_rawDesc = "" +
 	"\tRenewResp\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\"(\n" +
 	"\rLookupPeerReq\x12\x17\n" +
-	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"\xcb\x01\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\"\xee\x01\n" +
 	"\x0eLookupPeerResp\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x1f\n" +
 	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12<\n" +
-	"\x05vnets\x18\x05 \x03(\v2&.teleporter.registry.v1.VnetAssignmentR\x05vnets\"y\n" +
+	"\x05vnets\x18\x05 \x03(\v2&.teleporter.registry.v1.VnetAssignmentR\x05vnets\x12!\n" +
+	"\fegress_cidrs\x18\x06 \x03(\tR\vegressCidrs\"y\n" +
 	"\x05Relay\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x16\n" +
