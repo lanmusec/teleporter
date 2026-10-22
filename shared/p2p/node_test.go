@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
@@ -32,6 +33,39 @@ func newTestNode(t *testing.T, keyPath string, addrs []string, pskPath string) *
 	}
 	t.Cleanup(func() { n.Close() })
 	return n
+}
+
+func TestInMemoryIdentity(t *testing.T) {
+	priv, _, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	want, err := peer.IDFromPrivateKey(priv)
+	if err != nil {
+		t.Fatalf("peer id: %v", err)
+	}
+	keyPath := filepath.Join(t.TempDir(), "unused.key")
+	n, err := New(Options{
+		IdentityKey:     priv,
+		IdentityKeyPath: keyPath,
+		Logger:          slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatalf("create node: %v", err)
+	}
+	defer n.Close()
+	if n.Host.ID() != want {
+		t.Fatalf("peer id = %s, want %s", n.Host.ID(), want)
+	}
+	if _, err := os.Stat(keyPath); !os.IsNotExist(err) {
+		t.Fatalf("in-memory identity must not touch key file: %v", err)
+	}
+}
+
+func TestMissingIdentityRejected(t *testing.T) {
+	if _, err := New(Options{}); err == nil {
+		t.Fatal("expected error without identity key or path")
+	}
 }
 
 func TestIdentityPersistence(t *testing.T) {

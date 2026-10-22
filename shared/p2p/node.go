@@ -11,6 +11,7 @@ import (
 
 	"github.com/libp2p/go-libp2p"
 	"github.com/libp2p/go-libp2p/core/connmgr"
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/pnet"
@@ -22,7 +23,10 @@ import (
 )
 
 type Options struct {
-	IdentityKeyPath   string
+	IdentityKeyPath string
+	// IdentityKey 是内存中的 libp2p 私钥（PC engine unlock 时注入），
+	// 设置后优先于 IdentityKeyPath，不读写磁盘。
+	IdentityKey       crypto.PrivKey
 	ListenAddrs       []string
 	PrivateNetworkKey string
 	Logger            *slog.Logger
@@ -41,9 +45,16 @@ type Node struct {
 }
 
 func New(opts Options) (*Node, error) {
-	priv, err := LoadOrCreateIdentity(opts.IdentityKeyPath)
-	if err != nil {
-		return nil, err
+	priv := opts.IdentityKey
+	if priv == nil {
+		if opts.IdentityKeyPath == "" {
+			return nil, fmt.Errorf("p2p: identity key or identity key path is required")
+		}
+		var err error
+		priv, err = LoadOrCreateIdentity(opts.IdentityKeyPath)
+		if err != nil {
+			return nil, err
+		}
 	}
 	psk, err := LoadPSK(opts.PrivateNetworkKey)
 	if err != nil {

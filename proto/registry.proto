@@ -53,12 +53,18 @@ message RegisterReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
   repeated string relay_addrs = 3;
+  // 兼容期保留；代理模式网关改用 egress_cidrs。
   repeated string reachable_subnets = 4;
   string version = 5;
   // 旧的自报组网字段已移除（归属由 enroll_token / known_peers 决定）。
   reserved 6;
   // 首次入网令牌（tp-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
   string enroll_token = 7;
+  // 代理模式：网关可出口的 CIDR（取代 reachable_subnets）。
+  repeated string egress_cidrs = 8;
+  bool proxy_enabled = 9;
+  // 代理协议名，如 /teleporter/proxy/1.0.0。
+  string proxy_protocol = 10;
 }
 
 message RegisterResp {
@@ -69,6 +75,11 @@ message RegisterResp {
   string network = 5;
   // 中心下发的完整业务配置（网络默认 ⊕ 节点覆盖）；网关直接采用，本地无业务兜底。
   NodeConfig config = 6;
+  // libp2p 公钥（marshaled），用于验证设备凭据的中心签名。
+  bytes center_public_key = 7;
+  bool proxy_enabled = 8;
+  repeated ProxyAclRule proxy_acl = 9;
+  DeviceRevocations device_revocations = 10;
 }
 
 // NodeConfig 是中心下发的节点/中继业务配置（始终为合成后的完整值）。
@@ -86,6 +97,16 @@ message NodeConfig {
   uint32 max_reservations = 9;
   uint32 circuit_duration_sec = 10;
   uint64 circuit_data_bytes = 11;
+  // 代理模式：中心权威的出口 CIDR；取代 reachable_subnets（字段 3 待 M1 预留）。
+  repeated string egress_cidrs = 12;
+  ProxyConfig proxy = 13;
+}
+
+// ProxyConfig 是代理模式的资源与能力参数（中心下发给网关）。
+message ProxyConfig {
+  uint32 max_streams = 1;
+  uint32 idle_timeout_sec = 2;
+  bool udp_enabled = 3;
 }
 
 // ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
@@ -109,6 +130,25 @@ message SyncResp {
   string network = 4;
   // 运行期热更：与路由/ACL 共用既有 revision 同步通道。
   NodeConfig config = 5;
+  bytes center_public_key = 6;
+  repeated ProxyAclRule proxy_acl = 7;
+  DeviceRevocations device_revocations = 8;
+}
+
+// ProxyAclRule 是代理模式的目标型规则（默认拒绝）：目标 CIDR + tcp/udp + 端口。
+message ProxyAclRule {
+  uint64 id = 1;
+  uint64 network_uid = 2;
+  string dest_cidr = 3;
+  string protocol = 4; // tcp | udp
+  string ports = 5;    // "443"、"8000-9000,53"，空 = 任意端口
+  bool enabled = 6;
+}
+
+// DeviceRevocations 是设备撤销快照：epoch 单调递增，设备列表为当前全部已撤销设备。
+message DeviceRevocations {
+  uint64 epoch = 1;
+  repeated uint64 device_ids = 2;
 }
 
 message RenewReq {

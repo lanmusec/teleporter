@@ -31,10 +31,15 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: center/console/package-lock.json
+          cache-dependency-path: |
+            center/console/package-lock.json
+            client-pc/electron/package-lock.json
       - name: Console test/build
         working-directory: center/console
         run: npm ci && npm test && npm run build
+      - name: Electron IPC test/typecheck
+        working-directory: client-pc/electron
+        run: npm ci && npm test && npm run typecheck
       - name: Vet
         run: make vet
       - name: Layout boundaries

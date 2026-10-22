@@ -1,0 +1,122 @@
+syntax = "proto3";
+
+package teleporter.client.v1;
+
+option go_package = "github.com/lanmusec/teleporter/proto;protocol";
+
+// PC 客户端注册/续签协议：一个流处理一次请求/响应，varint 长度前缀（go-msgio）封帧。
+// 协议 ID：/teleporter/client/1.0.0
+// 密码只出现在 Enroll；Refresh/Discover 使用设备凭据 + 设备私钥签名。
+
+message ClientRequest {
+  oneof kind {
+    EnrollRequest enroll = 1;
+    RefreshRequest refresh = 2;
+    DiscoverRequest discover = 3;
+  }
+}
+
+message ClientResponse {
+  oneof kind {
+    EnrollResponse enroll = 1;
+    RefreshResponse refresh = 2;
+    DiscoverResponse discover = 3;
+    ClientError error = 15;
+  }
+}
+
+// DeviceCredential 由中心 Ed25519 签名；signature 覆盖除自身外的全部字段
+// （shared/devicecred 的确定性编码）。
+message DeviceCredential {
+  uint64 device_id = 1;
+  uint64 user_id = 2;
+  bytes peer_id = 3;
+  repeated uint64 networks = 4;
+  uint64 policy_revision = 5;
+  int64 issued_at = 6;
+  int64 expires_at = 7;
+  bytes signature = 8;
+}
+
+message EnrollRequest {
+  string username = 1;
+  string password = 2;
+  string device_name = 3;
+  string platform = 4;
+  // libp2p 设备身份；device_public_key 必须能推导出 peer_id。
+  bytes peer_id = 5;
+  bytes device_public_key = 6;
+}
+
+message EnrollResponse {
+  DeviceCredential credential = 1;
+  repeated NetworkInfo networks = 2;
+  repeated GatewayInfo gateways = 3;
+  // 中心 libp2p 公钥（marshaled），用于验证设备凭据签名。
+  bytes center_public_key = 4;
+  uint32 renew_interval_sec = 5;
+}
+
+// DeviceAuth 证明设备私钥持有：signature 覆盖 action、audience（中心或网关
+// PeerID）、timestamp 与凭据编码（shared/devicecred.SignAuth）。
+message DeviceAuth {
+  bytes credential = 1;
+  int64 timestamp = 2;
+  bytes signature = 3;
+}
+
+message RefreshRequest {
+  DeviceAuth auth = 1;
+}
+
+message RefreshResponse {
+  DeviceCredential credential = 1;
+  repeated NetworkInfo networks = 2;
+  repeated GatewayInfo gateways = 3;
+  uint32 renew_interval_sec = 4;
+}
+
+message DiscoverRequest {
+  DeviceAuth auth = 1;
+}
+
+message DiscoverResponse {
+  repeated NetworkInfo networks = 1;
+  repeated GatewayInfo gateways = 2;
+}
+
+message NetworkInfo {
+  uint64 uid = 1;
+  // 全局唯一 slug，用于显示；uid 是稳定标识。
+  string id = 2;
+  string name = 3;
+  uint64 policy_revision = 4;
+}
+
+message GatewayInfo {
+  uint64 network_uid = 1;
+  bytes peer_id = 2;
+  repeated string addrs = 3;
+  repeated string relay_addrs = 4;
+  // 网关可出口的 CIDR；客户端据此为 IP 目标选择网关。
+  repeated string egress_cidrs = 5;
+  string version = 6;
+  bool proxy_enabled = 7;
+}
+
+message ClientError {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_INVALID_CREDENTIALS = 1;
+    CODE_ACCOUNT_LOCKED = 2;
+    CODE_RATE_LIMITED = 3;
+    CODE_DEVICE_CONFLICT = 4;
+    CODE_UNAUTHORIZED = 5;
+    CODE_CREDENTIAL_EXPIRED = 6;
+    CODE_DEVICE_REVOKED = 7;
+    CODE_INVALID_REQUEST = 8;
+    CODE_INTERNAL = 9;
+  }
+  Code code = 1;
+  string message = 2;
+}

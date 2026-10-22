@@ -504,14 +504,20 @@ func (x *Route) GetPeerId() []byte {
 }
 
 type RegisterReq struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	PeerId           []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
-	Addrs            []string               `protobuf:"bytes,2,rep,name=addrs,proto3" json:"addrs,omitempty"`
-	RelayAddrs       []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
-	ReachableSubnets []string               `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
-	Version          string                 `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
+	state      protoimpl.MessageState `protogen:"open.v1"`
+	PeerId     []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Addrs      []string               `protobuf:"bytes,2,rep,name=addrs,proto3" json:"addrs,omitempty"`
+	RelayAddrs []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
+	// 兼容期保留；代理模式网关改用 egress_cidrs。
+	ReachableSubnets []string `protobuf:"bytes,4,rep,name=reachable_subnets,json=reachableSubnets,proto3" json:"reachable_subnets,omitempty"`
+	Version          string   `protobuf:"bytes,5,opt,name=version,proto3" json:"version,omitempty"`
 	// 首次入网令牌（tp-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
-	EnrollToken   string `protobuf:"bytes,7,opt,name=enroll_token,json=enrollToken,proto3" json:"enroll_token,omitempty"`
+	EnrollToken string `protobuf:"bytes,7,opt,name=enroll_token,json=enrollToken,proto3" json:"enroll_token,omitempty"`
+	// 代理模式：网关可出口的 CIDR（取代 reachable_subnets）。
+	EgressCidrs  []string `protobuf:"bytes,8,rep,name=egress_cidrs,json=egressCidrs,proto3" json:"egress_cidrs,omitempty"`
+	ProxyEnabled bool     `protobuf:"varint,9,opt,name=proxy_enabled,json=proxyEnabled,proto3" json:"proxy_enabled,omitempty"`
+	// 代理协议名，如 /teleporter/proxy/1.0.0。
+	ProxyProtocol string `protobuf:"bytes,10,opt,name=proxy_protocol,json=proxyProtocol,proto3" json:"proxy_protocol,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -588,6 +594,27 @@ func (x *RegisterReq) GetEnrollToken() string {
 	return ""
 }
 
+func (x *RegisterReq) GetEgressCidrs() []string {
+	if x != nil {
+		return x.EgressCidrs
+	}
+	return nil
+}
+
+func (x *RegisterReq) GetProxyEnabled() bool {
+	if x != nil {
+		return x.ProxyEnabled
+	}
+	return false
+}
+
+func (x *RegisterReq) GetProxyProtocol() string {
+	if x != nil {
+		return x.ProxyProtocol
+	}
+	return ""
+}
+
 type RegisterResp struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	Vnets    []*VnetAssignment      `protobuf:"bytes,1,rep,name=vnets,proto3" json:"vnets,omitempty"`
@@ -596,9 +623,14 @@ type RegisterResp struct {
 	Acl      []*AclRule             `protobuf:"bytes,4,rep,name=acl,proto3" json:"acl,omitempty"`
 	Network  string                 `protobuf:"bytes,5,opt,name=network,proto3" json:"network,omitempty"`
 	// 中心下发的完整业务配置（网络默认 ⊕ 节点覆盖）；网关直接采用，本地无业务兜底。
-	Config        *NodeConfig `protobuf:"bytes,6,opt,name=config,proto3" json:"config,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Config *NodeConfig `protobuf:"bytes,6,opt,name=config,proto3" json:"config,omitempty"`
+	// libp2p 公钥（marshaled），用于验证设备凭据的中心签名。
+	CenterPublicKey   []byte             `protobuf:"bytes,7,opt,name=center_public_key,json=centerPublicKey,proto3" json:"center_public_key,omitempty"`
+	ProxyEnabled      bool               `protobuf:"varint,8,opt,name=proxy_enabled,json=proxyEnabled,proto3" json:"proxy_enabled,omitempty"`
+	ProxyAcl          []*ProxyAclRule    `protobuf:"bytes,9,rep,name=proxy_acl,json=proxyAcl,proto3" json:"proxy_acl,omitempty"`
+	DeviceRevocations *DeviceRevocations `protobuf:"bytes,10,opt,name=device_revocations,json=deviceRevocations,proto3" json:"device_revocations,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *RegisterResp) Reset() {
@@ -673,6 +705,34 @@ func (x *RegisterResp) GetConfig() *NodeConfig {
 	return nil
 }
 
+func (x *RegisterResp) GetCenterPublicKey() []byte {
+	if x != nil {
+		return x.CenterPublicKey
+	}
+	return nil
+}
+
+func (x *RegisterResp) GetProxyEnabled() bool {
+	if x != nil {
+		return x.ProxyEnabled
+	}
+	return false
+}
+
+func (x *RegisterResp) GetProxyAcl() []*ProxyAclRule {
+	if x != nil {
+		return x.ProxyAcl
+	}
+	return nil
+}
+
+func (x *RegisterResp) GetDeviceRevocations() *DeviceRevocations {
+	if x != nil {
+		return x.DeviceRevocations
+	}
+	return nil
+}
+
 // NodeConfig 是中心下发的节点/中继业务配置（始终为合成后的完整值）。
 // config_revision 单调递增（网络默认与节点覆盖任一变更即变化），供"是否落后"指示。
 type NodeConfig struct {
@@ -689,8 +749,11 @@ type NodeConfig struct {
 	MaxReservations    uint32 `protobuf:"varint,9,opt,name=max_reservations,json=maxReservations,proto3" json:"max_reservations,omitempty"`
 	CircuitDurationSec uint32 `protobuf:"varint,10,opt,name=circuit_duration_sec,json=circuitDurationSec,proto3" json:"circuit_duration_sec,omitempty"`
 	CircuitDataBytes   uint64 `protobuf:"varint,11,opt,name=circuit_data_bytes,json=circuitDataBytes,proto3" json:"circuit_data_bytes,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// 代理模式：中心权威的出口 CIDR；取代 reachable_subnets（字段 3 待 M1 预留）。
+	EgressCidrs   []string     `protobuf:"bytes,12,rep,name=egress_cidrs,json=egressCidrs,proto3" json:"egress_cidrs,omitempty"`
+	Proxy         *ProxyConfig `protobuf:"bytes,13,opt,name=proxy,proto3" json:"proxy,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *NodeConfig) Reset() {
@@ -800,6 +863,81 @@ func (x *NodeConfig) GetCircuitDataBytes() uint64 {
 	return 0
 }
 
+func (x *NodeConfig) GetEgressCidrs() []string {
+	if x != nil {
+		return x.EgressCidrs
+	}
+	return nil
+}
+
+func (x *NodeConfig) GetProxy() *ProxyConfig {
+	if x != nil {
+		return x.Proxy
+	}
+	return nil
+}
+
+// ProxyConfig 是代理模式的资源与能力参数（中心下发给网关）。
+type ProxyConfig struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	MaxStreams     uint32                 `protobuf:"varint,1,opt,name=max_streams,json=maxStreams,proto3" json:"max_streams,omitempty"`
+	IdleTimeoutSec uint32                 `protobuf:"varint,2,opt,name=idle_timeout_sec,json=idleTimeoutSec,proto3" json:"idle_timeout_sec,omitempty"`
+	UdpEnabled     bool                   `protobuf:"varint,3,opt,name=udp_enabled,json=udpEnabled,proto3" json:"udp_enabled,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *ProxyConfig) Reset() {
+	*x = ProxyConfig{}
+	mi := &file_registry_proto_msgTypes[8]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyConfig) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyConfig) ProtoMessage() {}
+
+func (x *ProxyConfig) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[8]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyConfig.ProtoReflect.Descriptor instead.
+func (*ProxyConfig) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{8}
+}
+
+func (x *ProxyConfig) GetMaxStreams() uint32 {
+	if x != nil {
+		return x.MaxStreams
+	}
+	return 0
+}
+
+func (x *ProxyConfig) GetIdleTimeoutSec() uint32 {
+	if x != nil {
+		return x.IdleTimeoutSec
+	}
+	return 0
+}
+
+func (x *ProxyConfig) GetUdpEnabled() bool {
+	if x != nil {
+		return x.UdpEnabled
+	}
+	return false
+}
+
 // ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
 // 两个方向分别授权（A->B 与 B->A 各需规则）。
 type AclRule struct {
@@ -815,7 +953,7 @@ type AclRule struct {
 
 func (x *AclRule) Reset() {
 	*x = AclRule{}
-	mi := &file_registry_proto_msgTypes[8]
+	mi := &file_registry_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -827,7 +965,7 @@ func (x *AclRule) String() string {
 func (*AclRule) ProtoMessage() {}
 
 func (x *AclRule) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[8]
+	mi := &file_registry_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -840,7 +978,7 @@ func (x *AclRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AclRule.ProtoReflect.Descriptor instead.
 func (*AclRule) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{8}
+	return file_registry_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *AclRule) GetId() uint64 {
@@ -887,7 +1025,7 @@ type SyncReq struct {
 
 func (x *SyncReq) Reset() {
 	*x = SyncReq{}
-	mi := &file_registry_proto_msgTypes[9]
+	mi := &file_registry_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -899,7 +1037,7 @@ func (x *SyncReq) String() string {
 func (*SyncReq) ProtoMessage() {}
 
 func (x *SyncReq) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[9]
+	mi := &file_registry_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -912,7 +1050,7 @@ func (x *SyncReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncReq.ProtoReflect.Descriptor instead.
 func (*SyncReq) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{9}
+	return file_registry_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *SyncReq) GetSinceRevision() uint64 {
@@ -929,14 +1067,17 @@ type SyncResp struct {
 	Acl      []*AclRule             `protobuf:"bytes,3,rep,name=acl,proto3" json:"acl,omitempty"`
 	Network  string                 `protobuf:"bytes,4,opt,name=network,proto3" json:"network,omitempty"`
 	// 运行期热更：与路由/ACL 共用既有 revision 同步通道。
-	Config        *NodeConfig `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Config            *NodeConfig        `protobuf:"bytes,5,opt,name=config,proto3" json:"config,omitempty"`
+	CenterPublicKey   []byte             `protobuf:"bytes,6,opt,name=center_public_key,json=centerPublicKey,proto3" json:"center_public_key,omitempty"`
+	ProxyAcl          []*ProxyAclRule    `protobuf:"bytes,7,rep,name=proxy_acl,json=proxyAcl,proto3" json:"proxy_acl,omitempty"`
+	DeviceRevocations *DeviceRevocations `protobuf:"bytes,8,opt,name=device_revocations,json=deviceRevocations,proto3" json:"device_revocations,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *SyncResp) Reset() {
 	*x = SyncResp{}
-	mi := &file_registry_proto_msgTypes[10]
+	mi := &file_registry_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -948,7 +1089,7 @@ func (x *SyncResp) String() string {
 func (*SyncResp) ProtoMessage() {}
 
 func (x *SyncResp) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[10]
+	mi := &file_registry_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -961,7 +1102,7 @@ func (x *SyncResp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SyncResp.ProtoReflect.Descriptor instead.
 func (*SyncResp) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{10}
+	return file_registry_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *SyncResp) GetRevision() uint64 {
@@ -999,6 +1140,165 @@ func (x *SyncResp) GetConfig() *NodeConfig {
 	return nil
 }
 
+func (x *SyncResp) GetCenterPublicKey() []byte {
+	if x != nil {
+		return x.CenterPublicKey
+	}
+	return nil
+}
+
+func (x *SyncResp) GetProxyAcl() []*ProxyAclRule {
+	if x != nil {
+		return x.ProxyAcl
+	}
+	return nil
+}
+
+func (x *SyncResp) GetDeviceRevocations() *DeviceRevocations {
+	if x != nil {
+		return x.DeviceRevocations
+	}
+	return nil
+}
+
+// ProxyAclRule 是代理模式的目标型规则（默认拒绝）：目标 CIDR + tcp/udp + 端口。
+type ProxyAclRule struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Id            uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	NetworkUid    uint64                 `protobuf:"varint,2,opt,name=network_uid,json=networkUid,proto3" json:"network_uid,omitempty"`
+	DestCidr      string                 `protobuf:"bytes,3,opt,name=dest_cidr,json=destCidr,proto3" json:"dest_cidr,omitempty"`
+	Protocol      string                 `protobuf:"bytes,4,opt,name=protocol,proto3" json:"protocol,omitempty"` // tcp | udp
+	Ports         string                 `protobuf:"bytes,5,opt,name=ports,proto3" json:"ports,omitempty"`       // "443"、"8000-9000,53"，空 = 任意端口
+	Enabled       bool                   `protobuf:"varint,6,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ProxyAclRule) Reset() {
+	*x = ProxyAclRule{}
+	mi := &file_registry_proto_msgTypes[12]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ProxyAclRule) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ProxyAclRule) ProtoMessage() {}
+
+func (x *ProxyAclRule) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[12]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ProxyAclRule.ProtoReflect.Descriptor instead.
+func (*ProxyAclRule) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{12}
+}
+
+func (x *ProxyAclRule) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *ProxyAclRule) GetNetworkUid() uint64 {
+	if x != nil {
+		return x.NetworkUid
+	}
+	return 0
+}
+
+func (x *ProxyAclRule) GetDestCidr() string {
+	if x != nil {
+		return x.DestCidr
+	}
+	return ""
+}
+
+func (x *ProxyAclRule) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *ProxyAclRule) GetPorts() string {
+	if x != nil {
+		return x.Ports
+	}
+	return ""
+}
+
+func (x *ProxyAclRule) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
+// DeviceRevocations 是设备撤销快照：epoch 单调递增，设备列表为当前全部已撤销设备。
+type DeviceRevocations struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Epoch         uint64                 `protobuf:"varint,1,opt,name=epoch,proto3" json:"epoch,omitempty"`
+	DeviceIds     []uint64               `protobuf:"varint,2,rep,packed,name=device_ids,json=deviceIds,proto3" json:"device_ids,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *DeviceRevocations) Reset() {
+	*x = DeviceRevocations{}
+	mi := &file_registry_proto_msgTypes[13]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *DeviceRevocations) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*DeviceRevocations) ProtoMessage() {}
+
+func (x *DeviceRevocations) ProtoReflect() protoreflect.Message {
+	mi := &file_registry_proto_msgTypes[13]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use DeviceRevocations.ProtoReflect.Descriptor instead.
+func (*DeviceRevocations) Descriptor() ([]byte, []int) {
+	return file_registry_proto_rawDescGZIP(), []int{13}
+}
+
+func (x *DeviceRevocations) GetEpoch() uint64 {
+	if x != nil {
+		return x.Epoch
+	}
+	return 0
+}
+
+func (x *DeviceRevocations) GetDeviceIds() []uint64 {
+	if x != nil {
+		return x.DeviceIds
+	}
+	return nil
+}
+
 type RenewReq struct {
 	state  protoimpl.MessageState `protogen:"open.v1"`
 	PeerId []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
@@ -1011,7 +1311,7 @@ type RenewReq struct {
 
 func (x *RenewReq) Reset() {
 	*x = RenewReq{}
-	mi := &file_registry_proto_msgTypes[11]
+	mi := &file_registry_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1023,7 +1323,7 @@ func (x *RenewReq) String() string {
 func (*RenewReq) ProtoMessage() {}
 
 func (x *RenewReq) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[11]
+	mi := &file_registry_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1036,7 +1336,7 @@ func (x *RenewReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewReq.ProtoReflect.Descriptor instead.
 func (*RenewReq) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{11}
+	return file_registry_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *RenewReq) GetPeerId() []byte {
@@ -1069,7 +1369,7 @@ type RenewResp struct {
 
 func (x *RenewResp) Reset() {
 	*x = RenewResp{}
-	mi := &file_registry_proto_msgTypes[12]
+	mi := &file_registry_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1081,7 +1381,7 @@ func (x *RenewResp) String() string {
 func (*RenewResp) ProtoMessage() {}
 
 func (x *RenewResp) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[12]
+	mi := &file_registry_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1094,7 +1394,7 @@ func (x *RenewResp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RenewResp.ProtoReflect.Descriptor instead.
 func (*RenewResp) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{12}
+	return file_registry_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *RenewResp) GetRevision() uint64 {
@@ -1113,7 +1413,7 @@ type LookupPeerReq struct {
 
 func (x *LookupPeerReq) Reset() {
 	*x = LookupPeerReq{}
-	mi := &file_registry_proto_msgTypes[13]
+	mi := &file_registry_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1125,7 +1425,7 @@ func (x *LookupPeerReq) String() string {
 func (*LookupPeerReq) ProtoMessage() {}
 
 func (x *LookupPeerReq) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[13]
+	mi := &file_registry_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1138,7 +1438,7 @@ func (x *LookupPeerReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LookupPeerReq.ProtoReflect.Descriptor instead.
 func (*LookupPeerReq) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{13}
+	return file_registry_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *LookupPeerReq) GetPeerId() []byte {
@@ -1161,7 +1461,7 @@ type LookupPeerResp struct {
 
 func (x *LookupPeerResp) Reset() {
 	*x = LookupPeerResp{}
-	mi := &file_registry_proto_msgTypes[14]
+	mi := &file_registry_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1173,7 +1473,7 @@ func (x *LookupPeerResp) String() string {
 func (*LookupPeerResp) ProtoMessage() {}
 
 func (x *LookupPeerResp) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[14]
+	mi := &file_registry_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1186,7 +1486,7 @@ func (x *LookupPeerResp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LookupPeerResp.ProtoReflect.Descriptor instead.
 func (*LookupPeerResp) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{14}
+	return file_registry_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *LookupPeerResp) GetPeerId() []byte {
@@ -1236,7 +1536,7 @@ type Relay struct {
 
 func (x *Relay) Reset() {
 	*x = Relay{}
-	mi := &file_registry_proto_msgTypes[15]
+	mi := &file_registry_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1248,7 +1548,7 @@ func (x *Relay) String() string {
 func (*Relay) ProtoMessage() {}
 
 func (x *Relay) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[15]
+	mi := &file_registry_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1261,7 +1561,7 @@ func (x *Relay) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Relay.ProtoReflect.Descriptor instead.
 func (*Relay) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{15}
+	return file_registry_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Relay) GetPeerId() []byte {
@@ -1302,7 +1602,7 @@ type RegisterRelayReq struct {
 
 func (x *RegisterRelayReq) Reset() {
 	*x = RegisterRelayReq{}
-	mi := &file_registry_proto_msgTypes[16]
+	mi := &file_registry_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1314,7 +1614,7 @@ func (x *RegisterRelayReq) String() string {
 func (*RegisterRelayReq) ProtoMessage() {}
 
 func (x *RegisterRelayReq) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[16]
+	mi := &file_registry_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1327,7 +1627,7 @@ func (x *RegisterRelayReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterRelayReq.ProtoReflect.Descriptor instead.
 func (*RegisterRelayReq) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{16}
+	return file_registry_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *RegisterRelayReq) GetPeerId() []byte {
@@ -1355,7 +1655,7 @@ type RegisterRelayResp struct {
 
 func (x *RegisterRelayResp) Reset() {
 	*x = RegisterRelayResp{}
-	mi := &file_registry_proto_msgTypes[17]
+	mi := &file_registry_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1367,7 +1667,7 @@ func (x *RegisterRelayResp) String() string {
 func (*RegisterRelayResp) ProtoMessage() {}
 
 func (x *RegisterRelayResp) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[17]
+	mi := &file_registry_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1380,7 +1680,7 @@ func (x *RegisterRelayResp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RegisterRelayResp.ProtoReflect.Descriptor instead.
 func (*RegisterRelayResp) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{17}
+	return file_registry_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *RegisterRelayResp) GetRevision() uint64 {
@@ -1405,7 +1705,7 @@ type ListRelaysReq struct {
 
 func (x *ListRelaysReq) Reset() {
 	*x = ListRelaysReq{}
-	mi := &file_registry_proto_msgTypes[18]
+	mi := &file_registry_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1417,7 +1717,7 @@ func (x *ListRelaysReq) String() string {
 func (*ListRelaysReq) ProtoMessage() {}
 
 func (x *ListRelaysReq) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[18]
+	mi := &file_registry_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1430,7 +1730,7 @@ func (x *ListRelaysReq) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRelaysReq.ProtoReflect.Descriptor instead.
 func (*ListRelaysReq) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{18}
+	return file_registry_proto_rawDescGZIP(), []int{21}
 }
 
 type ListRelaysResp struct {
@@ -1442,7 +1742,7 @@ type ListRelaysResp struct {
 
 func (x *ListRelaysResp) Reset() {
 	*x = ListRelaysResp{}
-	mi := &file_registry_proto_msgTypes[19]
+	mi := &file_registry_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1454,7 +1754,7 @@ func (x *ListRelaysResp) String() string {
 func (*ListRelaysResp) ProtoMessage() {}
 
 func (x *ListRelaysResp) ProtoReflect() protoreflect.Message {
-	mi := &file_registry_proto_msgTypes[19]
+	mi := &file_registry_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1467,7 +1767,7 @@ func (x *ListRelaysResp) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListRelaysResp.ProtoReflect.Descriptor instead.
 func (*ListRelaysResp) Descriptor() ([]byte, []int) {
-	return file_registry_proto_rawDescGZIP(), []int{19}
+	return file_registry_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *ListRelaysResp) GetRelays() []*Relay {
@@ -1515,7 +1815,7 @@ const file_registry_proto_rawDesc = "" +
 	"\x05Route\x12\x1b\n" +
 	"\tvnet_cidr\x18\x01 \x01(\tR\bvnetCidr\x12\x16\n" +
 	"\x06subnet\x18\x02 \x01(\tR\x06subnet\x12\x17\n" +
-	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xcd\x01\n" +
+	"\apeer_id\x18\x03 \x01(\fR\x06peerId\"\xbc\x02\n" +
 	"\vRegisterReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x14\n" +
 	"\x05addrs\x18\x02 \x03(\tR\x05addrs\x12\x1f\n" +
@@ -1523,14 +1823,23 @@ const file_registry_proto_rawDesc = "" +
 	"relayAddrs\x12+\n" +
 	"\x11reachable_subnets\x18\x04 \x03(\tR\x10reachableSubnets\x12\x18\n" +
 	"\aversion\x18\x05 \x01(\tR\aversion\x12!\n" +
-	"\fenroll_token\x18\a \x01(\tR\venrollTokenJ\x04\b\x06\x10\a\"\xa8\x02\n" +
+	"\fenroll_token\x18\a \x01(\tR\venrollToken\x12!\n" +
+	"\fegress_cidrs\x18\b \x03(\tR\vegressCidrs\x12#\n" +
+	"\rproxy_enabled\x18\t \x01(\bR\fproxyEnabled\x12%\n" +
+	"\x0eproxy_protocol\x18\n" +
+	" \x01(\tR\rproxyProtocolJ\x04\b\x06\x10\a\"\x96\x04\n" +
 	"\fRegisterResp\x12<\n" +
 	"\x05vnets\x18\x01 \x03(\v2&.teleporter.registry.v1.VnetAssignmentR\x05vnets\x12\x1a\n" +
 	"\brevision\x18\x02 \x01(\x04R\brevision\x125\n" +
 	"\x06routes\x18\x03 \x03(\v2\x1d.teleporter.registry.v1.RouteR\x06routes\x121\n" +
 	"\x03acl\x18\x04 \x03(\v2\x1f.teleporter.registry.v1.AclRuleR\x03acl\x12\x18\n" +
 	"\anetwork\x18\x05 \x01(\tR\anetwork\x12:\n" +
-	"\x06config\x18\x06 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\"\xae\x03\n" +
+	"\x06config\x18\x06 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\x12*\n" +
+	"\x11center_public_key\x18\a \x01(\fR\x0fcenterPublicKey\x12#\n" +
+	"\rproxy_enabled\x18\b \x01(\bR\fproxyEnabled\x12A\n" +
+	"\tproxy_acl\x18\t \x03(\v2$.teleporter.registry.v1.ProxyAclRuleR\bproxyAcl\x12X\n" +
+	"\x12device_revocations\x18\n" +
+	" \x01(\v2).teleporter.registry.v1.DeviceRevocationsR\x11deviceRevocations\"\x8c\x04\n" +
 	"\n" +
 	"NodeConfig\x12'\n" +
 	"\x0fconfig_revision\x18\x01 \x01(\x04R\x0econfigRevision\x12\x18\n" +
@@ -1544,7 +1853,15 @@ const file_registry_proto_rawDesc = "" +
 	"\x10max_reservations\x18\t \x01(\rR\x0fmaxReservations\x120\n" +
 	"\x14circuit_duration_sec\x18\n" +
 	" \x01(\rR\x12circuitDurationSec\x12,\n" +
-	"\x12circuit_data_bytes\x18\v \x01(\x04R\x10circuitDataBytes\"\x89\x01\n" +
+	"\x12circuit_data_bytes\x18\v \x01(\x04R\x10circuitDataBytes\x12!\n" +
+	"\fegress_cidrs\x18\f \x03(\tR\vegressCidrs\x129\n" +
+	"\x05proxy\x18\r \x01(\v2#.teleporter.registry.v1.ProxyConfigR\x05proxy\"y\n" +
+	"\vProxyConfig\x12\x1f\n" +
+	"\vmax_streams\x18\x01 \x01(\rR\n" +
+	"maxStreams\x12(\n" +
+	"\x10idle_timeout_sec\x18\x02 \x01(\rR\x0eidleTimeoutSec\x12\x1f\n" +
+	"\vudp_enabled\x18\x03 \x01(\bR\n" +
+	"udpEnabled\"\x89\x01\n" +
 	"\aAclRule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vsource_vnet\x18\x02 \x01(\tR\n" +
@@ -1553,13 +1870,28 @@ const file_registry_proto_rawDesc = "" +
 	"\bprotocol\x18\x04 \x01(\tR\bprotocol\x12\x14\n" +
 	"\x05ports\x18\x05 \x01(\tR\x05ports\"0\n" +
 	"\aSyncReq\x12%\n" +
-	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\xe6\x01\n" +
+	"\x0esince_revision\x18\x01 \x01(\x04R\rsinceRevision\"\xaf\x03\n" +
 	"\bSyncResp\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x125\n" +
 	"\x06routes\x18\x02 \x03(\v2\x1d.teleporter.registry.v1.RouteR\x06routes\x121\n" +
 	"\x03acl\x18\x03 \x03(\v2\x1f.teleporter.registry.v1.AclRuleR\x03acl\x12\x18\n" +
 	"\anetwork\x18\x04 \x01(\tR\anetwork\x12:\n" +
-	"\x06config\x18\x05 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\"{\n" +
+	"\x06config\x18\x05 \x01(\v2\".teleporter.registry.v1.NodeConfigR\x06config\x12*\n" +
+	"\x11center_public_key\x18\x06 \x01(\fR\x0fcenterPublicKey\x12A\n" +
+	"\tproxy_acl\x18\a \x03(\v2$.teleporter.registry.v1.ProxyAclRuleR\bproxyAcl\x12X\n" +
+	"\x12device_revocations\x18\b \x01(\v2).teleporter.registry.v1.DeviceRevocationsR\x11deviceRevocations\"\xa8\x01\n" +
+	"\fProxyAclRule\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
+	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
+	"networkUid\x12\x1b\n" +
+	"\tdest_cidr\x18\x03 \x01(\tR\bdestCidr\x12\x1a\n" +
+	"\bprotocol\x18\x04 \x01(\tR\bprotocol\x12\x14\n" +
+	"\x05ports\x18\x05 \x01(\tR\x05ports\x12\x18\n" +
+	"\aenabled\x18\x06 \x01(\bR\aenabled\"H\n" +
+	"\x11DeviceRevocations\x12\x14\n" +
+	"\x05epoch\x18\x01 \x01(\x04R\x05epoch\x12\x1d\n" +
+	"\n" +
+	"device_ids\x18\x02 \x03(\x04R\tdeviceIds\"{\n" +
 	"\bRenewReq\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12'\n" +
 	"\x0fconfig_revision\x18\x03 \x01(\x04R\x0econfigRevision\x12'\n" +
@@ -1602,7 +1934,7 @@ func file_registry_proto_rawDescGZIP() []byte {
 	return file_registry_proto_rawDescData
 }
 
-var file_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 20)
+var file_registry_proto_msgTypes = make([]protoimpl.MessageInfo, 23)
 var file_registry_proto_goTypes = []any{
 	(*Request)(nil),           // 0: teleporter.registry.v1.Request
 	(*Response)(nil),          // 1: teleporter.registry.v1.Response
@@ -1612,48 +1944,56 @@ var file_registry_proto_goTypes = []any{
 	(*RegisterReq)(nil),       // 5: teleporter.registry.v1.RegisterReq
 	(*RegisterResp)(nil),      // 6: teleporter.registry.v1.RegisterResp
 	(*NodeConfig)(nil),        // 7: teleporter.registry.v1.NodeConfig
-	(*AclRule)(nil),           // 8: teleporter.registry.v1.AclRule
-	(*SyncReq)(nil),           // 9: teleporter.registry.v1.SyncReq
-	(*SyncResp)(nil),          // 10: teleporter.registry.v1.SyncResp
-	(*RenewReq)(nil),          // 11: teleporter.registry.v1.RenewReq
-	(*RenewResp)(nil),         // 12: teleporter.registry.v1.RenewResp
-	(*LookupPeerReq)(nil),     // 13: teleporter.registry.v1.LookupPeerReq
-	(*LookupPeerResp)(nil),    // 14: teleporter.registry.v1.LookupPeerResp
-	(*Relay)(nil),             // 15: teleporter.registry.v1.Relay
-	(*RegisterRelayReq)(nil),  // 16: teleporter.registry.v1.RegisterRelayReq
-	(*RegisterRelayResp)(nil), // 17: teleporter.registry.v1.RegisterRelayResp
-	(*ListRelaysReq)(nil),     // 18: teleporter.registry.v1.ListRelaysReq
-	(*ListRelaysResp)(nil),    // 19: teleporter.registry.v1.ListRelaysResp
+	(*ProxyConfig)(nil),       // 8: teleporter.registry.v1.ProxyConfig
+	(*AclRule)(nil),           // 9: teleporter.registry.v1.AclRule
+	(*SyncReq)(nil),           // 10: teleporter.registry.v1.SyncReq
+	(*SyncResp)(nil),          // 11: teleporter.registry.v1.SyncResp
+	(*ProxyAclRule)(nil),      // 12: teleporter.registry.v1.ProxyAclRule
+	(*DeviceRevocations)(nil), // 13: teleporter.registry.v1.DeviceRevocations
+	(*RenewReq)(nil),          // 14: teleporter.registry.v1.RenewReq
+	(*RenewResp)(nil),         // 15: teleporter.registry.v1.RenewResp
+	(*LookupPeerReq)(nil),     // 16: teleporter.registry.v1.LookupPeerReq
+	(*LookupPeerResp)(nil),    // 17: teleporter.registry.v1.LookupPeerResp
+	(*Relay)(nil),             // 18: teleporter.registry.v1.Relay
+	(*RegisterRelayReq)(nil),  // 19: teleporter.registry.v1.RegisterRelayReq
+	(*RegisterRelayResp)(nil), // 20: teleporter.registry.v1.RegisterRelayResp
+	(*ListRelaysReq)(nil),     // 21: teleporter.registry.v1.ListRelaysReq
+	(*ListRelaysResp)(nil),    // 22: teleporter.registry.v1.ListRelaysResp
 }
 var file_registry_proto_depIdxs = []int32{
 	5,  // 0: teleporter.registry.v1.Request.register:type_name -> teleporter.registry.v1.RegisterReq
-	11, // 1: teleporter.registry.v1.Request.renew:type_name -> teleporter.registry.v1.RenewReq
-	13, // 2: teleporter.registry.v1.Request.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerReq
-	16, // 3: teleporter.registry.v1.Request.register_relay:type_name -> teleporter.registry.v1.RegisterRelayReq
-	18, // 4: teleporter.registry.v1.Request.list_relays:type_name -> teleporter.registry.v1.ListRelaysReq
-	9,  // 5: teleporter.registry.v1.Request.sync:type_name -> teleporter.registry.v1.SyncReq
+	14, // 1: teleporter.registry.v1.Request.renew:type_name -> teleporter.registry.v1.RenewReq
+	16, // 2: teleporter.registry.v1.Request.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerReq
+	19, // 3: teleporter.registry.v1.Request.register_relay:type_name -> teleporter.registry.v1.RegisterRelayReq
+	21, // 4: teleporter.registry.v1.Request.list_relays:type_name -> teleporter.registry.v1.ListRelaysReq
+	10, // 5: teleporter.registry.v1.Request.sync:type_name -> teleporter.registry.v1.SyncReq
 	6,  // 6: teleporter.registry.v1.Response.register:type_name -> teleporter.registry.v1.RegisterResp
-	12, // 7: teleporter.registry.v1.Response.renew:type_name -> teleporter.registry.v1.RenewResp
-	14, // 8: teleporter.registry.v1.Response.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerResp
-	17, // 9: teleporter.registry.v1.Response.register_relay:type_name -> teleporter.registry.v1.RegisterRelayResp
-	19, // 10: teleporter.registry.v1.Response.list_relays:type_name -> teleporter.registry.v1.ListRelaysResp
-	10, // 11: teleporter.registry.v1.Response.sync:type_name -> teleporter.registry.v1.SyncResp
+	15, // 7: teleporter.registry.v1.Response.renew:type_name -> teleporter.registry.v1.RenewResp
+	17, // 8: teleporter.registry.v1.Response.lookup_peer:type_name -> teleporter.registry.v1.LookupPeerResp
+	20, // 9: teleporter.registry.v1.Response.register_relay:type_name -> teleporter.registry.v1.RegisterRelayResp
+	22, // 10: teleporter.registry.v1.Response.list_relays:type_name -> teleporter.registry.v1.ListRelaysResp
+	11, // 11: teleporter.registry.v1.Response.sync:type_name -> teleporter.registry.v1.SyncResp
 	2,  // 12: teleporter.registry.v1.Response.error:type_name -> teleporter.registry.v1.RpcError
 	3,  // 13: teleporter.registry.v1.RegisterResp.vnets:type_name -> teleporter.registry.v1.VnetAssignment
 	4,  // 14: teleporter.registry.v1.RegisterResp.routes:type_name -> teleporter.registry.v1.Route
-	8,  // 15: teleporter.registry.v1.RegisterResp.acl:type_name -> teleporter.registry.v1.AclRule
+	9,  // 15: teleporter.registry.v1.RegisterResp.acl:type_name -> teleporter.registry.v1.AclRule
 	7,  // 16: teleporter.registry.v1.RegisterResp.config:type_name -> teleporter.registry.v1.NodeConfig
-	4,  // 17: teleporter.registry.v1.SyncResp.routes:type_name -> teleporter.registry.v1.Route
-	8,  // 18: teleporter.registry.v1.SyncResp.acl:type_name -> teleporter.registry.v1.AclRule
-	7,  // 19: teleporter.registry.v1.SyncResp.config:type_name -> teleporter.registry.v1.NodeConfig
-	3,  // 20: teleporter.registry.v1.LookupPeerResp.vnets:type_name -> teleporter.registry.v1.VnetAssignment
-	7,  // 21: teleporter.registry.v1.RegisterRelayResp.config:type_name -> teleporter.registry.v1.NodeConfig
-	15, // 22: teleporter.registry.v1.ListRelaysResp.relays:type_name -> teleporter.registry.v1.Relay
-	23, // [23:23] is the sub-list for method output_type
-	23, // [23:23] is the sub-list for method input_type
-	23, // [23:23] is the sub-list for extension type_name
-	23, // [23:23] is the sub-list for extension extendee
-	0,  // [0:23] is the sub-list for field type_name
+	12, // 17: teleporter.registry.v1.RegisterResp.proxy_acl:type_name -> teleporter.registry.v1.ProxyAclRule
+	13, // 18: teleporter.registry.v1.RegisterResp.device_revocations:type_name -> teleporter.registry.v1.DeviceRevocations
+	8,  // 19: teleporter.registry.v1.NodeConfig.proxy:type_name -> teleporter.registry.v1.ProxyConfig
+	4,  // 20: teleporter.registry.v1.SyncResp.routes:type_name -> teleporter.registry.v1.Route
+	9,  // 21: teleporter.registry.v1.SyncResp.acl:type_name -> teleporter.registry.v1.AclRule
+	7,  // 22: teleporter.registry.v1.SyncResp.config:type_name -> teleporter.registry.v1.NodeConfig
+	12, // 23: teleporter.registry.v1.SyncResp.proxy_acl:type_name -> teleporter.registry.v1.ProxyAclRule
+	13, // 24: teleporter.registry.v1.SyncResp.device_revocations:type_name -> teleporter.registry.v1.DeviceRevocations
+	3,  // 25: teleporter.registry.v1.LookupPeerResp.vnets:type_name -> teleporter.registry.v1.VnetAssignment
+	7,  // 26: teleporter.registry.v1.RegisterRelayResp.config:type_name -> teleporter.registry.v1.NodeConfig
+	18, // 27: teleporter.registry.v1.ListRelaysResp.relays:type_name -> teleporter.registry.v1.Relay
+	28, // [28:28] is the sub-list for method output_type
+	28, // [28:28] is the sub-list for method input_type
+	28, // [28:28] is the sub-list for extension type_name
+	28, // [28:28] is the sub-list for extension extendee
+	0,  // [0:28] is the sub-list for field type_name
 }
 
 func init() { file_registry_proto_init() }
@@ -1684,7 +2024,7 @@ func file_registry_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_registry_proto_rawDesc), len(file_registry_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   20,
+			NumMessages:   23,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
