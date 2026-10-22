@@ -13,9 +13,11 @@ tgateway:
   # 首次注册的网段声明值（此后中心权威；控制台可改）
   egress_cidrs:
     - 192.168.1.0/24
-  tun:
-    name: tun0             # 仅设备名（资源类）；MTU/MSS/数据面开关由中心配置下发
-  # 控制面快照（配置+路由+ACL）持久化路径；兼作降级与"曾入网"凭据
+  proxy:
+    max_streams: 256       # 本地缺省；中心 NodeConfig 到达后以其为准
+    idle_timeout_sec: 300
+    udp_enabled: true
+  # 控制面快照（配置 + ProxyACL + 设备撤销）持久化路径；兼作降级与"曾入网"凭据
   state_cache: /var/lib/teleporter/state.json
   metrics_listen: 127.0.0.1:9102
   log:

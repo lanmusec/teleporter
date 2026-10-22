@@ -42,16 +42,12 @@ func (e *RegistryError) Error() string {
 // 公钥。由 Sync 巡检与重注册共同维护；读取方视为只读（指针整体替换）。
 type State struct {
 	Network         string
+	NetworkUID      uint64
 	ProxyACL        []*protocol.ProxyAclRule
 	Config          *protocol.NodeConfig
 	Revocations     *protocol.DeviceRevocations
 	CenterPublicKey []byte
 	Revision        uint64
-
-	// Deprecated: TUN/vnet 数据面遗留字段，代理模式下恒为空；M2 删除。
-	Vnets  []*protocol.VnetAssignment
-	Routes []*protocol.Route
-	ACL    []*protocol.AclRule
 }
 
 type Client struct {
@@ -173,6 +169,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 	c.mu.Lock()
 	c.state = &State{
 		Network:         r.Network,
+		NetworkUID:      r.NetworkUid,
 		ProxyACL:        r.ProxyAcl,
 		Config:          r.Config,
 		Revocations:     r.DeviceRevocations,
@@ -253,6 +250,7 @@ func (c *Client) Sync(ctx context.Context) (bool, error) {
 	}
 	next := &State{
 		Network:         r.Network,
+		NetworkUID:      r.NetworkUid,
 		ProxyACL:        r.ProxyAcl,
 		Config:          r.Config,
 		Revocations:     r.DeviceRevocations,

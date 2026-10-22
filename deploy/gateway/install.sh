@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # teleporter 网关（tgateway）一键安装脚本。
-# 在离线包目录内以 root 执行，自动探测可达网段 / UDP 端口 / TUN 名，
+# 在离线包目录内以 root 执行，自动探测出口网段 / UDP 端口，
 # 写入最小 bootstrap 配置、安装 systemd 单元、启动并验证上线。
 set -euo pipefail
 
@@ -20,14 +20,12 @@ TOKEN=""
 TOKEN_STDIN=0
 SUBNETS_OPT=""
 LISTEN_OPT=""
-TUN_OPT=""
 ASSUME_YES=0
 KEEP_TOKEN=0
 FORCE=0
 
 EFFECTIVE_SUBNETS=""
 EFFECTIVE_LISTEN=""
-EFFECTIVE_TUN=""
 
 die() {
   printf '错误：%s\n' "$*" >&2
@@ -72,9 +70,8 @@ usage() {
   --token-stdin            从标准输入读取 token（避免进入 shell history/ps）
 
 覆盖自动探测值：
-  --subnets <a,b>          可达网段（CIDR，逗号分隔），如 10.113.6.0/23
+  --subnets <a,b>          出口 CIDR（CIDR，逗号分隔），如 10.113.6.0/23
   --listen <multiaddr>     监听地址，默认 /ip4/0.0.0.0/udp/4001/quic-v1
-  --tun <name>             TUN 设备名，默认取 tun0..tun9 中首个空闲者
 
 其它：
   --yes                    非交互：自动采用探测值，不做确认
@@ -113,11 +110,6 @@ while [ $# -gt 0 ]; do
     --listen)
       [ $# -ge 2 ] || die "--listen 需要一个参数"
       LISTEN_OPT=$2
-      shift 2
-      ;;
-    --tun)
-      [ $# -ge 2 ] || die "--tun 需要一个参数"
-      TUN_OPT=$2
       shift 2
       ;;
     --yes)
@@ -165,10 +157,6 @@ command -v systemctl >/dev/null 2>&1 || die "未找到 systemctl：本脚本要�
 command -v journalctl >/dev/null 2>&1 || die "未找到 journalctl：本脚本要求 systemd"
 command -v sha256sum >/dev/null 2>&1 || die "缺少 sha256sum（coreutils）"
 
-if [ ! -e /dev/net/tun ]; then
-  die "缺少 /dev/net/tun。请先加载 TUN 模块（例如 modprobe tun；容器场景需透传该设备）后重试。"
-fi
-
 [ -x "$SCRIPT_DIR/tgateway" ] || die "包内缺少可执行文件 tgateway（请确认在解包目录内执行本脚本）"
 [ -f "$SCRIPT_DIR/systemd/tgateway.service" ] || die "包内缺少 systemd/tgateway.service"
 
@@ -183,7 +171,7 @@ fi
 # 就绪验证与结果输出
 # ---------------------------------------------------------------------------
 print_summary() {
-  local logs=$1 peer vnets
+  local logs=$1 peer
   peer=$(awk '
     match($0, /"peer_id":"[^"]*"/) {
       s = substr($0, RSTART, RLENGTH)
@@ -192,30 +180,21 @@ print_summary() {
       print s
       exit
     }' <<<"$logs")
-  vnets=$(awk '
-    match($0, /"vnets":\[[^]]*\]/) {
-      s = substr($0, RSTART, RLENGTH)
-      sub(/^"vnets":\[/, "", s)
-      sub(/\]$/, "", s)
-      gsub(/"/, "", s)
-      print s
-      exit
-    }' <<<"$logs")
   cat <<EOF
 
 == 网关已上线 ==
 PeerID   : ${peer:-（未从日志解析到，请查看 journalctl -u tgateway）}
-虚拟段   : ${vnets:-（未从日志解析到，请查看 journalctl -u tgateway）}
+出口 CIDR: $EFFECTIVE_SUBNETS
 监听     : $EFFECTIVE_LISTEN
 控制面   : $REGISTRY
 配置文件 : $CONFIG_FILE
-核对     : 请在控制台 → 组网 → 网关 中确认节点在线且虚拟段一致
+核对     : 请在控制台 → 组网 → 网关 中确认节点在线且出口 CIDR 一致，并配置代理 ACL
 EOF
 }
 
 on_failure() {
   local logs=$1 host port verdict=0
-  printf '\n== 安装未完成：未在 30 秒内观察到注册与数据面就绪 ==\n' >&2
+  printf '\n== 安装未完成：未在 30 秒内观察到注册与代理就绪 ==\n' >&2
   printf '%s\n' '-- journalctl -u tgateway 最后 20 行 --' >&2
   journalctl -u tgateway -n 20 --no-pager >&2 || true
   printf '%s\n' '-- 诊断提示 --' >&2
@@ -223,12 +202,6 @@ on_failure() {
   if grep -Eq 'token_invalid|token_expired|token_exhausted|not_enrolled' <<<"$logs"; then
     printf '%s\n' '提示：enroll token 无效/过期/已用完，或节点未准入（token_invalid/token_expired/token_exhausted/not_enrolled）。' >&2
     printf '%s\n' '      请回控制台“接入令牌”页重新签发 token，然后重跑本脚本。' >&2
-    verdict=1
-  fi
-
-  if grep -q 'vnet_allocation_failed' <<<"$logs"; then
-    printf '%s\n' '提示：真实网段无法放入网络虚拟段（vnet_allocation_failed）。' >&2
-    printf '%s\n' '      请在控制台调整网络虚拟段大小或节点覆盖的网段后重试。' >&2
     verdict=1
   fi
 
@@ -242,14 +215,14 @@ on_failure() {
     verdict=1
   fi
 
-  if grep -q 'registered with tcenter' <<<"$logs" && ! grep -q 'datapath ready' <<<"$logs"; then
-    printf '%s\n' '提示：已注册但数据面未就绪。请检查 /dev/net/tun、CAP_NET_ADMIN 与单元状态（systemctl status tgateway）。' >&2
+  if grep -q 'registered with tcenter' <<<"$logs" && ! grep -q 'proxy protocol serving' <<<"$logs"; then
+    printf '%s\n' '提示：已注册但代理协议未启动，请检查单元状态（systemctl status tgateway）。' >&2
     systemctl --no-pager --lines=0 status tgateway >&2 || true
     verdict=1
   fi
 
   if [ "$verdict" -eq 0 ]; then
-    printf '%s\n' '提示：请查看上方日志与 `systemctl status tgateway`；常见原因为网络不通、token 无效或 TUN 不可用。' >&2
+    printf '%s\n' '提示：请查看上方日志与 `systemctl status tgateway`；常见原因为网络不通或 token 无效。' >&2
   fi
   printf '%s\n' "配置已保留在 $CONFIG_FILE；修复后可直接重跑本脚本（幂等）。" >&2
 }
@@ -259,7 +232,7 @@ verify_ready() {
   deadline=$((start_epoch + 30))
   while :; do
     logs=$(journalctl -u tgateway --no-pager --since "@$start_epoch" 2>/dev/null || true)
-    if grep -q 'registered with tcenter' <<<"$logs" && grep -q 'datapath ready' <<<"$logs"; then
+    if grep -q 'registered with tcenter' <<<"$logs" && grep -q 'proxy protocol serving' <<<"$logs"; then
       print_summary "$logs"
       return 0
     fi
@@ -374,14 +347,14 @@ normalize_subnet_list() {
   for item in $raw; do
     item=${item//[[:space:]]/}
     [ -n "$item" ] || continue
-    norm=$(normalize_cidr "$item") || die "无效的网段：$item（应为 CIDR，如 10.113.6.0/23）"
+    norm=$(normalize_cidr "$item") || die "无效的 CIDR：$item（应为 CIDR，如 10.113.6.0/23）"
     if [ -z "$out" ]; then
       out=$norm
     else
       out="$out,$norm"
     fi
   done
-  [ -n "$out" ] || die "网段列表不能为空"
+  [ -n "$out" ] || die "CIDR 列表不能为空"
   printf '%s\n' "$out"
 }
 
@@ -390,7 +363,7 @@ select_subnets() {
   local dev cidr norm choice idx dup c
   if [ -n "$SUBNETS_OPT" ]; then
     EFFECTIVE_SUBNETS=$(normalize_subnet_list "$SUBNETS_OPT")
-    info "使用 --subnets 指定的可达网段：$EFFECTIVE_SUBNETS"
+    info "使用 --subnets 指定的出口 CIDR：$EFFECTIVE_SUBNETS"
     return 0
   fi
 
@@ -401,7 +374,7 @@ select_subnets() {
     | awk '!seen[$0]++')
 
   if [ "${#devs[@]}" -eq 0 ]; then
-    die "未能从默认路由探测到网卡，请用 --subnets 指定可达网段（如 --subnets 10.113.6.0/23）"
+    die "未能从默认路由探测到网卡，请用 --subnets 指定出口 CIDR（如 --subnets 10.113.6.0/23）"
   fi
 
   for dev in "${devs[@]}"; do
@@ -419,7 +392,7 @@ select_subnets() {
   done
 
   if [ "${#candidates[@]}" -eq 0 ]; then
-    die "默认路由网卡上未找到全局 IPv4 地址，请用 --subnets 指定可达网段"
+    die "默认路由网卡上未找到全局 IPv4 地址，请用 --subnets 指定出口 CIDR"
   fi
 
   if [ "${#candidates[@]}" -gt 1 ] && is_interactive; then
@@ -428,7 +401,7 @@ select_subnets() {
       printf '  %d) %s\n' "$((idx + 1))" "${candidates[$idx]}"
     done
     while :; do
-      read -r -p "请选择可达网段序号 [1]: " choice || die "未选择网段"
+      read -r -p "请选择出口 CIDR序号 [1]: " choice || die "未选择 CIDR"
       choice=${choice:-1}
       if [[ $choice =~ ^[0-9]+$ ]] && [ "$choice" -ge 1 ] && [ "$choice" -le "${#candidates[@]}" ]; then
         norm=${candidates[$((choice - 1))]}
@@ -440,9 +413,9 @@ select_subnets() {
     norm=${candidates[0]}
   fi
 
-  info "探测到可达网段：$norm"
+  info "探测到出口 CIDR：$norm"
   if is_interactive && ! confirm_yes "使用该网段？"; then
-    read -r -p "请输入逗号分隔的可达网段（CIDR）: " SUBNETS_OPT || die "未输入网段"
+    read -r -p "请输入逗号分隔的出口 CIDR: " SUBNETS_OPT || die "未输入网段"
     norm=$(normalize_subnet_list "$SUBNETS_OPT")
   fi
   EFFECTIVE_SUBNETS=$norm
@@ -491,42 +464,9 @@ $(ss -lnup 2>/dev/null | grep -E ':40(0[1-9]|10)([[:space:]]|$)' || true)"
   EFFECTIVE_LISTEN="/ip4/0.0.0.0/udp/$port/quic-v1"
 }
 
-select_tun() {
-  local name="" i
-  if [ -n "$TUN_OPT" ]; then
-    if [ -e "/sys/class/net/$TUN_OPT" ]; then
-      info "警告：--tun 指定的 $TUN_OPT 已存在，网关启动时可能失败。"
-    fi
-    EFFECTIVE_TUN=$TUN_OPT
-    info "使用 --tun 指定的 TUN 设备：$EFFECTIVE_TUN"
-    return 0
-  fi
-
-  for ((i = 0; i <= 9; i++)); do
-    if [ ! -e "/sys/class/net/tun$i" ]; then
-      name="tun$i"
-      break
-    fi
-  done
-  [ -n "$name" ] || die "tun0..tun9 均已存在，请用 --tun 指定一个空闲设备名"
-
-  info "探测到空闲 TUN 名：$name"
-  if is_interactive && ! confirm_yes "使用该 TUN 名？"; then
-    while :; do
-      read -r -p "请输入 TUN 设备名（如 tun5）: " name || die "未输入 TUN 名"
-      if [[ $name =~ ^[A-Za-z0-9_.-]{1,15}$ ]] && [ ! -e "/sys/class/net/$name" ]; then
-        break
-      fi
-      info "名称无效或已存在，请重新输入。"
-    done
-  fi
-  EFFECTIVE_TUN=$name
-}
-
 info "== 自动探测运行参数 =="
 select_subnets
 select_listen
-select_tun
 
 LISTEN_PORT=$(printf '%s' "$EFFECTIVE_LISTEN" | sed -n 's|.*/udp/\([0-9][0-9]*\)/.*|\1|p')
 if [ -n "$LISTEN_PORT" ]; then
@@ -556,7 +496,7 @@ tgateway:
   identity_key: $STATE_DIR/tgateway.key
   tcenter_endpoints: [$REGISTRY]
   egress_cidrs: [$SUBNETS_YAML]
-  tun: {name: $EFFECTIVE_TUN}
+  proxy: {max_streams: 256, idle_timeout_sec: 300, udp_enabled: true}
   state_cache: $STATE_CACHE
   metrics_listen: 127.0.0.1:9102
   log: {level: info}

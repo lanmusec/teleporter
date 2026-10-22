@@ -304,6 +304,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	resp := &protocol.RegisterResp{
 		Revision:        rev,
 		Network:         network.ID,
+		NetworkUid:      networkUID,
 		CenterPublicKey: s.centerPub,
 		ProxyEnabled:    true,
 	}
@@ -583,6 +584,7 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 	resp := &protocol.SyncResp{
 		Revision:        rev,
 		Network:         network.ID,
+		NetworkUid:      networkUID,
 		CenterPublicKey: s.centerPub,
 	}
 	cfgP, err := s.effectiveNodeConfig(ctx, requester)

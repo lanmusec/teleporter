@@ -18,9 +18,12 @@ import (
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
-// TUNConfig 仅保留设备名（资源类）；MTU 由中心 NodeConfig 下发。
-type TUNConfig struct {
-	Name string `yaml:"name"`
+// ProxyConfig 是网关本地代理资源参数；中心 NodeConfig 到达后以中心值为准，
+// 本地值仅作引导与缺省。
+type ProxyConfig struct {
+	MaxStreams     uint32 `yaml:"max_streams"`
+	IdleTimeoutSec uint32 `yaml:"idle_timeout_sec"`
+	UDPEnabled     bool   `yaml:"udp_enabled"`
 }
 
 type Config struct {
@@ -33,11 +36,11 @@ type Config struct {
 	TcenterEndpoints  []string `yaml:"tcenter_endpoints"`
 	// EgressCIDRs 是网关可出口的 CIDR；首次注册声明值，此后中心权威（NodeConfig 下发）。
 	EgressCIDRs []string `yaml:"egress_cidrs"`
-	// StateCache 持久化控制面快照（配置+路由+ACL），兼作降级与"曾入网"凭据。
-	StateCache    string     `yaml:"state_cache"`
-	MetricsListen string     `yaml:"metrics_listen"`
-	TUN           TUNConfig  `yaml:"tun"`
-	Log           config.Log `yaml:"log"`
+	// StateCache 持久化控制面快照（配置 + ProxyACL + 设备撤销），兼作降级与"曾入网"凭据。
+	StateCache    string      `yaml:"state_cache"`
+	MetricsListen string      `yaml:"metrics_listen"`
+	Proxy         ProxyConfig `yaml:"proxy"`
+	Log           config.Log  `yaml:"log"`
 }
 
 type file struct {
@@ -47,8 +50,12 @@ type file struct {
 func DefaultConfig() *Config {
 	return &Config{
 		Listen: []string{"/ip4/0.0.0.0/udp/4001/quic-v1"},
-		TUN:    TUNConfig{Name: "tun0"},
-		Log:    config.Log{Level: "info"},
+		Proxy: ProxyConfig{
+			MaxStreams:     256,
+			IdleTimeoutSec: 300,
+			UDPEnabled:     true,
+		},
+		Log: config.Log{Level: "info"},
 	}
 }
 
@@ -82,8 +89,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("egress_cidrs: invalid CIDR %q", s)
 		}
 	}
-	if c.TUN.Name == "" {
-		return errors.New("tun.name: required")
+	if c.Proxy.MaxStreams == 0 || c.Proxy.MaxStreams > 65535 {
+		return errors.New("proxy.max_streams: must be in [1, 65535]")
+	}
+	if c.Proxy.IdleTimeoutSec == 0 || c.Proxy.IdleTimeoutSec > 86400 {
+		return errors.New("proxy.idle_timeout_sec: must be in [1, 86400]")
 	}
 	return nil
 }
@@ -95,6 +105,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	if cfg.MetricsListen != "" {
 		metricsReg = metrics.NewRegistry()
 	}
+	proxyMetrics := newProxyMetrics(metricsReg)
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:    cfg.IdentityKey,
@@ -126,6 +137,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		metricsReg.MustRegister(newControlCollector(client, hpMetrics, relayMetrics))
 		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
+	proxySrv := newProxyServer(node.Host, client, cfg, log, proxyMetrics)
+	proxySrv.Start()
 	params := regclient.Params{
 		EnrollToken: cfg.EnrollToken,
 		EgressCIDRs: cfg.EgressCIDRs,
@@ -141,25 +154,6 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	go saveFirstStateCache(ctx, client, cfg.StateCache, log)
 	go runRelayManager(ctx, node, client, log, relayMetrics)
 	go watchConfig(ctx, client, log)
-
-	// 数据面参数（开关/MTU/MSS）全部来自中心 NodeConfig：等待首个配置
-	// （中心暂不可达时回退状态缓存），关闭或取不到配置则不启动数据面。
-	dpDone := make(chan struct{})
-	go func() {
-		defer close(dpDone)
-		conf := waitConfig(ctx, client, cfg.StateCache, log)
-		if conf == nil {
-			log.Warn("no node config available, datapath not started")
-			return
-		}
-		if !conf.DatapathEnabled {
-			log.Info("datapath disabled by center config", "config_revision", conf.ConfigRevision)
-			return
-		}
-		if err := runDatapath(ctx, node, client, cfg, conf, log, metricsReg); err != nil {
-			log.Error("datapath exited", "err", err)
-		}
-	}()
 
 	if len(connect) > 0 {
 		if connectDelay > 0 {
@@ -192,10 +186,6 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}
 
 	<-ctx.Done()
-	select {
-	case <-dpDone: // 等待数据面收尾（清理路由、打印统计）
-	case <-time.After(3 * time.Second):
-	}
 	log.Info("tgateway shutting down")
 	return nil
 }
@@ -224,38 +214,8 @@ func saveFirstStateCache(ctx context.Context, client *regclient.Client, path str
 // bootstrapRenewEvery 是 NodeConfig 到达前的续约间隔引导值（随后热更为中心值）。
 const bootstrapRenewEvery = 20 * time.Second
 
-// waitConfig 等待首个完整 NodeConfig：先等实时配置（3s），超时回退状态缓存
-// （降级自洽），两者都无则继续等待实时配置到达。
-func waitConfig(ctx context.Context, client *regclient.Client, stateCachePath string, log *slog.Logger) *protocol.NodeConfig {
-	deadline := time.Now().Add(3 * time.Second)
-	for time.Now().Before(deadline) {
-		if st := client.State(); st != nil && st.Config != nil {
-			return st.Config
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(200 * time.Millisecond):
-		}
-	}
-	if st := loadStateCache(stateCachePath); st != nil && st.Config != nil {
-		log.Info("using cached node config (center unreachable)", "config_revision", st.Config.ConfigRevision)
-		return st.Config
-	}
-	for {
-		if st := client.State(); st != nil && st.Config != nil {
-			return st.Config
-		}
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(500 * time.Millisecond):
-		}
-	}
-}
-
-// watchConfig 应用中心配置的网关侧热更：续约间隔即时生效；tun_mtu / 数据面
-// 开关变更仅日志提示"待重启生效"（MSS 热更由数据面循环跟随 revision 处理）。
+// watchConfig 应用中心配置的网关侧热更：续约间隔即时生效；代理资源参数由
+// proxyServer 在每次连接时读取最新 State，无需重启。
 func watchConfig(ctx context.Context, client *regclient.Client, log *slog.Logger) {
 	t := time.NewTicker(2 * time.Second)
 	defer t.Stop()
@@ -271,36 +231,18 @@ func watchConfig(ctx context.Context, client *regclient.Client, log *slog.Logger
 			continue
 		}
 		conf := st.Config
-		if last == nil {
+		if last == nil || conf.ConfigRevision != last.ConfigRevision {
 			client.SetRenewEvery(time.Duration(conf.RenewIntervalSec) * time.Second)
 			log.Info("node config adopted",
 				"network", conf.Network,
 				"config_revision", conf.ConfigRevision,
 				"renew_interval_sec", conf.RenewIntervalSec,
-				"tun_mtu", conf.TunMtu,
-				"mss_clamp", conf.MssClamp,
-				"datapath_enabled", conf.DatapathEnabled,
+				"egress_cidrs", conf.EgressCidrs,
+				"proxy_max_streams", conf.GetProxy().GetMaxStreams(),
+				"proxy_idle_timeout_sec", conf.GetProxy().GetIdleTimeoutSec(),
+				"proxy_udp_enabled", conf.GetProxy().GetUdpEnabled(),
 			)
 			last = conf
-			continue
 		}
-		if conf.ConfigRevision == last.ConfigRevision {
-			continue
-		}
-		if conf.RenewIntervalSec != last.RenewIntervalSec {
-			client.SetRenewEvery(time.Duration(conf.RenewIntervalSec) * time.Second)
-			log.Info("config applied: renew interval",
-				"renew_interval_sec", conf.RenewIntervalSec,
-				"config_revision", conf.ConfigRevision)
-		}
-		if conf.TunMtu != last.TunMtu {
-			client.SetRestartPending(true)
-			log.Warn("config change requires restart: tun_mtu", "old", last.TunMtu, "new", conf.TunMtu)
-		}
-		if conf.DatapathEnabled != last.DatapathEnabled {
-			client.SetRestartPending(true)
-			log.Warn("config change requires restart: datapath_enabled", "old", last.DatapathEnabled, "new", conf.DatapathEnabled)
-		}
-		last = conf
 	}
 }

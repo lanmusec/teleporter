@@ -7,43 +7,6 @@ import (
 	"github.com/lanmusec/teleporter/shared/regclient"
 )
 
-// datapathCollector 把数据面原子计数导出为 Prometheus 指标（拉取时读取）。
-type datapathCollector struct {
-	packets *prometheus.Desc
-	drops   *prometheus.Desc
-
-	d *Datapath
-}
-
-func newDatapathCollector(d *Datapath) *datapathCollector {
-	return &datapathCollector{
-		packets: prometheus.NewDesc("tgateway_datapath_packets_total",
-			"Data plane packet counters by direction.", []string{"dir"}, nil),
-		drops: prometheus.NewDesc("tgateway_datapath_drops_total",
-			"Dropped packets by reason.", []string{"reason"}, nil),
-		d: d,
-	}
-}
-
-func (col *datapathCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- col.packets
-	ch <- col.drops
-}
-
-func (col *datapathCollector) Collect(ch chan<- prometheus.Metric) {
-	metric := func(desc *prometheus.Desc, value float64, labels ...string) {
-		ch <- prometheus.MustNewConstMetric(desc, prometheus.CounterValue, value, labels...)
-	}
-	metric(col.packets, float64(col.d.stats.rxFromLAN.Load()), "rx_lan")
-	metric(col.packets, float64(col.d.stats.txToTunnel.Load()), "tx_tunnel")
-	metric(col.packets, float64(col.d.stats.rxFromTunnel.Load()), "rx_tunnel")
-	metric(col.packets, float64(col.d.stats.txToLAN.Load()), "tx_lan")
-	metric(col.drops, float64(col.d.stats.dropLAN.Load()), "lan_unknown_dst")
-	metric(col.drops, float64(col.d.stats.dropTunnel.Load()), "tunnel_invalid")
-	metric(col.drops, float64(col.d.stats.dropSend.Load()), "send_failed")
-	metric(col.drops, float64(col.d.stats.dropACL.Load()), "acl_denied")
-}
-
 // holePunchMetrics 打洞（连接面）指标，经 p2p HolePunchHook 喂入。
 type holePunchMetrics struct {
 	attempts prometheus.Counter

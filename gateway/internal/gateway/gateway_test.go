@@ -28,8 +28,8 @@ tgateway:
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
-	if cfg.TUN.Name != "tun0" {
-		t.Fatalf("tun defaults not applied: %+v", cfg.TUN)
+	if cfg.Proxy.MaxStreams != 256 || cfg.Proxy.IdleTimeoutSec != 300 || !cfg.Proxy.UDPEnabled {
+		t.Fatalf("proxy defaults not applied: %+v", cfg.Proxy)
 	}
 	if len(cfg.Listen) == 0 {
 		t.Fatal("listen default not applied")

@@ -16,6 +16,7 @@ type (
 	NetworkMember = store.NetworkMember
 	Token         = store.Token
 	User          = store.User
+	ClientDevice  = store.ClientDevice
 	Options       = server.Options
 )
 

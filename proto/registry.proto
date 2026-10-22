@@ -35,20 +35,6 @@ message RpcError {
   string message = 2;
 }
 
-message VnetAssignment {
-  string real_subnet = 1;
-  string vnet_cidr = 2;
-  string gateway_vip = 3;
-}
-
-// 路由按虚拟段寻址：vnet_cidr 全局唯一，subnet 为对应真实网段
-// （不同网络允许存在相同的真实网段）。
-message Route {
-  string vnet_cidr = 1;
-  string subnet = 2;
-  bytes peer_id = 3;
-}
-
 message RegisterReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
@@ -68,10 +54,8 @@ message RegisterReq {
 }
 
 message RegisterResp {
-  repeated VnetAssignment vnets = 1;
+  reserved 1, 3, 4;
   uint64 revision = 2;
-  repeated Route routes = 3;
-  repeated AclRule acl = 4;
   string network = 5;
   // 中心下发的完整业务配置（网络默认 ⊕ 节点覆盖）；网关直接采用，本地无业务兜底。
   NodeConfig config = 6;
@@ -80,18 +64,17 @@ message RegisterResp {
   bool proxy_enabled = 8;
   repeated ProxyAclRule proxy_acl = 9;
   DeviceRevocations device_revocations = 10;
+  // 网关所属网络 UID（客户端凭据 networks[] 使用 UID）。
+  uint64 network_uid = 11;
 }
 
 // NodeConfig 是中心下发的节点/中继业务配置（始终为合成后的完整值）。
 // config_revision 单调递增（网络默认与节点覆盖任一变更即变化），供"是否落后"指示。
 message NodeConfig {
-  uint64 config_revision = 1;      // 变更递增
+  reserved 3, 5, 6, 7;
+  uint64 config_revision = 1; // 变更递增
   string network = 2;
-  repeated string reachable_subnets = 3; // 网关可达网段（中心权威）
   uint32 renew_interval_sec = 4;
-  uint32 tun_mtu = 5;
-  bool mss_clamp = 6;
-  bool datapath_enabled = 7;
   // 中继参数（对网关无意义；中继经 register_relay 响应获取）
   string region = 8;
   uint32 max_reservations = 9;
@@ -109,30 +92,20 @@ message ProxyConfig {
   bool udp_enabled = 3;
 }
 
-// ACL 逐条授权（默认拒绝）：源虚拟段 -> 目标虚拟段，可选协议与端口。
-// 两个方向分别授权（A->B 与 B->A 各需规则）。
-message AclRule {
-  uint64 id = 1;
-  string source_vnet = 2;
-  string dest_vnet = 3;
-  string protocol = 4;
-  string ports = 5;
-}
-
 message SyncReq {
   uint64 since_revision = 1;
 }
 
 message SyncResp {
+  reserved 2, 3;
   uint64 revision = 1;
-  repeated Route routes = 2;
-  repeated AclRule acl = 3;
   string network = 4;
   // 运行期热更：与路由/ACL 共用既有 revision 同步通道。
   NodeConfig config = 5;
   bytes center_public_key = 6;
   repeated ProxyAclRule proxy_acl = 7;
   DeviceRevocations device_revocations = 8;
+  uint64 network_uid = 9;
 }
 
 // ProxyAclRule 是代理模式的目标型规则（默认拒绝）：目标 CIDR + tcp/udp + 端口。
@@ -168,11 +141,10 @@ message LookupPeerReq {
 }
 
 message LookupPeerResp {
+  reserved 4, 5;
   bytes peer_id = 1;
   repeated string addrs = 2;
   repeated string relay_addrs = 3;
-  repeated string reachable_subnets = 4;
-  repeated VnetAssignment vnets = 5;
   repeated string egress_cidrs = 6;
 }
 

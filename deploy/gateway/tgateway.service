@@ -6,12 +6,10 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-# TUN 与 IP 转发配置需要 CAP_NET_ADMIN（/dev/net/tun 通常 0666）
+# 代理模式不创建 TUN/路由，无需 CAP_NET_ADMIN。
 User=teleporter
 Group=teleporter
 ExecStart=/usr/local/bin/tgateway -c /etc/teleporter/tgateway.yaml
-AmbientCapabilities=CAP_NET_ADMIN
-CapabilityBoundingSet=CAP_NET_ADMIN
 NoNewPrivileges=yes
 PrivateTmp=yes
 Restart=on-failure
