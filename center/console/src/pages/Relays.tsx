@@ -76,7 +76,7 @@ export default function Relays() {
     setBusy(true)
     try {
       await api('/v1/relays/config', { method: 'PUT', body: JSON.stringify(v) })
-      message.success('中继配置已保存：region 随下次登记生效；配额变更需重启 trel')
+      message.success('中继配置已保存：region 随下次登记生效；配额变更需重启 trelay')
       setCfgOpen(false)
       void load()
     } catch (e) {
@@ -155,7 +155,7 @@ export default function Relays() {
         {methods?.deployment_mode === 'saas'
           ? ' region 与配额由部署配置（relay_config）下发，控制台只读。'
           : canConfig
-            ? ' region 与配额由中心下发（中继配置），trel 登记仅上报可达地址。'
+            ? ' region 与配额由中心下发（中继配置），trelay 登记仅上报可达地址。'
             : ' 中继配置仅管理员可修改。'}
         {health && <span> 控制面版本 {health.version}</span>}
       </div>
@@ -181,7 +181,7 @@ export default function Relays() {
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message="region 变更随下次登记生效（发现侧即读中心值）；预留/电路配额变更需重启 trel 生效。"
+          message="region 变更随下次登记生效（发现侧即读中心值）；预留/电路配额变更需重启 trelay 生效。"
         />
         <Form form={form} layout="vertical" requiredMark={false} initialValues={cfg ?? undefined}>
           <Form.Item label="区域（region）" name="region" rules={[{ required: true, message: '必填' }]}>

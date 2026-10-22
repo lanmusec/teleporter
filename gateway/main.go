@@ -16,7 +16,7 @@ import (
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "tgw:", err)
+		fmt.Fprintln(os.Stderr, "tgateway:", err)
 		os.Exit(1)
 	}
 }
@@ -28,7 +28,7 @@ func newRootCmd() *cobra.Command {
 	var pingInterval time.Duration
 
 	cmd := &cobra.Command{
-		Use:           "tgw",
+		Use:           "tgateway",
 		Short:         "teleporter gateway (L3 tunnel endpoint)",
 		Version:       version.String(),
 		SilenceUsage:  true,

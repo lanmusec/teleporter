@@ -1,5 +1,5 @@
 MODULE    := github.com/lanmusec/teleporter
-TARGETS   := treg=center trel=relay tgw=gateway
+TARGETS   := tcenter=center trelay=relay tgateway=gateway
 PLATFORMS := linux/amd64 linux/arm64
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)

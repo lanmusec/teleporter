@@ -10,12 +10,12 @@ import (
 )
 
 func TestLoadFileAppliesDefaults(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "tgw.yaml")
+	path := filepath.Join(t.TempDir(), "tgateway.yaml")
 	content := `
-tgw:
+tgateway:
   enroll_token: tp-enr-test
-  identity_key: /tmp/tgw.key
-  treg_endpoints:
+  identity_key: /tmp/tgateway.key
+  tcenter_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder
   reachable_subnets:
     - 192.168.1.0/24
@@ -43,8 +43,8 @@ tgw:
 func TestValidateEnrollmentGate(t *testing.T) {
 	base := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/tgw.key"
-		c.TregEndpoints = []string{"/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder"}
+		c.IdentityKey = "/tmp/tgateway.key"
+		c.TcenterEndpoints = []string{"/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWPlaceholder"}
 		c.ReachableSubnets = []string{"192.168.1.0/24"}
 		return c
 	}

@@ -27,7 +27,7 @@ type Params struct {
 	Version          string
 }
 
-// RegistryError 是 treg 返回的应用层错误（与网络/端点无关）。
+// RegistryError 是 tcenter 返回的应用层错误（与网络/端点无关）。
 type RegistryError struct {
 	Code    string
 	Message string
@@ -166,7 +166,7 @@ func (c *Client) Register(ctx context.Context, p Params) (*protocol.RegisterResp
 	c.state = &State{Network: r.Network, Vnets: r.Vnets, Routes: r.Routes, ACL: r.Acl, Config: r.Config, Revision: r.Revision}
 	c.mu.Unlock()
 
-	c.log.Info("registered with treg",
+	c.log.Info("registered with tcenter",
 		"vnets", vnetStrings(r.Vnets),
 		"routes", len(r.Routes),
 		"relay_addrs", len(relayAddrs),

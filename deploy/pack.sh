@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 打控制面离线包：teleporter 镜像（treg+trel）+ postgres + nginx + 控制台 dist + 部署文件，
+# 打控制面离线包：teleporter 镜像（tcenter+trelay）+ postgres + nginx + 控制台 dist + 部署文件，
 # 输出 dist/teleporter-control-<version>.tar.gz（目标机无需外网，仅需 docker/compose）。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -16,12 +16,12 @@ echo "== 离线包 $PKG（COMMIT=$COMMIT） =="
 rm -rf "$OUT"
 mkdir -p "$OUT"/{images,configs,nginx,web/dist}
 
-echo "-- 构建 treg/trel 镜像 teleporter:$VERSION"
+echo "-- 构建 tcenter/trelay 镜像 teleporter:$VERSION"
 docker build -q -f deploy/center/Dockerfile \
   --build-arg VERSION="$VERSION" --build-arg COMMIT="$COMMIT" \
   -t "teleporter:$VERSION" . >/dev/null
 
-echo "-- 构建控制台前端（VERSION 注入，与 treg 镜像同源）"
+echo "-- 构建控制台前端（VERSION 注入，与 tcenter 镜像同源）"
 if [ ! -d center/console/node_modules ]; then
   (cd center/console && npm ci --no-audit --no-fund)
 fi
@@ -38,8 +38,8 @@ docker save "$REDIS_IMG" | gzip > "$OUT/images/redis-7-alpine.tar.gz"
 
 echo "-- 拷贝部署文件"
 cp -r center/console/dist/. "$OUT/web/dist/"
-cp deploy/center/configs/treg.compose.yaml "$OUT/configs/"
-cp deploy/relay/configs/trel.compose.yaml.tpl "$OUT/configs/"
+cp deploy/center/configs/tcenter.compose.yaml "$OUT/configs/"
+cp deploy/relay/configs/trelay.compose.yaml.tpl "$OUT/configs/"
 cp deploy/center/nginx/console.conf "$OUT/nginx/"
 cp deploy/center/offline/up.sh "$OUT/up.sh"
 cp deploy/center/offline/README.md "$OUT/README.md"

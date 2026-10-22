@@ -20,7 +20,7 @@ import (
 // 模式边界：仅 saas 暴露，private 一律 404（认证中间件在鉴权前拦截）。
 // 认证：仅 Cookie 会话（Bearer 在中间件返回 401）；平台管理员必须启用 TOTP，
 // 且除 step-up 外的所有端点要求 15 分钟内的 step-up —— 由签名 HttpOnly
-// Cookie（treg_platform_stepup，绑定会话 token）承载，不依赖进程内存。
+// Cookie（tcenter_platform_stepup，绑定会话 token）承载，不依赖进程内存。
 // 所有写操作落 scope=platform 审计；不提供 impersonation。
 
 const platformPageMax = 200

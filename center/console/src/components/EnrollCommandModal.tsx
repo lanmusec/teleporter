@@ -162,7 +162,7 @@ export default function EnrollCommandModal({ open, onClose, network, onCreated }
               type="warning"
               showIcon
               style={{ marginBottom: 12 }}
-              message="treg 未配置 enroll_endpoints（配置项 enroll_endpoints），无法生成安装命令；可先手动指定 --registry"
+              message="tcenter 未配置 enroll_endpoints（配置项 enroll_endpoints），无法生成安装命令；可先手动指定 --registry"
             />
           )}
 

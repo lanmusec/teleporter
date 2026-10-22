@@ -6,7 +6,7 @@
 #
 # 拓扑（公网段 203.0.114.0/24；注意不能用 TEST-NET-3 203.0.113.0/24——
 # go-multiaddr 把它判为不可路由，manet.IsPublicAddr=false，打洞服务不会激活）：
-#   ns-ol-relay (203.0.114.2)  ← treg + trel
+#   ns-ol-relay (203.0.114.2)  ← tcenter + trelay
 #   ns-ol-a     (10.11.0.2)    ← 网关 A，锥形 NAT 后（对外 203.0.114.11）
 #   ns-ol-b     (10.12.0.2)    ← 网关 B，锥形 NAT 后（对外 203.0.114.12）
 # 锥形 NAT：SNAT --to-source + 入站 DNAT 回内网（端口映射保持）；
@@ -15,7 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 [ "$(id -u)" -eq 0 ] || { echo "需要 root 运行（sudo）"; exit 1; }
-[ -x bin/treg ] || make build
+[ -x bin/tcenter ] || make build
 
 MODE=cone
 [ "${1:-}" = "--symmetric" ] && MODE=symmetric
@@ -100,29 +100,29 @@ echo "== 生效的 NAT 规则 =="
 iptables -t nat -S POSTROUTING | grep -E "203.0.114|10.1[12]" || true
 iptables -t nat -S PREROUTING | grep "203.0.114" || true
 
-echo "== 启动 treg / trel（ns-ol-relay） =="
-cat > "$WORK/treg.yaml" <<'EOF'
-treg:
+echo "== 启动 tcenter / trelay（ns-ol-relay） =="
+cat > "$WORK/tcenter.yaml" <<'EOF'
+tcenter:
   listen: [/ip4/203.0.114.2/udp/14051/quic-v1]
-  identity_key: /tmp/teleporter-netns-hp/treg.key
+  identity_key: /tmp/teleporter-netns-hp/tcenter.key
   http_listen: 127.0.0.1:18095
   lease_ttl: 60s
   deployment_mode: private
   admin_user: admin
   admin_password: netns-admin-pass
 EOF
-ip netns exec ns-ol-relay ./bin/treg -c "$WORK/treg.yaml" 2>"$WORK/treg.log" &
+ip netns exec ns-ol-relay ./bin/tcenter -c "$WORK/tcenter.yaml" 2>"$WORK/tcenter.log" &
 PIDS+=($!)
-for _ in $(seq 1 30); do grep -q "registry protocol serving" "$WORK/treg.log" 2>/dev/null && break; sleep 0.3; done
-PID_TREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/treg.log" | head -1)
-[ -n "$PID_TREG" ] || { echo "treg 未启动"; cat "$WORK/treg.log"; exit 1; }
+for _ in $(seq 1 30); do grep -q "registry protocol serving" "$WORK/tcenter.log" 2>/dev/null && break; sleep 0.3; done
+PID_TCENTER=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/tcenter.log" | head -1)
+[ -n "$PID_TCENTER" ] || { echo "tcenter 未启动"; cat "$WORK/tcenter.log"; exit 1; }
 
 echo "== 登录（T1：业务 API 需会话） =="
 COOKIES="$WORK/cookies.txt"
 rm -f "$COOKIES"
 ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18095" -X POST http://127.0.0.1:18095/v1/auth/local/login \
   -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
-  || { echo "管理员登录失败"; cat "$WORK/treg.log"; exit 1; }
+  || { echo "管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
 ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18095" -X POST http://127.0.0.1:18095/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
@@ -133,31 +133,31 @@ ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http:
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
 
-cat > "$WORK/trel.yaml" <<EOF
-trel:
+cat > "$WORK/trelay.yaml" <<EOF
+trelay:
   listen: [/ip4/203.0.114.2/udp/14052/quic-v1]
-  identity_key: /tmp/teleporter-netns-hp/trel.key
-  treg_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_TREG]
+  identity_key: /tmp/teleporter-netns-hp/trelay.key
+  tcenter_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_TCENTER]
   register_interval: 10s
 EOF
-ip netns exec ns-ol-relay ./bin/trel -c "$WORK/trel.yaml" 2>"$WORK/trel.log" &
+ip netns exec ns-ol-relay ./bin/trelay -c "$WORK/trelay.yaml" 2>"$WORK/trelay.log" &
 PIDS+=($!)
-for _ in $(seq 1 30); do grep -q "relay registered with treg" "$WORK/trel.log" 2>/dev/null && break; sleep 0.3; done
+for _ in $(seq 1 30); do grep -q "relay registered with tcenter" "$WORK/trelay.log" 2>/dev/null && break; sleep 0.3; done
 
 echo "== 启动网关 B / A（NAT 后，生产路径 EnableHolePunching） =="
 for side in a b; do
   net=$([ "$side" = a ] && echo 10.11 || echo 10.12)
   sub=$([ "$side" = a ] && echo 1 || echo 2)
-  cat > "$WORK/tgw-$side.yaml" <<EOF
-tgw:
+  cat > "$WORK/tgateway-$side.yaml" <<EOF
+tgateway:
   enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/$net.0.2/udp/1405$sub/quic-v1]
   identity_key: /tmp/teleporter-netns-hp/gw-$side.key
-  treg_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_TREG]
+  tcenter_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_TCENTER]
   reachable_subnets: [192.168.$sub.0/24]
 EOF
 done
-ip netns exec ns-ol-b ./bin/tgw -c "$WORK/tgw-b.yaml" 2>"$WORK/gw-b.log" &
+ip netns exec ns-ol-b ./bin/tgateway -c "$WORK/tgateway-b.yaml" 2>"$WORK/gw-b.log" &
 PIDS+=($!)
 for _ in $(seq 1 60); do grep -q "relay reservation established" "$WORK/gw-b.log" 2>/dev/null && break; sleep 0.5; done
 grep -q "relay reservation established" "$WORK/gw-b.log" || { echo "B 预留失败"; tail -10 "$WORK/gw-b.log"; exit 1; }
@@ -172,7 +172,7 @@ done
 [ -n "$B_CIRCUIT" ] || { echo "B 未获得可达的 relay_addrs"; cat "$WORK/gw-b.log"; exit 1; }
 echo "B 电路地址: $B_CIRCUIT"
 
-ip netns exec ns-ol-a ./bin/tgw -c "$WORK/tgw-a.yaml" --connect "$B_CIRCUIT" --connect-delay 3s --ping-interval 2s 2>"$WORK/gw-a.log" &
+ip netns exec ns-ol-a ./bin/tgateway -c "$WORK/tgateway-a.yaml" --connect "$B_CIRCUIT" --connect-delay 3s --ping-interval 2s 2>"$WORK/gw-a.log" &
 PIDS+=($!)
 for _ in $(seq 1 60); do grep -q '"msg":"ping ok"' "$WORK/gw-a.log" 2>/dev/null && break; sleep 0.5; done
 grep -q '"msg":"ping ok"' "$WORK/gw-a.log" || { echo "中继连通失败"; tail -10 "$WORK/gw-a.log"; exit 1; }
@@ -190,7 +190,7 @@ if [ "$MODE" = cone ]; then
     echo "INCONCLUSIVE（锥形 NAT 仿真）：DCUtR 未上报成功"; exit 0
   fi
   # 决定性验证：杀掉中继后 A 的周期 ping 仍成功，说明存在真实直连（否则只能走中继）
-  kill "${PIDS[2]}" 2>/dev/null   # trel（PIDS 顺序：treg/trel/gw-b/gw-a）
+  kill "${PIDS[2]}" 2>/dev/null   # trelay（PIDS 顺序：tcenter/trelay/gw-b/gw-a）
   MARK=$(wc -l < "$WORK/gw-a.log")
   echo "已停止中继，观察 A 的周期 ping（2s 间隔，共 12s）…"
   sleep 12

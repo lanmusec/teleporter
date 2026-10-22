@@ -148,7 +148,7 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "tcenter.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -244,7 +244,7 @@ func TestThreeGatewayMesh(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "tcenter.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -358,7 +358,7 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "tcenter.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})
@@ -446,7 +446,7 @@ func TestPeeringDataplane(t *testing.T) {
 	defer cancel()
 
 	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "treg.key"),
+		IdentityKeyPath: filepath.Join(t.TempDir(), "tcenter.key"),
 		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
 		Logger:          testLog(),
 	})

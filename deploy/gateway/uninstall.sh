@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# teleporter 网关（tgw）卸载脚本。
+# teleporter 网关（tgateway）卸载脚本。
 # 默认保留配置与身份/状态（重装无缝）；--purge 同时删除配置、状态缓存与身份密钥。
 set -euo pipefail
 
@@ -7,12 +7,12 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$SCRIPT_DIR"
 
 CONFIG_DIR=/etc/teleporter
-CONFIG_FILE=$CONFIG_DIR/tgw.yaml
-UNIT_FILE=/etc/systemd/system/tgw.service
-BIN=/usr/local/bin/tgw
+CONFIG_FILE=$CONFIG_DIR/tgateway.yaml
+UNIT_FILE=/etc/systemd/system/tgateway.service
+BIN=/usr/local/bin/tgateway
 STATE_DIR=/var/lib/teleporter
 STATE_CACHE=$STATE_DIR/state.json
-IDENTITY_KEY=$STATE_DIR/tgw.key
+IDENTITY_KEY=$STATE_DIR/tgateway.key
 
 PURGE=0
 
@@ -25,11 +25,11 @@ usage() {
   cat <<'EOF'
 用法：sudo ./uninstall.sh [选项]
 
-默认行为：停止并禁用 tgw.service，删除单元与二进制；
-          保留 /etc/teleporter/tgw.yaml 与 /var/lib/teleporter（身份/缓存，重装无需新 token）。
+默认行为：停止并禁用 tgateway.service，删除单元与二进制；
+          保留 /etc/teleporter/tgateway.yaml 与 /var/lib/teleporter（身份/缓存，重装无需新 token）。
 
 选项：
-  --purge   同时删除配置、state.json 与身份密钥 tgw.key。
+  --purge   同时删除配置、state.json 与身份密钥 tgateway.key。
             删除身份等于新节点，重新入网需要新 token；如需吊销请在控制台操作。
   -h, --help  显示本帮助
 EOF
@@ -55,8 +55,8 @@ if [ "$(id -u)" -ne 0 ]; then
   die "需要 root 权限运行（请使用 sudo ./uninstall.sh ...）"
 fi
 
-printf '%s\n' "== 停止并禁用 tgw.service =="
-systemctl disable --now tgw >/dev/null 2>&1 || systemctl stop tgw >/dev/null 2>&1 || true
+printf '%s\n' "== 停止并禁用 tgateway.service =="
+systemctl disable --now tgateway >/dev/null 2>&1 || systemctl stop tgateway >/dev/null 2>&1 || true
 
 if [ -f "$UNIT_FILE" ]; then
   rm -f "$UNIT_FILE"

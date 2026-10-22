@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# 离线控制面一键启动：加载镜像（已加载则跳过）→ postgres → treg → 渲染 trel 配置 → trel + console。
+# 离线控制面一键启动：加载镜像（已加载则跳过）→ postgres → tcenter → 渲染 trelay 配置 → trelay + console。
 # 适用无外网目标机；仅需已安装 docker 与 compose 插件。
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p data/treg data/trel
+mkdir -p data/tcenter data/trelay
 
 command -v docker >/dev/null || { echo "未安装 docker"; exit 1; }
 
@@ -39,29 +39,29 @@ if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
   chmod 600 certs/server.key
 fi
 
-echo "== 启动 postgres / treg =="
+echo "== 启动 postgres / tcenter =="
 docker compose up -d postgres
-docker compose up -d treg
+docker compose up -d tcenter
 
-echo "等待 treg 就绪…"
+echo "等待 tcenter 就绪…"
 for _ in $(seq 1 60); do
-  docker compose logs treg 2>/dev/null | grep -q "registry protocol serving" && break
+  docker compose logs tcenter 2>/dev/null | grep -q "registry protocol serving" && break
   sleep 1
 done
-PEER=$(docker compose logs treg 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
-[ -n "$PEER" ] || { echo "未取到 treg PeerID："; docker compose logs treg | tail -10; exit 1; }
+PEER=$(docker compose logs tcenter 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+[ -n "$PEER" ] || { echo "未取到 tcenter PeerID："; docker compose logs tcenter | tail -10; exit 1; }
 
-sed "s|__TREG_PEER__|$PEER|" configs/trel.compose.yaml.tpl > data/trel.yaml
-docker compose up -d trel
+sed "s|__TCENTER_PEER__|$PEER|" configs/trelay.compose.yaml.tpl > data/trelay.yaml
+docker compose up -d trelay
 docker compose up -d console
 
 PUBIP=$(hostname -I 2>/dev/null | awk '{print $1}')
 echo
 echo "控制面已启动。"
-echo "  treg PeerID : $PEER"
+echo "  tcenter PeerID : $PEER"
 echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
 echo "  管理 API     : http://127.0.0.1:8090（同上经隧道访问）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
-echo "  网关接入     : treg_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
+echo "  网关接入     : tcenter_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
 echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；自备证书放 certs/server.crt+server.key"
 echo "                 （或重新运行以 CERT_EXTRA_IPS=<公网IP> 生成含该 IP SAN 的自签证书）"

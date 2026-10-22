@@ -5,16 +5,16 @@
 #
 # 拓扑：
 #   br-ol-wan 10.100.0.0/24（宿主桥）
-#     ns-ol-relay 10.100.0.3   ← treg + trel
-#     ns-ol-gw-a  10.100.0.11  ← tgw A（lan 192.168.1.1）
-#     ns-ol-gw-b  10.100.0.12  ← tgw B（lan 192.168.2.1）
+#     ns-ol-relay 10.100.0.3   ← tcenter + trelay
+#     ns-ol-gw-a  10.100.0.11  ← tgateway A（lan 192.168.1.1）
+#     ns-ol-gw-b  10.100.0.12  ← tgateway B（lan 192.168.2.1）
 #   ns-ol-host-a 192.168.1.10  ← A 网设备
 #   ns-ol-host-b 192.168.2.10  ← B 网设备
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 [ "$(id -u)" -eq 0 ] || { echo "需要 root 运行（sudo）"; exit 1; }
-[ -x bin/treg ] || make build
+[ -x bin/tcenter ] || make build
 
 WORK=/tmp/teleporter-netns-dp
 PIDS=()
@@ -91,11 +91,11 @@ ip netns exec ns-ol-host-b ip addr add 192.168.2.10/24 dev hb0
 ip netns exec ns-ol-host-b ip link set hb0 up
 ip netns exec ns-ol-host-b ip route add default via 192.168.2.1
 
-echo "== 启动 treg / trel（ns-ol-relay） =="
-cat > "$WORK/treg.yaml" <<'EOF'
-treg:
+echo "== 启动 tcenter / trelay（ns-ol-relay） =="
+cat > "$WORK/tcenter.yaml" <<'EOF'
+tcenter:
   listen: [/ip4/10.100.0.3/udp/14061/quic-v1]
-  identity_key: /tmp/teleporter-netns-dp/treg.key
+  identity_key: /tmp/teleporter-netns-dp/tcenter.key
   http_listen: 127.0.0.1:18096
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
@@ -103,18 +103,18 @@ treg:
   admin_user: admin
   admin_password: netns-admin-pass
 EOF
-ip netns exec ns-ol-relay ./bin/treg -c "$WORK/treg.yaml" 2>"$WORK/treg.log" &
+ip netns exec ns-ol-relay ./bin/tcenter -c "$WORK/tcenter.yaml" 2>"$WORK/tcenter.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/treg.log" 2>/dev/null && break; sleep 0.3; done
-PID_TREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/treg.log" | head -1)
-[ -n "$PID_TREG" ] || { echo "treg 未启动"; cat "$WORK/treg.log"; exit 1; }
+for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/tcenter.log" 2>/dev/null && break; sleep 0.3; done
+PID_TCENTER=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/tcenter.log" | head -1)
+[ -n "$PID_TCENTER" ] || { echo "tcenter 未启动"; cat "$WORK/tcenter.log"; exit 1; }
 
 echo "== 登录（T1：业务 API 需会话） =="
 COOKIES="$WORK/cookies.txt"
 rm -f "$COOKIES"
 ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/auth/local/login \
   -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
-  || { echo "管理员登录失败"; cat "$WORK/treg.log"; exit 1; }
+  || { echo "管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="
 ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
@@ -125,35 +125,35 @@ ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http:
   -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
 [ -n "$ENROLL_TOKEN" ] || { echo "未取到 enroll token"; exit 1; }
 
-cat > "$WORK/trel.yaml" <<EOF
-trel:
+cat > "$WORK/trelay.yaml" <<EOF
+trelay:
   listen: [/ip4/10.100.0.3/udp/14062/quic-v1]
-  identity_key: /tmp/teleporter-netns-dp/trel.key
-  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
+  identity_key: /tmp/teleporter-netns-dp/trelay.key
+  tcenter_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TCENTER]
   register_interval: 15s
 EOF
-ip netns exec ns-ol-relay ./bin/trel -c "$WORK/trel.yaml" 2>"$WORK/trel.log" &
+ip netns exec ns-ol-relay ./bin/trelay -c "$WORK/trelay.yaml" 2>"$WORK/trelay.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "relay registered with treg" "$WORK/trel.log" 2>/dev/null && break; sleep 0.3; done
+for _ in $(seq 1 40); do grep -q "relay registered with tcenter" "$WORK/trelay.log" 2>/dev/null && break; sleep 0.3; done
 
 echo "== 启动网关 A / B（真实 TUN 数据面） =="
 for side in a b; do
   net=$([ "$side" = a ] && echo 1 || echo 2)
   wan=$([ "$side" = a ] && echo 11 || echo 12)
-  cat > "$WORK/tgw-$side.yaml" <<EOF
-tgw:
+  cat > "$WORK/tgateway-$side.yaml" <<EOF
+tgateway:
   enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/10.100.0.$wan/udp/1406$net/quic-v1]
   identity_key: /tmp/teleporter-netns-dp/gw-$side.key
-  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
+  tcenter_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TCENTER]
   reachable_subnets: [192.168.$net.0/24]
   metrics_listen: 127.0.0.1:910$([ "$side" = a ] && echo 2 || echo 3)
   log:
     level: debug
 EOF
 done
-ip netns exec ns-ol-gw-a ./bin/tgw -c "$WORK/tgw-a.yaml" 2>"$WORK/gw-a.log" & PIDS+=($!)
-ip netns exec ns-ol-gw-b ./bin/tgw -c "$WORK/tgw-b.yaml" 2>"$WORK/gw-b.log" & PIDS+=($!)
+ip netns exec ns-ol-gw-a ./bin/tgateway -c "$WORK/tgateway-a.yaml" 2>"$WORK/gw-a.log" & PIDS+=($!)
+ip netns exec ns-ol-gw-b ./bin/tgateway -c "$WORK/tgateway-b.yaml" 2>"$WORK/gw-b.log" & PIDS+=($!)
 
 for _ in $(seq 1 60); do
   grep -q "datapath ready" "$WORK/gw-a.log" 2>/dev/null && grep -q "datapath ready" "$WORK/gw-b.log" 2>/dev/null && break
@@ -246,10 +246,10 @@ fi
 
 echo "== 指标与审计 =="
 ip netns exec ns-ol-gw-a curl -s http://127.0.0.1:9102/metrics > "$WORK/gw-a-metrics.txt"
-grep -E 'tgw_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
+grep -E 'tgateway_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
 grep -q 'reason="acl_denied"' "$WORK/gw-a-metrics.txt" || { echo "FAIL: 指标缺少 acl_denied"; exit 1; }
-ip netns exec ns-ol-relay curl -s http://127.0.0.1:9101/metrics > "$WORK/treg-metrics.txt"
-grep -E "treg_rpc_" "$WORK/treg-metrics.txt" | sed -n '1,4p' || true
+ip netns exec ns-ol-relay curl -s http://127.0.0.1:9101/metrics > "$WORK/tcenter-metrics.txt"
+grep -E "tcenter_rpc_" "$WORK/tcenter-metrics.txt" | sed -n '1,4p' || true
 echo "审计（允许）:"; grep "flow allowed" "$WORK/gw-a.log" | sed -n '1,2p' || true
 echo "审计（拒绝）:"; grep "flow denied" "$WORK/gw-a.log" | sed -n '1,2p' || true
 

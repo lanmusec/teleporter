@@ -186,8 +186,8 @@ export default function ConsoleLayout() {
             <Alert
               type="warning"
               showIcon
-              message={`前端构建版本（${APP_VERSION}）与 treg 版本（${health?.version}）不一致`}
-              description="请确认 center/console/dist 与 treg 是否来自同一版本发布。"
+              message={`前端构建版本（${APP_VERSION}）与 tcenter 版本（${health?.version}）不一致`}
+              description="请确认 center/console/dist 与 tcenter 是否来自同一版本发布。"
               style={{ marginBottom: 16 }}
             />
           )}

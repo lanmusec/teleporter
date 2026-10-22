@@ -30,7 +30,7 @@ type Config struct {
 	Listen            []string `yaml:"listen"`
 	IdentityKey       string   `yaml:"identity_key"`
 	PrivateNetworkKey string   `yaml:"private_network_key"`
-	TregEndpoints     []string `yaml:"treg_endpoints"`
+	TcenterEndpoints  []string `yaml:"tcenter_endpoints"`
 	// ReachableSubnets 是首次注册的网段声明值；此后中心权威（NodeConfig 下发）。
 	ReachableSubnets []string `yaml:"reachable_subnets"`
 	// StateCache 持久化控制面快照（配置+路由+ACL），兼作降级与"曾入网"凭据。
@@ -41,7 +41,7 @@ type Config struct {
 }
 
 type file struct {
-	Tgw Config `yaml:"tgw"`
+	Tgateway Config `yaml:"tgateway"`
 }
 
 func DefaultConfig() *Config {
@@ -53,11 +53,11 @@ func DefaultConfig() *Config {
 }
 
 func LoadFile(path string) (*Config, error) {
-	f := file{Tgw: *DefaultConfig()}
+	f := file{Tgateway: *DefaultConfig()}
 	if err := config.Load(path, &f); err != nil {
 		return nil, err
 	}
-	return &f.Tgw, nil
+	return &f.Tgateway, nil
 }
 
 func (c *Config) Validate() error {
@@ -67,12 +67,12 @@ func (c *Config) Validate() error {
 	if c.IdentityKey == "" {
 		return errors.New("identity_key: required")
 	}
-	if len(c.TregEndpoints) == 0 {
-		return errors.New("treg_endpoints: at least one endpoint is required")
+	if len(c.TcenterEndpoints) == 0 {
+		return errors.New("tcenter_endpoints: at least one endpoint is required")
 	}
 	// 无 token 且无本地入网凭据（状态缓存）→ 拒绝启动，不静默绕过准入。
 	if c.EnrollToken == "" && loadStateCache(c.StateCache) == nil {
-		return errors.New("enroll_token: required for first enrollment (no cached state found); issue a token via the treg admin API")
+		return errors.New("enroll_token: required for first enrollment (no cached state found); issue a token via the tcenter admin API")
 	}
 	if len(c.ReachableSubnets) == 0 {
 		return errors.New("reachable_subnets: at least one subnet is required")
@@ -109,7 +109,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	}
 	defer node.Close()
 
-	log.Info("tgw host ready",
+	log.Info("tgateway host ready",
 		"peer_id", node.Host.ID().String(),
 		"addrs", node.AddrStrings(),
 		"reachable_subnets", cfg.ReachableSubnets,
@@ -118,7 +118,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	// 先启动注册与中继预留（产生首个经中继观测的公网地址，DCUtR 服务由此激活），
 	// 再做调试连接——避免对端在打洞处理器就绪前触发。
 	// 续约间隔先以 bootstrap 值启动，NodeConfig 到达后热更为中心值。
-	client, err := regclient.New(node.Host, cfg.TregEndpoints, bootstrapRenewEvery, log)
+	client, err := regclient.New(node.Host, cfg.TcenterEndpoints, bootstrapRenewEvery, log)
 	if err != nil {
 		return err
 	}
@@ -137,7 +137,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		}
 	}()
 	// 入网凭据：注册成功即落一次状态缓存（之后 token 可从配置移除；
-	// 重启凭缓存 + 中心 known_peers 免 token，并作为 treg 不可达时的降级依据）。
+	// 重启凭缓存 + 中心 known_peers 免 token，并作为 tcenter 不可达时的降级依据）。
 	go saveFirstStateCache(ctx, client, cfg.StateCache, log)
 	go runRelayManager(ctx, node, client, log, relayMetrics)
 	go watchConfig(ctx, client, log)
@@ -196,7 +196,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	case <-dpDone: // 等待数据面收尾（清理路由、打印统计）
 	case <-time.After(3 * time.Second):
 	}
-	log.Info("tgw shutting down")
+	log.Info("tgateway shutting down")
 	return nil
 }
 

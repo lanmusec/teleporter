@@ -1,17 +1,17 @@
 # teleporter 控制面离线包
 
-自包含的控制面部署包（treg 注册中心 + trel 中继 + PostgreSQL + 控制台），
+自包含的控制面部署包（tcenter 注册中心 + trelay 中继 + PostgreSQL + 控制台），
 目标机**无需外网**，仅需已安装 docker 与 compose 插件。
 
 ## 内容
 
 ```
-images/            四个镜像（docker save 产物，gzip）：teleporter（treg+trel 二进制）、postgres、nginx、redis（HA profile 用，up.sh 检测到即加载）
-configs/           treg/trel 配置（compose 用）
-nginx/             控制台站点配置（静态托管 web/dist + /v1 同源反代 treg）
+images/            四个镜像（docker save 产物，gzip）：teleporter（tcenter+trelay 二进制）、postgres、nginx、redis（HA profile 用，up.sh 检测到即加载）
+configs/           tcenter/trelay 配置（compose 用）
+nginx/             控制台站点配置（静态托管 web/dist + /v1 同源反代 tcenter）
 web/dist/          控制台前端构建产物
 docker-compose.yml 离线编排（镜像引用固定为本包版本，无 build 段）
-up.sh              一键：加载镜像 → 起 postgres/treg → 渲染 trel 配置 → trel + console
+up.sh              一键：加载镜像 → 起 postgres/tcenter → 渲染 trelay 配置 → trelay + console
 ```
 
 ## 部署
@@ -23,10 +23,10 @@ cd teleporter-control-*
 ./up.sh
 ```
 
-- 数据持久化在本目录 `data/`（treg/trel 身份密钥、PG 数据卷）——**升级/迁移请保留该目录**。
+- 数据持久化在本目录 `data/`（tcenter/trelay 身份密钥、PG 数据卷）——**升级/迁移请保留该目录**。
 - 端口（默认仅本机绑定，见 docker-compose.yml）：
-  - `4001/udp` treg（对公网开放给网关接入）
-  - `4002/udp` trel（对公网开放给中继兜底）
+  - `4001/udp` tcenter（对公网开放给网关接入）
+  - `4002/udp` trelay（对公网开放给中继兜底）
   - `127.0.0.1:8090` 管理 API、`127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
 - **HTTPS 证书**：`up.sh` 在 `certs/` 无证书时自动生成**自签证书**
   （`certs/server.crt` + `server.key`，SAN 含本机 IP；可加 `CERT_EXTRA_IPS=<公网IP>`
@@ -38,25 +38,25 @@ cd teleporter-control-*
   `CONSOLE_BIND_HTTPS=443`，`docker compose up -d console`，即监听
   `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露时必须同时开启管理员认证**（见下）。
 - 管控鉴权默认关闭（仅 loopback 可达）。若经隧道长期使用或对外暴露，请在
-  `configs/treg.compose.yaml` 配置 `admin_password_hash` 与 `admin_cookie_secure: true`
-  （生成方式见仓库 deploy/README.md），然后 `docker compose up -d --force-recreate treg`。
-- 网关接入：tgw 的 `treg_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
+  `configs/tcenter.compose.yaml` 配置 `admin_password_hash` 与 `admin_cookie_secure: true`
+  （生成方式见仓库 deploy/README.md），然后 `docker compose up -d --force-recreate tcenter`。
+- 网关接入：tgateway 的 `tcenter_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
   （`./up.sh` 输出中带完整示例），首次入网需控制台/API 签发 `enroll_token`。
 
 ## 多实例 HA（Redis）
 
 离线包包含 `redis:7-alpine` 镜像（`images/redis-7-alpine.tar.gz`），`up.sh`
 检测到该文件会一并 `docker load`（旧包无此文件则跳过，单实例不受影响）。
-多 treg 实例共享会话/限流/OIDC flow 时（所有实例须共享同一 PostgreSQL）：
+多 tcenter 实例共享会话/限流/OIDC flow 时（所有实例须共享同一 PostgreSQL）：
 
 ```bash
 docker compose --profile ha up -d redis      # 离线可用（镜像已由 up.sh 加载）
-# 在每个 treg 的 configs/treg.compose.yaml 中启用（所有实例一致）：
+# 在每个 tcenter 的 configs/tcenter.compose.yaml 中启用（所有实例一致）：
 #   session_backend: redis
 #   redis: {addr: redis:6379}
 ```
 
-离线包默认只跑一个 treg；多实例需自行编排（每实例独立端口/数据目录）并将
+离线包默认只跑一个 tcenter；多实例需自行编排（每实例独立端口/数据目录）并将
 nginx 上游指向全部实例，见仓库 `deploy/README.md` 的 HA 一节。Redis 不可用时
 认证返回 503 `storage_unavailable`（fail-closed，不回退内存）。
 
@@ -66,7 +66,7 @@ nginx 上游指向全部实例，见仓库 `deploy/README.md` 的 HA 一节。Re
 覆盖新包的 `data/`，或直接在新包目录解包并保留 `data/`），再
 `FORCE_LOAD=1 ./up.sh`——同版本 tag 的镜像需要强制刷新（`FORCE_LOAD=1`），
 不同版本 tag 可直接 `./up.sh`；compose 会以新镜像重建容器，PG 迁移自动执行。
-注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/treg.compose.yaml`
+注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/tcenter.compose.yaml`
 中的人工配置（如 `admin_password_hash`、`admin_cookie_secure`）与 `certs/`（自签或自备
 证书；不在包内，勿删除）；重新解包会覆盖前两个文件（升级前先备份、解包后还原）。
 

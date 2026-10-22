@@ -184,7 +184,7 @@ func protoName(p uint8) string {
 	}
 }
 
-// stateCache 是网关本地持久化的控制面快照（treg 不可用时的降级依据）。
+// stateCache 是网关本地持久化的控制面快照（tcenter 不可用时的降级依据）。
 type stateCache struct {
 	Revision uint64           `json:"revision"`
 	Vnets    []map[string]any `json:"vnets,omitempty"`

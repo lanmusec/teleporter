@@ -5,7 +5,7 @@
 #
 # 拓扑（同团队三个 placement 互斥网络）：
 #   br-ol-wan 10.100.0.0/24（宿主桥）
-#     ns-ol-relay 10.100.0.3   ← treg + trel
+#     ns-ol-relay 10.100.0.3   ← tcenter + trelay
 #     ns-ol-gw-a  10.100.0.11  ← 网络 net-a（placement 10.240.0.0/20，lan 192.168.1.1）
 #     ns-ol-gw-b  10.100.0.12  ← 网络 net-b（placement 10.240.16.0/20，lan 192.168.2.1）
 #     ns-ol-gw-c  10.100.0.13  ← 网络 net-c（placement 10.240.32.0/20，lan 192.168.3.1）
@@ -18,7 +18,7 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 [ "$(id -u)" -eq 0 ] || { echo "需要 root 运行（sudo）"; exit 1; }
-[ -x bin/treg ] || make build
+[ -x bin/tcenter ] || make build
 
 WORK=/tmp/teleporter-netns-peering
 PIDS=()
@@ -89,11 +89,11 @@ for side in a b c; do
   ip netns exec "ns-ol-host-$side" ip route add default via "192.168.$lan.1"
 done
 
-echo "== 启动 treg / trel（ns-ol-relay） =="
-cat > "$WORK/treg.yaml" <<'EOF'
-treg:
+echo "== 启动 tcenter / trelay（ns-ol-relay） =="
+cat > "$WORK/tcenter.yaml" <<'EOF'
+tcenter:
   listen: [/ip4/10.100.0.3/udp/14061/quic-v1]
-  identity_key: /tmp/teleporter-netns-peering/treg.key
+  identity_key: /tmp/teleporter-netns-peering/tcenter.key
   http_listen: 127.0.0.1:18096
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
@@ -103,27 +103,27 @@ treg:
   vnet_space: 10.240.0.0/12
   vnet_placement_prefix: 20
 EOF
-ip netns exec ns-ol-relay ./bin/treg -c "$WORK/treg.yaml" 2>"$WORK/treg.log" &
+ip netns exec ns-ol-relay ./bin/tcenter -c "$WORK/tcenter.yaml" 2>"$WORK/tcenter.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/treg.log" 2>/dev/null && break; sleep 0.3; done
-PID_TREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/treg.log" | head -1)
-[ -n "$PID_TREG" ] || { echo "treg 未启动"; cat "$WORK/treg.log"; exit 1; }
+for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/tcenter.log" 2>/dev/null && break; sleep 0.3; done
+PID_TCENTER=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/tcenter.log" | head -1)
+[ -n "$PID_TCENTER" ] || { echo "tcenter 未启动"; cat "$WORK/tcenter.log"; exit 1; }
 
-cat > "$WORK/trel.yaml" <<EOF
-trel:
+cat > "$WORK/trelay.yaml" <<EOF
+trelay:
   listen: [/ip4/10.100.0.3/udp/14062/quic-v1]
-  identity_key: /tmp/teleporter-netns-peering/trel.key
-  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
+  identity_key: /tmp/teleporter-netns-peering/trelay.key
+  tcenter_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TCENTER]
   register_interval: 15s
 EOF
-ip netns exec ns-ol-relay ./bin/trel -c "$WORK/trel.yaml" 2>"$WORK/trel.log" &
+ip netns exec ns-ol-relay ./bin/trelay -c "$WORK/trelay.yaml" 2>"$WORK/trelay.log" &
 PIDS+=($!)
-for _ in $(seq 1 40); do grep -q "relay registered with treg" "$WORK/trel.log" 2>/dev/null && break; sleep 0.3; done
+for _ in $(seq 1 40); do grep -q "relay registered with tcenter" "$WORK/trelay.log" 2>/dev/null && break; sleep 0.3; done
 
 echo "== 登录（T1 会话） =="
 ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: $API" -X POST "$API/v1/auth/local/login" \
   -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
-  || { echo "管理员登录失败"; cat "$WORK/treg.log"; exit 1; }
+  || { echo "管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
 api() { ip netns exec ns-ol-relay curl -sS -b "$COOKIES" -H "Origin: $API" "$@"; }
 TEAM_ID=$(api "$API/v1/auth/me" | sed -n 's/.*"active_team":{"id":\([0-9]*\).*/\1/p')
 [ -n "$TEAM_ID" ] || TEAM_ID=$(api "$API/v1/teams" | sed -n 's/.*"teams":\[{"id":\([0-9]*\).*/\1/p')
@@ -167,18 +167,18 @@ for pair in "a:net-a:11:1:14071:9102" "b:net-b:12:2:14072:9103" "c:net-c:13:3:14
   IFS=: read -r side net wan lan port mport <<<"$pair"
   token=$(mint_token "$net")
   [ -n "$token" ] || { echo "未取到 $net enroll token"; exit 1; }
-  cat > "$WORK/tgw-$side.yaml" <<EOF
-tgw:
+  cat > "$WORK/tgateway-$side.yaml" <<EOF
+tgateway:
   enroll_token: "$token"
   listen: [/ip4/10.100.0.$wan/udp/$port/quic-v1]
   identity_key: /tmp/teleporter-netns-peering/gw-$side.key
-  treg_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TREG]
+  tcenter_endpoints: [/ip4/10.100.0.3/udp/14061/quic-v1/p2p/$PID_TCENTER]
   reachable_subnets: [192.168.$lan.0/24]
   metrics_listen: 127.0.0.1:$mport
   log:
     level: debug
 EOF
-  ip netns exec "ns-ol-gw-$side" ./bin/tgw -c "$WORK/tgw-$side.yaml" 2>"$WORK/gw-$side.log" &
+  ip netns exec "ns-ol-gw-$side" ./bin/tgateway -c "$WORK/tgateway-$side.yaml" 2>"$WORK/gw-$side.log" &
   PIDS+=($!)
 done
 
@@ -296,7 +296,7 @@ echo "撤销后 peer 路由移除且双向断流 ✓"
 
 echo "== 指标与审计 =="
 ip netns exec ns-ol-gw-a curl -s http://127.0.0.1:9102/metrics > "$WORK/gw-a-metrics.txt"
-grep -E 'tgw_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
+grep -E 'tgateway_datapath_(packets|drops)_total' "$WORK/gw-a-metrics.txt" | sed -n '1,10p' || true
 grep -q 'reason="acl_denied"' "$WORK/gw-a-metrics.txt" || { echo "FAIL: 指标缺少 acl_denied"; exit 1; }
 echo "审计（允许）:"; grep "flow allowed" "$WORK/gw-a.log" | sed -n '1,2p' || true
 echo "审计（拒绝）:"; grep "flow denied" "$WORK/gw-a.log" | sed -n '1,2p' || true

@@ -226,7 +226,7 @@ func TestSeedRelayConfig(t *testing.T) {
 func TestConfigValidateDeployment(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/treg.key"
+		c.IdentityKey = "/tmp/tcenter.key"
 		return c
 	}
 	if err := valid().Validate(); err != nil {
@@ -273,7 +273,7 @@ func TestConfigValidateDeployment(t *testing.T) {
 func TestConfigValidateSessionBackend(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/treg.key"
+		c.IdentityKey = "/tmp/tcenter.key"
 		return c
 	}
 	if err := valid().Validate(); err != nil {
@@ -308,7 +308,7 @@ func TestConfigValidateSessionBackend(t *testing.T) {
 func TestConfigValidateOIDC(t *testing.T) {
 	valid := func() *Config {
 		c := DefaultConfig()
-		c.IdentityKey = "/tmp/treg.key"
+		c.IdentityKey = "/tmp/tcenter.key"
 		c.OIDC = OIDCConfig{
 			Enabled:      true,
 			Issuer:       "https://idp.example.com",
@@ -372,9 +372,9 @@ func TestConfigValidateOIDC(t *testing.T) {
 
 func TestLoadFileDeploymentConfig(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, "treg.yaml")
-	yml := `treg:
-  identity_key: /tmp/treg.key
+	path := filepath.Join(dir, "tcenter.yaml")
+	yml := `tcenter:
+  identity_key: /tmp/tcenter.key
   deployment_mode: saas
   public_base_url: https://console.example.com
   admin_email: Ops@Example.COM

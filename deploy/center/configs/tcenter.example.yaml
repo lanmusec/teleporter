@@ -1,7 +1,7 @@
-treg:
+tcenter:
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
-  identity_key: /var/lib/treg/treg.key
+  identity_key: /var/lib/teleporter/tcenter.key
   # private_network_key: /etc/teleporter/psk.key  # 可选：私网 PSK，32+ 字节 hex
   http_listen: 127.0.0.1:8090
   metrics_listen: 127.0.0.1:9101
@@ -51,7 +51,7 @@ treg:
   #   circuit_data_bytes: 134217728
   # —— 可选：OIDC / 企业 IdP 登录（saas/private 均可）——
   # 启用后 GET /v1/auth/methods 暴露 oidc；回调地址须与控制台同源
-  # （https://console.example.com/v1/auth/oidc/callback，由 nginx 反代到 treg）。
+  # （https://console.example.com/v1/auth/oidc/callback，由 nginx 反代到 tcenter）。
   # issuer 与 redirect_url 必须为 https（仅开发/测试允许回环 http：
   # 127.0.0.1/localhost/[::1]）；scopes 始终自动补齐 openid 与 email。
   # private 默认 auto_provision=false：须先由主管理员建号，再由用户显式绑定；

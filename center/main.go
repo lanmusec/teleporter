@@ -15,7 +15,7 @@ import (
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "treg:", err)
+		fmt.Fprintln(os.Stderr, "tcenter:", err)
 		os.Exit(1)
 	}
 }
@@ -25,7 +25,7 @@ func newRootCmd() *cobra.Command {
 	var connectTo []string
 
 	cmd := &cobra.Command{
-		Use:           "treg",
+		Use:           "tcenter",
 		Short:         "teleporter registry (control plane)",
 		Version:       version.String(),
 		SilenceUsage:  true,

@@ -52,7 +52,7 @@ export default function PlatformRelaysPage() {
       })
       setCfg(res.config)
       form.setFieldsValue(res.config)
-      message.success('中继配置已保存（region 随下次登记生效；配额变更需重启 trel）')
+      message.success('中继配置已保存（region 随下次登记生效；配额变更需重启 trelay）')
     } catch (e) {
       setErr(platformErrorMessage(e))
     } finally {
@@ -69,7 +69,7 @@ export default function PlatformRelaysPage() {
         type="info"
         showIcon
         message="平台级全局中继配置，对所有租户生效"
-        description="region 变更随中继下次登记生效（发现侧即读中心值）；max_reservations 与电路配额变更需重启 trel 生效。写操作写入平台审计。"
+        description="region 变更随中继下次登记生效（发现侧即读中心值）；max_reservations 与电路配额变更需重启 trelay 生效。写操作写入平台审计。"
         style={{ marginBottom: 16 }}
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}

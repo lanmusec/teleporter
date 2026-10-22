@@ -68,7 +68,7 @@ func TestAuditVerifyCLIPostgres(t *testing.T) {
 	}
 	// 隔离 schema：go test 会并行运行包测试，避免与 store 包 TRUNCATE 竞争。
 	baseDSN := dsn
-	schema := fmt.Sprintf("treg_cli_audit_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("tcenter_cli_audit_%d", time.Now().UnixNano())
 	admin, err := sql.Open("pgx", dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -115,8 +115,8 @@ func TestAuditVerifyCLIPostgres(t *testing.T) {
 	}
 	_ = st.Close()
 
-	cfgPath := filepath.Join(t.TempDir(), "treg.yaml")
-	cfg := "treg:\n  identity_key: " + filepath.Join(t.TempDir(), "id.key") +
+	cfgPath := filepath.Join(t.TempDir(), "tcenter.yaml")
+	cfg := "tcenter:\n  identity_key: " + filepath.Join(t.TempDir(), "id.key") +
 		"\n  store:\n    dsn: " + dsn + "\n"
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)

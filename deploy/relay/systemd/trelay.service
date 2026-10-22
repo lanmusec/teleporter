@@ -1,5 +1,5 @@
 [Unit]
-Description=teleporter registry (treg)
+Description=teleporter relay (trelay)
 Documentation=https://github.com/lanmusec/teleporter
 After=network-online.target
 Wants=network-online.target
@@ -8,7 +8,7 @@ Wants=network-online.target
 Type=simple
 User=teleporter
 Group=teleporter
-ExecStart=/usr/local/bin/treg -c /etc/teleporter/treg.yaml
+ExecStart=/usr/local/bin/trelay -c /etc/teleporter/trelay.yaml
 Restart=on-failure
 RestartSec=3
 StateDirectory=teleporter

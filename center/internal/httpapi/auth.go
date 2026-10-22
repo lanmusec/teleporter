@@ -25,11 +25,11 @@ import (
 )
 
 const (
-	sessionCookieName = "treg_session"
+	sessionCookieName = "tcenter_session"
 
 	// 平台 step-up：无状态签名 Cookie（绑定会话 token），仅随 /v1/platform
 	// 发送。HA 下各实例须共享 platform_stepup_secret 才能互相认可。
-	platformStepUpCookieName = "treg_platform_stepup"
+	platformStepUpCookieName = "tcenter_platform_stepup"
 	platformStepUpCookiePath = "/v1/platform"
 	platformStepUpVersion    = "v1"
 
@@ -1589,7 +1589,7 @@ func newTeamSlug(name string, suffixBytes int) string {
 	return base + "-" + suffix
 }
 
-// clientIP 取客户端真实 IP：treg 仅经 nginx/本机可达（http_listen 绑回环）。
+// clientIP 取客户端真实 IP：tcenter 仅经 nginx/本机可达（http_listen 绑回环）。
 // nginx 以 `X-Forwarded-For $remote_addr` 覆盖该头（不追加）；若部署在多级
 // 代理后仍收到多值，取最右（最后一个受信代理追加）值——左侧条目可由客户端
 // 伪造，不能用于信任判断或限流键。最右值必须是合法 IP（net.ParseIP），否则

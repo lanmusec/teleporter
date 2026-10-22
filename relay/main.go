@@ -15,7 +15,7 @@ import (
 
 func main() {
 	if err := newRootCmd().Execute(); err != nil {
-		fmt.Fprintln(os.Stderr, "trel:", err)
+		fmt.Fprintln(os.Stderr, "trelay:", err)
 		os.Exit(1)
 	}
 }
@@ -25,7 +25,7 @@ func newRootCmd() *cobra.Command {
 	var connectTo []string
 
 	cmd := &cobra.Command{
-		Use:           "trel",
+		Use:           "trelay",
 		Short:         "teleporter relay (circuit relay v2 fallback)",
 		Version:       version.String(),
 		SilenceUsage:  true,

@@ -369,7 +369,7 @@ func TestClientIPValidatesForwardedFor(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodGet, "http://treg/v1/healthz", nil)
+			r := httptest.NewRequest(http.MethodGet, "http://tcenter/v1/healthz", nil)
 			r.RemoteAddr = "192.0.2.10:54321"
 			if tc.xff != "" {
 				r.Header.Set("X-Forwarded-For", tc.xff)

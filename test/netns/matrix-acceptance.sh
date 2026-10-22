@@ -6,7 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 [ "$(id -u)" -eq 0 ] || { echo "需要 root 运行（sudo）"; exit 1; }
-[ -x bin/treg ] || make build
+[ -x bin/tcenter ] || make build
 
 WORK=/tmp/teleporter-matrix
 PIDS=()
@@ -86,10 +86,10 @@ for side in a b; do
   ip netns exec "ns-ol-host-$side" ip route add default via "192.168.$lan.1"
 done
 
-cat > "$WORK/treg.yaml" <<'EOF'
-treg:
+cat > "$WORK/tcenter.yaml" <<'EOF'
+tcenter:
   listen: [/ip4/203.0.114.2/udp/14071/quic-v1]
-  identity_key: /tmp/teleporter-matrix/treg.key
+  identity_key: /tmp/teleporter-matrix/tcenter.key
   http_listen: 127.0.0.1:18097
   metrics_listen: 127.0.0.1:9201
   lease_ttl: 60s
@@ -97,11 +97,11 @@ treg:
   admin_user: admin
   admin_password: netns-admin-pass
 EOF
-cat > "$WORK/trel.yaml.tpl" <<'EOF'
-trel:
+cat > "$WORK/trelay.yaml.tpl" <<'EOF'
+trelay:
   listen: [/ip4/203.0.114.2/udp/14072/quic-v1]
-  identity_key: /tmp/teleporter-matrix/trel.key
-  treg_endpoints: [__TREG__]
+  identity_key: /tmp/teleporter-matrix/trelay.key
+  tcenter_endpoints: [__TCENTER__]
   register_interval: 10s
 EOF
 
@@ -137,16 +137,16 @@ run_mode() {
       done ;;
   esac
 
-  ip netns exec ns-ol-relay ./bin/treg -c "$WORK/treg.yaml" 2>"$WORK/treg.log" & PIDS+=($!)
-  for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/treg.log" 2>/dev/null && break; sleep 0.3; done
-  PID_TREG=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/treg.log" | head -1)
-  # 登录（T1：业务 API 需会话；每个模式 treg 内存态全新）
+  ip netns exec ns-ol-relay ./bin/tcenter -c "$WORK/tcenter.yaml" 2>"$WORK/tcenter.log" & PIDS+=($!)
+  for _ in $(seq 1 40); do grep -q "registry protocol serving" "$WORK/tcenter.log" 2>/dev/null && break; sleep 0.3; done
+  PID_TCENTER=$(sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p' "$WORK/tcenter.log" | head -1)
+  # 登录（T1：业务 API 需会话；每个模式 tcenter 内存态全新）
   COOKIES="$WORK/cookies.txt"
   rm -f "$COOKIES"
   ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X POST http://127.0.0.1:18097/v1/auth/local/login \
     -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
-    || { echo "[$MODE] FAIL：管理员登录失败"; cat "$WORK/treg.log"; exit 1; }
-  # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 treg 内存态全新）
+    || { echo "[$MODE] FAIL：管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
+  # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 tcenter 内存态全新）
   ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null
   # 业务参数中心下发（C2）：加快续约；数据面/MTU/MSS 用系统默认
   ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X PUT http://127.0.0.1:18097/v1/networks/main/config \
@@ -154,23 +154,23 @@ run_mode() {
   ENROLL_TOKEN=$(ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X POST http://127.0.0.1:18097/v1/tokens \
     -d '{"network":"main","ttl_sec":3600,"uses":10}' | sed -n 's/.*"plaintext":"\([^"]*\)".*/\1/p')
   [ -n "$ENROLL_TOKEN" ] || { echo "[$MODE] FAIL：未取到 enroll token"; exit 1; }
-  sed "s|__TREG__|/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_TREG|" "$WORK/trel.yaml.tpl" > "$WORK/trel.yaml"
-  ip netns exec ns-ol-relay ./bin/trel -c "$WORK/trel.yaml" 2>"$WORK/trel.log" & PIDS+=($!)
-  for _ in $(seq 1 40); do grep -q "relay registered with treg" "$WORK/trel.log" 2>/dev/null && break; sleep 0.3; done
+  sed "s|__TCENTER__|/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_TCENTER|" "$WORK/trelay.yaml.tpl" > "$WORK/trelay.yaml"
+  ip netns exec ns-ol-relay ./bin/trelay -c "$WORK/trelay.yaml" 2>"$WORK/trelay.log" & PIDS+=($!)
+  for _ in $(seq 1 40); do grep -q "relay registered with tcenter" "$WORK/trelay.log" 2>/dev/null && break; sleep 0.3; done
 
   for side in a b; do
     lan=$([ "$side" = a ] && echo 1 || echo 2); net=$([ "$side" = a ] && echo 10.11 || echo 10.12)
-    cat > "$WORK/tgw-$side.yaml" <<EOF
-tgw:
+    cat > "$WORK/tgateway-$side.yaml" <<EOF
+tgateway:
   enroll_token: "$ENROLL_TOKEN"
   listen: [/ip4/$net.0.2/udp/1407$([ "$side" = a ] && echo 3 || echo 4)/quic-v1]
   identity_key: /tmp/teleporter-matrix/gw-$side.key
-  treg_endpoints: [/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_TREG]
+  tcenter_endpoints: [/ip4/203.0.114.2/udp/14071/quic-v1/p2p/$PID_TCENTER]
   reachable_subnets: [192.168.$lan.0/24]
   metrics_listen: 127.0.0.1:920$([ "$side" = a ] && echo 2 || echo 3)
   log: {level: debug}
 EOF
-    ip netns exec "ns-ol-gw-$side" ./bin/tgw -c "$WORK/tgw-$side.yaml" 2>"$WORK/gw-$side.log" & PIDS+=($!)
+    ip netns exec "ns-ol-gw-$side" ./bin/tgateway -c "$WORK/tgateway-$side.yaml" 2>"$WORK/gw-$side.log" & PIDS+=($!)
   done
   for _ in $(seq 1 80); do
     grep -q "datapath ready" "$WORK/gw-a.log" 2>/dev/null && grep -q "datapath ready" "$WORK/gw-b.log" 2>/dev/null && break
@@ -229,8 +229,8 @@ EOF
   PUNCH=$( { grep -h "holepunch succeeded" "$WORK/gw-a.log" "$WORK/gw-b.log" 2>/dev/null || true; } | wc -l )
   echo "[$MODE] 隧道：${MODE_TUN:-未知}；打洞成功事件：$PUNCH"
 
-  ip netns exec ns-ol-relay curl -s http://127.0.0.1:9201/metrics > "$WORK/treg-metrics.txt" 2>/dev/null || true
-  P99=$(python3 - "$MODE" "$WORK/treg-metrics.txt" <<'PY'
+  ip netns exec ns-ol-relay curl -s http://127.0.0.1:9201/metrics > "$WORK/tcenter-metrics.txt" 2>/dev/null || true
+  P99=$(python3 - "$MODE" "$WORK/tcenter-metrics.txt" <<'PY'
 import re, sys
 mode, path = sys.argv[1], sys.argv[2]
 try:
@@ -239,9 +239,9 @@ except OSError:
     sys.exit(0)
 total, buckets = None, []
 for line in text.splitlines():
-    if line.startswith('treg_rpc_duration_seconds_count{method="sync"}'):
+    if line.startswith('tcenter_rpc_duration_seconds_count{method="sync"}'):
         total = float(line.rsplit(' ', 1)[1])
-    m = re.match(r'treg_rpc_duration_seconds_bucket\{method="sync",le="([^"]+)"\} (\d+)', line)
+    m = re.match(r'tcenter_rpc_duration_seconds_bucket\{method="sync",le="([^"]+)"\} (\d+)', line)
     if m:
         buckets.append((m.group(1), int(m.group(2))))
 if total:

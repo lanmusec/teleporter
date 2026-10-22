@@ -1,7 +1,7 @@
-treg:
+tcenter:
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
-  identity_key: /var/lib/teleporter/treg.key
+  identity_key: /var/lib/teleporter/tcenter.key
   http_listen: 0.0.0.0:8090
   metrics_listen: 0.0.0.0:9101
   lease_ttl: 60s
@@ -19,7 +19,7 @@ treg:
   # admin_email: ops@example.com
   # platform_stepup_secret: "..."        # 平台 step-up HMAC 共享密钥（hex/base64，≥16B）；HA 必须一致
   # —— T4-C1 共享会话/限流/OIDC flow（HA）——
-  # 默认 memory（单实例）。多 treg 实例必须改为 redis，且所有实例使用同一
+  # 默认 memory（单实例）。多 tcenter 实例必须改为 redis，且所有实例使用同一
   # Redis、同一 PostgreSQL 与相同 platform_stepup_secret；无需会话粘滞。
   # 启用时用 `docker compose --profile ha up -d` 拉起 redis（addr: redis:6379）。
   # redis 后端不可用时认证 fail-closed（503 storage_unavailable），不回退内存。

@@ -27,14 +27,14 @@ type Config struct {
 	Listen            []string        `yaml:"listen"`
 	IdentityKey       string          `yaml:"identity_key"`
 	PrivateNetworkKey string          `yaml:"private_network_key"`
-	TregEndpoints     []string        `yaml:"treg_endpoints"`
+	TcenterEndpoints  []string        `yaml:"tcenter_endpoints"`
 	RegisterInterval  config.Duration `yaml:"register_interval"`
 	Limits            LimitsConfig    `yaml:"limits"`
 	Log               config.Log      `yaml:"log"`
 }
 
 type file struct {
-	Trel Config `yaml:"trel"`
+	Trelay Config `yaml:"trelay"`
 }
 
 func DefaultConfig() *Config {
@@ -51,11 +51,11 @@ func DefaultConfig() *Config {
 }
 
 func LoadFile(path string) (*Config, error) {
-	f := file{Trel: *DefaultConfig()}
+	f := file{Trelay: *DefaultConfig()}
 	if err := config.Load(path, &f); err != nil {
 		return nil, err
 	}
-	return &f.Trel, nil
+	return &f.Trelay, nil
 }
 
 func (c *Config) Validate() error {
@@ -65,8 +65,8 @@ func (c *Config) Validate() error {
 	if c.IdentityKey == "" {
 		return errors.New("identity_key: required")
 	}
-	if len(c.TregEndpoints) == 0 {
-		return errors.New("treg_endpoints: at least one endpoint is required")
+	if len(c.TcenterEndpoints) == 0 {
+		return errors.New("tcenter_endpoints: at least one endpoint is required")
 	}
 	if c.RegisterInterval.D() <= 0 {
 		return errors.New("register_interval: must be positive")
@@ -95,7 +95,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer node.Close()
 
-	log.Info("trel host ready",
+	log.Info("trelay host ready",
 		"peer_id", node.Host.ID().String(),
 		"addrs", node.AddrStrings(),
 	)
@@ -104,9 +104,9 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return err
 	}
 
-	// 中继配置中心权威且不可自举：先向 treg 登记（仅上报地址）拿到配置，
+	// 中继配置中心权威且不可自举：先向 tcenter 登记（仅上报地址）拿到配置，
 	// 再按配置构造 relay 服务。中心不可达则启动失败（不静默走本地值）。
-	client, err := regclient.New(node.Host, cfg.TregEndpoints, cfg.RegisterInterval.D(), log)
+	client, err := regclient.New(node.Host, cfg.TcenterEndpoints, cfg.RegisterInterval.D(), log)
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err != nil {
 		return err
 	}
-	log.Info("relay config adopted from treg",
+	log.Info("relay config adopted from tcenter",
 		"region", rc.Region,
 		"max_reservations", rc.MaxReservations,
 		"circuit_duration_sec", rc.CircuitDurationSec,
@@ -127,12 +127,12 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer relaySvc.Close()
 
-	log.Info("trel relay service ready", "region", rc.Region, "max_reservations", rc.MaxReservations)
+	log.Info("trelay relay service ready", "region", rc.Region, "max_reservations", rc.MaxReservations)
 
 	go registerLoop(ctx, client, cfg, rc, log)
 
 	<-ctx.Done()
-	log.Info("trel shutting down")
+	log.Info("trelay shutting down")
 	return nil
 }
 

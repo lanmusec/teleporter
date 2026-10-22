@@ -17,9 +17,9 @@ type datapathCollector struct {
 
 func newDatapathCollector(d *Datapath) *datapathCollector {
 	return &datapathCollector{
-		packets: prometheus.NewDesc("tgw_datapath_packets_total",
+		packets: prometheus.NewDesc("tgateway_datapath_packets_total",
 			"Data plane packet counters by direction.", []string{"dir"}, nil),
-		drops: prometheus.NewDesc("tgw_datapath_drops_total",
+		drops: prometheus.NewDesc("tgateway_datapath_drops_total",
 			"Dropped packets by reason.", []string{"reason"}, nil),
 		d: d,
 	}
@@ -55,13 +55,13 @@ type holePunchMetrics struct {
 func newHolePunchMetrics() *holePunchMetrics {
 	return &holePunchMetrics{
 		attempts: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgw_holepunch_attempts_total", Help: "DCUtR hole punch attempts observed."}),
+			Name: "tgateway_holepunch_attempts_total", Help: "DCUtR hole punch attempts observed."}),
 		success: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgw_holepunch_success_total", Help: "DCUtR hole punches that upgraded to direct."}),
+			Name: "tgateway_holepunch_success_total", Help: "DCUtR hole punches that upgraded to direct."}),
 		failed: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgw_holepunch_failed_total", Help: "DCUtR hole punches that kept the relay path."}),
+			Name: "tgateway_holepunch_failed_total", Help: "DCUtR hole punches that kept the relay path."}),
 		duration: prometheus.NewHistogram(prometheus.HistogramOpts{
-			Name:    "tgw_holepunch_duration_seconds",
+			Name:    "tgateway_holepunch_duration_seconds",
 			Help:    "DCUtR hole punch duration.",
 			Buckets: []float64{0.01, 0.05, 0.1, 0.5, 1, 2, 5, 10},
 		}),
@@ -91,9 +91,9 @@ type relayMetrics struct {
 func newRelayMetrics() *relayMetrics {
 	return &relayMetrics{
 		ok: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgw_relay_reservations_total", Help: "Successful relay reservations."}),
+			Name: "tgateway_relay_reservations_total", Help: "Successful relay reservations."}),
 		failed: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgw_relay_reservation_failures_total", Help: "Failed relay reservations."}),
+			Name: "tgateway_relay_reservation_failures_total", Help: "Failed relay reservations."}),
 	}
 }
 
@@ -129,6 +129,6 @@ func (col *controlCollector) Collect(ch chan<- prometheus.Metric) {
 		rev = float64(st.Revision)
 	}
 	ch <- prometheus.MustNewConstMetric(prometheus.NewDesc(
-		"tgw_registry_revision", "Latest control-plane state revision.", nil, nil),
+		"tgateway_registry_revision", "Latest control-plane state revision.", nil, nil),
 		prometheus.GaugeValue, rev)
 }

@@ -80,10 +80,10 @@ func New(opts Options) (*Server, error) {
 	if opts.Metrics != nil {
 		s.metrics = &rpcMetrics{
 			requests: prometheus.NewCounterVec(prometheus.CounterOpts{
-				Name: "treg_rpc_requests_total", Help: "Registry RPC requests by method and result."},
+				Name: "tcenter_rpc_requests_total", Help: "Registry RPC requests by method and result."},
 				[]string{"method", "result"}),
 			duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-				Name:    "treg_rpc_duration_seconds",
+				Name:    "tcenter_rpc_duration_seconds",
 				Help:    "Registry RPC duration by method.",
 				Buckets: []float64{0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1},
 			}, []string{"method"}),

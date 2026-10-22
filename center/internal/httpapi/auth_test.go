@@ -592,7 +592,7 @@ func TestResendRateLimit(t *testing.T) {
 }
 
 func TestClientIPUsesLastForwardedFor(t *testing.T) {
-	r := httptest.NewRequest(http.MethodGet, "http://treg/v1/healthz", nil)
+	r := httptest.NewRequest(http.MethodGet, "http://tcenter/v1/healthz", nil)
 	r.RemoteAddr = "127.0.0.1:54321"
 	// 客户端可伪造左侧条目；只有代理追加（最右）的值可信。
 	r.Header.Set("X-Forwarded-For", "203.0.113.9, 198.51.100.7, 10.0.0.5")
