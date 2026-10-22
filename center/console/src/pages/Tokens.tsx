@@ -4,6 +4,7 @@ import { api } from '../api'
 import { useAuth } from '../auth'
 import { canWriteNetwork, isSystemAdmin } from '../auth-utils'
 import EnrollCommandModal from '../components/EnrollCommandModal'
+import PageHeader from '../components/PageHeader'
 import type { Network, Token } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
 
@@ -58,9 +59,11 @@ export default function Tokens() {
 
   return (
     <>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        令牌
-      </Typography.Title>
+      <PageHeader
+        eyebrow="Enrollment / access"
+        title="令牌"
+        description="为组网签发一次性或多次使用的入网令牌。明文只显示一次。"
+      />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       {!loading && !canCreate && (
         <Alert
@@ -83,6 +86,7 @@ export default function Tokens() {
         }
       >
         <Table<Token>
+          scroll={{ x: 760 }}
           rowKey="id"
           size="small"
           pagination={false}

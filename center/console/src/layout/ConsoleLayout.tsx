@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Alert, Button, Dropdown, Layout, Menu, Space, Tag } from 'antd'
+import { Alert, Button, Drawer, Dropdown } from 'antd'
 import type { MenuProps } from 'antd'
 import {
   ApiOutlined,
@@ -11,17 +11,17 @@ import {
   KeyOutlined,
   LockOutlined,
   LogoutOutlined,
+  MenuOutlined,
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons'
 import { api } from '../api'
+import BrandMark from '../components/BrandMark'
 import ChangePasswordModal from '../components/ChangePasswordModal'
 import { useAuth } from '../auth'
 import { isSystemAdmin, roleLabel } from '../auth-utils'
 import type { Healthz } from '../types'
 import { APP_VERSION } from '../version'
-
-const { Sider, Content } = Layout
 
 function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
@@ -32,12 +32,48 @@ function selectedKey(pathname: string): string {
   return '/'
 }
 
+interface NavItem {
+  key: string
+  label: string
+  icon: React.ReactNode
+}
+
+function NavContent({
+  items,
+  active,
+  onNavigate,
+}: {
+  items: NavItem[]
+  active: string
+  onNavigate: (key: string) => void
+}) {
+  return (
+    <nav className="rail__nav" aria-label="主导航">
+      {items.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          className={`nav-link${active === item.key ? ' is-active' : ''}`}
+          onClick={() => onNavigate(item.key)}
+          aria-current={active === item.key ? 'page' : undefined}
+        >
+          <span className="nav-link__icon" aria-hidden="true">
+            {item.icon}
+          </span>
+          <span>{item.label}</span>
+        </button>
+      ))}
+    </nav>
+  )
+}
+
 export default function ConsoleLayout() {
   const nav = useNavigate()
   const { pathname } = useLocation()
   const { user, restrictions, logout } = useAuth()
   const [health, setHealth] = useState<Healthz | null>(null)
   const [pwdOpen, setPwdOpen] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
   const forcedPwdRef = useRef(false)
   const admin = isSystemAdmin(user)
 
@@ -61,8 +97,9 @@ export default function ConsoleLayout() {
   }
 
   const mismatch = health !== null && health.version !== APP_VERSION
+  const active = selectedKey(pathname)
 
-  const navItems: MenuProps['items'] = [
+  const navItems: NavItem[] = [
     { key: '/', icon: <DashboardOutlined />, label: '概览' },
     { key: '/networks', icon: <ClusterOutlined />, label: '组网' },
     { key: '/tokens', icon: <KeyOutlined />, label: '令牌' },
@@ -75,51 +112,105 @@ export default function ConsoleLayout() {
       : []),
   ]
 
+  const go = (key: string) => {
+    setMenuOpen(false)
+    nav(key)
+  }
+
   const userMenuItems: MenuProps['items'] = [
     { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
     { type: 'divider' },
     { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
   ]
 
+  const userMenu = (
+    <Dropdown
+      menu={{
+        items: userMenuItems,
+        onClick: ({ key }) => {
+          if (key === 'pwd') setPwdOpen(true)
+          if (key === 'logout') void doLogout()
+        },
+      }}
+      trigger={['click']}
+    >
+      <Button type="text" className="user-trigger" icon={<UserOutlined />}>
+        {user?.username ?? '账户'} <DownOutlined style={{ fontSize: 10 }} />
+      </Button>
+    </Dropdown>
+  )
+
+  const status = health ? (
+    <span className="status-pill is-ok">
+      <span className="status-pill__dot" />
+      online
+    </span>
+  ) : (
+    <span className="status-pill is-warn">
+      <span className="status-pill__dot" />
+      unreachable
+    </span>
+  )
+
   return (
-    <Layout style={{ minHeight: '100vh' }}>
-      <Sider width={208} theme="light" style={{ background: '#fff', borderRight: '1px solid #e4e7ec' }}>
-        <div style={{ padding: '18px 22px 14px' }}>
-          <div style={{ fontWeight: 700, fontSize: 16, letterSpacing: 0.3 }}>teleporter 控制台</div>
-          <div style={{ color: '#667085', fontSize: 11 }}>私有部署 · 控制面</div>
-        </div>
-        <Menu
-          mode="inline"
-          selectedKeys={[selectedKey(pathname)]}
-          items={navItems}
-          onClick={({ key }) => nav(key)}
-          style={{ borderInlineEnd: 'none' }}
-        />
-      </Sider>
-      <Layout style={{ background: '#f6f7f9' }}>
-        <div style={{ display: 'flex', alignItems: 'center', padding: '14px 28px 0', gap: 12 }}>
-          <div style={{ flex: 1 }}>
-            <span className="kicker">单租户私有部署</span>
+    <div className="shell">
+      <aside className="rail">
+        <div className="rail__brand">
+          <BrandMark size={34} />
+          <div>
+            <div className="rail__wordmark">teleporter</div>
+            <div className="rail__meta">Private network fabric</div>
           </div>
-          <Space size={8}>
-            {user && <Tag>{roleLabel(user.role)}</Tag>}
-            <Dropdown
-              menu={{
-                items: userMenuItems,
-                onClick: ({ key }) => {
-                  if (key === 'pwd') setPwdOpen(true)
-                  if (key === 'logout') void doLogout()
-                },
-              }}
-              trigger={['click']}
-            >
-              <Button type="text" size="small" icon={<UserOutlined />}>
-                {user?.username ?? '账户'} <DownOutlined style={{ fontSize: 10 }} />
-              </Button>
-            </Dropdown>
-          </Space>
         </div>
-        <Content style={{ padding: '14px 28px 28px', maxWidth: 1180, width: '100%' }}>
+
+        <NavContent items={navItems} active={active} onNavigate={go} />
+
+        <div className="rail__footer">
+          <div className="rail__status">
+            <span className={`status-dot${health ? ' is-ok' : ' is-warn'}`} />
+            <strong>{health ? '控制面在线' : '控制面不可达'}</strong>
+          </div>
+          <div className="rail__version">
+            {health ? `revision ${health.revision} · ${health.version}` : 'tcenter unreachable'}
+          </div>
+        </div>
+      </aside>
+
+      <div className="workspace-wrap">
+        <div className="mobile-bar">
+          <button
+            type="button"
+            className="nav-link"
+            style={{ padding: 8, width: 38, justifyContent: 'center' }}
+            onClick={() => setMenuOpen(true)}
+            aria-label="打开导航"
+          >
+            <MenuOutlined />
+          </button>
+          <div className="mobile-bar__brand">
+            <BrandMark size={26} />
+            <span className="rail__wordmark">teleporter</span>
+          </div>
+          <span className="mobile-bar__spacer" />
+          {userMenu}
+        </div>
+
+        <header className="topbar">
+          <div className="topbar__context">
+            <span className="eyebrow">Control plane</span>
+            <span className="topbar__divider" />
+            <span className="topbar__peer">
+              {health?.peer_id ? `peer ${health.peer_id}` : 'peer —'}
+            </span>
+            {status}
+          </div>
+          <div className="topbar__right">
+            {user && <span className="role-chip">{roleLabel(user.role)}</span>}
+            {userMenu}
+          </div>
+        </header>
+
+        <main className="workspace">
           {mismatch && (
             <Alert
               type="warning"
@@ -144,9 +235,39 @@ export default function ConsoleLayout() {
             />
           )}
           <Outlet />
-        </Content>
-      </Layout>
+        </main>
+      </div>
+
+      <Drawer
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        placement="left"
+        width={280}
+        title={
+          <div className="rail__brand" style={{ padding: 0 }}>
+            <BrandMark size={28} />
+            <div>
+              <div className="rail__wordmark">teleporter</div>
+              <div className="rail__meta">Private network fabric</div>
+            </div>
+          </div>
+        }
+      >
+        <div className="mobile-nav">
+          <NavContent items={navItems} active={active} onNavigate={go} />
+          <div className="rail__footer">
+            <div className="rail__status">
+              <span className={`status-dot${health ? ' is-ok' : ' is-warn'}`} />
+              <strong>{health ? '控制面在线' : '控制面不可达'}</strong>
+            </div>
+            <div className="rail__version">
+              {health ? `revision ${health.revision} · ${health.version}` : 'tcenter unreachable'}
+            </div>
+          </div>
+        </div>
+      </Drawer>
+
       <ChangePasswordModal open={pwdOpen} onClose={() => setPwdOpen(false)} />
-    </Layout>
+    </div>
   )
 }

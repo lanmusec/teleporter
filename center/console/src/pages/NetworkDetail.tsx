@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Alert, Breadcrumb, Button, Card, Popconfirm, Space, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Alert, Breadcrumb, Button, Popconfirm, Space, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
 import { canWriteNetwork } from '../auth-utils'
 import AccessTag from '../components/AccessTag'
+import PageHeader from '../components/PageHeader'
 import AddRuleModal from '../components/AddRuleModal'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
@@ -137,6 +138,7 @@ export default function NetworkDetail() {
         )}
       </div>
       <Table<GwNode>
+        scroll={{ x: 760 }}
         rowKey="peer_id"
         size="small"
         pagination={false}
@@ -223,6 +225,7 @@ export default function NetworkDetail() {
 
   const routesTable = (
     <Table<Route>
+      scroll={{ x: 760 }}
       rowKey="vnet_cidr"
       size="small"
       pagination={false}
@@ -252,6 +255,7 @@ export default function NetworkDetail() {
   const aclTable = (
     <>
       <Table<AclRule>
+        scroll={{ x: 760 }}
         rowKey="id"
         size="small"
         pagination={false}
@@ -323,6 +327,7 @@ export default function NetworkDetail() {
         已入网、未注册的节点：网关离线或尚未启动；租约过期后出现在此。
       </div>
       <Table<KnownPeer>
+        scroll={{ x: 760 }}
         rowKey="peer_id"
         size="small"
         pagination={false}
@@ -371,33 +376,31 @@ export default function NetworkDetail() {
   )
 
   return (
-    <>
+    <div className="page">
       <Breadcrumb
         style={{ marginBottom: 10 }}
         items={[{ title: <Link to="/networks">组网</Link> }, { title: id }]}
       />
-      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
-      <Card size="small">
-        <div
-          style={{
-            display: 'flex',
-            justifyContent: 'space-between',
-            alignItems: 'center',
-            gap: 12,
-            flexWrap: 'wrap',
-            marginBottom: 8,
-          }}
-        >
+      <PageHeader
+        eyebrow="Network detail"
+        title={network?.name || id}
+        description={
+          <>
+            ID <span className="mono">{id}</span> · 所有者 {ownerText(network)}
+          </>
+        }
+        actions={
           <Space wrap>
-            <Typography.Text strong style={{ fontSize: 16 }}>
-              {network?.name || id}
-            </Typography.Text>
-            <Tag className="mono">{id}</Tag>
             <AccessTag access={network?.access} />
-            <span className="kicker">所有者：{ownerText(network)}</span>
+            {!writable && network && (
+              <span className="access-tag access-tag--member">只读访问</span>
+            )}
           </Space>
-          {!writable && network && <Tag color="orange">只读访问</Tag>}
-        </div>
+        }
+      />
+      {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
+      <section className="panel">
+        <div className="panel-body">
         <Tabs
           activeKey={tab}
           onChange={setTab}
@@ -424,7 +427,8 @@ export default function NetworkDetail() {
             },
           ]}
         />
-      </Card>
+        </div>
+      </section>
 
       {writable && (
         <>
@@ -456,6 +460,6 @@ export default function NetworkDetail() {
           />
         </>
       )}
-    </>
+    </div>
   )
 }

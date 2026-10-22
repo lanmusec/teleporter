@@ -13,6 +13,7 @@ import {
   message,
 } from 'antd'
 import { api } from '../api'
+import PageHeader from '../components/PageHeader'
 import { useAuth } from '../auth'
 import { isSystemAdmin } from '../auth-utils'
 import type { Healthz, Relay, RelayConfig } from '../types'
@@ -88,9 +89,11 @@ export default function Relays() {
 
   return (
     <>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        中继
-      </Typography.Title>
+      <PageHeader
+        eyebrow="Relay / circuit v2"
+        title="中继"
+        description="中继为打洞失败的连接提供兜底路径。登记即续期，超过租约会自动摘除。"
+      />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Card
         size="small"
@@ -104,6 +107,7 @@ export default function Relays() {
         }
       >
         <Table<Relay>
+          scroll={{ x: 760 }}
           rowKey="peer_id"
           size="small"
           pagination={false}

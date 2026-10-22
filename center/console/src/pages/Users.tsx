@@ -12,13 +12,13 @@ import {
   Table,
   Tag,
   Tooltip,
-  Typography,
   message,
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { apiErrorCode, roleLabel } from '../auth-utils'
+import PageHeader from '../components/PageHeader'
 import type { AdminUser, UserRole } from '../types'
 import { fmtTime, relTime } from '../utils'
 
@@ -184,13 +184,11 @@ export default function Users() {
 
   return (
     <>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        用户
-      </Typography.Title>
-      <div className="kicker" style={{ marginBottom: 12 }}>
-        系统管理员可创建账号、重置密码、启用/禁用账号并调整全局角色。系统始终保留至少一个启用的
-        管理员；禁用或降级最后一个管理员会被拒绝。账号恢复只能由管理员或离线 CLI 完成。
-      </div>
+      <PageHeader
+        eyebrow="Accounts / access"
+        title="用户"
+        description="系统管理员创建账号、重置密码、启用或禁用账号，并调整全局角色。系统始终保留至少一个启用管理员。"
+      />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Card
         size="small"
@@ -207,6 +205,7 @@ export default function Users() {
         }
       >
         <Table<AdminUser>
+          scroll={{ x: 760 }}
           rowKey="id"
           size="small"
           loading={loading}

@@ -10,12 +10,12 @@ import {
   Space,
   Table,
   Tag,
-  Typography,
   message,
 } from 'antd'
 import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
 import { api } from '../api'
 import { apiErrorCode } from '../auth-utils'
+import PageHeader from '../components/PageHeader'
 import {
   AUDIT_EXPORT_TRUNCATED_WARNING,
   auditExportErrorMessage,
@@ -165,13 +165,11 @@ export default function Audit() {
 
   return (
     <>
-      <Typography.Title level={4} style={{ marginTop: 0 }}>
-        审计
-      </Typography.Title>
-      <div className="kicker" style={{ marginBottom: 12 }}>
-        全局 append-only 审计日志（仅系统管理员可见）。actor 与 action 为精确匹配；按事件 ID
-        倒序游标分页。
-      </div>
+      <PageHeader
+        eyebrow="Audit / append-only"
+        title="审计"
+        description="全局 append-only 审计日志，仅系统管理员可见。actor 与 action 精确匹配，按事件 ID 倒序游标分页。"
+      />
       <Card size="small" style={{ marginBottom: 12 }}>
         <Form<FilterFields> form={form} layout="inline" onFinish={applyFilters}>
           <Form.Item label="操作者" name="actor">
@@ -239,6 +237,7 @@ export default function Audit() {
 
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Table<AuditEvent>
+        scroll={{ x: 760 }}
         rowKey={(r) => String(r.id)}
         size="small"
         loading={loading}
