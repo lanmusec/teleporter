@@ -93,7 +93,6 @@ tcenter:
   http_listen: 127.0.0.1:18097
   metrics_listen: 127.0.0.1:9201
   lease_ttl: 60s
-  deployment_mode: private
   admin_user: admin
   admin_password: netns-admin-pass
 EOF
@@ -144,7 +143,7 @@ run_mode() {
   COOKIES="$WORK/cookies.txt"
   rm -f "$COOKIES"
   ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X POST http://127.0.0.1:18097/v1/auth/local/login \
-    -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
+    -d '{"username":"admin","password":"netns-admin-pass"}' >/dev/null \
     || { echo "[$MODE] FAIL：管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
   # 建网 + 签发入网令牌（C1：首次入网须 token；每个模式 tcenter 内存态全新）
   ip netns exec ns-ol-relay curl -s -b "$COOKIES" -H "Origin: http://127.0.0.1:18097" -X POST http://127.0.0.1:18097/v1/networks -d '{"id":"main","name":"验收网"}' >/dev/null

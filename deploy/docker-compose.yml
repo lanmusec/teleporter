@@ -15,7 +15,7 @@ services:
       timeout: 3s
       retries: 10
 
-  # T4-C1 可选 HA 共享状态（会话/限流/OIDC flow）。默认不启动：仅在
+  # T4-C1 可选 HA 共享状态（会话/限流）。默认不启动：仅在
   # session_backend: redis 时使用 `docker compose --profile ha up -d`。
   # 仅保存认证运行态（键为 sha256，无原始会话令牌）；AOF 保留登录态，
   # 数据丢失也只会要求重新登录。Redis 不得暴露公网，生产应启用认证/TLS。
@@ -46,8 +46,9 @@ services:
       - ./data/tcenter:/var/lib/teleporter
     ports:
       - "4001:4001/udp"          # libp2p（QUIC）
-      - "127.0.0.1:8090:8090"    # 管理 API（默认仅本机）
-      - "127.0.0.1:9101:9101"    # 指标
+      - "127.0.0.1:9101:9101"    # 指标（loopback）
+    expose:
+      - "8090"                   # 仅容器网络供 nginx /v1 反代，不暴露到主机
     depends_on:
       postgres:
         condition: service_healthy

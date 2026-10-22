@@ -21,36 +21,40 @@ const auditExportBatch = 500
 
 var auditExportMaxRows = 100000
 
-// registerAuditRoutes 注册团队审计查询/导出（owner/admin，仅 Cookie；Bearer 在
-// 认证中间件阶段已被拒绝）。
+// registerAuditRoutes 注册全局审计查询/导出（仅系统管理员）。
 func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 	s := a.store
-	mux.HandleFunc("GET /v1/teams/{id}/audit", func(w http.ResponseWriter, r *http.Request) {
-		team, _, _, ok := a.teamAccess(w, r, store.RoleAdmin)
-		if !ok {
+	mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireAdmin(w, r); !ok {
 			return
 		}
+		q := r.URL.Query()
 		limit := 0
-		if raw := r.URL.Query().Get("limit"); raw != "" {
+		if raw := q.Get("limit"); raw != "" {
 			n, err := strconv.Atoi(raw)
 			if err != nil || n < 0 {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid limit"})
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_limit"})
 				return
 			}
 			limit = n
 		}
 		var beforeID uint64
-		if raw := r.URL.Query().Get("before_id"); raw != "" {
+		if raw := q.Get("before_id"); raw != "" {
 			n, err := strconv.ParseUint(raw, 10, 64)
 			if err != nil {
-				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid before_id"})
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_before_id"})
 				return
 			}
 			beforeID = n
 		}
-		events, err := s.ListTeamAudit(r.Context(), team.ID, limit, beforeID)
+		events, err := s.ListAudit(r.Context(), store.AuditFilter{
+			Actor:    strings.TrimSpace(q.Get("actor")),
+			Action:   strings.TrimSpace(q.Get("action")),
+			Limit:    limit,
+			BeforeID: beforeID,
+		})
 		if err != nil {
-			storeErr(w, log, "list team audit", err)
+			storeErr(w, log, "list audit", err)
 			return
 		}
 		if events == nil {
@@ -68,23 +72,22 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		writeJSON(w, http.StatusOK, body)
 	})
 
-	// GET /v1/teams/{id}/audit/export?format=jsonl|csv&from&to
-	// 流式输出链字段；导出本身记审计（非关键，best-effort 直接追链）。
-	mux.HandleFunc("GET /v1/teams/{id}/audit/export", func(w http.ResponseWriter, r *http.Request) {
-		team, _, _, ok := a.teamAccess(w, r, store.RoleAdmin)
-		if !ok {
+	// GET /v1/audit/export?format=jsonl|csv&from&to
+	// 流式输出全局链字段；导出本身记审计（非关键，best-effort 直接追链）。
+	mux.HandleFunc("GET /v1/audit/export", func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := requireAdmin(w, r); !ok {
 			return
 		}
 		params, ok := parseAuditExportParams(w, r)
 		if !ok {
 			return
 		}
-		a.auditNonCritical(r, team.ID, "audit.export", fmt.Sprintf("team:%d", team.ID), map[string]any{
+		a.auditNonCritical(r, "audit.export", "audit:global", map[string]any{
 			"format": params.format, "from": formatOptionalTime(params.from), "to": formatOptionalTime(params.to),
 		})
 		streamAuditExport(w, r, log, a.store, store.AuditRangeFilter{
-			Scope: "team", TeamID: team.ID, From: params.from, To: params.to,
-		}, params, fmt.Sprintf("teleporter-audit-team-%d", team.ID))
+			From: params.from, To: params.to,
+		}, params, "teleporter-audit")
 	})
 }
 
@@ -102,8 +105,6 @@ func clampViewLimit(limit int) int {
 type auditEventView struct {
 	ID          uint64         `json:"id"`
 	At          time.Time      `json:"at"`
-	Scope       string         `json:"scope"`
-	TeamID      uint64         `json:"team_id,omitempty"`
 	Actor       string         `json:"actor"`
 	ActorUserID uint64         `json:"actor_user_id,omitempty"`
 	Roles       []string       `json:"roles"`
@@ -118,18 +119,14 @@ type auditEventView struct {
 	Hash        []byte         `json:"hash,omitempty"`
 }
 
-// viewAuditEvent 统一团队/平台审计响应形状（scope 由存储回填）。
+// viewAuditEvent 统一全局审计响应形状。
 func viewAuditEvent(ev store.AuditEvent) auditEventView {
 	roles := ev.Roles
 	if roles == nil {
 		roles = []string{}
 	}
-	scope := ev.Scope
-	if scope == "" {
-		scope = store.DeriveAuditScope(ev.TeamID)
-	}
 	return auditEventView{
-		ID: ev.ID, At: ev.At, Scope: scope, TeamID: ev.TeamID,
+		ID: ev.ID, At: ev.At,
 		Actor: ev.Actor, ActorUserID: ev.ActorUserID, Roles: roles,
 		Method: ev.Method, Action: ev.Action, Target: ev.Target, Detail: ev.Detail, IP: ev.IP,
 		ChainSeq: ev.ChainSeq, HashVersion: ev.HashVersion,
@@ -137,10 +134,9 @@ func viewAuditEvent(ev store.AuditEvent) auditEventView {
 	}
 }
 
-// audit 追加一条团队维度审计（操作者取当前会话；失败仅记日志，不阻断业务）。
-func (a *authState) audit(r *http.Request, teamID uint64, action, target string, detail map[string]any) {
+// audit 追加一条全局审计（操作者取当前会话；失败仅记日志，不阻断业务）。
+func (a *authState) audit(r *http.Request, action, target string, detail map[string]any) {
 	ev := store.AuditEvent{
-		TeamID: teamID,
 		Method: r.Method,
 		Action: action,
 		Target: target,
@@ -150,14 +146,14 @@ func (a *authState) audit(r *http.Request, teamID uint64, action, target string,
 	if si, ok := sessionFrom(r); ok {
 		ev.ActorUserID = si.User.ID
 		ev.Actor = si.User.Username
-		ev.Roles = []string{string(si.Session.Role)}
+		ev.Roles = []string{si.User.Role}
 	} else {
 		ev.Actor = "system"
 	}
 	a.appendAudit(r.Context(), ev)
 }
 
-// auditAccount 追加一条账户级审计（TeamID=0；登录/注册/验证/改密/TOTP 等）。
+// auditAccount 追加一条账户级审计（登录/改密等未进入业务路由的操作）。
 func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID uint64, username, action, target string, detail map[string]any) {
 	a.appendAudit(ctx, store.AuditEvent{
 		ActorUserID: userID,
@@ -170,35 +166,12 @@ func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID ui
 	})
 }
 
-// auditWithRoles 追加一条显式角色快照的团队审计（接受邀请后会话已切换团队，
-// 需记录新团队角色而非请求开始时的旧角色）。
-func (a *authState) auditWithRoles(ctx context.Context, r *http.Request, teamID, userID uint64, username string,
-	role store.TeamRole, action, target string, detail map[string]any) {
-	a.appendAudit(ctx, store.AuditEvent{
-		TeamID:      teamID,
-		ActorUserID: userID,
-		Actor:       username,
-		Roles:       []string{string(role)},
-		Method:      r.Method,
-		Action:      action,
-		Target:      target,
-		Detail:      detail,
-		IP:          clientIP(r),
-	})
-}
-
-// criticalAuditActions 的关键动作前缀/精确集合（outbox 必达）：平台/peering/
-// 团队/邀请/token/密码/ACL 全量，以及成员角色、用户创建/禁用/启用、节点吊销、
-// 网络创建/删除/配置、TOTP 启用/禁用/重置等生命周期操作。
-// 登录/注册/邮箱验证/读取/导出等保持 best-effort 直接追链（不承诺完整性）。
+// criticalAuditActions 的关键动作前缀/精确集合（outbox 必达）：用户/网络/
+// 成员/token/密码/ACL 等生命周期写操作。登录/读取/导出保持 best-effort
+// 直接追链（不承诺完整性）。
 var criticalAuditPrefixes = []string{
-	"platform.", "peering.",
-	"team.", "invite.", "token.", "api_token.", "password.",
-	"acl.",
+	"token.", "password.", "acl.",
 	"network.create", "network.delete", "network.config",
-	"user.create", "user.disable", "user.enable",
-	"member.role", "node.revoke",
-	"totp.enable", "totp.disable", "totp.reset",
 }
 
 func criticalAuditAction(action string) bool {
@@ -208,23 +181,20 @@ func criticalAuditAction(action string) bool {
 		}
 	}
 	switch action {
-	case "member.remove", "member.leave",
+	case "member.add", "member.remove",
+		"user.create", "user.disable", "user.enable", "user.role", "user.reset_password",
+		"admin.reset_password", "admin.ensure_admin",
 		"enroll_token.create", "enroll_token.delete",
-		"user.reset_password", "user.totp_reset",
-		"admin.reset_password", "admin.reset_totp", "admin.ensure_owner":
+		"node.revoke", "relay.config":
 		return true
 	}
 	return false
 }
 
-// appendAudit 追加审计：关键操作先写 outbox（持久重试），随后尽力立即分发以便
-// UI/测试即时可见；分发失败时事件保留 pending，由后台分发器重试。非关键操作
-// best-effort 直接追链。使用 WithoutCancel：客户端断开不应丢掉已发生的业务审计。
-//
-// 注意 outbox 写入发生在业务 mutation 提交之后，不在同一数据库事务内；两者之间
-// 进程崩溃仍可能丢失该条审计（残余窗口，见 docs/t4-platform-peering-ha-design.md
-// §6.1）。若 outbox 写入本身失败（瞬时数据库/连接错误），这里立即回退一次直接
-// 追链，避免静默丢审计；回退也失败时记录 error（业务已完成，无法回滚）。
+// appendAudit 追加审计：关键操作先写 outbox（持久重试），随后尽力立即分发
+// 以便 UI/测试即时可见；分发失败时事件保留 pending，由后台分发器重试。
+// 非关键操作 best-effort 直接追链。使用 WithoutCancel：客户端断开不应丢掉
+// 已发生的业务审计。
 func (a *authState) appendAudit(ctx context.Context, ev store.AuditEvent) {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
@@ -247,14 +217,12 @@ func (a *authState) appendAudit(ctx context.Context, ev store.AuditEvent) {
 		}
 		return
 	}
-	// 尽力即时链化（减少 UI 延迟）；失败保持 pending，由 registry.Run 的
-	// 5s 分发器重试。多实例并发由 store 的 SKIP LOCKED/链头锁保证安全。
 	if _, err := a.store.ProcessAuditOutbox(cctx, 100); err != nil {
 		a.log.Warn("process audit outbox", "action", ev.Action, "err", err)
 	}
 }
 
-// appendAuditDirect 直接追链（非关键事件/导出自身审计/恢复 CLI 语义）。
+// appendAuditDirect 直接追链（非关键事件/导出自身审计）。
 func (a *authState) appendAuditDirect(ctx context.Context, ev store.AuditEvent) {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
@@ -269,51 +237,23 @@ func (a *authState) appendAuditDirect(ctx context.Context, ev store.AuditEvent) 
 	}
 }
 
-// auditNonCritical 直接追链（即使 action 前缀属于关键集合，例如 platform 导出）。
-func (a *authState) auditNonCritical(r *http.Request, teamID uint64, action, target string, detail map[string]any) {
+// auditNonCritical 直接追链（例如导出自身审计）。
+func (a *authState) auditNonCritical(r *http.Request, action, target string, detail map[string]any) {
 	ev := store.AuditEvent{
-		TeamID: teamID,
 		Method: r.Method,
 		Action: action,
 		Target: target,
 		Detail: detail,
 		IP:     clientIP(r),
 	}
-	if teamID == 0 && strings.HasPrefix(action, "platform.") {
-		ev.Scope = "platform"
-	}
 	if si, ok := sessionFrom(r); ok {
 		ev.ActorUserID = si.User.ID
 		ev.Actor = si.User.Username
-		ev.Roles = []string{string(si.Session.Role)}
+		ev.Roles = []string{si.User.Role}
 	} else {
 		ev.Actor = "system"
-	}
-	if ev.Scope == "platform" {
-		ev.Roles = []string{"platform_admin"}
 	}
 	a.appendAuditDirect(r.Context(), ev)
-}
-
-// auditPlatform 追加一条平台作用域审计（TeamID=0、scope=platform；不记录
-// 任何 secret/TOTP/恢复码）。失败仅记日志，不阻断业务。
-func (a *authState) auditPlatform(r *http.Request, action, target string, detail map[string]any) {
-	ev := store.AuditEvent{
-		Scope:  "platform",
-		Method: r.Method,
-		Action: action,
-		Target: target,
-		Detail: detail,
-		IP:     clientIP(r),
-	}
-	if si, ok := sessionFrom(r); ok {
-		ev.ActorUserID = si.User.ID
-		ev.Actor = si.User.Username
-		ev.Roles = []string{"platform_admin"}
-	} else {
-		ev.Actor = "system"
-	}
-	a.appendAudit(r.Context(), ev)
 }
 
 // —— T4-D 导出 ——
@@ -410,7 +350,7 @@ func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 	if p.format == "csv" {
 		cw = csv.NewWriter(w)
 		_ = cw.Write([]string{
-			"id", "at", "scope", "scope_id", "team_id", "actor_user_id", "actor", "roles",
+			"id", "at", "actor_user_id", "actor", "roles",
 			"method", "action", "target", "detail", "ip",
 			"chain_seq", "hash_version", "prev_hash", "hash",
 		})
@@ -503,16 +443,9 @@ func writeAuditCSVRow(cw *csv.Writer, ev store.AuditEvent) error {
 			return err
 		}
 	}
-	scopeID := uint64(0)
-	if ev.Scope == "team" {
-		scopeID = ev.TeamID
-	}
 	return cw.Write([]string{
 		strconv.FormatUint(ev.ID, 10),
 		auditCSVNeutralize(ev.At.UTC().Format(time.RFC3339Nano)),
-		auditCSVNeutralize(ev.Scope),
-		strconv.FormatUint(scopeID, 10),
-		strconv.FormatUint(ev.TeamID, 10),
 		strconv.FormatUint(ev.ActorUserID, 10),
 		auditCSVNeutralize(ev.Actor),
 		auditCSVNeutralize(string(roles)),

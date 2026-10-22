@@ -2,576 +2,503 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/lanmusec/teleporter/center/internal/store"
-	"github.com/lanmusec/teleporter/shared/version"
 )
 
-func TestHandler(t *testing.T) {
-	st, _, team := seedOwnerStore(t)
-	ctx := context.Background()
-	if err := st.CreateNetwork(ctx, store.Network{ID: "main", Name: "主网", TeamID: team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	mainNet, err := st.GetNetworkByTeamAndID(ctx, team.ID, "main")
+func TestHealthzEnrollEndpoints(t *testing.T) {
+	st := store.NewMem()
+	h, err := Handler(Options{Store: st, Log: discardLogger(), PeerID: "peer-x"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.PutNode(ctx, store.Node{
-		PeerID:           "peerA",
-		NetworkUID:       mainNet.UID,
-		Addrs:            []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
-		ReachableSubnets: []string{"192.168.1.0/24"},
-		Vnets:            []store.Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
-		LastSeen:         time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	srv := newTestServer(t, st, AuthConfig{Mode: ModePrivate})
-	client, _ := loginAs(t, srv, "admin", testPassword)
-
-	// healthz 公开（无需会话）。
-	code, body := doJSON(t, http.DefaultClient, http.MethodGet, srv.URL+"/v1/healthz", "")
-	if code != http.StatusOK || body["status"] != "ok" {
+	srv := newHTTPTestServer(t, h)
+	code, body := doJSON(t, newJarClient(t), http.MethodGet, srv.URL+"/v1/healthz", "")
+	if code != http.StatusOK || body["status"] != "ok" || body["peer_id"] != "peer-x" {
 		t.Fatalf("healthz = %d %v", code, body)
 	}
-	if body["version"] != version.Version {
-		t.Fatalf("healthz version = %v, want %q", body["version"], version.Version)
-	}
-	if body["peer_id"] != "test-peer" {
-		t.Fatalf("healthz peer_id = %v", body["peer_id"])
-	}
-	if eps, ok := body["enroll_endpoints"].([]any); !ok || eps == nil || len(eps) != 0 {
-		t.Fatalf("healthz enroll_endpoints = %#v", body["enroll_endpoints"])
+	eps, ok := body["enroll_endpoints"].([]any)
+	if !ok || len(eps) != 0 {
+		t.Fatalf("enroll_endpoints must be [] not null: %v", body["enroll_endpoints"])
 	}
 
-	code, body = doJSON(t, client, http.MethodGet, srv.URL+"/v1/networks/main/nodes", "")
-	if code != http.StatusOK {
-		t.Fatalf("nodes status = %d", code)
-	}
-	if nodes, _ := body["nodes"].([]any); len(nodes) != 1 {
-		t.Fatalf("nodes = %v", body["nodes"])
-	}
-	code, body = doJSON(t, client, http.MethodGet, srv.URL+"/v1/networks/main/routes", "")
-	if code != http.StatusOK {
-		t.Fatalf("routes status = %d", code)
-	}
-	if routes, _ := body["routes"].([]any); len(routes) != 1 {
-		t.Fatalf("routes = %v", body["routes"])
-	}
-
-	if code, _ := doJSON(t, client, http.MethodGet, srv.URL+"/v1/nodes", ""); code != http.StatusNotFound {
-		t.Fatalf("legacy /v1/nodes = %d, want 404", code)
-	}
-}
-
-func TestHealthzEnrollEndpoints(t *testing.T) {
-	h, err := Handler(Options{
-		Store:           store.NewMem(),
-		Log:             discardLogger(),
-		PeerID:          "peer-x",
-		EnrollEndpoints: []string{"/ip4/203.0.113.20/udp/4001/quic-v1"},
+	h2, err := Handler(Options{
+		Store: st, Log: discardLogger(), PeerID: "peer-y",
+		EnrollEndpoints: []string{"/ip4/203.0.113.9/udp/4001/quic-v1"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	req, _ := http.NewRequest(http.MethodGet, "/v1/healthz", nil)
-	rec := &httptestRecorder{}
-	h.ServeHTTP(rec, req)
-	if rec.code != http.StatusOK {
-		t.Fatalf("healthz = %d", rec.code)
-	}
-	var body map[string]any
-	_ = json.Unmarshal(rec.body, &body)
-	if eps, ok := body["enroll_endpoints"].([]any); !ok || len(eps) != 1 || eps[0] != "/ip4/203.0.113.20/udp/4001/quic-v1" {
-		t.Fatalf("healthz enroll_endpoints = %#v", body["enroll_endpoints"])
+	srv2 := newHTTPTestServer(t, h2)
+	_, body = doJSON(t, newJarClient(t), http.MethodGet, srv2.URL+"/v1/healthz", "")
+	if len(body["enroll_endpoints"].([]any)) != 1 {
+		t.Fatalf("enroll_endpoints = %v", body["enroll_endpoints"])
 	}
 }
 
-func TestACLEndpoints(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	if err := env.st.CreateNetwork(context.Background(), store.Network{ID: "main", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	post := func(ruleJSON string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, http.MethodPost, env.srv.URL+"/v1/networks/main/acl", ruleJSON)
-	}
-	code, body := post(`{"source_vnet":"10.240.1.0/24","dest_vnet":"10.240.2.0/24","protocol":"tcp","ports":"80,443"}`)
-	if code != http.StatusOK {
-		t.Fatalf("create status = %d, body = %v", code, body)
-	}
-	rule := body["rule"].(map[string]any)
-	id := int(rule["id"].(float64))
-	if id == 0 || rule["source_vnet"] != "10.240.1.0/24" {
-		t.Fatalf("created rule = %v", rule)
-	}
-	if code, _ := post(`{"source_vnet":"bad","dest_vnet":"10.240.2.0/24","protocol":"tcp"}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid create status = %d", code)
-	}
-	code, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/networks/main/acl", "")
-	if code != http.StatusOK {
-		t.Fatalf("list status = %d", code)
-	}
-	if rules, _ := body["rules"].([]any); len(rules) != 1 {
-		t.Fatalf("rules = %v", body["rules"])
-	}
-	if code, _ := doJSON(t, env.client, http.MethodDelete, env.srv.URL+"/v1/networks/main/acl/1", ""); code != http.StatusOK {
-		t.Fatalf("delete status = %d", code)
-	}
-	if code, _ := doJSON(t, env.client, http.MethodDelete, env.srv.URL+"/v1/networks/main/acl/1", ""); code != http.StatusNotFound {
-		t.Fatalf("double delete status = %d, want 404", code)
-	}
-}
-
-func TestACLTrustEndpoint(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	if err := env.st.CreateNetwork(context.Background(), store.Network{ID: "main", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	post := func(body string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, http.MethodPost, env.srv.URL+"/v1/networks/main/acl/trust", body)
-	}
-	code, body := post(`{"vnet_a":"10.240.1.0/24","vnet_b":"10.240.2.0/24"}`)
-	if code != http.StatusOK {
-		t.Fatalf("trust status = %d, body = %v", code, body)
-	}
-	rules, _ := body["rules"].([]any)
-	if len(rules) != 2 {
-		t.Fatalf("trust rules = %v", body["rules"])
-	}
-	r0 := rules[0].(map[string]any)
-	r1 := rules[1].(map[string]any)
-	if r0["source_vnet"] != "10.240.1.0/24" || r0["dest_vnet"] != "10.240.2.0/24" || r0["protocol"] != "any" {
-		t.Fatalf("forward rule = %v", r0)
-	}
-	if r1["source_vnet"] != "10.240.2.0/24" || r1["dest_vnet"] != "10.240.1.0/24" {
-		t.Fatalf("reverse rule = %v", r1)
-	}
-	code, body = post(`{"vnet_a":"*","vnet_b":"*","protocol":"icmp"}`)
-	if code != http.StatusOK {
-		t.Fatalf("wildcard trust status = %d", code)
-	}
-	if rules, _ := body["rules"].([]any); len(rules) != 1 {
-		t.Fatalf("wildcard trust rules = %v", body["rules"])
-	} else if r := rules[0].(map[string]any); r["source_vnet"] != "*" || r["dest_vnet"] != "*" {
-		t.Fatalf("wildcard rule = %v", r)
-	}
-	if code, _ := post(`{"vnet_a":"bad","vnet_b":"10.240.2.0/24"}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid trust status = %d", code)
-	}
-	code, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/networks/main/acl", "")
-	if code != http.StatusOK {
-		t.Fatalf("list = %d", code)
-	}
-	if rules, _ := body["rules"].([]any); len(rules) != 3 {
-		t.Fatalf("total rules = %v", body["rules"])
-	}
-}
-
-func TestNetworksAPI(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	do := func(method, path, body string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, method, env.srv.URL+path, body)
-	}
-
-	if code, body := do(http.MethodPost, "/v1/networks", `{"id":"net-a","name":"厂区A"}`); code != http.StatusOK {
-		t.Fatalf("create = %d %v", code, body)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks", `{"id":"net-a","name":"厂区A"}`); code != http.StatusConflict {
-		t.Fatalf("duplicate create = %d, want 409", code)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks", `{"id":"Bad ID"}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid id = %d, want 400", code)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks", `{}`); code != http.StatusBadRequest {
-		t.Fatalf("missing id = %d, want 400", code)
-	}
-	if code, _ := do(http.MethodGet, "/v1/vnet-pool", ""); code != http.StatusNotFound {
-		t.Fatalf("vnet-pool = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodPut, "/v1/networks/net-a/segment", `{"vnet_segment":"10.240.0.0/20"}`); code != http.StatusNotFound {
-		t.Fatalf("segment endpoint = %d, want 404", code)
-	}
-
-	code, body := do(http.MethodGet, "/v1/networks", "")
-	if code != http.StatusOK {
-		t.Fatalf("list = %d", code)
-	}
-	if nets, _ := body["networks"].([]any); len(nets) != 1 {
-		t.Fatalf("networks = %v", body["networks"])
-	} else if n0 := nets[0].(map[string]any); n0["id"] != "net-a" || n0["nodes"].(float64) != 0 {
-		t.Fatalf("network view = %v", n0)
-	}
-
-	if code, _ := do(http.MethodPost, "/v1/networks", `{"id":"net-b"}`); code != http.StatusOK {
-		t.Fatalf("create net-b = %d", code)
-	}
-	code, body = do(http.MethodPost, "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*"}`)
-	if code != http.StatusOK {
-		t.Fatalf("trust in net-a = %d %v", code, body)
-	}
-	if rules, _ := body["rules"].([]any); len(rules) != 1 {
-		t.Fatalf("net-a trust rules = %v", body["rules"])
-	} else if r := rules[0].(map[string]any); r["network_uid"].(float64) == 0 {
-		t.Fatalf("rule network_uid = %v", r["network_uid"])
-	}
-	code, body = do(http.MethodGet, "/v1/networks/net-b/acl", "")
-	if code != http.StatusOK {
-		t.Fatalf("net-b acl = %d", code)
-	}
-	if rules, _ := body["rules"].([]any); len(rules) != 0 {
-		t.Fatalf("net-b must not see net-a rules: %v", body["rules"])
-	}
-
-	code, body = do(http.MethodPost, "/v1/networks/net-b/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"icmp"}`)
-	if code != http.StatusOK {
-		t.Fatalf("net-b acl = %d", code)
-	}
-	bRuleID := int(body["rule"].(map[string]any)["id"].(float64))
-	if code, _ := do(http.MethodDelete, "/v1/networks/net-a/acl/"+strconv.Itoa(bRuleID), ""); code != http.StatusNotFound {
-		t.Fatalf("cross-network delete = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodDelete, "/v1/networks/net-b/acl/"+strconv.Itoa(bRuleID), ""); code != http.StatusOK {
-		t.Fatalf("net-b delete = %d, want 200", code)
-	}
-
-	if code, _ := do(http.MethodGet, "/v1/networks/ghost/nodes", ""); code != http.StatusNotFound {
-		t.Fatalf("nested unknown network = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodDelete, "/v1/networks/net-a", ""); code != http.StatusOK {
-		t.Fatalf("delete net-a = %d, want 200", code)
-	}
-	if code, _ := do(http.MethodDelete, "/v1/networks/net-a", ""); code != http.StatusNotFound {
-		t.Fatalf("delete again = %d, want 404", code)
-	}
-
-	if err := env.st.CreateNetwork(context.Background(), store.Network{ID: "net-x", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	netX, err := env.st.GetNetworkByTeamAndID(context.Background(), env.team.ID, "net-x")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.st.PutNode(context.Background(), store.Node{PeerID: "p-x", NetworkUID: netX.UID, LastSeen: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if code, _ := do(http.MethodDelete, "/v1/networks/net-x", ""); code != http.StatusConflict {
-		t.Fatalf("delete non-empty = %d, want 409", code)
-	}
-}
-
-func TestConfigAPI(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
+func TestNetworkCRUDAndAccess(t *testing.T) {
+	env := newAuthedEnv(t)
 	ctx := context.Background()
-	if err := env.st.CreateNetwork(ctx, store.Network{ID: "net-a", TeamID: env.team.ID}); err != nil {
+	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
+	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
+	mustCreateUser(t, env.st, "carol", store.UserRoleUser)
+	dave := mustCreateUser(t, env.st, "dave", store.UserRoleUser)
+	if err := env.st.SetUserDisabled(ctx, dave.ID, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := env.st.CreateNetwork(ctx, store.Network{ID: "net-b", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	netA, err := env.st.GetNetworkByTeamAndID(ctx, env.team.ID, "net-a")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-1", NetworkUID: netA.UID, FirstEnrolledAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	do := func(method, path, body string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, method, env.srv.URL+path, body)
-	}
+	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
+	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
+	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
+	base := env.srv.URL
 
-	code, body := do(http.MethodGet, "/v1/networks/net-a/config", "")
+	// 任意已登录用户可建网并成为 owner。
+	code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks",
+		`{"id":"net-a","name":"Alice Net"}`)
 	if code != http.StatusOK {
-		t.Fatalf("get network config = %d", code)
+		t.Fatalf("alice create network = %d %v", code, body)
 	}
-	cfg := body["config"].(map[string]any)
-	if cfg["renew_interval_sec"].(float64) != 20 || cfg["tun_mtu"].(float64) != 1350 ||
-		cfg["mss_clamp"] != true || cfg["datapath_enabled"] != true || body["config_revision"].(float64) != 0 {
-		t.Fatalf("种子配置 = %v", body)
+	nv := body["network"].(map[string]any)
+	if nv["id"] != "net-a" || nv["owner_user_id"] != float64(alice.ID) || nv["access"] != networkAccessOwner {
+		t.Fatalf("created network = %v", nv)
 	}
-	if code, _ := do(http.MethodGet, "/v1/networks/ghost/config", ""); code != http.StatusNotFound {
-		t.Fatalf("ghost config = %d, want 404", code)
+	// 全局 slug 冲突。
+	if code, body := doJSON(t, bobClient, http.MethodPost, base+"/v1/networks",
+		`{"id":"net-a","name":"dup"}`); code != http.StatusConflict || body["error"] != "network_exists" {
+		t.Fatalf("duplicate network = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks",
+		`{"id":"Bad ID","name":"x"}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid id = %d", code)
 	}
 
-	bad := []string{
-		`{"renew_interval_sec":0,"tun_mtu":1400,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1}`,
-		`{"renew_interval_sec":5,"tun_mtu":100,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1}`,
-		`{"renew_interval_sec":5,"tun_mtu":1400,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":1,"reachable_subnets":["nope"]}`,
+	// 列表可见性：admin 全部；owner 自己；非成员空。
+	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/networks", "")
+	nets := body["networks"].([]any)
+	if len(nets) != 1 {
+		t.Fatalf("admin networks = %v", nets)
 	}
-	for _, b := range bad {
-		if code, _ := do(http.MethodPut, "/v1/networks/net-a/config", b); code != http.StatusBadRequest {
-			t.Fatalf("invalid config %s = %d, want 400", b, code)
+	adminView := nets[0].(map[string]any)
+	if adminView["access"] != networkAccessAdmin || adminView["owner_username"] != "alice" ||
+		adminView["nodes"] != float64(0) {
+		t.Fatalf("admin network view = %v", adminView)
+	}
+	_, body = doJSON(t, aliceClient, http.MethodGet, base+"/v1/networks", "")
+	if body["networks"].([]any)[0].(map[string]any)["access"] != networkAccessOwner {
+		t.Fatalf("alice networks = %v", body)
+	}
+	_, body = doJSON(t, carolClient, http.MethodGet, base+"/v1/networks", "")
+	if len(body["networks"].([]any)) != 0 {
+		t.Fatalf("carol networks = %v", body)
+	}
+	// 非成员 404，不泄露存在性。
+	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a", ""); code != http.StatusNotFound {
+		t.Fatalf("carol detail = %d, want 404", code)
+	}
+	if code, _ := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes", ""); code != http.StatusNotFound {
+		t.Fatalf("bob nodes before join = %d, want 404", code)
+	}
+
+	// owner 添加只读成员：仅已存在且启用的用户。
+	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/members",
+		`{"username":"bob"}`)
+	if code != http.StatusOK || body["member"].(map[string]any)["username"] != "bob" {
+		t.Fatalf("add bob = %d %v", code, body)
+	}
+	if code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/members",
+		`{"username":"bob"}`); code != http.StatusConflict || body["error"] != "already_member" {
+		t.Fatalf("duplicate member = %d %v", code, body)
+	}
+	if code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/members",
+		`{"username":"ghost"}`); code != http.StatusNotFound || body["error"] != "user_not_found" {
+		t.Fatalf("unknown member = %d %v", code, body)
+	}
+	if code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/members",
+		`{"username":"dave"}`); code != http.StatusConflict || body["error"] != "user_disabled" {
+		t.Fatalf("disabled member = %d %v", code, body)
+	}
+
+	// 成员可读全部资源。
+	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks", "")
+	if body["networks"].([]any)[0].(map[string]any)["access"] != networkAccessMember {
+		t.Fatalf("bob networks = %v", body)
+	}
+	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a", "")
+	if code != http.StatusOK || body["access"] != networkAccessMember ||
+		body["network"].(map[string]any)["owner_username"] != "alice" {
+		t.Fatalf("bob detail = %d %v", code, body)
+	}
+	for _, path := range []string{
+		"/v1/networks/net-a/nodes",
+		"/v1/networks/net-a/routes",
+		"/v1/networks/net-a/acl",
+		"/v1/networks/net-a/pending",
+		"/v1/networks/net-a/config",
+		"/v1/networks/net-a/members",
+	} {
+		if code, body := doJSON(t, bobClient, http.MethodGet, base+path, ""); code != http.StatusOK {
+			t.Errorf("member GET %s = %d %v", path, code, body)
 		}
 	}
-	valid := `{"renew_interval_sec":5,"tun_mtu":1400,"mss_clamp":false,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`
-	code, body = do(http.MethodPut, "/v1/networks/net-a/config", valid)
-	if code != http.StatusOK || body["config_revision"].(float64) != 1 {
-		t.Fatalf("put network config = %d %v", code, body)
+
+	// 成员所有写路由 403（权限判定先于资源校验）。
+	writeCases := []struct{ method, path, body string }{
+		{http.MethodPost, "/v1/networks/net-a/acl", `{"source_vnet":"*","dest_vnet":"*","protocol":"any"}`},
+		{http.MethodPost, "/v1/networks/net-a/acl/trust", `{"vnet_a":"*","vnet_b":"*","protocol":"any"}`},
+		{http.MethodDelete, "/v1/networks/net-a/acl/1", ""},
+		{http.MethodPut, "/v1/networks/net-a/config", `{"renew_interval_sec":20,"tun_mtu":1350,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`},
+		{http.MethodPut, "/v1/networks/net-a/nodes/peer-x/config", `{}`},
+		{http.MethodPost, "/v1/networks/net-a/nodes/peer-x/revoke", ""},
+		{http.MethodPost, "/v1/networks/net-a/members", `{"username":"carol"}`},
+		{http.MethodDelete, "/v1/networks/net-a/members/" + itoa(alice.ID), ""},
+		{http.MethodDelete, "/v1/networks/net-a", ""},
+		{http.MethodPost, "/v1/tokens", `{"network":"net-a","ttl_sec":60,"uses":1}`},
 	}
-	if code, _ := do(http.MethodPut, "/v1/networks/ghost/config", valid); code != http.StatusNotFound {
-		t.Fatalf("put ghost config = %d, want 404", code)
+	for _, tc := range writeCases {
+		code, body := doJSON(t, bobClient, tc.method, base+tc.path, tc.body)
+		if code != http.StatusForbidden {
+			t.Errorf("member %s %s = %d %v, want 403", tc.method, tc.path, code, body)
+		}
 	}
 
-	code, body = do(http.MethodGet, "/v1/networks/net-a/nodes/peer-1/config", "")
+	// owner 写入：ACL 与网络配置。
+	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/acl",
+		`{"source_vnet":"*","dest_vnet":"*","protocol":"any"}`)
 	if code != http.StatusOK {
-		t.Fatalf("get node config = %d", code)
+		t.Fatalf("alice put acl = %d %v", code, body)
 	}
-	eff := body["effective"].(map[string]any)
-	if eff["renew_interval_sec"].(float64) != 5 || eff["tun_mtu"].(float64) != 1400 || eff["mss_clamp"] != false {
-		t.Fatalf("effective = %v", eff)
+	rules := (func() []any {
+		_, b := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/acl", "")
+		return b["rules"].([]any)
+	})()
+	if len(rules) != 1 {
+		t.Fatalf("member acl view = %v", rules)
 	}
-	if ov, _ := body["override"].(map[string]any); len(ov) != 0 {
-		t.Fatalf("override 应为空: %v", ov)
-	}
-	if body["config_revision"].(float64) != 1 {
-		t.Fatalf("config_revision = %v, want 1", body["config_revision"])
-	}
-	if code, _ := do(http.MethodGet, "/v1/networks/net-b/nodes/peer-1/config", ""); code != http.StatusNotFound {
-		t.Fatalf("cross-network node config = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodGet, "/v1/networks/net-a/nodes/ghost/config", ""); code != http.StatusNotFound {
-		t.Fatalf("ghost node config = %d, want 404", code)
+	code, body = doJSON(t, aliceClient, http.MethodPut, base+"/v1/networks/net-a/config",
+		`{"renew_interval_sec":25,"tun_mtu":1400,"mss_clamp":true,"datapath_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
+	if code != http.StatusOK || body["config_revision"].(float64) == 0 {
+		t.Fatalf("alice put config = %d %v", code, body)
 	}
 
-	code, body = do(http.MethodPut, "/v1/networks/net-a/nodes/peer-1/config", `{"renew_interval_sec":33,"mss_clamp":true}`)
-	if code != http.StatusOK || body["config_revision"].(float64) != 1 {
-		t.Fatalf("put node config = %d %v", code, body)
-	}
-	if code, _ := do(http.MethodPut, "/v1/networks/net-a/nodes/peer-1/config", `{"tun_mtu":100}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid override = %d, want 400", code)
-	}
-	code, body = do(http.MethodGet, "/v1/networks/net-a/nodes/peer-1/config", "")
-	eff = body["effective"].(map[string]any)
-	if eff["renew_interval_sec"].(float64) != 33 || eff["mss_clamp"] != true || eff["tun_mtu"].(float64) != 1400 {
-		t.Fatalf("effective after override = %v", eff)
-	}
-	if body["config_revision"].(float64) != 2 {
-		t.Fatalf("config_revision after override = %v, want 2", body["config_revision"])
+	// 管理员可写任意网络。
+	code, body = doJSON(t, env.client, http.MethodPut, base+"/v1/networks/net-a/config",
+		`{"renew_interval_sec":30,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}`)
+	if code != http.StatusOK {
+		t.Fatalf("admin put config = %d %v", code, body)
 	}
 
-	if _, err := env.st.PutNode(ctx, store.Node{PeerID: "peer-1", NetworkUID: netA.UID, LastSeen: time.Now()}); err != nil {
+	// 成员管理：不能移除 owner；owner 可移除成员。
+	if code, body := doJSON(t, aliceClient, http.MethodDelete,
+		base+"/v1/networks/net-a/members/"+itoa(alice.ID), ""); code != http.StatusConflict || body["error"] != "owner_remove" {
+		t.Fatalf("remove owner = %d %v", code, body)
+	}
+	if code, body := doJSON(t, aliceClient, http.MethodDelete,
+		base+"/v1/networks/net-a/members/"+itoa(bob.ID), ""); code != http.StatusOK {
+		t.Fatalf("remove bob = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a", ""); code != http.StatusNotFound {
+		t.Fatalf("bob after removal = %d, want 404", code)
+	}
+
+	// 删除网络：有节点时 409；清空后成功。
+	net, err := env.st.GetNetworkByID(ctx, "net-a")
+	if err != nil {
 		t.Fatal(err)
 	}
-	code, body = do(http.MethodGet, "/v1/networks/net-a/nodes", "")
-	if code != http.StatusOK {
-		t.Fatalf("nodes = %d", code)
+	if _, err := env.st.PutNode(ctx, store.Node{PeerID: "peer-a", NetworkUID: net.UID}); err != nil {
+		t.Fatal(err)
 	}
-	nodes := body["nodes"].([]any)
-	if len(nodes) != 1 || nodes[0].(map[string]any)["config_revision"].(float64) != 2 {
-		t.Fatalf("nodes view = %v", body["nodes"])
+	if code, _ := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/networks/net-a", ""); code != http.StatusConflict {
+		t.Fatalf("delete non-empty = %d, want 409", code)
 	}
-	if code, _ := do(http.MethodPost, "/v1/networks/net-a/nodes/peer-1/revoke", ""); code != http.StatusOK {
-		t.Fatalf("revoke = %d", code)
+	if err := env.st.DeleteNode(ctx, "peer-a"); err != nil {
+		t.Fatal(err)
 	}
-	if _, _, err := env.st.GetNodeConfig(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("node config after revoke = %v, want ErrNotFound", err)
+	if code, body := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/networks/net-a", ""); code != http.StatusOK {
+		t.Fatalf("delete network = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, env.client, http.MethodGet, base+"/v1/networks/net-a", ""); code != http.StatusNotFound {
+		t.Fatalf("deleted network detail = %d", code)
 	}
 
-	code, body = do(http.MethodGet, "/v1/relays/config", "")
-	if code != http.StatusOK || body["config"].(map[string]any)["region"] != "default" {
-		t.Fatalf("relay config default = %d %v", code, body)
+	// 关键动作均写入全局审计。
+	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/audit?limit=500", "")
+	actions := map[string]bool{}
+	for _, raw := range body["events"].([]any) {
+		actions[raw.(map[string]any)["action"].(string)] = true
 	}
-	code, body = do(http.MethodPut, "/v1/relays/config", `{"region":"sh-1","max_reservations":8,"circuit_duration_sec":60,"circuit_data_bytes":1048576}`)
-	if code != http.StatusOK {
-		t.Fatalf("put relay config = %d %v", code, body)
-	}
-	code, body = do(http.MethodGet, "/v1/relays/config", "")
-	rcfg := body["config"].(map[string]any)
-	if rcfg["region"] != "sh-1" || rcfg["max_reservations"].(float64) != 8 {
-		t.Fatalf("relay config = %v", rcfg)
-	}
-	if code, _ := do(http.MethodPut, "/v1/relays/config", `{"region":"","max_reservations":8,"circuit_duration_sec":60,"circuit_data_bytes":1}`); code != http.StatusBadRequest {
-		t.Fatalf("invalid relay config = %d, want 400", code)
+	for _, want := range []string{"network.create", "member.add", "member.remove", "network.delete"} {
+		if !actions[want] {
+			t.Errorf("audit missing %s (got %v)", want, actions)
+		}
 	}
 }
 
-func TestRelayConfigSaaSDisabled(t *testing.T) {
-	env := newAuthedEnv(t, ModeSaaS)
-	if code, _ := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/relays/config", ""); code != http.StatusNotFound {
-		t.Fatalf("saas GET relay config = %d, want 404", code)
+func TestTokensVisibilityAndPermissions(t *testing.T) {
+	env := newAuthedEnv(t)
+	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
+	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
+	carol := mustCreateUser(t, env.st, "carol", store.UserRoleUser)
+	netA := createNetworkFor(t, env.st, alice.ID, "net-a")
+	createNetworkFor(t, env.st, bob.ID, "net-b")
+	addNetworkMemberFor(t, env.st, netA.UID, carol.ID, alice.ID)
+
+	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
+	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
+	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
+	base := env.srv.URL
+
+	create := func(client *http.Client, network string) (string, map[string]any) {
+		t.Helper()
+		code, body := doJSON(t, client, http.MethodPost, base+"/v1/tokens",
+			`{"network":`+quote(network)+`,"ttl_sec":3600,"uses":2}`)
+		if code != http.StatusOK {
+			t.Fatalf("create token on %s = %d %v", network, code, body)
+		}
+		tv := body["token"].(map[string]any)
+		if !strings.HasPrefix(body["plaintext"].(string), "tp-enr-") {
+			t.Fatalf("plaintext = %v", body["plaintext"])
+		}
+		if tv["network"] != network || tv["created_by_username"] == nil {
+			t.Fatalf("token view = %v", tv)
+		}
+		return tv["id"].(string), tv
 	}
-	if code, _ := doJSON(t, env.client, http.MethodPut, env.srv.URL+"/v1/relays/config",
-		`{"region":"x","max_reservations":1,"circuit_duration_sec":1,"circuit_data_bytes":1}`); code != http.StatusNotFound {
-		t.Fatalf("saas PUT relay config = %d, want 404", code)
+	tokenA, _ := create(aliceClient, "net-a")
+	tokenB, _ := create(bobClient, "net-b")
+
+	listIDs := func(client *http.Client) []string {
+		t.Helper()
+		code, body := doJSON(t, client, http.MethodGet, base+"/v1/tokens", "")
+		if code != http.StatusOK {
+			t.Fatalf("list tokens = %d", code)
+		}
+		var ids []string
+		for _, raw := range body["tokens"].([]any) {
+			ids = append(ids, raw.(map[string]any)["id"].(string))
+		}
+		return ids
 	}
-	// 中继列表仍全局只读可见。
-	if code, _ := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/relays", ""); code != http.StatusOK {
-		t.Fatalf("saas relays = %d, want 200", code)
+	if got := listIDs(aliceClient); len(got) != 1 || got[0] != tokenA {
+		t.Fatalf("alice tokens = %v", got)
+	}
+	if got := listIDs(bobClient); len(got) != 1 || got[0] != tokenB {
+		t.Fatalf("bob tokens = %v", got)
+	}
+	if got := listIDs(carolClient); len(got) != 1 || got[0] != tokenA {
+		t.Fatalf("carol tokens = %v", got)
+	}
+	if got := listIDs(env.client); len(got) != 2 {
+		t.Fatalf("admin tokens = %v", got)
+	}
+
+	// 只读成员不能创建/吊销；非成员 404。
+	if code, _ := doJSON(t, carolClient, http.MethodPost, base+"/v1/tokens",
+		`{"network":"net-a","ttl_sec":60,"uses":1}`); code != http.StatusForbidden {
+		t.Fatalf("member create token = %d, want 403", code)
+	}
+	if code, _ := doJSON(t, carolClient, http.MethodPost, base+"/v1/tokens",
+		`{"network":"net-b","ttl_sec":60,"uses":1}`); code != http.StatusNotFound {
+		t.Fatalf("non-member create token = %d, want 404", code)
+	}
+	if code, _ := doJSON(t, carolClient, http.MethodDelete, base+"/v1/tokens/"+tokenA, ""); code != http.StatusForbidden {
+		t.Fatalf("member delete token = %d, want 403", code)
+	}
+	if code, _ := doJSON(t, carolClient, http.MethodDelete, base+"/v1/tokens/"+tokenB, ""); code != http.StatusNotFound {
+		t.Fatalf("non-member delete token = %d, want 404", code)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/tokens/does-not-exist", ""); code != http.StatusNotFound {
+		t.Fatalf("unknown token delete = %d", code)
+	}
+
+	// owner 吊销自己的令牌；admin 吊销任意网络令牌。
+	if code, body := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/tokens/"+tokenA, ""); code != http.StatusOK {
+		t.Fatalf("owner delete token = %d %v", code, body)
+	}
+	if code, body := doJSON(t, env.client, http.MethodDelete, base+"/v1/tokens/"+tokenB, ""); code != http.StatusOK {
+		t.Fatalf("admin delete token = %d %v", code, body)
+	}
+	// 参数校验。
+	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
+		`{"network":"net-a","ttl_sec":0,"uses":1}`); code != http.StatusBadRequest {
+		t.Fatalf("zero ttl = %d", code)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
+		`{"network":"net-a","ttl_sec":60,"uses":0}`); code != http.StatusBadRequest {
+		t.Fatalf("zero uses = %d", code)
+	}
+	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
+		`{"ttl_sec":60,"uses":1}`); code != http.StatusBadRequest {
+		t.Fatalf("missing network = %d", code)
 	}
 }
 
-func TestRelaysEndpoint(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	if err := env.st.PutRelay(context.Background(), store.Relay{
-		PeerID: "relayA", Addrs: []string{"/ip4/203.0.113.1/udp/4002/quic-v1"},
-		Region: "cn", MaxReservations: 8, LastSeen: time.Now(),
+func TestNetworkNodeResources(t *testing.T) {
+	env := newAuthedEnv(t)
+	ctx := context.Background()
+	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
+	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
+	mustCreateUser(t, env.st, "carol", store.UserRoleUser)
+	net := createNetworkFor(t, env.st, alice.ID, "net-a")
+	addNetworkMemberFor(t, env.st, net.UID, bob.ID, alice.ID)
+	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
+	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
+	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
+	base := env.srv.URL
+
+	if _, err := env.st.PutNode(ctx, store.Node{
+		PeerID: "peer-a", NetworkUID: net.UID, ReachableSubnets: []string{"192.168.1.0/24"},
+		Vnets: []store.Vnet{{RealSubnet: "192.168.1.0/24", Cidr: "10.240.0.0/24", GatewayVIP: "10.240.0.1"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
-	code, body := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/relays", "")
+	// 节点/路由读取。
+	code, body := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes", "")
+	if code != http.StatusOK || len(body["nodes"].([]any)) != 1 {
+		t.Fatalf("bob nodes = %d %v", code, body)
+	}
+	if body["nodes"].([]any)[0].(map[string]any)["peer_id"] != "peer-a" {
+		t.Fatalf("node view = %v", body)
+	}
+	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/routes", "")
+	if code != http.StatusOK || len(body["routes"].([]any)) != 1 {
+		t.Fatalf("bob routes = %d %v", code, body)
+	}
+	// 节点配置：member 读；owner 写；非成员 404。
+	if code, _ := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", ""); code != http.StatusOK {
+		t.Fatalf("bob node config = %d", code)
+	}
+	if code, _ := doJSON(t, bobClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"tun_mtu":1400}`); code != http.StatusForbidden {
+		t.Fatalf("member node config write = %d", code)
+	}
+	code, body = doJSON(t, aliceClient, http.MethodPut, base+"/v1/networks/net-a/nodes/peer-a/config", `{"tun_mtu":1400}`)
+	if code != http.StatusOK || body["config_revision"].(float64) == 0 {
+		t.Fatalf("owner node config write = %d %v", code, body)
+	}
+	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", "")
+	eff := body["effective"].(map[string]any)
+	if code != http.StatusOK || eff["tun_mtu"] != float64(1400) {
+		t.Fatalf("effective config = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a/nodes/peer-a/config", ""); code != http.StatusNotFound {
+		t.Fatalf("non-member node config = %d, want 404", code)
+	}
+
+	// 待上线节点。
+	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-pending", NetworkUID: net.UID}); err != nil {
+		t.Fatal(err)
+	}
+	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/pending", "")
+	if code != http.StatusOK || len(body["pending"].([]any)) != 1 {
+		t.Fatalf("pending = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a/pending", ""); code != http.StatusNotFound {
+		t.Fatalf("non-member pending = %d, want 404", code)
+	}
+
+	// 吊销：member 403；owner 成功并清除节点/known peer/覆盖。
+	if code, _ := doJSON(t, bobClient, http.MethodPost, base+"/v1/networks/net-a/nodes/peer-a/revoke", ""); code != http.StatusForbidden {
+		t.Fatalf("member revoke = %d", code)
+	}
+	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/nodes/peer-a/revoke", "")
 	if code != http.StatusOK {
-		t.Fatalf("relays = %d", code)
+		t.Fatalf("owner revoke = %d %v", code, body)
 	}
-	relays, _ := body["relays"].([]any)
-	if len(relays) != 1 {
-		t.Fatalf("relays = %v", body["relays"])
+	if _, err := env.st.GetNode(ctx, "peer-a"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("node after revoke: %v", err)
 	}
-	if r0 := relays[0].(map[string]any); r0["peer_id"] != "relayA" || r0["region"] != "cn" {
-		t.Fatalf("relay = %v", r0)
+	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/nodes/peer-pending/revoke", "")
+	if code != http.StatusOK {
+		t.Fatalf("revoke pending = %d %v", code, body)
+	}
+	if _, err := env.st.GetKnownPeer(ctx, "peer-pending"); !errors.Is(err, store.ErrNotFound) {
+		t.Fatalf("known peer after revoke: %v", err)
 	}
 }
 
-func TestTokensAPI(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	if err := env.st.CreateNetwork(context.Background(), store.Network{ID: "net-a", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	do := func(method, path, body string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, method, env.srv.URL+path, body)
-	}
+func TestACLTrustRoute(t *testing.T) {
+	env := newAuthedEnv(t)
+	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
+	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
+	net := createNetworkFor(t, env.st, alice.ID, "net-a")
+	addNetworkMemberFor(t, env.st, net.UID, bob.ID, alice.ID)
+	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
+	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
+	base := env.srv.URL
 
-	if code, _ := do(http.MethodPost, "/v1/tokens", `{"ttl_sec":60,"uses":1}`); code != http.StatusBadRequest {
-		t.Fatalf("missing network = %d, want 400", code)
+	code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/acl/trust",
+		`{"vnet_a":"*","vnet_b":"10.240.0.0/24","protocol":"tcp","ports":"80"}`)
+	if code != http.StatusOK || len(body["rules"].([]any)) != 2 {
+		t.Fatalf("trust = %d %v", code, body)
 	}
-	if code, _ := do(http.MethodPost, "/v1/tokens", `{"network":"ghost","ttl_sec":60,"uses":1}`); code != http.StatusNotFound {
-		t.Fatalf("unknown network = %d, want 404", code)
+	_, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/acl", "")
+	rules := body["rules"].([]any)
+	if len(rules) != 2 {
+		t.Fatalf("acl list = %v", rules)
 	}
-	if code, _ := do(http.MethodPost, "/v1/tokens", `{"network":"net-a","ttl_sec":0,"uses":1}`); code != http.StatusBadRequest {
-		t.Fatalf("ttl 0 = %d, want 400", code)
+	ruleID := uint64(rules[0].(map[string]any)["id"].(float64))
+	if code, _ := doJSON(t, bobClient, http.MethodDelete,
+		base+"/v1/networks/net-a/acl/"+itoa(ruleID), ""); code != http.StatusForbidden {
+		t.Fatalf("member acl delete = %d", code)
 	}
-	if code, _ := do(http.MethodPost, "/v1/tokens", `{"network":"net-a","ttl_sec":60,"uses":0}`); code != http.StatusBadRequest {
-		t.Fatalf("uses 0 = %d, want 400", code)
+	if code, body := doJSON(t, aliceClient, http.MethodDelete,
+		base+"/v1/networks/net-a/acl/"+itoa(ruleID), ""); code != http.StatusOK {
+		t.Fatalf("owner acl delete = %d %v", code, body)
 	}
-
-	code, body := do(http.MethodPost, "/v1/tokens", `{"network":"net-a","ttl_sec":3600,"uses":2}`)
-	if code != http.StatusOK {
-		t.Fatalf("create token = %d %v", code, body)
-	}
-	plain, _ := body["plaintext"].(string)
-	if !strings.HasPrefix(plain, "tp-enr-") || len(plain) != len("tp-enr-")+48 {
-		t.Fatalf("plaintext = %q", plain)
-	}
-	tok, _ := body["token"].(map[string]any)
-	id, _ := tok["id"].(string)
-	if id == "" || tok["network_uid"].(float64) == 0 || tok["uses_left"].(float64) != 2 {
-		t.Fatalf("token = %v", tok)
-	}
-	if tok["created_by"].(float64) != float64(env.user.ID) {
-		t.Fatalf("created_by = %v, want %d", tok["created_by"], env.user.ID)
-	}
-
-	code, body = do(http.MethodGet, "/v1/tokens", "")
-	if code != http.StatusOK {
-		t.Fatalf("list tokens = %d", code)
-	}
-	toks, _ := body["tokens"].([]any)
-	if len(toks) != 1 {
-		t.Fatalf("tokens = %v", body["tokens"])
-	}
-	if usedBy, ok := toks[0].(map[string]any)["used_by"].([]any); !ok || len(usedBy) != 0 {
-		t.Fatalf("used_by = %v, want []", toks[0].(map[string]any)["used_by"])
-	}
-	if code, _ := do(http.MethodDelete, "/v1/tokens/"+id, ""); code != http.StatusOK {
-		t.Fatalf("revoke token = %d, want 200", code)
-	}
-	if code, _ := do(http.MethodDelete, "/v1/tokens/"+id, ""); code != http.StatusNotFound {
-		t.Fatalf("revoke again = %d, want 404", code)
+	if code, _ := doJSON(t, aliceClient, http.MethodDelete,
+		base+"/v1/networks/net-a/acl/99999", ""); code != http.StatusNotFound {
+		t.Fatalf("unknown acl delete = %d", code)
 	}
 }
 
-func TestRevokeAndPending(t *testing.T) {
-	env := newAuthedEnv(t, ModePrivate)
-	ctx := context.Background()
-	if err := env.st.CreateNetwork(ctx, store.Network{ID: "net-a", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.st.CreateNetwork(ctx, store.Network{ID: "net-b", TeamID: env.team.ID}); err != nil {
-		t.Fatal(err)
-	}
-	netA, _ := env.st.GetNetworkByTeamAndID(ctx, env.team.ID, "net-a")
-	netB, _ := env.st.GetNetworkByTeamAndID(ctx, env.team.ID, "net-b")
-	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-1", NetworkUID: netA.UID, FirstEnrolledAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := env.st.PutNode(ctx, store.Node{PeerID: "peer-1", NetworkUID: netA.UID, LastSeen: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-2", NetworkUID: netA.UID, FirstEnrolledAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-3", NetworkUID: netB.UID, FirstEnrolledAt: time.Now()}); err != nil {
-		t.Fatal(err)
-	}
-	do := func(method, path string) (int, map[string]any) {
-		t.Helper()
-		return doJSON(t, env.client, method, env.srv.URL+path, "")
-	}
+func TestRelayConfigAndListing(t *testing.T) {
+	env := newAuthedEnv(t)
+	mustCreateUser(t, env.st, "plain-user", store.UserRoleUser)
+	userClient, _ := loginAs(t, env.srv, "plain-user", testPassword)
+	base := env.srv.URL
 
-	code, body := do(http.MethodGet, "/v1/networks/net-a/pending")
+	// 所有登录用户可看中继列表。
+	if code, body := doJSON(t, userClient, http.MethodGet, base+"/v1/relays", ""); code != http.StatusOK || len(body["relays"].([]any)) != 0 {
+		t.Fatalf("list relays = %d %v", code, body)
+	}
+	// 仅管理员可读写配置。
+	if code, _ := doJSON(t, userClient, http.MethodGet, base+"/v1/relays/config", ""); code != http.StatusForbidden {
+		t.Fatalf("user get relay config = %d", code)
+	}
+	if code, _ := doJSON(t, userClient, http.MethodPut, base+"/v1/relays/config",
+		`{"region":"x","max_reservations":1,"circuit_duration_sec":1,"circuit_data_bytes":1}`); code != http.StatusForbidden {
+		t.Fatalf("user put relay config = %d", code)
+	}
+	cfg := `{"region":"test","max_reservations":7,"circuit_duration_sec":60,"circuit_data_bytes":1048576}`
+	code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config", cfg)
 	if code != http.StatusOK {
-		t.Fatalf("pending = %d", code)
+		t.Fatalf("admin put relay config = %d %v", code, body)
 	}
-	if pending, _ := body["pending"].([]any); len(pending) != 1 || pending[0].(map[string]any)["peer_id"] != "peer-2" {
-		t.Fatalf("pending = %v", body["pending"])
+	code, body = doJSON(t, env.client, http.MethodGet, base+"/v1/relays/config", "")
+	got := body["config"].(map[string]any)
+	if code != http.StatusOK || got["region"] != "test" || got["max_reservations"] != float64(7) {
+		t.Fatalf("get relay config = %d %v", code, body)
 	}
-	code, body = do(http.MethodGet, "/v1/networks/net-b/pending")
-	if code != http.StatusOK {
-		t.Fatalf("net-b pending = %d", code)
-	}
-	if pending, _ := body["pending"].([]any); len(pending) != 1 || pending[0].(map[string]any)["peer_id"] != "peer-3" {
-		t.Fatalf("net-b pending = %v", body["pending"])
+	if code, _ := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config", `{"region":""}`); code != http.StatusBadRequest {
+		t.Fatalf("invalid relay config = %d", code)
 	}
 
-	if code, _ := do(http.MethodPost, "/v1/networks/net-a/nodes/peer-1/revoke"); code != http.StatusOK {
-		t.Fatalf("revoke = %d, want 200", code)
+	if err := env.st.PutRelay(context.Background(), store.Relay{
+		PeerID: "relay-1", Addrs: []string{"/ip4/127.0.0.1/udp/1/quic-v1"}, Region: "test", MaxReservations: 7,
+	}); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := env.st.GetNode(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("node after revoke = %v", err)
+	code, body = doJSON(t, userClient, http.MethodGet, base+"/v1/relays", "")
+	if code != http.StatusOK || len(body["relays"].([]any)) != 1 {
+		t.Fatalf("relays after register = %d %v", code, body)
 	}
-	if _, err := env.st.GetKnownPeer(ctx, "peer-1"); !errors.Is(err, store.ErrNotFound) {
-		t.Fatalf("known peer after revoke = %v", err)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks/net-a/nodes/peer-3/revoke"); code != http.StatusNotFound {
-		t.Fatalf("cross-network revoke = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks/net-a/nodes/ghost/revoke"); code != http.StatusNotFound {
-		t.Fatalf("revoke unknown = %d, want 404", code)
-	}
-	if code, _ := do(http.MethodPost, "/v1/networks/net-a/nodes/peer-2/revoke"); code != http.StatusOK {
-		t.Fatalf("revoke known-only = %d, want 200", code)
-	}
-	code, body = do(http.MethodGet, "/v1/networks/net-a/pending")
-	if code != http.StatusOK {
-		t.Fatalf("pending after revoke = %d", code)
-	}
-	if pending, _ := body["pending"].([]any); len(pending) != 0 {
-		t.Fatalf("pending after revoke = %v", body["pending"])
-	}
-}
 
-// —— 轻量响应记录器（避免为 healthz 单测起真实 server）——
-
-type httptestRecorder struct {
-	code int
-	body []byte
-}
-
-func (r *httptestRecorder) Header() http.Header  { return http.Header{} }
-func (r *httptestRecorder) WriteHeader(code int) { r.code = code }
-func (r *httptestRecorder) Write(p []byte) (int, error) {
-	r.body = append(r.body, p...)
-	return len(p), nil
+	// relay.config 入审计。
+	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/audit?action=relay.config", "")
+	if len(body["events"].([]any)) == 0 {
+		t.Fatal("relay.config audit missing")
+	}
 }

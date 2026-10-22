@@ -36,7 +36,7 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
         method: 'PUT',
         body: JSON.stringify({ old_password: v.old_password, new_password: v.new_password }),
       })
-      message.success('密码已修改，其它登录会话与 API Token 已失效')
+      message.success('密码已修改，其它登录会话已失效')
       try {
         await refresh()
       } catch {
@@ -68,7 +68,7 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
       cancelText="取消"
     >
       <p className="kicker" style={{ marginTop: 0 }}>
-        修改成功后，其它登录会话与全部 API Token 将失效，当前会话保持登录。
+        修改成功后，其它登录会话将失效，当前会话保持登录。
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" requiredMark={false}>

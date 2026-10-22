@@ -18,9 +18,8 @@ func truncateAuditTables(t *testing.T, p *Postgres) {
 }
 
 func TestPostgresAuditChain(t *testing.T) {
-	dsn := pgDSN(t)
 	ctx := context.Background()
-	p, err := NewPostgres(ctx, dsn)
+	p, err := NewPostgres(ctx, pgDSN(t))
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -37,18 +36,18 @@ func TestPostgresAuditChain(t *testing.T) {
 	t.Run("tamper row", func(t *testing.T) {
 		truncateAuditTables(t, p)
 		for i := 0; i < 3; i++ {
-			appendChainEvent(t, p, 42, fmt.Sprintf("ev.%d", i), map[string]any{"i": i})
+			appendChainEvent(t, p, fmt.Sprintf("ev.%d", i), map[string]any{"i": i})
 		}
 		var rowID uint64
 		if err := p.db.QueryRowContext(ctx,
-			`SELECT id FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`).Scan(&rowID); err != nil {
+			`SELECT id FROM teleporter_audit WHERE chain_seq=2`).Scan(&rowID); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := p.db.ExecContext(ctx,
 			`UPDATE teleporter_audit SET action='tampered' WHERE id=$1`, rowID); err != nil {
 			t.Fatal(err)
 		}
-		breaks, err := p.VerifyAudit(ctx, "team", 42)
+		breaks, err := p.VerifyAudit(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,13 +59,13 @@ func TestPostgresAuditChain(t *testing.T) {
 	t.Run("delete middle row", func(t *testing.T) {
 		truncateAuditTables(t, p)
 		for i := 0; i < 3; i++ {
-			appendChainEvent(t, p, 42, fmt.Sprintf("ev.%d", i), nil)
+			appendChainEvent(t, p, fmt.Sprintf("ev.%d", i), nil)
 		}
 		if _, err := p.db.ExecContext(ctx,
-			`DELETE FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=2`); err != nil {
+			`DELETE FROM teleporter_audit WHERE chain_seq=2`); err != nil {
 			t.Fatal(err)
 		}
-		breaks, err := p.VerifyAudit(ctx, "team", 42)
+		breaks, err := p.VerifyAudit(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,13 +83,13 @@ func TestPostgresAuditChain(t *testing.T) {
 	t.Run("delete tail row", func(t *testing.T) {
 		truncateAuditTables(t, p)
 		for i := 0; i < 3; i++ {
-			appendChainEvent(t, p, 42, fmt.Sprintf("ev.%d", i), nil)
+			appendChainEvent(t, p, fmt.Sprintf("ev.%d", i), nil)
 		}
 		if _, err := p.db.ExecContext(ctx,
-			`DELETE FROM teleporter_audit WHERE scope='team' AND team_id=42 AND chain_seq=3`); err != nil {
+			`DELETE FROM teleporter_audit WHERE chain_seq=3`); err != nil {
 			t.Fatal(err)
 		}
-		breaks, err := p.VerifyAudit(ctx, "team", 42)
+		breaks, err := p.VerifyAudit(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -99,25 +98,27 @@ func TestPostgresAuditChain(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy rows skipped", func(t *testing.T) {
+	t.Run("unsupported hash version", func(t *testing.T) {
 		truncateAuditTables(t, p)
-		appendChainEvent(t, p, 42, "chained.1", nil)
+		appendChainEvent(t, p, "ev.1", nil)
 		if _, err := p.db.ExecContext(ctx, `
 			INSERT INTO teleporter_audit
-				(at, scope, team_id, actor, roles, method, action, target, detail, ip, hash_version)
-			VALUES (now(), 'team', 42, 'legacy', '[]', 'POST', 'legacy.ev', 't', '{}', '', 0)`); err != nil {
+				(at, actor, roles, method, action, target, detail, ip, hash_version, chain_seq)
+			VALUES (now(), 'legacy', '[]', 'POST', 'legacy.ev', 't', '{}', '', 1, 2)`); err != nil {
 			t.Fatal(err)
 		}
-		appendChainEvent(t, p, 42, "chained.2", nil)
-		if breaks, err := p.VerifyAudit(ctx, "team", 42); err != nil || len(breaks) != 0 {
-			t.Fatalf("legacy caused verify break: %+v, %v", breaks, err)
-		}
-		events, err := p.ListAuditRange(ctx, AuditRangeFilter{Scope: "team", TeamID: 42})
+		breaks, err := p.VerifyAudit(ctx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(events) != 3 || events[1].HashVersion != 0 || events[1].ChainSeq != 0 {
-			t.Fatalf("legacy export rows = %+v", events)
+		found := false
+		for _, b := range breaks {
+			if b.Kind == AuditBreakHashVersion {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("unsupported version not reported: %+v", breaks)
 		}
 	})
 
@@ -131,7 +132,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			go func(i int) {
 				defer wg.Done()
 				errs <- p.AppendAudit(ctx, AuditEvent{
-					TeamID: 77, Actor: "concurrent", Action: fmt.Sprintf("ev.%d", i),
+					Actor: "concurrent", Action: fmt.Sprintf("ev.%d", i),
 				})
 			}(i)
 		}
@@ -142,14 +143,14 @@ func TestPostgresAuditChain(t *testing.T) {
 				t.Fatalf("concurrent append: %v", err)
 			}
 		}
-		events := assertVerifyOK(t, p, "team", 77)
+		events := assertVerifyOK(t, p)
 		if len(events) != n {
 			t.Fatalf("events = %d, want %d", len(events), n)
 		}
 		var seqs, rows int
 		if err := p.db.QueryRowContext(ctx, `
 			SELECT COUNT(DISTINCT chain_seq), COUNT(*) FROM teleporter_audit
-			WHERE scope='team' AND team_id=77 AND chain_seq IS NOT NULL`).Scan(&seqs, &rows); err != nil {
+			WHERE chain_seq IS NOT NULL`).Scan(&seqs, &rows); err != nil {
 			t.Fatal(err)
 		}
 		if seqs != n || rows != n {
@@ -161,12 +162,12 @@ func TestPostgresAuditChain(t *testing.T) {
 		truncateAuditTables(t, p)
 		for i := 0; i < 2; i++ {
 			if err := p.AppendAuditOutbox(ctx, AuditEvent{
-				TeamID: 42, Actor: "outbox", Action: fmt.Sprintf("critical.%d", i),
+				Actor: "outbox", Action: fmt.Sprintf("critical.%d", i),
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
-		if events, _ := p.ListAuditRange(ctx, AuditRangeFilter{Scope: "team", TeamID: 42}); len(events) != 0 {
+		if events, _ := p.ListAuditRange(ctx, AuditRangeFilter{}); len(events) != 0 {
 			t.Fatalf("outbox processed before dispatch: %+v", events)
 		}
 		processed, err := p.ProcessAuditOutbox(ctx, 10)
@@ -176,15 +177,15 @@ func TestPostgresAuditChain(t *testing.T) {
 		if processed, err := p.ProcessAuditOutbox(ctx, 10); err != nil || processed != 0 {
 			t.Fatalf("idempotent ProcessAuditOutbox = %d, %v", processed, err)
 		}
-		if events := assertVerifyOK(t, p, "team", 42); len(events) != 2 {
+		if events := assertVerifyOK(t, p); len(events) != 2 {
 			t.Fatalf("chained outbox events = %d", len(events))
 		}
 
-		// 非法 payload（team scope 无 team_id）→ attempts+1、last_error、保持 pending。
+		// roles 类型非法 → 解码失败：attempts+1、last_error、保持 pending。
 		var badID uint64
 		if err := p.db.QueryRowContext(ctx, `
-			INSERT INTO teleporter_audit_outbox (scope, scope_id, payload)
-			VALUES ('team', 0, '{"scope":"team","actor":"bad","action":"bad"}'::jsonb)
+			INSERT INTO teleporter_audit_outbox (payload)
+			VALUES ('{"actor":"bad","roles":5}'::jsonb)
 			RETURNING id`).Scan(&badID); err != nil {
 			t.Fatal(err)
 		}
@@ -206,14 +207,14 @@ func TestPostgresAuditChain(t *testing.T) {
 		}
 		if _, err := p.db.ExecContext(ctx, `
 			UPDATE teleporter_audit_outbox
-			SET payload='{"scope":"team","team_id":42,"actor":"fixed","action":"fixed"}'::jsonb
+			SET payload='{"actor":"fixed","action":"fixed"}'::jsonb
 			WHERE id=$1`, badID); err != nil {
 			t.Fatal(err)
 		}
 		if processed, err := p.ProcessAuditOutbox(ctx, 10); err != nil || processed != 1 {
 			t.Fatalf("retry outbox = %d, %v", processed, err)
 		}
-		if events := assertVerifyOK(t, p, "team", 42); len(events) != 3 {
+		if events := assertVerifyOK(t, p); len(events) != 3 {
 			t.Fatalf("events after retry = %d", len(events))
 		}
 		if err := p.db.QueryRowContext(ctx, `
@@ -227,16 +228,15 @@ func TestPostgresAuditChain(t *testing.T) {
 
 	t.Run("outbox poison attempt cap", func(t *testing.T) {
 		truncateAuditTables(t, p)
-		// 低 id 毒行（team scope 缺 team_id）+ 后续正常行。
 		var badID uint64
 		if err := p.db.QueryRowContext(ctx, `
-			INSERT INTO teleporter_audit_outbox (scope, scope_id, payload)
-			VALUES ('team', 0, '{"scope":"team","actor":"bad","action":"bad"}'::jsonb)
+			INSERT INTO teleporter_audit_outbox (payload)
+			VALUES ('{"actor":"bad","roles":5}'::jsonb)
 			RETURNING id`).Scan(&badID); err != nil {
 			t.Fatal(err)
 		}
 		if err := p.AppendAuditOutbox(ctx, AuditEvent{
-			TeamID: 42, Actor: "outbox", Action: "critical.good",
+			Actor: "outbox", Action: "critical.good",
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -259,12 +259,11 @@ func TestPostgresAuditChain(t *testing.T) {
 		if attempts != auditOutboxMaxAttempts || lastError == "" || processedAt.Valid {
 			t.Fatalf("poison row state = attempts=%d err=%q processed=%v", attempts, lastError, processedAt.Valid)
 		}
-		// 达到上限后毒行被跳过，后续行仍能处理。
 		processed, err := p.ProcessAuditOutbox(ctx, 1)
 		if err != nil || processed != 1 {
 			t.Fatalf("after attempt cap = %d, %v (want 1, nil)", processed, err)
 		}
-		if events := assertVerifyOK(t, p, "team", 42); len(events) != 1 || events[0].Action != "critical.good" {
+		if events := assertVerifyOK(t, p); len(events) != 1 || events[0].Action != "critical.good" {
 			t.Fatalf("events after poison skip = %+v", events)
 		}
 		if err := p.db.QueryRowContext(ctx, `
@@ -281,14 +280,13 @@ func TestPostgresAuditChain(t *testing.T) {
 		base := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
 		for i := 0; i < 4; i++ {
 			if err := p.AppendAudit(ctx, AuditEvent{
-				TeamID: 5, Actor: "a", Action: fmt.Sprintf("ev.%d", i),
+				Actor: "a", Action: fmt.Sprintf("ev.%d", i),
 				At: base.Add(time.Duration(i) * time.Hour),
 			}); err != nil {
 				t.Fatal(err)
 			}
 		}
 		events, err := p.ListAuditRange(ctx, AuditRangeFilter{
-			Scope: "team", TeamID: 5,
 			From: base.Add(30 * time.Minute), To: base.Add(150 * time.Minute),
 		})
 		if err != nil {
@@ -297,23 +295,20 @@ func TestPostgresAuditChain(t *testing.T) {
 		if len(events) != 2 || events[0].Action != "ev.1" || events[1].Action != "ev.2" {
 			t.Fatalf("range filter = %+v", events)
 		}
-		after, err := p.ListAuditRange(ctx, AuditRangeFilter{
-			Scope: "team", TeamID: 5, AfterID: events[1].ID,
-		})
+		after, err := p.ListAuditRange(ctx, AuditRangeFilter{AfterID: events[1].ID})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(after) != 1 || after[0].Action != "ev.3" {
 			t.Fatalf("after_id = %+v", after)
 		}
-		// CountAuditRange 最多扫描 limit+1：恰好 limit 与超出 limit 可区分。
 		for _, tc := range []struct{ limit, want int }{{2, 3}, {3, 4}, {4, 4}, {10, 4}} {
-			n, err := p.CountAuditRange(ctx, AuditRangeFilter{Scope: "team", TeamID: 5}, tc.limit)
+			n, err := p.CountAuditRange(ctx, AuditRangeFilter{}, tc.limit)
 			if err != nil || n != tc.want {
 				t.Fatalf("CountAuditRange(limit=%d) = %d, %v; want %d", tc.limit, n, err, tc.want)
 			}
 		}
-		if n, err := p.CountAuditRange(ctx, AuditRangeFilter{Scope: "team", TeamID: 6}, 10); err != nil || n != 0 {
+		if n, err := p.CountAuditRange(ctx, AuditRangeFilter{From: time.Now().Add(time.Hour)}, 10); err != nil || n != 0 {
 			t.Fatalf("CountAuditRange(empty) = %d, %v", n, err)
 		}
 	})

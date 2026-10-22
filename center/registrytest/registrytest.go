@@ -11,16 +11,13 @@ import (
 )
 
 type (
-	Store    = store.Store
-	Network  = store.Network
-	Token    = store.Token
-	User     = store.User
-	Team     = store.Team
-	TeamKind = store.TeamKind
-	Options  = server.Options
+	Store         = store.Store
+	Network       = store.Network
+	NetworkMember = store.NetworkMember
+	Token         = store.Token
+	User          = store.User
+	Options       = server.Options
 )
-
-const TeamOrg = store.TeamOrg
 
 var ErrNotFound = store.ErrNotFound
 

@@ -1,19 +1,29 @@
 import { ApiError } from './api'
 import { apiErrorCode } from './auth-utils'
-import { buildPlatformQuery, type QueryValue } from './platform-api'
 
-// T4-D 审计导出的公共封装：同源 Cookie 拉取 Blob、解析 Content-Disposition
+// 审计导出的公共封装：同源 Cookie 拉取 Blob、解析 Content-Disposition
 // 文件名并触发下载；失败时把 JSON 错误体转成 ApiError，供调用方展示。
 // 导出接口为流式响应，只有完整读取后才能区分成功与错误，因此先整体读取 Blob。
 
 export type AuditExportFormat = 'jsonl' | 'csv'
+export type QueryValue = string | number | boolean | undefined | null
 
-// format 固定带上；from/to/scope/team_id 等空值省略（与列表查询一致）。
+export function buildQuery(params: Record<string, QueryValue>): string {
+  const q = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === '') continue
+    q.set(key, String(value))
+  }
+  const s = q.toString()
+  return s ? `?${s}` : ''
+}
+
+// format 固定带上；from/to/actor 等空值省略（与列表查询一致）。
 export function buildAuditExportQuery(
   format: AuditExportFormat,
   params: Record<string, QueryValue> = {},
 ): string {
-  return buildPlatformQuery({ format, ...params })
+  return buildQuery({ format, ...params })
 }
 
 function sanitizeFilename(raw: string): string {
@@ -78,7 +88,6 @@ export function parseAuditExportError(status: number, body: string): ApiError {
 const EXPORT_ERROR_TEXT: Record<string, string> = {
   unauthorized: '会话已失效，请重新登录',
   forbidden: '当前账号无权导出审计日志',
-  team_suspended: '团队已被停用，请联系平台管理员',
   not_found: '审计导出接口不可用',
 }
 
@@ -89,7 +98,7 @@ export function auditExportErrorMessage(err: unknown): string {
 }
 
 export interface AuditExportRequest {
-  // 如 /v1/teams/1/audit/export 或 /v1/platform/audit/export
+  // 如 /v1/audit/export
   path: string
   format: AuditExportFormat
   params?: Record<string, QueryValue>

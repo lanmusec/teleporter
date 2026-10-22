@@ -6,7 +6,6 @@ import {
   DatePicker,
   Form,
   Input,
-  InputNumber,
   Select,
   Space,
   Table,
@@ -15,31 +14,41 @@ import {
   message,
 } from 'antd'
 import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
-import { usePlatform } from '../../platform'
-import { buildPlatformQuery, platformErrorMessage } from '../../platform-api'
+import { api } from '../api'
+import { apiErrorCode } from '../auth-utils'
 import {
   AUDIT_EXPORT_TRUNCATED_WARNING,
+  auditExportErrorMessage,
+  buildQuery,
   downloadAuditExport,
   type AuditExportFormat,
-} from '../../audit-export'
-import type { AuditEvent } from '../../types'
-import { fmtTime } from '../../utils'
+} from '../audit-export'
+import type { AuditEvent } from '../types'
+import { fmtTime } from '../utils'
 
 interface FilterFields {
-  scope?: string
-  team_id?: number | null
   actor?: string
   action?: string
 }
 
 interface AppliedFilters {
-  scope: string
-  teamId: number | null
   actor: string
   action: string
 }
 
-const EMPTY_FILTERS: AppliedFilters = { scope: '', teamId: null, actor: '', action: '' }
+const EMPTY_FILTERS: AppliedFilters = { actor: '', action: '' }
+
+const AUDIT_ERROR_TEXT: Record<string, string> = {
+  forbidden: '仅系统管理员可查看审计日志',
+  unauthorized: '会话已失效，请重新登录',
+  invalid_limit: '分页参数无效',
+  invalid_before_id: '分页游标无效',
+  not_found: '审计接口不可用',
+}
+
+function auditErrorMessage(err: unknown): string {
+  return AUDIT_ERROR_TEXT[apiErrorCode(err)] || (err as Error)?.message || '加载失败'
+}
 
 function detailText(detail: unknown): string {
   if (detail === null || detail === undefined) return ''
@@ -51,21 +60,7 @@ function detailText(detail: unknown): string {
   }
 }
 
-function scopeTag(scope?: string) {
-  switch (scope) {
-    case 'platform':
-      return <Tag color="purple">platform</Tag>
-    case 'team':
-      return <Tag color="blue">team</Tag>
-    case 'account':
-      return <Tag color="geekblue">account</Tag>
-    default:
-      return <span className="kicker">—</span>
-  }
-}
-
-export default function PlatformAuditPage() {
-  const { platformApi, runWithStepUp } = usePlatform()
+export default function Audit() {
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [nextBeforeId, setNextBeforeId] = useState<number | undefined>()
   const [limit, setLimit] = useState(50)
@@ -83,17 +78,13 @@ export default function PlatformAuditPage() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const qs = buildPlatformQuery({
-        scope: filters.scope || undefined,
-        team_id: filters.teamId ?? undefined,
+      const qs = buildQuery({
         actor: filters.actor || undefined,
         action: filters.action || undefined,
         limit,
         before_id: beforeId,
       })
-      const res = await platformApi<{ events: AuditEvent[]; next_before_id?: number }>(
-        `/v1/platform/audit${qs}`,
-      )
+      const res = await api<{ events: AuditEvent[]; next_before_id?: number }>(`/v1/audit${qs}`)
       const list = res.events ?? []
       setEvents(list)
       const last = list[list.length - 1]
@@ -104,11 +95,11 @@ export default function PlatformAuditPage() {
       setNextBeforeId(typeof res.next_before_id === 'number' ? res.next_before_id : fallback)
       setErr('')
     } catch (e) {
-      setErr(platformErrorMessage(e))
+      setErr(auditErrorMessage(e))
     } finally {
       setLoading(false)
     }
-  }, [platformApi, filters, limit, beforeId])
+  }, [filters, limit, beforeId])
 
   useEffect(() => {
     void load()
@@ -119,8 +110,6 @@ export default function PlatformAuditPage() {
     setPageIndex(0)
     setCursors([])
     setFilters({
-      scope: v.scope ?? '',
-      teamId: typeof v.team_id === 'number' ? v.team_id : null,
       actor: (v.actor ?? '').trim(),
       action: (v.action ?? '').trim(),
     })
@@ -151,21 +140,16 @@ export default function PlatformAuditPage() {
     setExporting(format)
     setErr('')
     try {
-      // 导出端点支持 scope/team_id/from/to；actor/action 仅用于列表过滤。
-      // 403 step_up_required 由 runWithStepUp 复用平台二次验证弹窗后重试一次。
-      const result = await runWithStepUp(() =>
-        downloadAuditExport({
-          path: '/v1/platform/audit/export',
-          format,
-          params: {
-            scope: filters.scope || undefined,
-            team_id: filters.teamId ?? undefined,
-            from: exportRange?.[0] || undefined,
-            to: exportRange?.[1] || undefined,
-          },
-          fallbackFilename: `teleporter-audit-platform.${format}`,
-        }),
-      )
+      // 导出端点支持 from/to；actor/action 仅用于列表过滤。
+      const result = await downloadAuditExport({
+        path: '/v1/audit/export',
+        format,
+        params: {
+          from: exportRange?.[0] || undefined,
+          to: exportRange?.[1] || undefined,
+        },
+        fallbackFilename: `teleporter-audit.${format}`,
+      })
       if (result.truncated) {
         message.warning({
           content: AUDIT_EXPORT_TRUNCATED_WARNING,
@@ -173,7 +157,7 @@ export default function PlatformAuditPage() {
         })
       }
     } catch (e) {
-      setErr(platformErrorMessage(e))
+      setErr(auditExportErrorMessage(e))
     } finally {
       setExporting(null)
     }
@@ -182,34 +166,19 @@ export default function PlatformAuditPage() {
   return (
     <>
       <Typography.Title level={4} style={{ marginTop: 0 }}>
-        平台审计
+        审计
       </Typography.Title>
       <div className="kicker" style={{ marginBottom: 12 }}>
-        append-only 审计日志，覆盖平台操作（scope=platform）与租户事件。actor 与 action
-        为精确匹配；按事件 ID 倒序游标分页。
+        全局 append-only 审计日志（仅系统管理员可见）。actor 与 action 为精确匹配；按事件 ID
+        倒序游标分页。
       </div>
       <Card size="small" style={{ marginBottom: 12 }}>
         <Form<FilterFields> form={form} layout="inline" onFinish={applyFilters}>
-          <Form.Item label="范围" name="scope">
-            <Select
-              allowClear
-              placeholder="全部"
-              style={{ width: 120 }}
-              options={[
-                { value: 'platform', label: 'platform' },
-                { value: 'team', label: 'team' },
-                { value: 'account', label: 'account' },
-              ]}
-            />
-          </Form.Item>
-          <Form.Item label="团队 ID" name="team_id">
-            <InputNumber min={1} placeholder="可选" style={{ width: 110 }} />
-          </Form.Item>
           <Form.Item label="操作者" name="actor">
-            <Input placeholder="精确用户名" allowClear style={{ width: 160 }} />
+            <Input placeholder="精确用户名" allowClear style={{ width: 180 }} />
           </Form.Item>
           <Form.Item label="动作" name="action">
-            <Input placeholder="如 platform.user.disable" allowClear style={{ width: 220 }} />
+            <Input placeholder="如 network.create" allowClear style={{ width: 240 }} />
           </Form.Item>
           <Form.Item>
             <Space>
@@ -236,7 +205,7 @@ export default function PlatformAuditPage() {
             borderTop: '1px solid rgba(5, 5, 5, 0.06)',
           }}
         >
-          <span className="kicker">导出当前范围/团队筛选，可选时间范围：</span>
+          <span className="kicker">导出全局审计（可选时间范围）：</span>
           <DatePicker.RangePicker
             size="small"
             format="YYYY-MM-DD"
@@ -290,17 +259,6 @@ export default function PlatformAuditPage() {
             dataIndex: 'at',
             width: 150,
             render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
-          },
-          {
-            title: '范围',
-            key: 'scope',
-            width: 130,
-            render: (_, r) => (
-              <Space size={4} wrap>
-                {scopeTag(r.scope)}
-                {r.team_id ? <span className="kicker mono">#{r.team_id}</span> : null}
-              </Space>
-            ),
           },
           {
             title: '操作者',

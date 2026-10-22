@@ -12,8 +12,6 @@ import (
 	"time"
 
 	"github.com/redis/go-redis/v9"
-
-	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
 // RedisConfig 是共享状态 Redis 连接配置。TLS=true 时使用系统根证书校验
@@ -26,10 +24,8 @@ type RedisConfig struct {
 }
 
 const (
-	redisPrefix        = "ol:"
+	redisPrefix        = "tp:"
 	sessionPrefix      = redisPrefix + "sess:"
-	oidcFlowPrefix     = redisPrefix + "oidc:flow:"
-	oidcFlowIndexKey   = redisPrefix + "oidc:flows"
 	redisDialTimeout   = 3 * time.Second
 	redisIOTimeout     = 3 * time.Second
 	redisPingTimeout   = 3 * time.Second
@@ -82,12 +78,6 @@ func sessionKeyPrefix() string { return sessionPrefix }
 
 func userIndex(uid uint64) string { return fmt.Sprintf("%suser:%d", sessionPrefix, uid) }
 
-func teamIndex(tid uint64) string { return fmt.Sprintf("%steam:%d", sessionPrefix, tid) }
-
-func teamUserIndex(tid, uid uint64) string {
-	return fmt.Sprintf("%steam:%d:%d", sessionPrefix, tid, uid)
-}
-
 func revokedKey(uid uint64) string {
 	return fmt.Sprintf("%srevoked:%d", sessionPrefix, uid)
 }
@@ -95,57 +85,49 @@ func revokedKey(uid uint64) string {
 // redisSessionValue 是 Redis 中的会话值（时间用 Unix 毫秒，便于 Lua 比较/
 // 索引 score 一致）。
 type redisSessionValue struct {
-	UserID       uint64 `json:"uid"`
-	Username     string `json:"u"`
-	ActiveTeamID uint64 `json:"tid"`
-	Role         string `json:"role,omitempty"`
-	Method       string `json:"m"`
-	CreatedAt    int64  `json:"cat"`
-	LastSeen     int64  `json:"ls"`
-	ExpiresAt    int64  `json:"exp"`
+	UserID    uint64 `json:"uid"`
+	Username  string `json:"u"`
+	Method    string `json:"m"`
+	CreatedAt int64  `json:"cat"`
+	LastSeen  int64  `json:"ls"`
+	ExpiresAt int64  `json:"exp"`
 }
 
 func toRedisValue(s Session) redisSessionValue {
 	return redisSessionValue{
-		UserID:       s.UserID,
-		Username:     s.Username,
-		ActiveTeamID: s.ActiveTeamID,
-		Role:         string(s.Role),
-		Method:       s.Method,
-		CreatedAt:    s.CreatedAt.UnixMilli(),
-		LastSeen:     s.LastSeen.UnixMilli(),
-		ExpiresAt:    s.ExpiresAt.UnixMilli(),
+		UserID:    s.UserID,
+		Username:  s.Username,
+		Method:    s.Method,
+		CreatedAt: s.CreatedAt.UnixMilli(),
+		LastSeen:  s.LastSeen.UnixMilli(),
+		ExpiresAt: s.ExpiresAt.UnixMilli(),
 	}
 }
 
 func (v redisSessionValue) session() Session {
 	return Session{
-		UserID:       v.UserID,
-		Username:     v.Username,
-		ActiveTeamID: v.ActiveTeamID,
-		Role:         store.TeamRole(v.Role),
-		Method:       v.Method,
-		CreatedAt:    time.UnixMilli(v.CreatedAt),
-		LastSeen:     time.UnixMilli(v.LastSeen),
-		ExpiresAt:    time.UnixMilli(v.ExpiresAt),
+		UserID:    v.UserID,
+		Username:  v.Username,
+		Method:    v.Method,
+		CreatedAt: time.UnixMilli(v.CreatedAt),
+		LastSeen:  time.UnixMilli(v.LastSeen),
+		ExpiresAt: time.UnixMilli(v.ExpiresAt),
 	}
 }
 
 // RedisSessionStore 是多实例共享会话实现。
 //
 // 键结构：
-//   - ol:sess:<sha256(token)>         会话 JSON（PX=绝对 TTL）
-//   - ol:sess:user:<uid>              ZSET member=sha256(token), score=created_at
-//   - ol:sess:team:<tid>              SET member=sha256(token)（active_team）
-//   - ol:sess:team:<tid>:<uid>        SET member=sha256(token)（成员移除回收）
-//   - ol:sess:revoked:<uid>           最近一次全量撤销时间（UnixNano 文本，
+//   - tp:sess:<sha256(token)>         会话 JSON（PX=绝对 TTL）
+//   - tp:sess:user:<uid>              ZSET member=sha256(token), score=created_at
+//   - tp:sess:revoked:<uid>           最近一次全量撤销时间（UnixNano 文本，
 //     PX=绝对 TTL+1h）；Create 在 Lua 内比较 authAt，拒绝撤销竞态
 //
 // 索引键 TTL 只延长不缩短：写入索引时仅当新 TTL 大于现有 PTTL（或索引
 // 无 TTL）才 PEXPIRE，避免短寿命会话轮换把长寿命会话的索引提前过期。
 //
 // 单用户 5 会话上限由 Create 的 Lua 脚本原子执行：ZADD 后若超限，按
-// created_at/member 顺序淘汰最旧成员并删除其会话键与团队索引（不淘汰本次
+// created_at/member 顺序淘汰最旧成员并删除其会话键与索引（不淘汰本次
 // 新建会话）。
 type RedisSessionStore struct {
 	client *redis.Client
@@ -202,12 +184,12 @@ func (r *RedisSessionStore) Get(ctx context.Context, token string, now time.Time
 	var v redisSessionValue
 	if err := json.Unmarshal(raw, &v); err != nil {
 		// 损坏值：删除并从索引清理，视为不存在。
-		_ = r.delIndexed(ctx, h, 0, 0)
+		_ = r.delIndexed(ctx, h, 0)
 		return Session{}, false, nil
 	}
 	s := v.session()
 	if now.After(s.ExpiresAt) || now.Sub(s.LastSeen) > SessionIdleTTL {
-		if err := r.delIndexed(ctx, h, v.UserID, v.ActiveTeamID); err != nil {
+		if err := r.delIndexed(ctx, h, v.UserID); err != nil {
 			return Session{}, false, err
 		}
 		return Session{}, false, nil
@@ -258,89 +240,11 @@ func (r *RedisSessionStore) DeleteByUser(ctx context.Context, userID uint64, exc
 			}
 			continue
 		}
-		if err := r.delIndexed(ctx, h, v.UserID, v.ActiveTeamID); err != nil {
+		if err := r.delIndexed(ctx, h, v.UserID); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-func (r *RedisSessionStore) DeleteByTeam(ctx context.Context, teamID uint64) error {
-	// 第一遍收集受影响用户并写撤销时间戳；第二遍重新读取索引再删除。
-	// 若并发 Create 在时间戳之前完成，它会在第二遍索引中并被删除；
-	// 若在时间戳之后检查，它携带的 authAt 不晚于撤销时刻而被 Lua 拒绝。
-	first, err := r.client.SMembers(ctx, teamIndex(teamID)).Result()
-	if err != nil {
-		return err
-	}
-	uids := make(map[uint64]struct{}, len(first))
-	for _, h := range first {
-		v, ok, err := r.loadHash(ctx, h)
-		if err != nil {
-			return err
-		}
-		if ok {
-			uids[v.UserID] = struct{}{}
-		}
-	}
-	for uid := range uids {
-		if err := r.revokeUsers(ctx, uid); err != nil {
-			return err
-		}
-	}
-	hashes, err := r.client.SMembers(ctx, teamIndex(teamID)).Result()
-	if err != nil {
-		return err
-	}
-	for _, h := range hashes {
-		v, ok, err := r.loadHash(ctx, h)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if v.ActiveTeamID != teamID {
-			continue
-		}
-		if err := r.delIndexed(ctx, h, v.UserID, v.ActiveTeamID); err != nil {
-			return err
-		}
-	}
-	return r.client.Del(ctx, teamIndex(teamID)).Err()
-}
-
-func (r *RedisSessionStore) DeleteByTeamUser(ctx context.Context, teamID, userID uint64, exceptToken string) error {
-	if err := r.revokeUsers(ctx, userID); err != nil {
-		return err
-	}
-	hashes, err := r.client.SMembers(ctx, teamUserIndex(teamID, userID)).Result()
-	if err != nil {
-		return err
-	}
-	except := ""
-	if exceptToken != "" {
-		except = tokenKeyHash(exceptToken)
-	}
-	for _, h := range hashes {
-		if h == except {
-			continue
-		}
-		v, ok, err := r.loadHash(ctx, h)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			continue
-		}
-		if v.ActiveTeamID != teamID || v.UserID != userID {
-			continue
-		}
-		if err := r.delIndexed(ctx, h, v.UserID, v.ActiveTeamID); err != nil {
-			return err
-		}
-	}
-	return r.client.Del(ctx, teamUserIndex(teamID, userID)).Err()
 }
 
 // revokeUsers 记录用户的撤销时间戳（UnixNano，TTL=绝对 TTL+1h）。较新的
@@ -356,7 +260,7 @@ func (r *RedisSessionStore) Close(ctx context.Context) error {
 	return nil
 }
 
-// Client 暴露底层客户端（同一连接复用于限流/OIDC flow；不转移所有权）。
+// Client 暴露底层客户端（同一连接复用于限流/锁；不转移所有权）。
 func (r *RedisSessionStore) Client() *redis.Client { return r.client }
 
 func (r *RedisSessionStore) loadHash(ctx context.Context, h string) (redisSessionValue, bool, error) {
@@ -374,10 +278,10 @@ func (r *RedisSessionStore) loadHash(ctx context.Context, h string) (redisSessio
 	return v, true, nil
 }
 
-func (r *RedisSessionStore) delIndexed(ctx context.Context, h string, uid, tid uint64) error {
+func (r *RedisSessionStore) delIndexed(ctx context.Context, h string, uid uint64) error {
 	return deleteIndicesScript.Run(ctx, r.client,
 		[]string{sessionPrefix + h},
-		h, uid, tid, sessionKeyPrefix()).Err()
+		h, uid, sessionKeyPrefix()).Err()
 }
 
 var createSessionScript = redis.NewScript(`
@@ -388,7 +292,7 @@ if rv and tonumber(rv) >= tonumber(ARGV[8]) then
   return 0
 end
 -- 索引 TTL 只延长不缩短：短寿命会话（如临近过期的会话轮换）不得把
--- 长寿命会话的 user/team 索引提前过期，否则 DeleteByUser/Team 会漏删。
+-- 长寿命会话的 user 索引提前过期，否则 DeleteByUser 会漏删。
 local function extendIndexTTL(key, ttl)
   local p = redis.call('PTTL', key)
   if p < 0 or p < ttl then
@@ -398,15 +302,6 @@ end
 redis.call('SET', KEYS[1], ARGV[4], 'PX', ARGV[5])
 redis.call('ZADD', KEYS[2], ARGV[2], ARGV[1])
 extendIndexTTL(KEYS[2], tonumber(ARGV[6]))
-local obj = cjson.decode(ARGV[4])
-if tonumber(obj.tid) ~= 0 then
-  local ti = ARGV[7] .. 'team:' .. tostring(obj.tid)
-  local tui = ti .. ':' .. tostring(obj.uid)
-  redis.call('SADD', ti, ARGV[1])
-  extendIndexTTL(ti, tonumber(ARGV[6]))
-  redis.call('SADD', tui, ARGV[1])
-  extendIndexTTL(tui, tonumber(ARGV[6]))
-end
 local max = tonumber(ARGV[3])
 if max > 0 then
   local n = redis.call('ZCARD', KEYS[2])
@@ -433,11 +328,6 @@ if max > 0 then
           local ok, ev = pcall(cjson.decode, val)
           if ok and ev then
             redis.call('ZREM', ARGV[7] .. 'user:' .. tostring(ev.uid), h)
-            if tonumber(ev.tid) ~= 0 then
-              local eti = ARGV[7] .. 'team:' .. tostring(ev.tid)
-              redis.call('SREM', eti, h)
-              redis.call('SREM', eti .. ':' .. tostring(ev.uid), h)
-            end
           end
           redis.call('DEL', skey)
         end
@@ -467,11 +357,6 @@ if not v then return 0 end
 local ok, obj = pcall(cjson.decode, v)
 if ok and obj then
   redis.call('ZREM', ARGV[1] .. 'user:' .. tostring(obj.uid), ARGV[2])
-  if tonumber(obj.tid) ~= 0 then
-    local ti = ARGV[1] .. 'team:' .. tostring(obj.tid)
-    redis.call('SREM', ti, ARGV[2])
-    redis.call('SREM', ti .. ':' .. tostring(obj.uid), ARGV[2])
-  end
 end
 redis.call('DEL', KEYS[1])
 return 1
@@ -479,12 +364,7 @@ return 1
 
 var deleteIndicesScript = redis.NewScript(`
 redis.call('DEL', KEYS[1])
-redis.call('ZREM', ARGV[4] .. 'user:' .. tostring(ARGV[2]), ARGV[1])
-if tonumber(ARGV[3]) ~= 0 then
-  local ti = ARGV[4] .. 'team:' .. tostring(ARGV[3])
-  redis.call('SREM', ti, ARGV[1])
-  redis.call('SREM', ti .. ':' .. tostring(ARGV[2]), ARGV[1])
-end
+redis.call('ZREM', ARGV[3] .. 'user:' .. tostring(ARGV[2]), ARGV[1])
 return 1
 `)
 
@@ -504,8 +384,8 @@ return 1
 `)
 
 // RedisLimiter 是共享限流/登录失败实现。键为
-// ol:auth:rl:<sha256(key)>（固定窗口计数）与
-// ol:auth:fail:<sha256(key)>（hash: count/last，TTL=15m）。
+// tp:auth:rl:<sha256(key)>（固定窗口计数）与
+// tp:auth:fail:<sha256(key)>（hash: count/last，TTL=15m）。
 type RedisLimiter struct {
 	client *redis.Client
 }
@@ -598,94 +478,7 @@ func toInt64(v any) (int64, bool) {
 	}
 }
 
-// RedisFlowStore 是 OIDC flow 共享实现：键 ol:oidc:flow:<sha256(state)>，
-// 索引 ol:oidc:flows（ZSET score=expires_at）。Take 用 Lua 原子 GET+DEL+
-// ZREM，保证单次消费；Put 用 ZREMRANGEBYSCORE 清理过期后按容量拒绝。
-type RedisFlowStore struct {
-	client *redis.Client
-}
-
-// NewRedisFlowStore 共享已有客户端。
-func NewRedisFlowStore(client *redis.Client) *RedisFlowStore { return &RedisFlowStore{client: client} }
-
-func oidcFlowKey(state string) string { return oidcFlowPrefix + keyHash(state) }
-
-func (r *RedisFlowStore) HasCapacity(ctx context.Context, capacity int) (bool, error) {
-	n, err := countFlowsScript.Run(ctx, r.client,
-		[]string{oidcFlowIndexKey}, time.Now().UnixMilli()).Int64()
-	if err != nil {
-		return false, err
-	}
-	return n < int64(capacity), nil
-}
-
-func (r *RedisFlowStore) Put(ctx context.Context, state string, flow OIDCFlow, capacity int, ttl time.Duration) (bool, error) {
-	if ttl <= 0 {
-		return false, nil
-	}
-	raw, err := json.Marshal(flow)
-	if err != nil {
-		return false, err
-	}
-	now := time.Now()
-	expires := now.Add(ttl)
-	n, err := putFlowScript.Run(ctx, r.client,
-		[]string{oidcFlowKey(state), oidcFlowIndexKey},
-		now.UnixMilli(), capacity, raw, ttl.Milliseconds(), expires.UnixMilli(), keyHash(state)).Int64()
-	if err != nil {
-		return false, err
-	}
-	return n == 1, nil
-}
-
-func (r *RedisFlowStore) Take(ctx context.Context, state string) (*OIDCFlow, error) {
-	res, err := takeFlowScript.Run(ctx, r.client,
-		[]string{oidcFlowKey(state), oidcFlowIndexKey}, keyHash(state)).Result()
-	if errors.Is(err, redis.Nil) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	raw, ok := res.(string)
-	if !ok || raw == "" {
-		return nil, nil
-	}
-	var f OIDCFlow
-	if err := json.Unmarshal([]byte(raw), &f); err != nil {
-		return nil, nil
-	}
-	if time.Now().After(f.ExpiresAt) {
-		return nil, nil
-	}
-	return &f, nil
-}
-
-var countFlowsScript = redis.NewScript(`
-redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[1])
-return redis.call('ZCARD', KEYS[1])
-`)
-
-var putFlowScript = redis.NewScript(`
-redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', ARGV[1])
-if redis.call('ZCARD', KEYS[2]) >= tonumber(ARGV[2]) then return 0 end
-redis.call('SET', KEYS[1], ARGV[3], 'PX', ARGV[4])
-redis.call('ZADD', KEYS[2], ARGV[5], ARGV[6])
-return 1
-`)
-
-var takeFlowScript = redis.NewScript(`
-local v = redis.call('GET', KEYS[1])
-if not v then
-  redis.call('ZREM', KEYS[2], ARGV[1])
-  return false
-end
-redis.call('DEL', KEYS[1])
-redis.call('ZREM', KEYS[2], ARGV[1])
-return v
-`)
-
-// RedisLock 是 SET NX PX 的跨实例互斥锁（用于每日未验证账号清理）。
+// RedisLock 是 SET NX PX 的跨实例互斥锁（用于后台任务互斥）。
 type RedisLock struct {
 	client *redis.Client
 	key    string
@@ -693,7 +486,7 @@ type RedisLock struct {
 	ttl    time.Duration
 }
 
-// NewRedisLock 创建锁；key 会加 ol:lock: 前缀。
+// NewRedisLock 创建锁；key 会加 tp:lock: 前缀。
 func NewRedisLock(client *redis.Client, name string, ttl time.Duration) (*RedisLock, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {

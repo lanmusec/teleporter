@@ -99,7 +99,6 @@ tcenter:
   http_listen: 127.0.0.1:18096
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 120s
-  deployment_mode: private
   admin_user: admin
   admin_password: netns-admin-pass
 EOF
@@ -113,7 +112,7 @@ echo "== 登录（T1：业务 API 需会话） =="
 COOKIES="$WORK/cookies.txt"
 rm -f "$COOKIES"
 ip netns exec ns-ol-relay curl -sS -f -c "$COOKIES" -H "Origin: http://127.0.0.1:18096" -X POST http://127.0.0.1:18096/v1/auth/local/login \
-  -d '{"email_or_username":"admin","password":"netns-admin-pass"}' >/dev/null \
+  -d '{"username":"admin","password":"netns-admin-pass"}' >/dev/null \
   || { echo "管理员登录失败"; cat "$WORK/tcenter.log"; exit 1; }
 
 echo "== 建网 + 签发入网令牌（C1 准入） =="

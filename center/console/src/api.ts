@@ -1,12 +1,12 @@
 import type { Restriction } from './types'
 
 const ERROR_TEXT: Record<string, string> = {
-  invalid_credentials: '邮箱/用户名或密码错误',
-  totp_required: '需要动态验证码',
+  invalid_credentials: '用户名或密码错误',
   account_disabled: '账号已被禁用',
   locked: '尝试次数过多，请稍后重试',
-  email_unverified: '请先验证邮箱',
   password_change_required: '请先修改初始密码',
+  forbidden: '权限不足',
+  not_found: '资源不存在',
 }
 
 export class ApiError extends Error {
@@ -32,14 +32,7 @@ export function setRestrictionHandler(fn: ((code: Restriction) => void) | null) 
 }
 
 // 这些端点 401 是正常的业务结果（登录失败等），不触发全局登出。
-const PUBLIC_AUTH_PATHS = [
-  '/v1/auth/methods',
-  '/v1/auth/signup',
-  '/v1/auth/verify-email',
-  '/v1/auth/local/login',
-  '/v1/auth/password/forgot',
-  '/v1/auth/password/reset',
-]
+const PUBLIC_AUTH_PATHS = ['/v1/auth/local/login', '/v1/logout']
 
 function isPublicAuthPath(path: string): boolean {
   return PUBLIC_AUTH_PATHS.some((p) => path === p || path.startsWith(p + '/'))
@@ -50,8 +43,6 @@ const AUTH_FAILURE_CODES = new Set([
   'invalid_credentials',
   'invalid_password',
   'wrong_password',
-  'invalid_totp',
-  'invalid_recovery_code',
 ])
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -76,11 +67,16 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const payload = data as { error?: string; code?: string; message?: string } | null
     const code = payload?.code || payload?.error || ''
     const normalized = code.trim().toLowerCase().replace(/\s+/g, '_')
-    const msg = payload?.message || ERROR_TEXT[code] || ERROR_TEXT[normalized] || payload?.error || `HTTP ${res.status}`
+    const msg =
+      payload?.message ||
+      ERROR_TEXT[code] ||
+      ERROR_TEXT[normalized] ||
+      payload?.error ||
+      `HTTP ${res.status}`
     if (res.status === 401 && !isPublicAuthPath(path) && !AUTH_FAILURE_CODES.has(normalized)) {
       unauthorizedHandler?.()
     }
-    if (res.status === 403 && (normalized === 'email_unverified' || normalized === 'password_change_required')) {
+    if (res.status === 403 && normalized === 'password_change_required') {
       restrictionHandler?.(normalized)
     }
     throw new ApiError(res.status, msg, code)

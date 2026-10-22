@@ -20,23 +20,7 @@ afterEach(() => {
 })
 
 describe('api error handling', () => {
-  it('403 email_unverified surfaces a banner but never logs out', async () => {
-    mockFetch(403, { error: 'email_unverified' })
-    const unauthorized = vi.fn()
-    const restriction = vi.fn()
-    setUnauthorizedHandler(unauthorized)
-    setRestrictionHandler(restriction)
-
-    await expect(api('/v1/networks')).rejects.toMatchObject({
-      status: 403,
-      code: 'email_unverified',
-      message: '请先验证邮箱',
-    })
-    expect(restriction).toHaveBeenCalledWith('email_unverified')
-    expect(unauthorized).not.toHaveBeenCalled()
-  })
-
-  it('403 password_change_required surfaces a banner', async () => {
+  it('403 password_change_required surfaces a banner but never logs out', async () => {
     mockFetch(403, { error: 'password_change_required' })
     const unauthorized = vi.fn()
     const restriction = vi.fn()
@@ -64,7 +48,7 @@ describe('api error handling', () => {
     mockFetch(401, { error: 'invalid_credentials' })
     await expect(
       api('/v1/auth/local/login', { method: 'POST', body: '{}' }),
-    ).rejects.toMatchObject({ status: 401 })
+    ).rejects.toMatchObject({ status: 401, code: 'invalid_credentials' })
     expect(unauthorized).not.toHaveBeenCalled()
 
     mockFetch(401, { error: 'invalid_credentials' })
@@ -72,5 +56,12 @@ describe('api error handling', () => {
       api('/v1/auth/password', { method: 'PUT', body: '{}' }),
     ).rejects.toMatchObject({ status: 401 })
     expect(unauthorized).not.toHaveBeenCalled()
+  })
+
+  it('maps invalid credentials to a generic message', async () => {
+    mockFetch(401, { error: 'invalid_credentials' })
+    await expect(api('/v1/auth/local/login', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      message: '用户名或密码错误',
+    })
   })
 })

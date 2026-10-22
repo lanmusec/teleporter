@@ -238,9 +238,6 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
-	if resp := s.suspendedResponse(ctx, network.TeamID); resp != nil {
-		return resp
-	}
 
 	existing, err := s.store.GetNode(ctx, remote.String())
 	hasExisting := err == nil
@@ -284,40 +281,8 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("subnet_overlap", err.Error())
 	}
 
-	// 注册开始即锁定网络 placement，与 UpdateNetworkPlacement 串行化：
-	// 锁定后拿到的 placement 是本网络 vnet 分配的唯一权威（空 = legacy，
-	// 沿用全局 vnet_space 每网络复用语义）。
-	placement, err := s.store.BeginNetworkRegistration(ctx, networkUID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
-		}
-		s.log.Error("lock network placement", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-
-	// 节点虚拟段分配池：有 placement 的网络只在自身 placement 内分配，
-	// 无 placement 的 legacy 网络沿用全局 vnet_space（每网络独立复用）。
-	allocPool := s.vnetSpace
-	if placement != "" {
-		p, err := vnet.ParsePool(placement)
-		if err != nil {
-			s.log.Error("invalid network vnet placement", "network_uid", networkUID, "placement", placement, "err", err)
-			return errResp("internal", "store failure")
-		}
-		placementMask := vnet.MaskSize(p.CIDR())
-		for i, sub := range subnets {
-			if vnet.MaskSize(sub) < placementMask {
-				return errResp("vnet_placement_too_small", fmt.Sprintf(
-					"subnet %s (/%d) does not fit network vnet_placement %s; create a network with a larger placement (prefix <= /%d)",
-					authoritative[i], vnet.MaskSize(sub), placement, vnet.MaskSize(sub)))
-			}
-		}
-		allocPool = p
-	}
-
-	// 节点虚拟段按真实网段同掩码分配；只与本网络已用虚拟段比较（placement
-	// 全局唯一保证不同网络互不重叠）。
+	// 单租户部署不再做 placement 分配/锁定：每个网络独立复用全局 vnet_space，
+	// 节点虚拟段只与本网络已用虚拟段比较，网络之间互不可见。
 	used, err := s.allocatedVnets(ctx, networkUID)
 	if err != nil {
 		s.log.Error("list allocated vnets", "network_uid", networkUID, "err", err)
@@ -333,9 +298,9 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 				continue
 			}
 		}
-		vn, err := allocPool.Allocate(sub, used)
+		vn, err := s.vnetSpace.Allocate(sub, used)
 		if err != nil {
-			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（分配池 %s）", err, allocPool.CIDR()))
+			return errResp("vnet_allocation_failed", fmt.Sprintf("%v（分配池 %s）", err, s.vnetSpace.CIDR()))
 		}
 		used = append(used, vn)
 		assignments = append(assignments, store.Vnet{
@@ -366,7 +331,7 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		return errResp("internal", "store failure")
 	}
 
-	routes, aclRules, peerCount, err := s.routesAndACL(ctx, networkUID)
+	routes, aclRules, err := s.routesAndACL(ctx, networkUID)
 	if err != nil {
 		s.log.Error("build route/acl view", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
@@ -404,7 +369,6 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		"network_uid", networkUID,
 		"subnets", authoritative,
 		"vnets", vnetStrings(assignments),
-		"peer_networks", peerCount,
 		"config_revision", cfgP.ConfigRevision,
 		"revision", rev,
 	)
@@ -464,10 +428,6 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 			s.log.Debug("enroll token ignored: peer already enrolled",
 				"peer", remote.String(), "network_uid", known.NetworkUID)
 		}
-		// known-peer 路径同样先校验团队停用：停用期间不得注册（不产生消费/绑定）。
-		if resp := s.networkSuspendedResponse(ctx, known.NetworkUID); resp != nil {
-			return 0, resp
-		}
 		return known.NetworkUID, nil
 	}
 	if !errors.Is(err, store.ErrNotFound) {
@@ -479,18 +439,6 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	}
 
 	sum := sha256.Sum256([]byte(token))
-	// 消费前做非消费性查找：团队已停用时直接拒绝，保证 token 配额与
-	// known_peers 绑定均不受影响。
-	pre, err := s.store.GetTokenByHash(ctx, sum[:])
-	switch {
-	case err == nil:
-		if resp := s.networkSuspendedResponse(ctx, pre.NetworkUID); resp != nil {
-			return 0, resp
-		}
-	case !errors.Is(err, store.ErrNotFound):
-		s.log.Error("lookup token", "peer", remote.String(), "err", err)
-		return 0, errResp("internal", "store failure")
-	}
 	consumed, err := s.store.ConsumeToken(ctx, sum[:], remote.String(), time.Now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -502,10 +450,6 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	case err != nil:
 		s.log.Error("consume token", "peer", remote.String(), "err", err)
 		return 0, errResp("internal", "store failure")
-	}
-	// 消费与停用检查之间的竞态兜底：已停用则不绑定 known_peers。
-	if resp := s.networkSuspendedResponse(ctx, consumed.NetworkUID); resp != nil {
-		return 0, resp
 	}
 	if err := s.store.PutKnownPeer(ctx, store.KnownPeer{
 		PeerID:          remote.String(),
@@ -559,40 +503,6 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-// networkSuspendedResponse 按网络定位所属团队并检查停用；网络不存在时返回
-// network_not_found（与注册主流程一致）。
-func (s *Server) networkSuspendedResponse(ctx context.Context, networkUID uint64) *protocol.Response {
-	network, err := s.store.GetNetworkByUID(ctx, networkUID)
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
-	}
-	if err != nil {
-		s.log.Error("load network for suspension check", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-	return s.suspendedResponse(ctx, network.TeamID)
-}
-
-// suspendedResponse 检查网络所属团队是否被平台停用（控制面语义）：停用后
-// Register/Sync 返回 network_suspended；网关可在中心不可达时继续按缓存运行，
-// T4-A1 不承诺立即断流（硬处置须吊销节点）。
-func (s *Server) suspendedResponse(ctx context.Context, teamID uint64) *protocol.Response {
-	team, err := s.store.GetTeam(ctx, teamID)
-	if errors.Is(err, store.ErrNotFound) {
-		// 生产外键保证团队存在；缺失视为存储不一致并拒绝。
-		s.log.Error("load team for network", "team_id", teamID, "err", err)
-		return errResp("internal", "store failure")
-	}
-	if err != nil {
-		s.log.Error("load team for network", "team_id", teamID, "err", err)
-		return errResp("internal", "store failure")
-	}
-	if team.Suspended() {
-		return errResp("network_suspended", fmt.Sprintf("team %d is suspended", teamID))
-	}
-	return nil
-}
-
 func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {
 	if peer.ID(req.PeerId) != remote {
 		return errResp("peer_mismatch", "peer_id must match the connection identity")
@@ -633,22 +543,8 @@ func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol
 		return errResp("internal", "store failure")
 	}
 	if node.NetworkUID != requester.NetworkUID {
-		// 仅允许 active 直连 peer（非传递）；其它网络与不存在同一响应。
-		peers, perr := s.activePeerNetworkUIDs(ctx, requester.NetworkUID)
-		if perr != nil {
-			s.log.Error("load active peers", "network_uid", requester.NetworkUID, "err", perr)
-			return errResp("internal", "store failure")
-		}
-		allowed := false
-		for _, uid := range peers {
-			if uid == node.NetworkUID {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			return errResp("not_found", "peer not registered")
-		}
+		// 单租户单网络隔离：跨网络与不存在同一响应，不泄露存在性。
+		return errResp("not_found", "peer not registered")
 	}
 
 	resp := &protocol.LookupPeerResp{
@@ -754,11 +650,8 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
-	if resp := s.suspendedResponse(ctx, network.TeamID); resp != nil {
-		return resp
-	}
 
-	routes, aclRules, peerCount, err := s.routesAndACL(ctx, networkUID)
+	routes, aclRules, err := s.routesAndACL(ctx, networkUID)
 	if err != nil {
 		s.log.Error("build route/acl view", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
@@ -787,97 +680,53 @@ func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.Syn
 	for _, r := range aclRules {
 		resp.Acl = append(resp.Acl, aclToProto(r))
 	}
-	s.log.Debug("sync served", "from", remote.String(), "network", network.ID, "network_uid", networkUID, "revision", rev, "routes", routeCount, "acl", aclCount, "peer_networks", peerCount)
+	s.log.Debug("sync served", "from", remote.String(), "network", network.ID, "network_uid", networkUID, "revision", rev, "routes", routeCount, "acl", aclCount)
 	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
 }
 
-// activePeerNetworkUIDs 返回与 networkUID 存在 active 直连 peering、且对端
-// 团队未被停用的网络（非传递）。团队停用期间 peer 路由/ACL/lookup 均不生效。
-func (s *Server) activePeerNetworkUIDs(ctx context.Context, networkUID uint64) ([]uint64, error) {
-	peers, err := s.store.ActivePeerNetworkUIDs(ctx, networkUID)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]uint64, 0, len(peers))
-	for _, uid := range peers {
-		n, err := s.store.GetNetworkByUID(ctx, uid)
-		if errors.Is(err, store.ErrNotFound) {
-			continue // 网络已删除（级联删除 peering），视图忽略
-		}
-		if err != nil {
-			return nil, err
-		}
-		team, err := s.store.GetTeam(ctx, n.TeamID)
-		if errors.Is(err, store.ErrNotFound) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if team.Suspended() {
-			continue
-		}
-		out = append(out, uid)
-	}
-	return out, nil
-}
-
-// routesAndACL 组装控制面视图：本网络 + active 直连 peer 网络的路由与 ACL
-// （placement 互斥保证虚拟段无歧义；不包含传递 peer）。返回 peer 网络数量。
-func (s *Server) routesAndACL(ctx context.Context, networkUID uint64) ([]store.Route, []acl.Rule, int, error) {
-	peers, err := s.activePeerNetworkUIDs(ctx, networkUID)
-	if err != nil {
-		return nil, nil, 0, fmt.Errorf("active peers: %w", err)
-	}
-	allowed := make(map[uint64]bool, len(peers)+1)
-	allowed[networkUID] = true
-	for _, uid := range peers {
-		allowed[uid] = true
-	}
+// routesAndACL 组装控制面视图：严格只返回本网络（networkUID）自己的路由与
+// ACL。单租户部署不再有 peering/跨网络联合视图。
+func (s *Server) routesAndACL(ctx context.Context, networkUID uint64) ([]store.Route, []acl.Rule, error) {
 	routes, err := s.store.Routes(ctx)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("list routes: %w", err)
+		return nil, nil, fmt.Errorf("list routes: %w", err)
 	}
 	outRoutes := make([]store.Route, 0, len(routes))
+	ownedVnets := make([]string, 0, len(routes))
 	for _, r := range routes {
-		if allowed[r.NetworkUID] {
-			outRoutes = append(outRoutes, r)
+		if r.NetworkUID != networkUID {
+			continue
+		}
+		outRoutes = append(outRoutes, r)
+		ownedVnets = append(ownedVnets, r.VnetCIDR)
+	}
+	sort.Strings(ownedVnets)
+	uniq := ownedVnets[:0]
+	for _, v := range ownedVnets {
+		if len(uniq) == 0 || uniq[len(uniq)-1] != v {
+			uniq = append(uniq, v)
 		}
 	}
+	ownedVnets = uniq
+
 	rules, err := s.store.ListACL(ctx)
 	if err != nil {
-		return nil, nil, 0, fmt.Errorf("list acl: %w", err)
-	}
-	// 按网络收集本网已分配的 vnet（来自路由），用于把规则中的通配符展开为
-	// 规则所属网络自身的 vnet。否则 peer 网络的一条 "* -> *" 会授权所有网络
-	// 之间的流量（ACL 引擎无网络归属概念）。
-	vnetsByNetwork := make(map[uint64][]string, len(allowed))
-	for _, r := range outRoutes {
-		vnetsByNetwork[r.NetworkUID] = append(vnetsByNetwork[r.NetworkUID], r.VnetCIDR)
-	}
-	for uid, list := range vnetsByNetwork {
-		sort.Strings(list)
-		uniq := list[:0]
-		for _, v := range list {
-			if len(uniq) == 0 || uniq[len(uniq)-1] != v {
-				uniq = append(uniq, v)
-			}
-		}
-		vnetsByNetwork[uid] = uniq
+		return nil, nil, fmt.Errorf("list acl: %w", err)
 	}
 	outRules := make([]acl.Rule, 0, len(rules))
 	for _, r := range rules {
-		if allowed[r.NetworkUID] {
-			outRules = append(outRules, expandACLWildcards(r, vnetsByNetwork[r.NetworkUID])...)
+		if r.NetworkUID != networkUID {
+			continue
 		}
+		outRules = append(outRules, expandACLWildcards(r, ownedVnets)...)
 	}
-	return outRoutes, outRules, len(peers), nil
+	return outRoutes, outRules, nil
 }
 
 // expandACLWildcards 把规则中的 "*" 展开为规则所属网络自身的 vnet 列表：
 // 单侧通配生成 N 条规则，双侧通配生成 N×N 条（笛卡尔积）。显式 CIDR 规则
-// 原样保留，因此跨网流量只能由显式规则授权。网络尚无已分配 vnet 时跳过
-// 含通配符的规则（没有可匹配的地址，等价于不放行）。
+// 原样保留。网络尚无已分配 vnet 时跳过含通配符的规则（没有可匹配的地址，
+// 等价于不放行）。
 func expandACLWildcards(r acl.Rule, own []string) []acl.Rule {
 	srcAny := r.SourceVNet == acl.Wildcard
 	dstAny := r.DestVNet == acl.Wildcard

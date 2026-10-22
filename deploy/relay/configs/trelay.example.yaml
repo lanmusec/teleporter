@@ -6,7 +6,7 @@ trelay:
   tcenter_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenterPlaceholder
   register_interval: 30s
-  # region 与配额（max_reservations、电路限额）由中心配置下发（管理 API
+  # region 与配额（max_reservations、电路限额）由中心配置下发（控制台
   # PUT /v1/relays/config），本地仅保留资源类参数：
   limits:
     max_circuits: 16

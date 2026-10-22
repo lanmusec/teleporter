@@ -1,16 +1,20 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Card, Popconfirm, Table, Tag, Tooltip, Typography, message } from 'antd'
+import { Alert, Button, Card, Popconfirm, Table, Typography, message } from 'antd'
 import { api, enc } from '../api'
-import { useAuth } from '../auth'
-import { canOperate } from '../auth-utils'
+import { canWriteNetwork } from '../auth-utils'
+import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import type { Network } from '../types'
 import { fmtTime } from '../utils'
 
+function ownerText(n: Network): string {
+  if (n.owner_username) return n.owner_username
+  if (n.owner_user_id) return `#${n.owner_user_id}`
+  return '—'
+}
+
 export default function Networks() {
-  const { role } = useAuth()
-  const writable = canOperate(role)
   const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
@@ -54,11 +58,9 @@ export default function Networks() {
         size="small"
         title="组网列表"
         extra={
-          writable ? (
-            <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-              创建组网
-            </Button>
-          ) : undefined
+          <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
+            创建组网
+          </Button>
         }
       >
         <Table<Network>
@@ -71,16 +73,14 @@ export default function Networks() {
             { title: 'ID', dataIndex: 'id', render: (v: string) => <span className="mono">{v}</span> },
             { title: '名称', dataIndex: 'name' },
             {
-              title: '虚拟段',
-              dataIndex: 'vnet_placement',
-              render: (v?: string) =>
-                v ? (
-                  <Tag className="mono">{v}</Tag>
-                ) : (
-                  <Tooltip title="未设置虚拟段放置（legacy）：不能与其他网络互联">
-                    <Tag color="orange">legacy</Tag>
-                  </Tooltip>
-                ),
+              title: '所有者',
+              key: 'owner',
+              render: (_, r) => <span className="kicker">{ownerText(r)}</span>,
+            },
+            {
+              title: '我的权限',
+              key: 'access',
+              render: (_, r) => <AccessTag access={r.access} />,
             },
             { title: '网关数', dataIndex: 'nodes' },
             {
@@ -95,9 +95,10 @@ export default function Networks() {
               render: (_, r) => (
                 <>
                   <Link to={`/networks/${enc(r.id)}`}>查看</Link>
-                  {writable && (
+                  {canWriteNetwork(r) && (
                     <Popconfirm
-                      title={`删除组网 ${r.id}？（仅允许删除空网）`}
+                      title={`删除组网 ${r.id}？`}
+                      description="删除后不可恢复。"
                       okText="删除"
                       cancelText="取消"
                       onConfirm={() => void del(r.id)}
@@ -115,12 +116,14 @@ export default function Networks() {
       </Card>
 
       <div className="kicker" style={{ marginTop: 12 }}>
-        组网之间默认隔离；同团队网络可发起互联请求，经主管理员批准后生效（双方均须已设置虚拟段放置）。
+        任何已登录用户均可创建组网并成为所有者；所有者可添加只读成员，成员只能查看网络资源。
       </div>
 
-      {writable && (
-        <CreateNetworkModal open={createOpen} onClose={() => setCreateOpen(false)} onCreated={() => void load()} />
-      )}
+      <CreateNetworkModal
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        onCreated={() => void load()}
+      />
     </>
   )
 }

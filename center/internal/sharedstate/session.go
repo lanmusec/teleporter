@@ -1,7 +1,7 @@
 // Package sharedstate 提供 tcenter 多实例共享的运行期状态：HTTP 会话、认证
-// 限流/登录失败计数、OIDC 流程与后台任务锁。默认 memory 实现保持单实例
-// 语义；redis 实现用于 HA（实例间立即共享/撤销）。Redis 故障时调用方必须
-// fail-closed（认证 503 storage_unavailable），绝不回退到进程内状态。
+// 限流/登录失败计数与后台任务锁。默认 memory 实现保持单实例语义；redis
+// 实现用于 HA（实例间立即共享/撤销）。Redis 故障时调用方必须 fail-closed
+// （认证 503 storage_unavailable），绝不回退到进程内状态。
 package sharedstate
 
 import (
@@ -10,8 +10,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
 const (
@@ -32,45 +30,38 @@ const (
 // 最近一次全量撤销：登录/轮换与撤销并发时拒绝签发，绝不复活已撤销凭据。
 var ErrSessionRevoked = errors.New("sharedstate: session revoked during authentication")
 
-// Session 是会话记录；角色每次请求按团队成员关系实时解析，会话中的 Role
-// 仅用于展示/断言当前作用域。
+// Session 是会话记录。用户角色不写入会话：每个请求从 users 表实时读取，
+// 角色降级/禁用无需撤销会话即可立即生效。
 type Session struct {
-	UserID       uint64         `json:"uid"`
-	Username     string         `json:"username"`
-	ActiveTeamID uint64         `json:"active_team_id"`
-	Role         store.TeamRole `json:"role,omitempty"`
-	Method       string         `json:"method"`
-	CreatedAt    time.Time      `json:"created_at"`
-	LastSeen     time.Time      `json:"last_seen"`
-	ExpiresAt    time.Time      `json:"expires_at"`
+	UserID    uint64    `json:"uid"`
+	Username  string    `json:"username"`
+	Method    string    `json:"method"`
+	CreatedAt time.Time `json:"created_at"`
+	LastSeen  time.Time `json:"last_seen"`
+	ExpiresAt time.Time `json:"expires_at"`
 }
 
 // SessionStore 是会话后端抽象。token 为浏览器 Cookie 中的原始令牌；实现
 // 负责派生存储键（Redis 只保存 sha256(token)）。
 //
-// Create 接收 authAt（凭据验证开始时刻，由调用方在密码/身份校验之前捕获），
+// Create 接收 authAt（凭据验证开始时刻，由调用方在密码校验之前捕获），
 // 在写入前执行单用户并发上限（maxPerUser<=0 表示不限），淘汰最旧会话；
-// 若该用户最近一次全量撤销（DeleteByUser/DeleteByTeam/DeleteByTeamUser）
-// 的时间 >= authAt，则原子拒绝并返回 ErrSessionRevoked（不留下会话键/索引）。
-// 当前会话的重签发（轮换）在撤销之后进行，调用方传入撤销之后的当前时间。
+// 若该用户最近一次全量撤销的时间 >= authAt，则原子拒绝并返回
+// ErrSessionRevoked（不留下会话键/索引）。
 // Get 校验绝对过期与空闲过期，过期会话被删除并返回 ok=false；
-// Touch 刷新 LastSeen（Redis 实现按固定间隔节流）；DeleteByTeam 撤销
-// active_team=teamID 的全部会话并为受影响用户设置撤销时间戳；
-// DeleteByTeamUser 撤销某用户在指定团队的会话（成员移除/降权回收），
-// exceptToken 非空时保留该会话。撤销时间戳只用于拒绝 Create 竞态，
-// 不阻止新凭据（authAt 晚于撤销）登录。
+// Touch 刷新 LastSeen（Redis 实现按固定间隔节流）；DeleteByUser 撤销某用户
+// 全部会话（exceptToken 非空时保留该会话）。撤销时间戳只用于拒绝 Create
+// 竞态，不阻止新凭据（authAt 晚于撤销）登录。
 type SessionStore interface {
 	Create(ctx context.Context, token string, sess Session, authAt time.Time, maxPerUser int) error
 	Get(ctx context.Context, token string, now time.Time) (Session, bool, error)
 	Touch(ctx context.Context, token string, at time.Time) error
 	Delete(ctx context.Context, token string) error
 	DeleteByUser(ctx context.Context, userID uint64, exceptToken string) error
-	DeleteByTeam(ctx context.Context, teamID uint64) error
-	DeleteByTeamUser(ctx context.Context, teamID, userID uint64, exceptToken string) error
 	Close(ctx context.Context) error
 }
 
-// MemorySessionStore 是单实例实现，语义与 T1–T3 的进程内 map 一致。
+// MemorySessionStore 是单实例实现。
 type MemorySessionStore struct {
 	mu       sync.Mutex
 	sessions map[string]Session
@@ -159,33 +150,6 @@ func (m *MemorySessionStore) DeleteByUser(_ context.Context, userID uint64, exce
 	m.revoked[userID] = time.Now()
 	for t, s := range m.sessions {
 		if s.UserID == userID && t != exceptToken {
-			delete(m.sessions, t)
-		}
-	}
-	return nil
-}
-
-func (m *MemorySessionStore) DeleteByTeam(_ context.Context, teamID uint64) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	now := time.Now()
-	for t, s := range m.sessions {
-		if s.ActiveTeamID == teamID {
-			m.revoked[s.UserID] = now
-			delete(m.sessions, t)
-		}
-	}
-	return nil
-}
-
-func (m *MemorySessionStore) DeleteByTeamUser(_ context.Context, teamID, userID uint64, exceptToken string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	// 与 DeleteByUser 相同：先记录（即使本次没有匹配会话也安全，保证与并发
-	// Create 的先后关系）。
-	m.revoked[userID] = time.Now()
-	for t, s := range m.sessions {
-		if s.ActiveTeamID == teamID && s.UserID == userID && t != exceptToken {
 			delete(m.sessions, t)
 		}
 	}

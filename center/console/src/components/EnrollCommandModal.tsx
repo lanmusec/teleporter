@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Col, Form, Input, InputNumber, Modal, Row, Select, Spin, message } from 'antd'
 import { CopyOutlined } from '@ant-design/icons'
 import { api } from '../api'
+import { canWriteNetwork } from '../auth-utils'
 import type { Healthz, Network, Token } from '../types'
 
 interface Props {
@@ -115,6 +116,12 @@ export default function EnrollCommandModal({ open, onClose, network, onCreated }
     setCreatedNetwork('')
     onClose()
   }
+
+  // 只有 owner/admin 可签发令牌；成员所属网络不进入可选项。
+  const networkOptions = networks
+    .filter(canWriteNetwork)
+    .filter((n) => !network || n.id === network)
+    .map((n) => ({ value: n.id, label: `${n.id}（${n.name || '未命名'}）` }))
 
   return (
     <Modal
@@ -234,8 +241,8 @@ export default function EnrollCommandModal({ open, onClose, network, onCreated }
             <Form.Item label="组网" name="network" rules={[{ required: true, message: '请选择组网' }]}>
               <Select
                 loading={loading}
-                placeholder="选择入网归属"
-                options={networks.map((n) => ({ value: n.id, label: `${n.id}（${n.name || '未命名'}）` }))}
+                placeholder="选择你有写权限的组网"
+                options={networkOptions}
               />
             </Form.Item>
             <Row gutter={12}>

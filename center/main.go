@@ -26,7 +26,7 @@ func newRootCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:           "tcenter",
-		Short:         "teleporter registry (control plane)",
+		Short:         "teleporter control plane",
 		Version:       version.String(),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -52,7 +52,6 @@ func newRootCmd() *cobra.Command {
 	cmd.PersistentFlags().StringVarP(&configPath, "config", "c", "", "path to YAML config file")
 	_ = cmd.MarkPersistentFlagRequired("config")
 	cmd.AddCommand(newAdminCmd(&configPath))
-	cmd.AddCommand(newPlatformCmd(&configPath))
 	cmd.AddCommand(newAuditCmd(&configPath))
 
 	return cmd

@@ -60,7 +60,6 @@ echo
 echo "控制面已启动。"
 echo "  tcenter PeerID : $PEER"
 echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
-echo "  管理 API     : http://127.0.0.1:8090（同上经隧道访问）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
 echo "  网关接入     : tcenter_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
 echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；自备证书放 certs/server.crt+server.key"

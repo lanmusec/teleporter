@@ -11,7 +11,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -34,14 +33,16 @@ func hashTestPassword(t *testing.T, pw string) string {
 	return string(h)
 }
 
-// mustCreateUser 创建已启用用户；verified 控制 email_verified。
-func mustCreateUser(t *testing.T, st store.Store, username, email string, verified bool) store.User {
+// mustCreateUser 创建用户（默认启用、无强制改密）。role 为空时使用 user。
+func mustCreateUser(t *testing.T, st store.Store, username, role string) store.User {
 	t.Helper()
+	if role == "" {
+		role = store.UserRoleUser
+	}
 	id, err := st.CreateUser(context.Background(), store.User{
-		Username:      username,
-		Email:         email,
-		PasswordHash:  hashTestPassword(t, testPassword),
-		EmailVerified: verified,
+		Username:     username,
+		PasswordHash: hashTestPassword(t, testPassword),
+		Role:         role,
 	})
 	if err != nil {
 		t.Fatalf("create user %s: %v", username, err)
@@ -53,28 +54,31 @@ func mustCreateUser(t *testing.T, st store.Store, username, email string, verifi
 	return u
 }
 
-func mustCreateTeam(t *testing.T, st store.Store, ownerID uint64, slug string, kind store.TeamKind) store.Team {
+// mustCreateUserFull 允许指定密码与 must_change_password。
+func mustCreateUserFull(t *testing.T, st store.Store, username, role, password string, mustChange bool) store.User {
 	t.Helper()
-	id, err := st.CreateTeamWithOwner(context.Background(), store.Team{
-		Slug: slug, Name: slug, Kind: kind,
-	}, ownerID)
+	id, err := st.CreateUser(context.Background(), store.User{
+		Username:           username,
+		PasswordHash:       hashTestPassword(t, password),
+		Role:               role,
+		MustChangePassword: mustChange,
+	})
 	if err != nil {
-		t.Fatalf("create team %s: %v", slug, err)
+		t.Fatalf("create user %s: %v", username, err)
 	}
-	team, err := st.GetTeam(context.Background(), id)
+	u, err := st.GetUserByID(context.Background(), id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return team
+	return u
 }
 
-// seedOwnerStore 返回一个 Mem store + 已验证 owner（admin@example.com）+ org 团队。
-func seedOwnerStore(t *testing.T) (*store.Mem, store.User, store.Team) {
+// seedAdminStore 返回一个 Mem store + 全局管理员账号。
+func seedAdminStore(t *testing.T) (*store.Mem, store.User) {
 	t.Helper()
 	st := store.NewMem()
-	u := mustCreateUser(t, st, "admin", "admin@example.com", true)
-	team := mustCreateTeam(t, st, u.ID, "team-admin", store.TeamOrg)
-	return st, u, team
+	u := mustCreateUser(t, st, "admin", store.UserRoleAdmin)
+	return st, u
 }
 
 func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Server {
@@ -88,45 +92,48 @@ func newTestServer(t *testing.T, st store.Store, auth AuthConfig) *httptest.Serv
 	if err != nil {
 		t.Fatal(err)
 	}
+	return newHTTPTestServer(t, h)
+}
+
+func newHTTPTestServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	return srv
 }
 
 // loginAs 执行 /v1/auth/local/login 并返回带 Cookie 的客户端。
-func loginAs(t *testing.T, srv *httptest.Server, login, password string) (*http.Client, map[string]any) {
+func loginAs(t *testing.T, srv *httptest.Server, username, password string) (*http.Client, map[string]any) {
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
 	client := &http.Client{Jar: jar}
 	code, body := doJSON(t, client, http.MethodPost, srv.URL+"/v1/auth/local/login",
-		`{"email_or_username":`+quote(login)+`,"password":`+quote(password)+`}`)
+		`{"username":`+quote(username)+`,"password":`+quote(password)+`}`)
 	if code != http.StatusOK {
-		t.Fatalf("login %s = %d %v", login, code, body)
+		t.Fatalf("login %s = %d %v", username, code, body)
 	}
 	return client, body
 }
 
-// authedEnv 是大多数业务端点测试的起点：已验证 owner + 单团队 + 已登录客户端。
+// authedEnv 是大多数业务端点测试的起点：管理员 + 已登录客户端。
 type authedEnv struct {
 	st     *store.Mem
 	user   store.User
-	team   store.Team
 	srv    *httptest.Server
 	client *http.Client
 }
 
-func newAuthedEnv(t *testing.T, mode DeploymentMode) *authedEnv {
+func newAuthedEnv(t *testing.T) *authedEnv {
 	t.Helper()
-	return newAuthedEnvWithAuth(t, AuthConfig{Mode: mode})
+	return newAuthedEnvWithAuth(t, AuthConfig{})
 }
 
-// newAuthedEnvWithAuth 允许测试覆盖 AuthConfig（如共享 step-up 密钥）。
 func newAuthedEnvWithAuth(t *testing.T, cfg AuthConfig) *authedEnv {
 	t.Helper()
-	st, u, team := seedOwnerStore(t)
+	st, u := seedAdminStore(t)
 	srv := newTestServer(t, st, cfg)
 	client, _ := loginAs(t, srv, "admin", testPassword)
-	return &authedEnv{st: st, user: u, team: team, srv: srv, client: client}
+	return &authedEnv{st: st, user: u, srv: srv, client: client}
 }
 
 func quote(s string) string {
@@ -160,7 +167,21 @@ func reqWithCookie(token string) *http.Request {
 	return r
 }
 
+// doJSON 发起 JSON 请求并模拟同源浏览器（Origin 头）。
 func doJSON(t *testing.T, client *http.Client, method, url, body string) (int, map[string]any) {
+	t.Helper()
+	req := newJSONRequest(t, method, url, body)
+	req.Header.Set("Origin", req.URL.Scheme+"://"+req.URL.Host)
+	return doReq(t, client, req)
+}
+
+// doJSONNoOrigin 发起不带 Origin/Referer 的写请求（CSRF 负向测试）。
+func doJSONNoOrigin(t *testing.T, client *http.Client, method, url, body string) (int, map[string]any) {
+	t.Helper()
+	return doReq(t, client, newJSONRequest(t, method, url, body))
+}
+
+func newJSONRequest(t *testing.T, method, url, body string) *http.Request {
 	t.Helper()
 	var rd io.Reader
 	if body != "" {
@@ -173,8 +194,11 @@ func doJSON(t *testing.T, client *http.Client, method, url, body string) (int, m
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	// 模拟同源浏览器请求：认证后的写操作要求 Origin/Referer（CSRF 防护）。
-	req.Header.Set("Origin", req.URL.Scheme+"://"+req.URL.Host)
+	return req
+}
+
+func doReq(t *testing.T, client *http.Client, req *http.Request) (int, map[string]any) {
+	t.Helper()
 	resp, err := client.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -188,56 +212,24 @@ func doJSON(t *testing.T, client *http.Client, method, url, body string) (int, m
 	return resp.StatusCode, m
 }
 
-// —— 邮件捕获（signup/verify 测试）——
-
-type sentMail struct {
-	To, Subject, Body string
+// createNetworkFor 直接在 store 中建网（绕过 HTTP），返回网络记录。
+func createNetworkFor(t *testing.T, st store.Store, ownerID uint64, id string) store.Network {
+	t.Helper()
+	ctx := context.Background()
+	if err := st.CreateNetwork(ctx, store.Network{ID: id, Name: id, OwnerUserID: ownerID}); err != nil {
+		t.Fatalf("create network %s: %v", id, err)
+	}
+	n, err := st.GetNetworkByID(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
 }
 
-type mailCapture struct {
-	mu   sync.Mutex
-	msgs []sentMail
-}
-
-func (m *mailCapture) send(_ context.Context, to, subject, body string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	m.msgs = append(m.msgs, sentMail{To: to, Subject: subject, Body: body})
-	return nil
-}
-
-func (m *mailCapture) count() int {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return len(m.msgs)
-}
-
-func (m *mailCapture) lastToken() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.msgs) == 0 {
-		return ""
+// addNetworkMemberFor 直接在 store 中添加只读成员。
+func addNetworkMemberFor(t *testing.T, st store.Store, netUID, userID, addedBy uint64) {
+	t.Helper()
+	if err := st.AddNetworkMember(context.Background(), netUID, userID, addedBy); err != nil {
+		t.Fatalf("add member: %v", err)
 	}
-	body := m.msgs[len(m.msgs)-1].Body
-	i := strings.Index(body, "/verify#")
-	if i < 0 {
-		return ""
-	}
-	rest := body[i+len("/verify#"):]
-	if j := strings.IndexAny(rest, "\r\n \t"); j >= 0 {
-		rest = rest[:j]
-	}
-	if j := strings.Index(rest, "token="); j >= 0 {
-		rest = rest[j+len("token="):]
-	}
-	return rest
-}
-
-func (m *mailCapture) lastTo() string {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if len(m.msgs) == 0 {
-		return ""
-	}
-	return m.msgs[len(m.msgs)-1].To
 }

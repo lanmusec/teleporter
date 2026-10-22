@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Form, InputNumber, Select, Space, Spin, Switch, Typography, message } from 'antd'
 import { api, enc } from '../api'
-import { useAuth } from '../auth'
 import type { NodeConfig } from '../types'
 
 interface Props {
   network: string
+  readOnly?: boolean
 }
 
 interface Fields {
@@ -18,8 +18,7 @@ interface Fields {
 
 // NetworkConfigForm 编辑网络默认配置（生效 = 网络默认 ⊕ 节点覆盖）。
 // 中继字段（region/配额）对网关无意义，保存时原样回传保持占位一致。
-export default function NetworkConfigForm({ network }: Props) {
-  const { methods } = useAuth()
+export default function NetworkConfigForm({ network, readOnly = false }: Props) {
   const [form] = Form.useForm<Fields>()
   const [full, setFull] = useState<NodeConfig | null>(null)
   const [revision, setRevision] = useState<number | null>(null)
@@ -102,7 +101,15 @@ export default function NetworkConfigForm({ network }: Props) {
           </>
         }
       />
-      <Form form={form} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }}>
+      {readOnly && (
+        <Alert
+          type="warning"
+          showIcon
+          message="只读成员：可查看网络配置，不能修改。"
+          style={{ marginBottom: 16 }}
+        />
+      )}
+      <Form form={form} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }} disabled={readOnly}>
         <Form.Item
           label="可达网段"
           name="reachable_subnets"
@@ -122,17 +129,17 @@ export default function NetworkConfigForm({ network }: Props) {
         <Form.Item label="数据面" name="datapath_enabled" valuePropName="checked">
           <Switch checkedChildren="启用" unCheckedChildren="关闭" />
         </Form.Item>
-        <Space>
-          <Button type="primary" loading={busy} onClick={() => void save()}>
-            保存
-          </Button>
-          <Button onClick={() => void load()}>重置</Button>
-        </Space>
+        {!readOnly && (
+          <Space>
+            <Button type="primary" loading={busy} onClick={() => void save()}>
+              保存
+            </Button>
+            <Button onClick={() => void load()}>重置</Button>
+          </Space>
+        )}
       </Form>
       <Typography.Paragraph className="kicker" style={{ marginTop: 16, marginBottom: 0 }}>
-        {methods?.deployment_mode === 'saas'
-          ? '中继（trelay）的 region 与配额由部署配置下发，控制台只读。'
-          : '中继（trelay）的 region 与配额是全局配置，在“中继”页编辑。'}
+        中继（trelay）的 region 与配额是全局配置，在“中继”页由系统管理员编辑。
       </Typography.Paragraph>
       </Spin>
     </>

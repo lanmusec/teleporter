@@ -5,27 +5,23 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"time"
 )
 
-// T4-D 审计哈希链的共享规范化与校验逻辑。
+// 单租户审计哈希链的共享规范化与校验逻辑。
 //
-// canonicalization v1：按固定字段顺序编码事件（时间 UTC、微秒精度；detail
+// canonicalization v2：按固定字段顺序编码事件（时间 UTC、微秒精度；detail
 // 使用存储层给出的稳定 JSON 文本）。hash = sha256(prev_hash || canonical)。
-// 版本号参与 canonical（"v":1），未来字段/编码变更通过 hash_version 演进，
-// 旧链仍按旧版本重算。
+// 版本号参与 canonical（"v":2）。单租户部署只有一条全局链；0017 迁移重建
+// 审计表后审计历史从 v2 重新开始（旧链不保留，先备份数据库）。
 
-const auditHashVersionV1 = 1
+const auditHashVersion = 2
 
-// auditCanonicalV1 是链化事件的规范编码（不含 ID/hash 自身，避免插入后自引用）。
-type auditCanonicalV1 struct {
+// auditCanonicalV2 是链化事件的规范编码（不含 ID/hash 自身，避免插入后自引用）。
+type auditCanonicalV2 struct {
 	Version     int             `json:"v"`
 	Seq         int64           `json:"seq"`
 	At          string          `json:"at"`
-	Scope       string          `json:"scope"`
-	ScopeID     uint64          `json:"scope_id"`
-	TeamID      uint64          `json:"team_id"`
 	ActorUserID uint64          `json:"actor_user_id"`
 	Actor       string          `json:"actor"`
 	Roles       []string        `json:"roles"`
@@ -43,27 +39,8 @@ type auditHead struct {
 	HashVersion int
 }
 
-// normalizeAuditEvent 归一化 scope/时间/角色，并返回分链 scope_id。
-// scope 为空时按 TeamID 推导；team 必须携带非零 TeamID，account/platform
-// 的 scope_id 恒为 0（TeamID 必须为 0，避免同一链被两种过滤条件拆开）。
-func normalizeAuditEvent(ev AuditEvent) (AuditEvent, uint64, error) {
-	if ev.Scope == "" {
-		ev.Scope = DeriveAuditScope(ev.TeamID)
-	}
-	var scopeID uint64
-	switch ev.Scope {
-	case "team":
-		if ev.TeamID == 0 {
-			return AuditEvent{}, 0, ErrInvalidArgument
-		}
-		scopeID = ev.TeamID
-	case "account", "platform":
-		if ev.TeamID != 0 {
-			return AuditEvent{}, 0, ErrInvalidArgument
-		}
-	default:
-		return AuditEvent{}, 0, ErrInvalidArgument
-	}
+// normalizeAuditEvent 归一化时间/角色。
+func normalizeAuditEvent(ev AuditEvent) AuditEvent {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
 	}
@@ -72,7 +49,7 @@ func normalizeAuditEvent(ev AuditEvent) (AuditEvent, uint64, error) {
 	if ev.Roles == nil {
 		ev.Roles = []string{}
 	}
-	return ev, scopeID, nil
+	return ev
 }
 
 // auditDetailJSON 返回写入明细列的 JSON（空明细写 {}）。
@@ -83,7 +60,7 @@ func auditDetailJSON(detail map[string]any) ([]byte, error) {
 	return json.Marshal(detail)
 }
 
-// canonicalAuditBytes 按 v1 生成规范字节。detailRaw 必须是存储层稳定表示：
+// canonicalAuditBytes 按 v2 生成规范字节。detailRaw 必须是存储层稳定表示：
 // PostgreSQL 使用 jsonb 文本（追加前由数据库规范化，校验时直接读取列文本），
 // 内存实现使用 encoding/json 输出。
 func canonicalAuditBytes(ev AuditEvent, detailRaw []byte) ([]byte, error) {
@@ -91,13 +68,10 @@ func canonicalAuditBytes(ev AuditEvent, detailRaw []byte) ([]byte, error) {
 	if len(detail) == 0 || bytes.Equal(detail, []byte("null")) || bytes.Equal(detail, []byte("{}")) {
 		detail = nil
 	}
-	payload := auditCanonicalV1{
-		Version:     auditHashVersionV1,
+	payload := auditCanonicalV2{
+		Version:     auditHashVersion,
 		Seq:         ev.ChainSeq,
 		At:          ev.At.UTC().Format(time.RFC3339Nano),
-		Scope:       ev.Scope,
-		ScopeID:     auditScopeID(ev.Scope, ev.TeamID),
-		TeamID:      ev.TeamID,
 		ActorUserID: ev.ActorUserID,
 		Actor:       ev.Actor,
 		Roles:       ev.Roles,
@@ -113,29 +87,6 @@ func canonicalAuditBytes(ev AuditEvent, detailRaw []byte) ([]byte, error) {
 	return json.Marshal(&payload)
 }
 
-// auditScopeID 返回分链 id：team=TeamID，account/platform=0。
-func auditScopeID(scope string, teamID uint64) uint64 {
-	if scope == "team" {
-		return teamID
-	}
-	return 0
-}
-
-// auditHeadKey 是内存实现的分链键。
-func auditHeadKey(scope string, scopeID uint64) string {
-	return scope + "\x00" + strconv.FormatUint(scopeID, 10)
-}
-
-// parseAuditHeadKey 解析内存分链键（scope\x00scopeID）。
-func parseAuditHeadKey(key string) (string, uint64) {
-	idx := strings.IndexByte(key, 0)
-	if idx < 0 {
-		return key, 0
-	}
-	id, _ := strconv.ParseUint(key[idx+1:], 10, 64)
-	return key[:idx], id
-}
-
 // auditChainHash 计算 sha256(prev || canonical)。
 func auditChainHash(prev, canonical []byte) []byte {
 	h := sha256.New()
@@ -144,10 +95,8 @@ func auditChainHash(prev, canonical []byte) []byte {
 	return h.Sum(nil)
 }
 
-// auditVerifier 顺序重算一条链并收集断点。
+// auditVerifier 顺序重算全局链并收集断点。
 type auditVerifier struct {
-	scope     string
-	scopeID   uint64
 	expected  int64 // 下一条期望的 chain_seq
 	prevHash  []byte
 	lastHash  []byte
@@ -157,22 +106,21 @@ type auditVerifier struct {
 	breaks    []AuditBreak
 }
 
-func newAuditVerifier(scope string, scopeID uint64) *auditVerifier {
-	return &auditVerifier{scope: scope, scopeID: scopeID, expected: 1}
+func newAuditVerifier() *auditVerifier {
+	return &auditVerifier{expected: 1}
 }
 
 func (v *auditVerifier) addBreak(ev AuditEvent, kind, detail string) {
 	v.breaks = append(v.breaks, AuditBreak{
-		Scope: v.scope, ScopeID: v.scopeID,
 		RowID: ev.ID, Seq: ev.ChainSeq, Kind: kind, Detail: detail,
 	})
 }
 
-// add 校验一条链化行（调用方须按 chain_seq 升序传入且已过滤 legacy）。
+// add 校验一条链化行（调用方须按 chain_seq 升序传入）。
 func (v *auditVerifier) add(ev AuditEvent, detailRaw []byte) {
-	if ev.HashVersion != auditHashVersionV1 {
+	if ev.HashVersion != auditHashVersion {
 		v.addBreak(ev, AuditBreakHashVersion,
-			"unsupported hash_version")
+			"unsupported hash_version "+strconv.Itoa(ev.HashVersion))
 		v.prevHash = ev.Hash
 		v.expected = ev.ChainSeq + 1
 		v.lastHash, v.lastSeq, v.lastRowID, v.seen = ev.Hash, ev.ChainSeq, ev.ID, true
@@ -202,17 +150,17 @@ func (v *auditVerifier) finish(head *auditHead) []AuditBreak {
 	switch {
 	case head == nil && v.seen:
 		v.breaks = append(v.breaks, AuditBreak{
-			Scope: v.scope, ScopeID: v.scopeID, RowID: v.lastRowID, Seq: v.lastSeq,
+			RowID: v.lastRowID, Seq: v.lastSeq,
 			Kind: AuditBreakHead, Detail: "audit head row missing",
 		})
 	case head != nil && head.LastSeq != v.lastSeq:
 		v.breaks = append(v.breaks, AuditBreak{
-			Scope: v.scope, ScopeID: v.scopeID, RowID: v.lastRowID, Seq: head.LastSeq,
+			RowID: v.lastRowID, Seq: head.LastSeq,
 			Kind: AuditBreakHead, Detail: "head last_seq does not match last chained row",
 		})
 	case head != nil && !bytes.Equal(normalizeHash(head.LastHash), normalizeHash(v.lastHash)):
 		v.breaks = append(v.breaks, AuditBreak{
-			Scope: v.scope, ScopeID: v.scopeID, RowID: v.lastRowID, Seq: head.LastSeq,
+			RowID: v.lastRowID, Seq: head.LastSeq,
 			Kind: AuditBreakHead, Detail: "head last_hash does not match last chained row",
 		})
 	}

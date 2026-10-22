@@ -31,22 +31,111 @@ func httpGetBody(t *testing.T, client *http.Client, url string) (*http.Response,
 	return resp, string(raw)
 }
 
-// TestTeamAuditExport 覆盖 jsonl/csv、链字段、时间过滤、导出自身审计与权限。
-func TestTeamAuditExport(t *testing.T) {
-	env := newAuthedEnv(t, ModeSaaS)
+func TestGlobalAuditQuery(t *testing.T) {
+	env := newAuthedEnv(t)
+	ctx := context.Background()
+	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		actor := "alice"
+		if i == 2 {
+			actor = "bob"
+		}
+		if err := env.st.AppendAudit(ctx, store.AuditEvent{
+			Actor: actor, Roles: []string{"user"}, Method: "POST",
+			Action: "test.ev", Target: "t", At: at.Add(time.Duration(i) * time.Minute),
+			Detail: map[string]any{"i": i},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 匿名 401；普通用户 403；管理员 200。
+	if code, _ := doJSON(t, newJarClient(t), http.MethodGet, env.srv.URL+"/v1/audit", ""); code != http.StatusUnauthorized {
+		t.Fatalf("anonymous audit = %d, want 401", code)
+	}
+	user := mustCreateUser(t, env.st, "plain-user", store.UserRoleUser)
+	userClient, _ := loginAs(t, env.srv, user.Username, testPassword)
+	if code, body := doJSON(t, userClient, http.MethodGet, env.srv.URL+"/v1/audit", ""); code != http.StatusForbidden || body["error"] != "forbidden" {
+		t.Fatalf("user audit = %d %v", code, body)
+	}
+
+	code, body := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&limit=500", "")
+	if code != http.StatusOK {
+		t.Fatalf("audit = %d %v", code, body)
+	}
+	events := body["events"].([]any)
+	if len(events) != 3 {
+		t.Fatalf("events = %d", len(events))
+	}
+	var lastID float64
+	for _, raw := range events {
+		ev := raw.(map[string]any)
+		if _, ok := ev["scope"]; ok {
+			t.Fatalf("global audit must not expose scope: %v", ev)
+		}
+		if _, ok := ev["team_id"]; ok {
+			t.Fatalf("global audit must not expose team_id: %v", ev)
+		}
+		id := ev["id"].(float64)
+		if lastID != 0 && id >= lastID {
+			t.Fatalf("events not descending: %v after %v", id, lastID)
+		}
+		lastID = id
+		if ev["hash_version"] != float64(2) {
+			t.Fatalf("hash_version = %v, want 2", ev["hash_version"])
+		}
+	}
+
+	// actor/action 过滤。
+	_, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&actor=alice", "")
+	if got := len(body["events"].([]any)); got != 2 {
+		t.Fatalf("actor filter = %d", got)
+	}
+	_, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&actor=nobody", "")
+	if got := len(body["events"].([]any)); got != 0 {
+		t.Fatalf("unknown actor filter = %d", got)
+	}
+
+	// limit + before_id 游标分页。
+	_, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&limit=2", "")
+	page1 := body["events"].([]any)
+	if len(page1) != 2 {
+		t.Fatalf("page1 = %v", page1)
+	}
+	cursor, ok := body["next_before_id"].(float64)
+	if !ok || cursor == 0 {
+		t.Fatalf("next_before_id = %v", body["next_before_id"])
+	}
+	_, body = doJSON(t, env.client, http.MethodGet,
+		env.srv.URL+"/v1/audit?action=test.ev&limit=2&before_id="+itoa(uint64(cursor)), "")
+	page2 := body["events"].([]any)
+	if len(page2) != 1 {
+		t.Fatalf("page2 = %v", page2)
+	}
+	// 非法分页参数。
+	if code, body := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?limit=abc", ""); code != http.StatusBadRequest || body["error"] != "invalid_limit" {
+		t.Fatalf("invalid limit = %d %v", code, body)
+	}
+	if code, body := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?before_id=abc", ""); code != http.StatusBadRequest || body["error"] != "invalid_before_id" {
+		t.Fatalf("invalid before_id = %d %v", code, body)
+	}
+}
+
+func TestGlobalAuditExport(t *testing.T) {
+	env := newAuthedEnv(t)
 	ctx := context.Background()
 	at := time.Date(2026, 3, 4, 5, 6, 7, 0, time.UTC)
 	for i := 0; i < 2; i++ {
 		if err := env.st.AppendAudit(ctx, store.AuditEvent{
-			TeamID: env.team.ID, Actor: "owner", Roles: []string{"owner"},
-			Method: "POST", Action: "test.export.ev", Target: "t",
+			Actor: "owner", Roles: []string{"user"}, Method: "POST",
+			Action: "test.export.ev", Target: "t",
 			At: at.Add(time.Duration(i) * time.Minute), Detail: map[string]any{"i": i},
 		}); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	base := env.srv.URL + "/v1/teams/" + itoa(env.team.ID) + "/audit/export"
+	base := env.srv.URL + "/v1/audit/export"
 	resp, body := httpGetBody(t, env.client, base+"?format=jsonl")
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("jsonl export = %d %s", resp.StatusCode, body)
@@ -55,7 +144,7 @@ func TestTeamAuditExport(t *testing.T) {
 		t.Fatalf("jsonl content-type = %q", ct)
 	}
 	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "attachment") ||
-		!strings.Contains(cd, "teleporter-audit-team-") {
+		!strings.Contains(cd, "teleporter-audit-") {
 		t.Fatalf("content-disposition = %q", cd)
 	}
 	lines := strings.Split(strings.TrimSpace(body), "\n")
@@ -74,14 +163,17 @@ func TestTeamAuditExport(t *testing.T) {
 			t.Fatalf("jsonl not ascending: %d after %d", id, lastID)
 		}
 		lastID = id
-		if _, ok := ev["hash_version"]; !ok {
-			t.Fatalf("jsonl missing hash_version: %v", ev)
+		if ev["hash_version"] != float64(2) {
+			t.Fatalf("jsonl hash_version = %v", ev["hash_version"])
 		}
 		if _, ok := ev["hash"]; !ok {
-			t.Fatalf("chained jsonl missing hash: %v", ev)
+			t.Fatalf("jsonl missing hash: %v", ev)
 		}
-		if ev["scope"] != "team" || uint64(ev["team_id"].(float64)) != env.team.ID {
-			t.Fatalf("jsonl scope/team = %v", ev)
+		if _, ok := ev["scope"]; ok {
+			t.Fatalf("jsonl must not expose scope: %v", ev)
+		}
+		if _, ok := ev["team_id"]; ok {
+			t.Fatalf("jsonl must not expose team_id: %v", ev)
 		}
 		if ev["action"] == "audit.export" {
 			foundExportAudit = true
@@ -90,7 +182,7 @@ func TestTeamAuditExport(t *testing.T) {
 	if !foundExportAudit {
 		t.Fatal("export did not audit itself")
 	}
-	if breaks, err := env.st.VerifyAll(ctx); err != nil || len(breaks) != 0 {
+	if breaks, err := env.st.VerifyAudit(ctx); err != nil || len(breaks) != 0 {
 		t.Fatalf("verify after export = %+v, %v", breaks, err)
 	}
 
@@ -108,124 +200,42 @@ func TestTeamAuditExport(t *testing.T) {
 	if len(records) < 4 {
 		t.Fatalf("csv records = %d", len(records))
 	}
-	wantHeader := []string{"id", "at", "scope", "scope_id", "team_id", "actor_user_id", "actor", "roles",
+	wantHeader := []string{"id", "at", "actor_user_id", "actor", "roles",
 		"method", "action", "target", "detail", "ip", "chain_seq", "hash_version", "prev_hash", "hash"}
+	if len(records[0]) != len(wantHeader) {
+		t.Fatalf("csv header = %v", records[0])
+	}
 	for i, h := range wantHeader {
 		if records[0][i] != h {
 			t.Fatalf("csv header[%d] = %q, want %q", i, records[0][i], h)
 		}
 	}
-	if records[1][14] != "1" || len(records[1][16]) != 64 {
+	if records[1][11] != "2" || len(records[1][13]) != 64 {
 		t.Fatalf("csv chain columns = %v", records[1])
 	}
 
-	// 时间过滤：from 晚于所有已有事件 → 0 行（导出自身审计也早于 from）。
+	// 时间过滤：from 晚于所有已有事件 → 0 行。
 	future := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	resp, body = httpGetBody(t, env.client, base+"?format=jsonl&from="+future)
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(body) != "" {
 		t.Fatalf("future filter = %d %q", resp.StatusCode, body)
 	}
 	// 非法 format/from。
-	code, _ := doJSON(t, env.client, http.MethodGet, base+"?format=xml", "")
-	if code != http.StatusBadRequest {
+	if code, _ := doJSON(t, env.client, http.MethodGet, base+"?format=xml", ""); code != http.StatusBadRequest {
 		t.Fatalf("invalid format = %d", code)
 	}
-	code, _ = doJSON(t, env.client, http.MethodGet, base+"?format=jsonl&from=bogus", "")
-	if code != http.StatusBadRequest {
+	if code, _ := doJSON(t, env.client, http.MethodGet, base+"?format=jsonl&from=bogus", ""); code != http.StatusBadRequest {
 		t.Fatalf("invalid from = %d", code)
 	}
 
-	// admin 可导出；viewer 403；未登录 401。
-	adminUser := mustCreateUser(t, env.st, "audit-admin", "audit-admin@example.com", true)
-	if err := env.st.AddTeamMember(ctx, env.team.ID, adminUser.ID, store.RoleAdmin); err != nil {
-		t.Fatal(err)
-	}
-	adminClient, _ := loginAs(t, env.srv, "audit-admin", testPassword)
-	if resp, body := httpGetBody(t, adminClient, base+"?format=jsonl"); resp.StatusCode != http.StatusOK {
-		t.Fatalf("admin export = %d %s", resp.StatusCode, body)
-	}
-	viewer := mustCreateUser(t, env.st, "audit-viewer", "audit-viewer@example.com", true)
-	if err := env.st.AddTeamMember(ctx, env.team.ID, viewer.ID, store.RoleViewer); err != nil {
-		t.Fatal(err)
-	}
-	viewerClient, _ := loginAs(t, env.srv, "audit-viewer", testPassword)
+	// 权限：普通用户 403；匿名 401。
+	user := mustCreateUser(t, env.st, "audit-viewer", store.UserRoleUser)
+	viewerClient, _ := loginAs(t, env.srv, user.Username, testPassword)
 	if resp, _ := httpGetBody(t, viewerClient, base+"?format=jsonl"); resp.StatusCode != http.StatusForbidden {
-		t.Fatalf("viewer export = %d, want 403", resp.StatusCode)
+		t.Fatalf("user export = %d, want 403", resp.StatusCode)
 	}
 	if resp, _ := httpGetBody(t, newJarClient(t), base+"?format=jsonl"); resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("anonymous export = %d, want 401", resp.StatusCode)
-	}
-}
-
-// TestPlatformAuditExport 覆盖 step-up 要求、平台导出与 scope/team 过滤。
-func TestPlatformAuditExport(t *testing.T) {
-	env := newPlatformEnv(t)
-	base := env.srv.URL + "/v1/platform/audit/export"
-	// 未 step-up → 403。
-	if code, body := doJSON(t, env.client, http.MethodGet, base+"?format=jsonl", ""); code != http.StatusForbidden {
-		t.Fatalf("platform export without step-up = %d %v", code, body)
-	}
-	platformReady(t, env)
-	ctx := context.Background()
-	if err := env.st.AppendAudit(ctx, store.AuditEvent{
-		Scope: "platform", Actor: "admin", Roles: []string{"platform_admin"},
-		Action: "platform.test.export", Target: "x",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := env.st.AppendAudit(ctx, store.AuditEvent{
-		TeamID: env.team.ID, Actor: "admin", Roles: []string{"owner"},
-		Action: "team.test.export", Target: "x",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	resp, body := httpGetBody(t, env.client, base+"?format=csv&scope=platform")
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("platform export = %d %s", resp.StatusCode, body)
-	}
-	if cd := resp.Header.Get("Content-Disposition"); !strings.Contains(cd, "teleporter-audit-platform-") {
-		t.Fatalf("platform content-disposition = %q", cd)
-	}
-	records, err := csv.NewReader(strings.NewReader(body)).ReadAll()
-	if err != nil {
-		t.Fatalf("parse platform csv: %v", err)
-	}
-	seen := map[string]bool{}
-	for _, rec := range records[1:] {
-		seen[rec[9]] = true // action 列
-		if rec[2] != "platform" {
-			t.Fatalf("scope filter leaked row: %v", rec)
-		}
-	}
-	if !seen["platform.test.export"] {
-		t.Fatalf("platform export missing event: %v", records)
-	}
-	if seen["team.test.export"] {
-		t.Fatalf("platform scope filter included team event: %v", records)
-	}
-
-	// team_id 过滤导出团队审计。
-	resp, body = httpGetBody(t, env.client, base+"?format=jsonl&team_id="+itoa(env.team.ID))
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("team_id export = %d %s", resp.StatusCode, body)
-	}
-	if !strings.Contains(body, "team.test.export") {
-		t.Fatalf("team_id export missing team event: %s", body)
-	}
-	if strings.Contains(body, "platform.test.export") {
-		t.Fatalf("team_id export leaked platform event: %s", body)
-	}
-
-	// 导出自身审计（platform.audit.export，非关键直接追链）。
-	events, err := env.st.ListAudit(ctx, store.AuditFilter{Scope: "platform", Action: "platform.audit.export"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(events) == 0 {
-		t.Fatal("platform export not audited")
-	}
-	if breaks, err := env.st.VerifyAll(ctx); err != nil || len(breaks) != 0 {
-		t.Fatalf("verify after platform export = %+v, %v", breaks, err)
 	}
 }
 
@@ -254,8 +264,6 @@ func (s *auditFailStore) AppendAudit(ctx context.Context, ev store.AuditEvent) e
 	return s.Store.AppendAudit(ctx, ev)
 }
 
-// TestCriticalAuditOutboxFallback 覆盖关键审计 outbox 写失败时的单次直链回退，
-// 以及两者均失败时记录 error（不静默）的行为。
 func TestCriticalAuditOutboxFallback(t *testing.T) {
 	ctx := context.Background()
 
@@ -267,19 +275,19 @@ func TestCriticalAuditOutboxFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.appendAudit(ctx, store.AuditEvent{
-			TeamID: 7, Actor: "op", Action: "team.delete", Target: "team:7",
+			Actor: "op", Action: "network.delete", Target: "network:7",
 		})
 		if fs.outboxCalls != 1 || fs.directCalls != 1 {
 			t.Fatalf("calls = outbox %d direct %d, want 1/1", fs.outboxCalls, fs.directCalls)
 		}
-		events, err := mem.ListAuditRange(ctx, store.AuditRangeFilter{Scope: "team", TeamID: 7})
+		events, err := mem.ListAuditRange(ctx, store.AuditRangeFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(events) != 1 || events[0].Action != "team.delete" {
+		if len(events) != 1 || events[0].Action != "network.delete" {
 			t.Fatalf("fallback events = %+v", events)
 		}
-		if events[0].HashVersion != 1 || events[0].Hash == nil {
+		if events[0].HashVersion != 2 || events[0].Hash == nil {
 			t.Fatalf("fallback event not chained: %+v", events[0])
 		}
 	})
@@ -298,12 +306,12 @@ func TestCriticalAuditOutboxFallback(t *testing.T) {
 			t.Fatal(err)
 		}
 		a.appendAudit(ctx, store.AuditEvent{
-			TeamID: 8, Actor: "op", Action: "team.delete", Target: "team:8",
+			Actor: "op", Action: "network.delete", Target: "network:8",
 		})
 		if fs.outboxCalls != 1 || fs.directCalls != 1 {
 			t.Fatalf("calls = outbox %d direct %d, want 1/1", fs.outboxCalls, fs.directCalls)
 		}
-		events, err := mem.ListAuditRange(ctx, store.AuditRangeFilter{Scope: "team", TeamID: 8})
+		events, err := mem.ListAuditRange(ctx, store.AuditRangeFilter{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -316,24 +324,17 @@ func TestCriticalAuditOutboxFallback(t *testing.T) {
 	})
 }
 
-// TestCriticalAuditClassification 覆盖关键动作分类：写/凭据/生命周期为关键，
-// 登录/注册/验证/读取/导出保持 best-effort。
 func TestCriticalAuditClassification(t *testing.T) {
 	critical := []string{
-		"platform.step_up", "platform.step_up_failure", "platform.team.suspend",
-		"peering.request", "peering.accept", "peering.revoke",
-		"team.create", "team.update", "team.delete", "team.transfer_owner",
-		"invite.create", "invite.revoke", "invite.accept",
-		"member.role", "member.remove", "member.leave",
-		"user.create", "user.disable", "user.enable", "user.reset_password", "user.totp_reset",
-		"node.revoke",
 		"network.create", "network.delete", "network.config",
+		"member.add", "member.remove",
+		"user.create", "user.disable", "user.enable", "user.role",
+		"user.reset_password", "admin.reset_password", "admin.ensure_admin",
+		"node.revoke", "relay.config",
 		"acl.put", "acl.delete", "acl.trust",
-		"totp.enable", "totp.disable", "totp.reset",
-		"token.create", "api_token.create", "api_token.delete",
-		"password.reset", "password.change",
+		"token.create", "token.delete",
 		"enroll_token.create", "enroll_token.delete",
-		"admin.reset_password", "admin.reset_totp", "admin.ensure_owner",
+		"password.change", "password.reset",
 	}
 	for _, action := range critical {
 		if !criticalAuditAction(action) {
@@ -341,9 +342,7 @@ func TestCriticalAuditClassification(t *testing.T) {
 		}
 	}
 	bestEffort := []string{
-		"login.success", "login.failure", "auth.signup", "auth.verify_email",
-		"audit.export", "totp.setup", "node.config", "node.key",
-		"network.vnet_placement", "oidc.provision",
+		"login.success", "login.failure", "audit.export", "node.config",
 	}
 	for _, action := range bestEffort {
 		if criticalAuditAction(action) {
@@ -352,8 +351,6 @@ func TestCriticalAuditClassification(t *testing.T) {
 	}
 }
 
-// TestClientIPValidatesForwardedFor 覆盖 XFF 最右值必须是合法 IP，非法时回退
-// RemoteAddr（保留最后跳语义）。
 func TestClientIPValidatesForwardedFor(t *testing.T) {
 	cases := []struct {
 		name string
@@ -381,15 +378,11 @@ func TestClientIPValidatesForwardedFor(t *testing.T) {
 	}
 }
 
-// TestAuditExportCSVSanitizesCells 覆盖 CSV 公式注入中和：以 = + - @/tab/CR
-// 开头的字符串单元格前置单引号。
 func TestAuditExportCSVSanitizesCells(t *testing.T) {
-	env := newAuthedEnv(t, ModeSaaS)
-	ctx := context.Background()
-	if err := env.st.AppendAudit(ctx, store.AuditEvent{
-		TeamID: env.team.ID,
+	env := newAuthedEnv(t)
+	if err := env.st.AppendAudit(context.Background(), store.AuditEvent{
 		Actor:  `=HYPERLINK("http://evil")`,
-		Roles:  []string{"owner"},
+		Roles:  []string{"user"},
 		Method: "POST",
 		Action: "@SUM(1+1)",
 		Target: "+cmd|' /C calc'!A0",
@@ -398,15 +391,14 @@ func TestAuditExportCSVSanitizesCells(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	base := env.srv.URL + "/v1/teams/" + itoa(env.team.ID) + "/audit/export"
-	_, body := httpGetBody(t, env.client, base+"?format=csv")
+	_, body := httpGetBody(t, env.client, env.srv.URL+"/v1/audit/export?format=csv")
 	records, err := csv.NewReader(strings.NewReader(body)).ReadAll()
 	if err != nil {
 		t.Fatalf("parse csv: %v\n%s", err, body)
 	}
 	var found []string
 	for _, rec := range records[1:] {
-		if rec[9] == "'@SUM(1+1)" {
+		if rec[6] == "'@SUM(1+1)" {
 			found = rec
 			break
 		}
@@ -414,19 +406,17 @@ func TestAuditExportCSVSanitizesCells(t *testing.T) {
 	if found == nil {
 		t.Fatalf("sanitized event not found in csv:\n%s", body)
 	}
-	if got, want := found[6], `'=HYPERLINK("http://evil")`; got != want {
+	if got, want := found[3], `'=HYPERLINK("http://evil")`; got != want {
 		t.Fatalf("actor cell = %q, want %q", got, want)
 	}
-	if got, want := found[10], "'+cmd|' /C calc'!A0"; got != want {
+	if got, want := found[7], "'+cmd|' /C calc'!A0"; got != want {
 		t.Fatalf("target cell = %q, want %q", got, want)
 	}
-	if got, want := found[12], "'-127.0.0.1"; got != want {
+	if got, want := found[9], "'-127.0.0.1"; got != want {
 		t.Fatalf("ip cell = %q, want %q", got, want)
 	}
 }
 
-// TestAuditExportTruncationBoundary 覆盖导出上限边界：恰好上限不标记截断，
-// 超出一行时在响应头标记 X-Audit-Truncated 并保留 Trailer。
 func TestAuditExportTruncationBoundary(t *testing.T) {
 	oldMax := auditExportMaxRows
 	auditExportMaxRows = 3
@@ -436,7 +426,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 		t.Helper()
 		for i := 0; i < n; i++ {
 			if err := env.st.AppendAudit(context.Background(), store.AuditEvent{
-				TeamID: env.team.ID, Actor: "owner", Roles: []string{"owner"},
+				Actor: "owner", Roles: []string{"user"},
 				Method: "POST", Action: "test.boundary", Target: "t",
 			}); err != nil {
 				t.Fatal(err)
@@ -445,8 +435,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 	}
 	exportCSV := func(t *testing.T, env *authedEnv) (*http.Response, [][]string) {
 		t.Helper()
-		base := env.srv.URL + "/v1/teams/" + itoa(env.team.ID) + "/audit/export"
-		resp, body := httpGetBody(t, env.client, base+"?format=csv")
+		resp, body := httpGetBody(t, env.client, env.srv.URL+"/v1/audit/export?format=csv")
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("export = %d %s", resp.StatusCode, body)
 		}
@@ -458,9 +447,9 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 	}
 
 	t.Run("exactly max rows is not truncated", func(t *testing.T) {
-		env := newAuthedEnv(t, ModeSaaS)
-		// 2 条测试事件 + 导出自身审计 = 恰好 3（上限）。
-		appendEvents(t, env, 2)
+		env := newAuthedEnv(t)
+		// 1 条登录审计 + 1 条测试事件 + 导出自身审计 = 恰好 3（上限）。
+		appendEvents(t, env, 1)
 		resp, records := exportCSV(t, env)
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "" {
 			t.Fatalf("X-Audit-Truncated = %q, want empty", got)
@@ -474,9 +463,9 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 	})
 
 	t.Run("extra row sets header and trailer", func(t *testing.T) {
-		env := newAuthedEnv(t, ModeSaaS)
-		// 3 条测试事件 + 导出自身审计 = 4 > 上限。
-		appendEvents(t, env, 3)
+		env := newAuthedEnv(t)
+		// 1 条登录审计 + 2 条测试事件 + 导出自身审计 = 4 > 上限。
+		appendEvents(t, env, 2)
 		resp, records := exportCSV(t, env)
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "true" {
 			t.Fatalf("X-Audit-Truncated = %q, want true", got)

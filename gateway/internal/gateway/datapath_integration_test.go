@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/lanmusec/teleporter/center/registrytest"
-	"github.com/lanmusec/teleporter/shared/acl"
 	"github.com/lanmusec/teleporter/shared/p2p"
 	"github.com/lanmusec/teleporter/shared/regclient"
 	"github.com/lanmusec/teleporter/shared/vnet"
@@ -42,22 +41,22 @@ func newGWEnv(t *testing.T, ctx context.Context, st registrytest.Store, keyName,
 	return newGWEnvInNetwork(t, ctx, st, keyName, regAddr, "main", subnet)
 }
 
-// testTeamID 是测试用团队 ID（seedTestTeam 创建，Mem 自增从 1 开始）：
-// Register/Sync 的团队停用检查需要真实团队记录。
-const testTeamID = 1
+// testOwnerID 是测试网络 owner（系统管理员）的用户 ID。
+var testOwnerID uint64
 
-// seedTestTeam 创建 ID=1 的测试团队（owner 用户先建），返回 owner 用户 ID。
-func seedTestTeam(t *testing.T, st registrytest.Store) uint64 {
+// seedTestAdmin 创建测试管理员用户，返回用户 ID。
+func seedTestAdmin(t *testing.T, st registrytest.Store) uint64 {
 	t.Helper()
 	ctx := context.Background()
-	uid, err := st.CreateUser(ctx, registrytest.User{Username: "gw-test-owner"})
+	uid, err := st.CreateUser(ctx, registrytest.User{
+		Username:     fmt.Sprintf("gw-test-admin-%d", time.Now().UnixNano()),
+		PasswordHash: "x",
+		Role:         "admin",
+	})
 	if err != nil {
-		t.Fatalf("seed owner: %v", err)
+		t.Fatalf("seed admin: %v", err)
 	}
-	if _, err := st.CreateTeamWithOwner(ctx,
-		registrytest.Team{Slug: "gw-test-team", Name: "GW Test", Kind: registrytest.TeamOrg}, uid); err != nil {
-		t.Fatalf("seed team: %v", err)
-	}
+	testOwnerID = uid
 	return uid
 }
 
@@ -75,12 +74,12 @@ func testVnetSpace(t *testing.T) *vnet.Pool {
 func mintTestToken(t *testing.T, st registrytest.Store, network string) string {
 	t.Helper()
 	tctx := context.Background()
-	net, err := st.GetNetworkByTeamAndID(tctx, testTeamID, network)
+	net, err := st.GetNetworkByID(tctx, network)
 	if errors.Is(err, registrytest.ErrNotFound) {
-		if err := st.CreateNetwork(tctx, registrytest.Network{ID: network, TeamID: testTeamID}); err != nil {
+		if err := st.CreateNetwork(tctx, registrytest.Network{ID: network, OwnerUserID: testOwnerID}); err != nil {
 			t.Fatal(err)
 		}
-		net, err = st.GetNetworkByTeamAndID(tctx, testTeamID, network)
+		net, err = st.GetNetworkByID(tctx, network)
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -158,7 +157,7 @@ func TestDatapathEndToEndOverLibp2p(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := registrytest.NewMemStore()
-	seedTestTeam(t, st)
+	seedTestAdmin(t, st)
 	srv, err := registrytest.NewServer(registrytest.Options{
 		Host: regNode.Host, Store: st,
 		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
@@ -254,7 +253,7 @@ func TestThreeGatewayMesh(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := registrytest.NewMemStore()
-	seedTestTeam(t, st)
+	seedTestAdmin(t, st)
 	srv, err := registrytest.NewServer(registrytest.Options{
 		Host: regNode.Host, Store: st,
 		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
@@ -368,8 +367,8 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 	t.Cleanup(func() { regNode.Close() })
 
 	st := registrytest.NewMemStore()
-	seedTestTeam(t, st)
-	if err := st.CreateNetwork(ctx, registrytest.Network{ID: "net-b", TeamID: testTeamID}); err != nil {
+	seedTestAdmin(t, st)
+	if err := st.CreateNetwork(ctx, registrytest.Network{ID: "net-b", OwnerUserID: testOwnerID}); err != nil {
 		t.Fatal(err)
 	}
 	srv, err := registrytest.NewServer(registrytest.Options{
@@ -430,250 +429,9 @@ func TestNetworkIsolationDataplane(t *testing.T) {
 
 func networkUID(t *testing.T, st registrytest.Store, id string) uint64 {
 	t.Helper()
-	n, err := st.GetNetworkByTeamAndID(context.Background(), testTeamID, id)
+	n, err := st.GetNetworkByID(context.Background(), id)
 	if err != nil {
 		t.Fatalf("network %s: %v", id, err)
 	}
 	return n.UID
-}
-
-// TestPeeringDataplane 端到端验证 T4-B1 合并视图（Mem store + 真实 libp2p）：
-// 同团队三网络 placement 互斥，A–B、B–C 为 active 直连 peer，A–C 无 peering。
-// 验证跨网路由/反伪源/翻译、ACL 默认拒绝与双向放行、非 peer 隔离、
-// A–B–C 非传递，以及撤销 peering 后 Sync 立即移除路由/ACL。
-func TestPeeringDataplane(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
-
-	regNode, err := p2p.New(p2p.Options{
-		IdentityKeyPath: filepath.Join(t.TempDir(), "tcenter.key"),
-		ListenAddrs:     []string{"/ip4/127.0.0.1/udp/0/quic-v1"},
-		Logger:          testLog(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { regNode.Close() })
-
-	st := registrytest.NewMemStore()
-	ownerUID := seedTestTeam(t, st)
-	for _, n := range []struct{ id, placement string }{
-		{"main", "10.240.0.0/20"},
-		{"net-b", "10.240.16.0/20"},
-		{"net-c", "10.240.32.0/20"},
-	} {
-		if err := st.CreateNetwork(ctx, registrytest.Network{ID: n.id, TeamID: testTeamID, VnetPlacement: n.placement}); err != nil {
-			t.Fatalf("create network %s: %v", n.id, err)
-		}
-	}
-	srv, err := registrytest.NewServer(registrytest.Options{
-		Host: regNode.Host, Store: st,
-		TTL: time.Minute, VnetSpace: testVnetSpace(t), Log: testLog(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	srv.Start()
-	go srv.Run(ctx)
-	regAddr := fmt.Sprintf("%s/p2p/%s", regNode.Host.Addrs()[0], regNode.Host.ID())
-
-	gwA1 := newGWEnvInNetwork(t, ctx, st, "peer-a1", regAddr, "main", "192.168.1.0/24")
-	gwA2 := newGWEnvInNetwork(t, ctx, st, "peer-a2", regAddr, "main", "192.168.2.0/24")
-	gwB := newGWEnvInNetwork(t, ctx, st, "peer-b1", regAddr, "net-b", "192.168.3.0/24")
-	gwC := newGWEnvInNetwork(t, ctx, st, "peer-c1", regAddr, "net-c", "192.168.4.0/24")
-
-	mainUID := networkUID(t, st, "main")
-	bUID := networkUID(t, st, "net-b")
-	cUID := networkUID(t, st, "net-c")
-
-	// 同团队 peering：owner 发起后由 owner 接受（HTTP 层同此语义）。
-	ab, err := st.CreatePeering(ctx, mainUID, bUID, ownerUID)
-	if err != nil {
-		t.Fatalf("create A-B peering: %v", err)
-	}
-	if _, err := st.AcceptPeering(ctx, testTeamID, ab.ID, ownerUID); err != nil {
-		t.Fatalf("accept A-B peering: %v", err)
-	}
-	bc, err := st.CreatePeering(ctx, bUID, cUID, ownerUID)
-	if err != nil {
-		t.Fatalf("create B-C peering: %v", err)
-	}
-	if _, err := st.AcceptPeering(ctx, testTeamID, bc.ID, ownerUID); err != nil {
-		t.Fatalf("accept B-C peering: %v", err)
-	}
-
-	// 重注册拉取合并视图（生产由 Sync 巡检完成）。
-	for _, g := range []*gwEnv{gwA1, gwA2, gwB, gwC} {
-		g.refresh(t, ctx, g.table.own[0].real.String())
-	}
-
-	hostA := net.ParseIP("192.168.1.10")
-	hostA2 := net.ParseIP("192.168.2.10")
-	hostB := net.ParseIP("192.168.3.10")
-	hostC := net.ParseIP("192.168.4.10")
-	tr := func(g *gwEnv, ip net.IP) net.IP {
-		return vnet.Translate(ip, g.table.own[0].real, g.table.own[0].vnet)
-	}
-	virtA1, virtA2 := tr(gwA1, hostA), tr(gwA2, hostA2)
-	virtB, virtC := tr(gwB, hostB), tr(gwC, hostC)
-
-	// 合并路由：A 看到 B（含同网 A2），看不到 C；B 看到 A、C；C 看不到 A。
-	if pid, ok := gwA1.table.matchPeer(virtB); !ok || pid != gwB.node.Host.ID() {
-		t.Fatalf("A route to B = %s %v", pid, ok)
-	}
-	if pid, ok := gwA1.table.matchPeer(virtA2); !ok || pid != gwA2.node.Host.ID() {
-		t.Fatalf("A route to A2 = %s %v", pid, ok)
-	}
-	if _, ok := gwA1.table.matchPeer(virtC); ok {
-		t.Fatal("A must not route non-peer C (non-transitive)")
-	}
-	if pid, ok := gwB.table.matchPeer(virtC); !ok || pid != gwC.node.Host.ID() {
-		t.Fatalf("B route to C = %s %v", pid, ok)
-	}
-	if pid, ok := gwB.table.matchPeer(virtA1); !ok || pid != gwA1.node.Host.ID() {
-		t.Fatalf("B route to A = %s %v", pid, ok)
-	}
-	if _, ok := gwC.table.matchPeer(virtA1); ok {
-		t.Fatal("C must not route non-peer A")
-	}
-
-	// ACL 默认拒绝：合并规则为空时 A→B 丢弃。
-	eng, err := buildACL(gwA1.client.State())
-	if err != nil {
-		t.Fatal(err)
-	}
-	gwA1.dp.setACL(eng)
-	gwA1.dp.handleFromLAN(ctx, buildIPv4UDP(t, hostA, virtB, 40000, 53, []byte("deny")))
-	if gwA1.dp.stats.dropACL.Load() != 1 {
-		t.Fatalf("default deny dropACL = %d, want 1", gwA1.dp.stats.dropACL.Load())
-	}
-
-	// 双向分别放行：A 网规则 + B 网规则合并下发。
-	ownVnetCIDR := gwA1.table.own[0].vnet.String()
-	bVnetCIDR := gwB.table.own[0].vnet.String()
-	if _, _, err := st.PutACL(ctx, acl.Rule{
-		NetworkUID: mainUID, SourceVNet: ownVnetCIDR, DestVNet: bVnetCIDR, Protocol: "tcp", Ports: "8080",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.PutACL(ctx, acl.Rule{
-		NetworkUID: bUID, SourceVNet: bVnetCIDR, DestVNet: ownVnetCIDR, Protocol: "tcp", Ports: "8080",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := st.PutACL(ctx, acl.Rule{
-		NetworkUID: bUID, SourceVNet: bVnetCIDR, DestVNet: ownVnetCIDR, Protocol: "tcp", Ports: "9999",
-	}); err != nil {
-		t.Fatal(err)
-	}
-	for _, g := range []*gwEnv{gwA1, gwB} {
-		g.refresh(t, ctx, g.table.own[0].real.String())
-		e, err := buildACL(g.client.State())
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.dp.setACL(e)
-	}
-
-	gwA1.tm.Ensure(ctx, gwB.node.Host.ID())
-	gwB.tm.Ensure(ctx, gwA1.node.Host.ID())
-
-	// A→B TCP/8080：SNAT 为 A 虚拟段，B 侧 DNAT 回真实网段。
-	gwB.fio.reset()
-	gwA1.dp.handleFromLAN(ctx, mkTCPWithPorts(t, hostA, virtB, 40000, 8080, 0x02))
-	waitUntil(t, 10*time.Second, func() bool { return gwB.fio.lastWrite() != nil }, "A->B tcp/8080 not delivered")
-	out := gwB.fio.lastWrite()
-	h, err := parseIPv4(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if net.IP(h.src[:]).String() != virtA1.String() || net.IP(h.dst[:]).String() != hostB.String() {
-		t.Fatalf("B side translation = %s -> %s, want %s -> %s", h.src, h.dst, virtA1, hostB)
-	}
-	verifyChecksums(t, out)
-
-	// B→A TCP/8080 新流：依赖 B 网下发的反向规则。
-	gwA1.fio.reset()
-	gwB.dp.handleFromLAN(ctx, mkTCPWithPorts(t, hostB, virtA1, 40001, 8080, 0x02))
-	waitUntil(t, 10*time.Second, func() bool { return gwA1.fio.lastWrite() != nil }, "B->A tcp/8080 not delivered")
-	out = gwA1.fio.lastWrite()
-	h, err = parseIPv4(out)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if net.IP(h.src[:]).String() != virtB.String() || net.IP(h.dst[:]).String() != hostA.String() {
-		t.Fatalf("A side translation = %s -> %s, want %s -> %s", h.src, h.dst, virtB, hostA)
-	}
-
-	// 非传递：A 无 C 路由，LAN 包直接丢弃；即使注入 B，B 也不 DNAT 到 C。
-	lanDrops := gwA1.dp.stats.dropLAN.Load()
-	gwA1.dp.handleFromLAN(ctx, buildIPv4UDP(t, hostA, virtC, 40002, 53, []byte("to-c")))
-	if gwA1.dp.stats.dropLAN.Load() != lanDrops+1 {
-		t.Fatal("A->C must be dropped (non-transitive)")
-	}
-	gwB.fio.reset()
-	tunDrops := gwB.dp.stats.dropTunnel.Load()
-	gwB.dp.handleFromTunnel(gwA1.node.Host.ID(), buildIPv4UDP(t, virtA1, virtC, 40003, 53, []byte("transit")))
-	if gwB.dp.stats.dropTunnel.Load() != tunDrops+1 || gwB.fio.lastWrite() != nil {
-		t.Fatal("B must not transit A->C")
-	}
-
-	// 非 peer 网络 C out-of-band 注入 A：源不属于任何已下发路由 → 拒绝。
-	gwA1.fio.reset()
-	tunDrops = gwA1.dp.stats.dropTunnel.Load()
-	gwA1.dp.handleFromTunnel(gwC.node.Host.ID(), buildIPv4UDP(t, virtC, virtA1, 40004, 53, []byte("c-inject")))
-	if gwA1.dp.stats.dropTunnel.Load() != tunDrops+1 || gwA1.fio.lastWrite() != nil {
-		t.Fatal("non-peer C source must be rejected")
-	}
-
-	// 撤销 A–B peering：Sync 立即移除 peer 路由与 B 网 ACL。
-	if _, err := st.RevokePeering(ctx, testTeamID, ab.ID); err != nil {
-		t.Fatalf("revoke A-B: %v", err)
-	}
-	syncGW := func(g *gwEnv) {
-		changed, err := g.client.Sync(ctx)
-		if err != nil {
-			t.Fatalf("sync %s: %v", g.node.Host.ID(), err)
-		}
-		if !changed {
-			t.Fatalf("sync %s: revision not updated after revoke", g.node.Host.ID())
-		}
-		table, err := buildRouteTable(g.node.Host.ID(), g.client.State())
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.table = table
-		g.dp.setTable(table)
-		e, err := buildACL(g.client.State())
-		if err != nil {
-			t.Fatal(err)
-		}
-		g.dp.setACL(e)
-	}
-	syncGW(gwA1)
-	syncGW(gwB)
-
-	if _, ok := gwA1.table.matchPeer(virtB); ok {
-		t.Fatal("revoked peer route still present on A")
-	}
-	if _, ok := gwB.table.matchPeer(virtA1); ok {
-		t.Fatal("revoked peer route still present on B")
-	}
-	if engA, err := buildACL(gwA1.client.State()); err != nil {
-		t.Fatal(err)
-	} else if engA.RuleCount() != 1 {
-		t.Fatalf("A ACL rules after revoke = %d, want 1 (B rules removed)", engA.RuleCount())
-	}
-
-	gwA1.fio.reset()
-	lanDrops = gwA1.dp.stats.dropLAN.Load()
-	gwA1.dp.handleFromLAN(ctx, buildIPv4UDP(t, hostA, virtB, 40005, 53, []byte("revoked")))
-	if gwA1.dp.stats.dropLAN.Load() != lanDrops+1 || gwA1.fio.lastWrite() != nil {
-		t.Fatal("outbound to revoked peer must be dropped")
-	}
-	tunDrops = gwA1.dp.stats.dropTunnel.Load()
-	gwA1.dp.handleFromTunnel(gwB.node.Host.ID(), buildIPv4UDP(t, virtB, virtA1, 40006, 53, []byte("revoked-in")))
-	if gwA1.dp.stats.dropTunnel.Load() != tunDrops+1 || gwA1.fio.lastWrite() != nil {
-		t.Fatal("inbound from revoked peer must be dropped")
-	}
 }

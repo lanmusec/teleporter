@@ -8,7 +8,7 @@ interface Props {
   footer?: ReactNode
 }
 
-// 登录/注册/验证/重置/邀请落地共用外壳。
+// 登录页外壳。
 export default function AuthShell({ subtitle, width = 400, children, footer }: Props) {
   return (
     <div

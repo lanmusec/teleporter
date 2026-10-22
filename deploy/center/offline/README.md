@@ -27,27 +27,29 @@ cd teleporter-control-*
 - 端口（默认仅本机绑定，见 docker-compose.yml）：
   - `4001/udp` tcenter（对公网开放给网关接入）
   - `4002/udp` trelay（对公网开放给中继兜底）
-  - `127.0.0.1:8090` 管理 API、`127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
+  - `127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
 - **HTTPS 证书**：`up.sh` 在 `certs/` 无证书时自动生成**自签证书**
   （`certs/server.crt` + `server.key`，SAN 含本机 IP；可加 `CERT_EXTRA_IPS=<公网IP>`
   使 SAN 包含公网地址）。生产可放置自备证书（同名文件覆盖）后
   `docker compose up -d --force-recreate console`。自签证书浏览器首次访问需手动信任例外。
-- 远端访问控制台/API：`ssh -L 8443:127.0.0.1:8443 -L 8090:127.0.0.1:8090 root@<主机>`
+- 远端访问控制台：`ssh -L 8443:127.0.0.1:8443 root@<主机>`
   后浏览器打开 `https://127.0.0.1:8443`。
   如需直接对公网/内网暴露控制台：在本目录建 `.env` 写 `CONSOLE_BIND_HTTP=80` 与
   `CONSOLE_BIND_HTTPS=443`，`docker compose up -d console`，即监听
-  `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露时必须同时开启管理员认证**（见下）。
-- 管控鉴权默认关闭（仅 loopback 可达）。若经隧道长期使用或对外暴露，请在
-  `configs/tcenter.compose.yaml` 配置 `admin_password_hash` 与 `admin_cookie_secure: true`
-  （生成方式见仓库 deploy/README.md），然后 `docker compose up -d --force-recreate tcenter`。
+  `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露前必须完成管理员配置**。
+- 管理入口只有控制台（内部 `/v1` 由 nginx 同源反代，8090 不对主机暴露）。
+  首启必须在 `configs/tcenter.compose.yaml` 配置 `admin_password_hash` 与
+  `admin_cookie_secure: true`（生成方式见仓库 deploy/README.md），然后
+  `docker compose up -d --force-recreate tcenter`。管理员在控制台创建其他用户；
+  网络 owner 可把已有用户加为只读成员。
 - 网关接入：tgateway 的 `tcenter_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
-  （`./up.sh` 输出中带完整示例），首次入网需控制台/API 签发 `enroll_token`。
+  （`./up.sh` 输出中带完整示例），首次入网需在控制台签发 `enroll_token`。
 
 ## 多实例 HA（Redis）
 
 离线包包含 `redis:7-alpine` 镜像（`images/redis-7-alpine.tar.gz`），`up.sh`
 检测到该文件会一并 `docker load`（旧包无此文件则跳过，单实例不受影响）。
-多 tcenter 实例共享会话/限流/OIDC flow 时（所有实例须共享同一 PostgreSQL）：
+多 tcenter 实例共享会话/限流时（所有实例须共享同一 PostgreSQL）：
 
 ```bash
 docker compose --profile ha up -d redis      # 离线可用（镜像已由 up.sh 加载）

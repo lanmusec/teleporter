@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 
@@ -23,8 +24,7 @@ import (
 
 // 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 tcenter 相同的数据库。
 // memory 会话后端的在线 tcenter 进程内会话无法由 CLI 修改；执行后请重启
-// tcenter。redis 共享后端（HA）会在重置密码/TOTP 时直接撤销该用户全部会话。
-// 设计见 docs/user-auth-integration-design.md §8.1。
+// tcenter。redis 共享后端（HA）会直接撤销该用户全部会话。
 
 const recoveryPreamble = `Offline recovery command (run on the tcenter host with the same config/DSN).
 Back up PostgreSQL first. With session_backend=memory, restart tcenter afterwards to
@@ -34,13 +34,12 @@ invalidate in-memory sessions; with redis, shared sessions are revoked automatic
 func newAdminCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "admin",
-		Short: "Offline recovery commands (reset password/TOTP, repair team owner)",
+		Short: "Offline recovery commands (reset password, restore admin role)",
 		Long:  recoveryPreamble,
 	}
 	cmd.AddCommand(
 		newResetPasswordCmd(configPath),
-		newResetTOTPCmd(configPath),
-		newEnsureOwnerCmd(configPath),
+		newEnsureAdminCmd(configPath),
 	)
 	return cmd
 }
@@ -70,8 +69,19 @@ func openRecoveryStore(ctx context.Context, cfg *app.Config) (store.Store, func(
 	return st, func() { _ = st.Close() }, nil
 }
 
+func resolveUser(ctx context.Context, st store.Store, raw string) (store.User, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return store.User{}, errors.New("--user is required")
+	}
+	if id, err := strconv.ParseUint(raw, 10, 64); err == nil {
+		return st.GetUserByID(ctx, id)
+	}
+	return st.GetUserByUsername(ctx, raw)
+}
+
 // revokeRecoveredUserSessions 在 redis 共享后端下撤销用户全部会话；memory
-// 后端无共享会话（仍须重启 tcenter）。Redis 不可用时返回错误：重置已完成但
+// 后端无共享会话（仍须重启 tcenter）。Redis 不可用时返回错误：修改已完成但
 // 会话未撤销，须修复 Redis 后重试。
 func revokeRecoveredUserSessions(ctx context.Context, cfg *app.Config, userID uint64) (bool, error) {
 	if strings.TrimSpace(cfg.SessionBackend) != "redis" {
@@ -92,7 +102,7 @@ func newResetPasswordCmd(configPath *string) *cobra.Command {
 	var user, password string
 	cmd := &cobra.Command{
 		Use:   "reset-password",
-		Short: "Reset a user's password (sets must_change_password, revokes nothing online)",
+		Short: "Reset a user's password (sets must_change_password, revokes shared sessions)",
 		Long: recoveryPreamble + `
 Examples:
   tcenter admin reset-password -c /etc/teleporter/tcenter.yaml --user admin
@@ -106,9 +116,6 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			if err != nil {
 				return err
 			}
-			if strings.TrimSpace(user) == "" {
-				return errors.New("--user is required")
-			}
 			pw := password
 			if pw == "" {
 				pw, err = readPassword()
@@ -119,15 +126,14 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			if len(pw) < 8 || len(pw) > 72 {
 				return errors.New("password must be 8–72 bytes")
 			}
-			ctx := cmd.Context()
-			ctx, stop := signalContext(ctx)
+			ctx, stop := signalContext(cmd.Context())
 			defer stop()
 			st, closeStore, err := openRecoveryStore(ctx, cfg)
 			if err != nil {
 				return err
 			}
 			defer closeStore()
-			u, err := st.GetUserByUsernameOrEmail(ctx, user)
+			u, err := resolveUser(ctx, st, user)
 			if err != nil {
 				return fmt.Errorf("user %q: %w", user, err)
 			}
@@ -141,9 +147,6 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			if err := st.SetUserMustChangePassword(ctx, u.ID, true); err != nil {
 				return err
 			}
-			_ = st.DeleteUserTokens(ctx, u.ID, store.UserTokenResetPassword)
-			// T2：管理员重置等同密码重置，撤销该用户全部 API Token。
-			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
 			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
 				Actor:  "cli",
 				Method: "cli",
@@ -151,7 +154,6 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 				Target: u.Username,
 				Detail: map[string]any{"user_id": u.ID, "must_change_password": true},
 				Roles:  []string{"system"},
-				TeamID: 0,
 			})
 			fmt.Printf("password reset for %s (id=%d); must_change_password=true\n", u.Username, u.ID)
 			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
@@ -163,33 +165,32 @@ validated (8–72 bytes), stored as bcrypt(cost 10), and must_change_password is
 			} else {
 				fmt.Println("restart tcenter to invalidate existing sessions")
 			}
-			if err := app.ValidateStartupState(ctx, st, cfg); err != nil {
+			log := recoveryLog()
+			if err := app.ValidateStartupState(ctx, st, log); err != nil {
 				return errors.Join(auditErr, err)
 			}
 			return auditErr
 		},
 	}
-	cmd.Flags().StringVar(&user, "user", "", "username or email")
+	cmd.Flags().StringVar(&user, "user", "", "username or user id")
 	cmd.Flags().StringVar(&password, "password", "", "new password (omit to read from stdin)")
 	return cmd
 }
 
-func newResetTOTPCmd(configPath *string) *cobra.Command {
+func newEnsureAdminCmd(configPath *string) *cobra.Command {
 	var user string
 	cmd := &cobra.Command{
-		Use:   "reset-totp",
-		Short: "Clear a user's TOTP secret and disable TOTP (recovery-code reset)",
+		Use:   "ensure-admin",
+		Short: "Enable a user and grant the global admin role (break-glass)",
 		Long: recoveryPreamble + `
-Example:
-  tcenter admin reset-totp -c /etc/teleporter/tcenter.yaml --user admin
+Examples:
+  tcenter admin ensure-admin -c /etc/teleporter/tcenter.yaml --user admin
+  tcenter admin ensure-admin -c ... --user 1
 `,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := loadRecoveryConfig(*configPath)
 			if err != nil {
 				return err
-			}
-			if strings.TrimSpace(user) == "" {
-				return errors.New("--user is required")
 			}
 			ctx, stop := signalContext(cmd.Context())
 			defer stop()
@@ -198,79 +199,9 @@ Example:
 				return err
 			}
 			defer closeStore()
-			u, err := st.GetUserByUsernameOrEmail(ctx, user)
+			u, err := resolveUser(ctx, st, user)
 			if err != nil {
 				return fmt.Errorf("user %q: %w", user, err)
-			}
-			if err := st.SetUserTOTP(ctx, u.ID, false, ""); err != nil {
-				return err
-			}
-			// T2：恢复码随 secret 一并清除；撤销 API Token（会话靠重启失效）。
-			_ = st.DeleteUserRecoveryCodes(ctx, u.ID)
-			_, _ = st.DeleteAPITokensForUser(ctx, u.ID)
-			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
-				Actor:  "cli",
-				Method: "cli",
-				Action: "admin.reset_totp",
-				Target: u.Username,
-				Detail: map[string]any{"user_id": u.ID},
-				Roles:  []string{"system"},
-			})
-			fmt.Printf("TOTP cleared for %s (id=%d)\n", u.Username, u.ID)
-			shared, err := revokeRecoveredUserSessions(ctx, cfg, u.ID)
-			if err != nil {
-				return errors.Join(auditErr, err)
-			}
-			if shared {
-				fmt.Println("revoked all shared (redis) sessions")
-			} else {
-				fmt.Println("restart tcenter to invalidate existing sessions")
-			}
-			if err := app.ValidateStartupState(ctx, st, cfg); err != nil {
-				return errors.Join(auditErr, err)
-			}
-			return auditErr
-		},
-	}
-	cmd.Flags().StringVar(&user, "user", "", "username or email")
-	return cmd
-}
-
-func newEnsureOwnerCmd(configPath *string) *cobra.Command {
-	var teamID, userID uint64
-	cmd := &cobra.Command{
-		Use:   "ensure-owner",
-		Short: "Ensure a user is the single enabled owner of a team (break-glass)",
-		Long: recoveryPreamble + `
-The command (transactionally) enables the user if disabled, adds them as a team
-member when missing, demotes the current owner to admin, then promotes the target
-(the unique owner index guarantees at most one owner at any time).
-
-Example:
-  tcenter admin ensure-owner -c /etc/teleporter/tcenter.yaml --team 1 --user 1
-`,
-		RunE: func(cmd *cobra.Command, _ []string) error {
-			cfg, err := loadRecoveryConfig(*configPath)
-			if err != nil {
-				return err
-			}
-			if teamID == 0 || userID == 0 {
-				return errors.New("--team and --user are required")
-			}
-			ctx, stop := signalContext(cmd.Context())
-			defer stop()
-			st, closeStore, err := openRecoveryStore(ctx, cfg)
-			if err != nil {
-				return err
-			}
-			defer closeStore()
-			team, err := st.GetTeam(ctx, teamID)
-			if err != nil {
-				return fmt.Errorf("team %d: %w", teamID, err)
-			}
-			u, err := st.GetUserByID(ctx, userID)
-			if err != nil {
-				return fmt.Errorf("user %d: %w", userID, err)
 			}
 			if u.Disabled {
 				if err := st.SetUserDisabled(ctx, u.ID, false); err != nil {
@@ -278,41 +209,28 @@ Example:
 				}
 				fmt.Printf("user %s (id=%d) re-enabled\n", u.Username, u.ID)
 			}
-			if _, err := st.GetTeamMember(ctx, teamID, userID); err != nil {
-				if !errors.Is(err, store.ErrNotFound) {
+			if u.Role != "admin" {
+				if err := st.SetUserRole(ctx, u.ID, "admin"); err != nil {
 					return err
 				}
-				if err := st.AddTeamMember(ctx, teamID, userID, store.RoleAdmin); err != nil {
-					return fmt.Errorf("add user to team: %w", err)
-				}
-				fmt.Printf("user %s added to team %d as admin\n", u.Username, teamID)
-			}
-			if team.Kind == store.TeamPersonal {
-				fmt.Fprintln(os.Stderr, "warning: transferring ownership of a personal team is a break-glass action")
-			}
-			if err := st.TransferTeamOwner(ctx, teamID, userID); err != nil {
-				return fmt.Errorf("transfer owner: %w", err)
+				fmt.Printf("user %s (id=%d) role=admin\n", u.Username, u.ID)
 			}
 			auditErr := writeRecoveryAudit(ctx, st, store.AuditEvent{
-				TeamID:      teamID,
-				ActorUserID: userID,
+				ActorUserID: u.ID,
 				Actor:       "cli",
 				Method:      "cli",
-				Action:      "admin.ensure_owner",
-				Target:      fmt.Sprintf("team:%d", teamID),
-				Detail:      map[string]any{"team_id": teamID, "owner_user_id": userID, "username": u.Username},
+				Action:      "admin.ensure_admin",
+				Target:      u.Username,
+				Detail:      map[string]any{"user_id": u.ID, "username": u.Username},
 				Roles:       []string{"system"},
 			})
-			fmt.Printf("team %d (%s) owner = %s (id=%d)\n", teamID, team.Name, u.Username, userID)
-			if err := app.ValidateStartupState(ctx, st, cfg); err != nil {
-				return errors.Join(auditErr,
-					fmt.Errorf("startup invariants still violated (other teams may need repair): %w", err))
+			if err := app.ValidateStartupState(ctx, st, recoveryLog()); err != nil {
+				return errors.Join(auditErr, err)
 			}
 			return auditErr
 		},
 	}
-	cmd.Flags().Uint64Var(&teamID, "team", 0, "team id")
-	cmd.Flags().Uint64Var(&userID, "user", 0, "user id")
+	cmd.Flags().StringVar(&user, "user", "", "username or user id")
 	return cmd
 }
 
@@ -331,16 +249,19 @@ func readPassword() (string, error) {
 	return pw, nil
 }
 
-// writeRecoveryAudit 持久化恢复操作审计（关键动作）：先写 outbox 并立即尝试
-// 分发，确保恢复动作不被静默丢审计。outbox 写入失败时回退一次直接追链；
-// 两者都失败属于不可恢复的审计丢失，打印错误并返回非零（调用方须返回该
-// 错误）。outbox 已写但即时分发失败不算失败：事件保持 pending，tcenter 后台
-// 分发器会重试（恢复操作本身已完成，不应回滚）。
-func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) error {
+func recoveryLog() *slog.Logger {
 	log, err := logging.New("warn")
 	if err != nil || log == nil {
-		log = slog.Default()
+		return slog.Default()
 	}
+	return log
+}
+
+// writeRecoveryAudit 持久化恢复操作审计（关键动作）：先写 outbox 并立即尝试
+// 分发，确保恢复动作不被静默丢审计。outbox 写入失败时回退一次直接追链；
+// 两者都失败属于不可恢复的审计丢失，打印错误并返回非零。
+func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) error {
+	log := recoveryLog()
 	if err := st.AppendAuditOutbox(ctx, ev); err != nil {
 		fmt.Fprintf(os.Stderr, "audit outbox write failed (%s): %v; trying direct chain\n", ev.Action, err)
 		if derr := st.AppendAudit(ctx, ev); derr != nil {

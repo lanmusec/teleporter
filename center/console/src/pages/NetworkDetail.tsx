@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Alert, Breadcrumb, Button, Card, Popconfirm, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Alert, Breadcrumb, Button, Card, Popconfirm, Space, Table, Tabs, Tag, Typography, message } from 'antd'
 import { api, enc } from '../api'
-import { useAuth } from '../auth'
-import { canAdmin, canOperate } from '../auth-utils'
+import { canWriteNetwork } from '../auth-utils'
+import AccessTag from '../components/AccessTag'
 import AddRuleModal from '../components/AddRuleModal'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkConfigForm from '../components/NetworkConfigForm'
-import NetworkPeerings from '../components/NetworkPeerings'
+import NetworkMembers from '../components/NetworkMembers'
 import NodeConfigDrawer from '../components/NodeConfigDrawer'
 import TrustModal from '../components/TrustModal'
-import type { AclRule, GwNode, KnownPeer, Route } from '../types'
+import type { AclRule, GwNode, KnownPeer, Network, NetworkAccess, Route } from '../types'
 import { relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
@@ -44,11 +44,17 @@ function ConfigRevisionCell({ n }: { n: GwNode }) {
   )
 }
 
+function ownerText(n: Network | null): string {
+  if (!n) return '—'
+  if (n.owner_username) return n.owner_username
+  if (n.owner_user_id) return `#${n.owner_user_id}`
+  return '—'
+}
+
 export default function NetworkDetail() {
   const { id = '' } = useParams()
-  const { role } = useAuth()
-  const writable = canOperate(role)
-  const admin = canAdmin(role)
+  const [network, setNetwork] = useState<Network | null>(null)
+  const writable = canWriteNetwork(network)
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [routes, setRoutes] = useState<Route[]>([])
@@ -64,12 +70,14 @@ export default function NetworkDetail() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [nd, rt, ac, pd] = await Promise.all([
+      const [detail, nd, rt, ac, pd] = await Promise.all([
+        api<{ network: Network; access: NetworkAccess }>(`/v1/networks/${enc(id)}`),
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
         api<{ routes: Route[] }>(`/v1/networks/${enc(id)}/routes`),
         api<{ rules: AclRule[] }>(`/v1/networks/${enc(id)}/acl`),
         api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
       ])
+      setNetwork({ ...detail.network, access: detail.access ?? detail.network.access })
       setNodes(nd.nodes ?? [])
       setRoutes(rt.routes ?? [])
       setRules(ac.rules ?? [])
@@ -118,7 +126,10 @@ export default function NetworkDetail() {
           marginBottom: 8,
         }}
       >
-        <span className="kicker">签发一次性令牌并复制安装命令；网关离线包目录内执行即可入网</span>
+        <span className="kicker">
+          签发一次性令牌并复制安装命令；网关离线包目录内执行即可入网
+          {!writable && '（只读成员）'}
+        </span>
         {writable && (
           <Button type="primary" size="small" onClick={() => setEnrollOpen(true)}>
             添加网关
@@ -179,82 +190,34 @@ export default function NetworkDetail() {
               </span>
             ),
           },
-          {
-            title: '',
-            key: 'ops',
-            align: 'right',
-            render: (_, r) =>
-              writable ? (
-                <>
-                  <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
-                    配置
-                  </Button>
-                  <Popconfirm
-                    title={`吊销 ${shortId(r.peer_id, 12)}？（删除节点与入网凭据，再入网须新令牌）`}
-                    okText="吊销"
-                    cancelText="取消"
-                    onConfirm={() => void revoke(r.peer_id)}
-                  >
-                    <Button type="link" size="small" danger>
-                      吊销
-                    </Button>
-                  </Popconfirm>
-                </>
-              ) : null,
-          },
+          ...(writable
+            ? [
+                {
+                  title: '',
+                  key: 'ops',
+                  align: 'right' as const,
+                  render: (_: unknown, r: GwNode) => (
+                    <>
+                      <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
+                        配置
+                      </Button>
+                      <Popconfirm
+                        title={`吊销 ${shortId(r.peer_id, 12)}？（删除节点与入网凭据，再入网须新令牌）`}
+                        okText="吊销"
+                        cancelText="取消"
+                        onConfirm={() => void revoke(r.peer_id)}
+                      >
+                        <Button type="link" size="small" danger>
+                          吊销
+                        </Button>
+                      </Popconfirm>
+                    </>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
-      {pending.length > 0 && (
-        <div style={{ marginTop: 16 }}>
-          <Typography.Title level={5} style={{ marginTop: 0 }}>
-            待上线节点（已入网、未注册）
-            <span className="kicker" style={{ marginLeft: 8, fontWeight: 400 }}>
-              网关离线或尚未启动；租约过期后出现在此
-            </span>
-          </Typography.Title>
-          <Table<KnownPeer>
-            rowKey="peer_id"
-            size="small"
-            pagination={false}
-            loading={loading}
-            dataSource={pending}
-            columns={[
-              {
-                title: 'PeerID',
-                dataIndex: 'peer_id',
-                render: (v: string) => (
-                  <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
-                    {shortId(v, 18)}
-                  </Typography.Text>
-                ),
-              },
-              {
-                title: '首次入网',
-                dataIndex: 'first_enrolled_at',
-                render: (v: string) => <span className="kicker">{relTime(v)}</span>,
-              },
-              {
-                title: '',
-                key: 'ops',
-                align: 'right',
-                render: (_, r) =>
-                  writable ? (
-                    <Popconfirm
-                      title={`吊销 ${shortId(r.peer_id, 12)}？（再入网须新令牌）`}
-                      okText="吊销"
-                      cancelText="取消"
-                      onConfirm={() => void revoke(r.peer_id)}
-                    >
-                      <Button type="link" size="small" danger>
-                        吊销
-                      </Button>
-                    </Popconfirm>
-                  ) : null,
-              },
-            ]}
-          />
-        </div>
-      )}
     </>
   )
 
@@ -319,24 +282,27 @@ export default function NetworkDetail() {
             dataIndex: 'ports',
             render: (v: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">any</span>),
           },
-          {
-            title: '',
-            key: 'ops',
-            align: 'right',
-            render: (_, r) =>
-              writable ? (
-                <Popconfirm
-                  title={`删除规则 #${r.id}？`}
-                  okText="删除"
-                  cancelText="取消"
-                  onConfirm={() => void delRule(r.id)}
-                >
-                  <Button type="link" size="small" danger>
-                    删除
-                  </Button>
-                </Popconfirm>
-              ) : null,
-          },
+          ...(writable
+            ? [
+                {
+                  title: '',
+                  key: 'ops',
+                  align: 'right' as const,
+                  render: (_: unknown, r: AclRule) => (
+                    <Popconfirm
+                      title={`删除规则 #${r.id}？`}
+                      okText="删除"
+                      cancelText="取消"
+                      onConfirm={() => void delRule(r.id)}
+                    >
+                      <Button type="link" size="small" danger>
+                        删除
+                      </Button>
+                    </Popconfirm>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
       {writable && (
@@ -351,6 +317,59 @@ export default function NetworkDetail() {
     </>
   )
 
+  const pendingTable = (
+    <>
+      <div className="kicker" style={{ marginBottom: 8 }}>
+        已入网、未注册的节点：网关离线或尚未启动；租约过期后出现在此。
+      </div>
+      <Table<KnownPeer>
+        rowKey="peer_id"
+        size="small"
+        pagination={false}
+        loading={loading}
+        dataSource={pending}
+        locale={{ emptyText: <div className="kicker">暂无待上线节点</div> }}
+        columns={[
+          {
+            title: 'PeerID',
+            dataIndex: 'peer_id',
+            render: (v: string) => (
+              <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+                {shortId(v, 18)}
+              </Typography.Text>
+            ),
+          },
+          {
+            title: '首次入网',
+            dataIndex: 'first_enrolled_at',
+            render: (v: string) => <span className="kicker">{relTime(v)}</span>,
+          },
+          ...(writable
+            ? [
+                {
+                  title: '',
+                  key: 'ops',
+                  align: 'right' as const,
+                  render: (_: unknown, r: KnownPeer) => (
+                    <Popconfirm
+                      title={`吊销 ${shortId(r.peer_id, 12)}？（再入网须新令牌）`}
+                      okText="吊销"
+                      cancelText="取消"
+                      onConfirm={() => void revoke(r.peer_id)}
+                    >
+                      <Button type="link" size="small" danger>
+                        吊销
+                      </Button>
+                    </Popconfirm>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </>
+  )
+
   return (
     <>
       <Breadcrumb
@@ -359,6 +378,26 @@ export default function NetworkDetail() {
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Card size="small">
+        <div
+          style={{
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 12,
+            flexWrap: 'wrap',
+            marginBottom: 8,
+          }}
+        >
+          <Space wrap>
+            <Typography.Text strong style={{ fontSize: 16 }}>
+              {network?.name || id}
+            </Typography.Text>
+            <Tag className="mono">{id}</Tag>
+            <AccessTag access={network?.access} />
+            <span className="kicker">所有者：{ownerText(network)}</span>
+          </Space>
+          {!writable && network && <Tag color="orange">只读访问</Tag>}
+        </div>
         <Tabs
           activeKey={tab}
           onChange={setTab}
@@ -366,35 +405,57 @@ export default function NetworkDetail() {
             { key: 'nodes', label: '网关', children: nodesTable },
             { key: 'routes', label: '路由', children: routesTable },
             { key: 'acl', label: 'ACL 规则', children: aclTable },
-            { key: 'peerings', label: '互联网络', children: <NetworkPeerings network={id} /> },
-            ...(admin
-              ? [{ key: 'config', label: '配置', children: <NetworkConfigForm network={id} /> }]
-              : []),
+            { key: 'pending', label: '待上线', children: pendingTable },
+            {
+              key: 'config',
+              label: '配置',
+              children: <NetworkConfigForm network={id} readOnly={!writable} />,
+            },
+            {
+              key: 'members',
+              label: '成员',
+              children: (
+                <NetworkMembers
+                  network={id}
+                  writable={writable}
+                  ownerUsername={network?.owner_username}
+                />
+              ),
+            },
           ]}
         />
       </Card>
 
-      <TrustModal
-        network={id}
-        vnetOptions={routes.map((r) => r.vnet_cidr)}
-        open={trustOpen}
-        onClose={() => setTrustOpen(false)}
-        onDone={() => void load()}
-      />
-      <AddRuleModal network={id} open={addOpen} onClose={() => setAddOpen(false)} onDone={() => void load()} />
-      <EnrollCommandModal
-        open={enrollOpen}
-        network={id}
-        onClose={() => setEnrollOpen(false)}
-        onCreated={() => void load()}
-      />
-      <NodeConfigDrawer
-        network={id}
-        node={drawerNode}
-        open={drawerNode !== null}
-        onClose={() => setDrawerNode(null)}
-        onSaved={() => void load()}
-      />
+      {writable && (
+        <>
+          <TrustModal
+            network={id}
+            vnetOptions={routes.map((r) => r.vnet_cidr)}
+            open={trustOpen}
+            onClose={() => setTrustOpen(false)}
+            onDone={() => void load()}
+          />
+          <AddRuleModal
+            network={id}
+            open={addOpen}
+            onClose={() => setAddOpen(false)}
+            onDone={() => void load()}
+          />
+          <EnrollCommandModal
+            open={enrollOpen}
+            network={id}
+            onClose={() => setEnrollOpen(false)}
+            onCreated={() => void load()}
+          />
+          <NodeConfigDrawer
+            network={id}
+            node={drawerNode}
+            open={drawerNode !== null}
+            onClose={() => setDrawerNode(null)}
+            onSaved={() => void load()}
+          />
+        </>
+      )}
     </>
   )
 }

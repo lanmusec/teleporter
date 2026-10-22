@@ -47,6 +47,5 @@ echo
 echo "控制面已启动。"
 echo "  tcenter PeerID : $PEER"
 echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
-echo "  管理 API     : http://127.0.0.1:8090（控制台经 nginx /v1 同源代理）"
 echo "  指标         : http://127.0.0.1:9101/metrics"
 echo "  网关接入     : tcenter_endpoints 指向 <本机公网IP>:4001/udp/.../p2p/$PEER"

@@ -2,15 +2,15 @@ import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { canOperate } from '../auth-utils'
+import { canWriteNetwork, isSystemAdmin } from '../auth-utils'
 import EnrollCommandModal from '../components/EnrollCommandModal'
-import type { Token } from '../types'
+import type { Network, Token } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
 
 export default function Tokens() {
-  const { role } = useAuth()
-  const writable = canOperate(role)
+  const { user } = useAuth()
   const [tokens, setTokens] = useState<Token[]>([])
+  const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
   const [createOpen, setCreateOpen] = useState(false)
   const [loading, setLoading] = useState(true)
@@ -18,8 +18,12 @@ export default function Tokens() {
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const toks = await api<{ tokens: Token[] }>('/v1/tokens')
+      const [toks, nets] = await Promise.all([
+        api<{ tokens: Token[] }>('/v1/tokens'),
+        api<{ networks: Network[] }>('/v1/networks'),
+      ])
       setTokens(toks.tokens ?? [])
+      setNetworks(nets.networks ?? [])
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -32,8 +36,14 @@ export default function Tokens() {
     void load()
   }, [load])
 
-  const openCreate = () => {
-    setCreateOpen(true)
+  const writableNetworks = networks.filter(canWriteNetwork)
+  const canCreate = writableNetworks.length > 0
+
+  // 令牌只可按所属网络权限吊销；无法解析归属时仅系统管理员可尝试。
+  const canRevoke = (r: Token): boolean => {
+    if (!r.network) return isSystemAdmin(user)
+    const net = networks.find((n) => n.id === r.network)
+    return net ? canWriteNetwork(net) : isSystemAdmin(user)
   }
 
   const revoke = async (id: string) => {
@@ -52,12 +62,21 @@ export default function Tokens() {
         令牌
       </Typography.Title>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
+      {!loading && !canCreate && (
+        <Alert
+          type="info"
+          showIcon
+          message="只读访问：你可以查看令牌列表，但不能创建或吊销令牌。"
+          description="创建/吊销令牌需要是网络所有者或系统管理员。"
+          style={{ marginBottom: 16 }}
+        />
+      )}
       <Card
         size="small"
         title="接入令牌"
         extra={
-          writable ? (
-            <Button type="primary" size="small" onClick={openCreate}>
+          canCreate ? (
+            <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
               生成令牌
             </Button>
           ) : undefined
@@ -137,7 +156,7 @@ export default function Tokens() {
               key: 'ops',
               align: 'right',
               render: (_, r) =>
-                writable ? (
+                canRevoke(r) ? (
                   <Popconfirm
                     title={`吊销令牌 ${shortId(r.id, 12)}？（已入网节点不受影响）`}
                     okText="吊销"
@@ -155,9 +174,10 @@ export default function Tokens() {
       </Card>
       <div className="kicker" style={{ marginTop: 12 }}>
         网关首启配置 <code>enroll_token: "tp-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
+        成员可查看其可见网络的令牌，创建与吊销仅限所有者/系统管理员。
       </div>
 
-      {writable && (
+      {canCreate && (
         <EnrollCommandModal
           open={createOpen}
           onClose={() => setCreateOpen(false)}

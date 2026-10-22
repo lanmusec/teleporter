@@ -12,60 +12,23 @@ tcenter:
   store:
     # 留空则使用内存存储（仅开发调试；重启丢注册）
     dsn: postgres://teleporter:teleporter@127.0.0.1:5432/teleporter?sslmode=disable
-  # —— 部署模式与认证（控制台）——
-  # private（默认）：单团队、关闭自助注册，主管理员通过 API 建号。
-  # saas：开放注册（需 SMTP + public_base_url），团队即租户。
-  deployment_mode: private
-  # public_base_url: https://console.example.com   # 邮件链接基址（saas 启用 SMTP 时必填且须 https）
+  # —— 私有部署认证 ——
+  # 只支持本地用户名/密码。首启必须提供管理员密码来源；之后由管理员在控制台
+  # 创建账号并分配全局角色 admin/user。没有自助注册、邀请、邮件找回、OIDC 或 MFA。
   admin_user: admin
-  # admin_email: ops@example.com     # 可选：首启种子邮箱（置 email_verified=true）
-  # platform_admin_users: [admin]    # 仅 users 表为空的首启种子；之后用 CLI/平台 API
-  # platform_stepup_secret: "..."     # 平台 step-up Cookie 的 HMAC 共享密钥（hex 或 base64，≥16 字节）
-  #                                   # HA 多实例必须配置相同值；留空则每实例随机生成（仅适合单实例）
-  # —— T4-C1 共享会话/限流/OIDC flow（多实例 HA）——
+  # admin_password: "changeme"        # 明文（开发用）；与 hash 二选一
+  # admin_password_hash: "$2a$10$.."  # bcrypt（推荐）；生成：htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
+  # admin_cookie_secure: true         # 置于 nginx TLS 之后时开启
+  # —— 共享会话/限流（多实例 HA）——
   # 默认 memory（单实例，重启需重新登录）。HA 配置 redis（所有实例共享同一
-  # Redis/PG，且 platform_stepup_secret 一致）；redis 不可用时认证 fail-closed
-  # （503 storage_unavailable），绝不回退内存。Redis 仅存 sha256(token) 等
-  # 运行态键，须部署在内网并启用认证/TLS，禁止公网暴露。
+  # Redis/PG）；redis 不可用时认证 fail-closed（503 storage_unavailable），
+  # 绝不回退内存。Redis 仅存 sha256(token) 等运行态键，须部署在内网并启用
+  # 认证/TLS，禁止公网暴露。
   # session_backend: redis
   # redis:
   #   addr: 127.0.0.1:6379
   #   password: ""
   #   db: 0
   #   tls: false
-  # admin_password: "changeme"        # 明文（开发用）；与 hash 二选一
-  # admin_password_hash: "$2a$10$.."  # bcrypt（推荐）；生成：htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
-  # admin_cookie_secure: true         # 置于 nginx TLS 之后时开启
-  # —— SMTP（saas 注册/验证必需；未配置则注册关闭）——
-  # smtp:
-  #   host: smtp.example.com
-  #   port: 587
-  #   user: no-reply@example.com
-  #   pass: "smtp-password"
-  #   from: no-reply@example.com
-  # —— saas 中继配置（仅作首启种子；之后平台 API/DB 权威，重启不覆盖；private 请勿设置）——
-  # relay_config:
-  #   region: cn-east
-  #   max_reservations: 4096
-  #   circuit_duration_sec: 120
-  #   circuit_data_bytes: 134217728
-  # —— 可选：OIDC / 企业 IdP 登录（saas/private 均可）——
-  # 启用后 GET /v1/auth/methods 暴露 oidc；回调地址须与控制台同源
-  # （https://console.example.com/v1/auth/oidc/callback，由 nginx 反代到 tcenter）。
-  # issuer 与 redirect_url 必须为 https（仅开发/测试允许回环 http：
-  # 127.0.0.1/localhost/[::1]）；scopes 始终自动补齐 openid 与 email。
-  # private 默认 auto_provision=false：须先由主管理员建号，再由用户显式绑定；
-  # 开启时自动建号并加入唯一默认团队（default_role，默认 viewer）。
-  # saas 默认 auto_provision=true：自动建号并创建个人团队。
-  # oidc:
-  #   enabled: true
-  #   issuer: https://idp.example.com
-  #   client_id: teleporter
-  #   client_secret: "client-secret"
-  #   redirect_url: https://console.example.com/v1/auth/oidc/callback
-  #   scopes: [openid, email, profile]
-  #   label: 企业登录
-  #   auto_provision: false          # 可选；缺省 saas=true / private=false
-  #   default_role: viewer           # private 自动建号入队角色（admin/operator/viewer）
   log:
     level: info
