@@ -1,0 +1,505 @@
+// Package engine 编排设备身份、中心协议、网关代理与本地 SOCKS5。
+package engine
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/lanmusec/teleporter/client-pc/engine/center"
+	"github.com/lanmusec/teleporter/client-pc/engine/device"
+	"github.com/lanmusec/teleporter/client-pc/engine/gateway"
+	"github.com/lanmusec/teleporter/client-pc/engine/socks5"
+	"github.com/lanmusec/teleporter/client-pc/engine/transport"
+	protocol "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/devicecred"
+)
+
+const (
+	StateLocked       = "locked"
+	StateEnrolling    = "enrolling"
+	StateConnecting   = "connecting"
+	StateOnline       = "online"
+	StateUnauthorized = "unauthorized"
+	StateError        = "error"
+)
+
+const (
+	defaultRenewInterval = 20 * time.Minute
+	minRetryInterval     = 15 * time.Second
+	maxRetryInterval     = 5 * time.Minute
+)
+
+type Settings struct {
+	SocksListen      string
+	PreferredGateway string
+}
+
+type EnrollParams struct {
+	Center     string
+	Username   string
+	Password   string
+	DeviceName string
+	Platform   string
+	// DeviceKey 可选（二进制）：重试绑定时复用已有密钥。
+	DeviceKey crypto.PrivKey
+}
+
+type UnlockParams struct {
+	Center     string
+	DeviceKey  crypto.PrivKey
+	Credential *protocol.DeviceCredential
+}
+
+type NetworkView struct {
+	UID            uint64 `json:"uid"`
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	PolicyRevision uint64 `json:"policy_revision"`
+}
+
+type GatewayView struct {
+	PeerID      string   `json:"peer_id"`
+	NetworkUID  uint64   `json:"network_uid"`
+	Addrs       []string `json:"addrs,omitempty"`
+	RelayAddrs  []string `json:"relay_addrs,omitempty"`
+	EgressCIDRs []string `json:"egress_cidrs,omitempty"`
+	Version     string   `json:"version,omitempty"`
+}
+
+type Status struct {
+	State               string        `json:"state"`
+	SocksAddr           string        `json:"socks_addr,omitempty"`
+	DeviceID            uint64        `json:"device_id,omitempty"`
+	UserID              uint64        `json:"user_id,omitempty"`
+	PeerID              string        `json:"peer_id,omitempty"`
+	CredentialExpiresAt int64         `json:"credential_expires_at,omitempty"`
+	Networks            []NetworkView `json:"networks,omitempty"`
+	Gateways            []GatewayView `json:"gateways,omitempty"`
+	LastError           string        `json:"last_error,omitempty"`
+	TrafficUp           uint64        `json:"traffic_up"`
+	TrafficDown         uint64        `json:"traffic_down"`
+}
+
+type EnrollResult struct {
+	Status          Status `json:"status"`
+	DeviceKey       string `json:"device_key"`        // base64，Electron safeStorage 保存
+	Credential      string `json:"credential"`        // base64 DeviceCredential
+	CenterPublicKey string `json:"center_public_key"` // base64
+}
+
+type Engine struct {
+	log      *slog.Logger
+	settings Settings
+
+	mu            sync.Mutex
+	state         string
+	lastErr       string
+	priv          crypto.PrivKey
+	cred          *protocol.DeviceCredential
+	center        *center.Client
+	nets          []*protocol.NetworkInfo
+	gws           []*protocol.GatewayInfo
+	tr            *transport.Client
+	dialer        *gateway.Dialer
+	socks         *socks5.Server
+	socksAddr     string
+	refreshCancel context.CancelFunc
+	emit          func(event string, data any)
+
+	trafficUp   atomic.Uint64
+	trafficDown atomic.Uint64
+}
+
+func New(settings Settings, log *slog.Logger) (*Engine, error) {
+	if log == nil {
+		return nil, errors.New("engine: logger is required")
+	}
+	if settings.SocksListen == "" {
+		settings.SocksListen = "127.0.0.1:1080"
+	}
+	host, _, err := net.SplitHostPort(settings.SocksListen)
+	if err != nil {
+		return nil, fmt.Errorf("engine: invalid socks listen %q: %w", settings.SocksListen, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return nil, fmt.Errorf("engine: socks listen must bind to loopback, got %q", settings.SocksListen)
+	}
+	return &Engine{log: log, settings: settings, state: StateLocked}, nil
+}
+
+func (e *Engine) SetEmitter(fn func(event string, data any)) {
+	e.mu.Lock()
+	e.emit = fn
+	e.mu.Unlock()
+}
+
+func (e *Engine) emitEvent(event string, data any) {
+	e.mu.Lock()
+	fn := e.emit
+	e.mu.Unlock()
+	if fn != nil {
+		fn(event, data)
+	}
+}
+
+func (e *Engine) setState(state, lastErr string) {
+	e.mu.Lock()
+	e.state = state
+	e.lastErr = lastErr
+	e.mu.Unlock()
+	e.emitEvent("status.changed", e.Status())
+	if lastErr != "" {
+		e.emitEvent("error", map[string]string{"message": lastErr})
+	}
+}
+
+func (e *Engine) Traffic() (up, down uint64) {
+	return e.trafficUp.Load(), e.trafficDown.Load()
+}
+
+func (e *Engine) Status() Status {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	st := Status{
+		State:       e.state,
+		SocksAddr:   e.socksAddr,
+		LastError:   e.lastErr,
+		TrafficUp:   e.trafficUp.Load(),
+		TrafficDown: e.trafficDown.Load(),
+	}
+	if e.priv != nil {
+		if id, err := device.PeerID(e.priv); err == nil {
+			st.PeerID = id.String()
+		}
+	}
+	if e.cred != nil {
+		st.DeviceID = e.cred.DeviceId
+		st.UserID = e.cred.UserId
+		st.CredentialExpiresAt = e.cred.ExpiresAt
+	}
+	for _, n := range e.nets {
+		st.Networks = append(st.Networks, NetworkView{
+			UID: n.Uid, ID: n.Id, Name: n.Name, PolicyRevision: n.PolicyRevision,
+		})
+	}
+	for _, g := range e.gws {
+		pid := peer.ID(g.PeerId).String()
+		st.Gateways = append(st.Gateways, GatewayView{
+			PeerID: pid, NetworkUID: g.NetworkUid, Addrs: g.Addrs,
+			RelayAddrs: g.RelayAddrs, EgressCIDRs: g.EgressCidrs, Version: g.Version,
+		})
+	}
+	return st
+}
+
+func (e *Engine) Enroll(ctx context.Context, p EnrollParams) (*EnrollResult, error) {
+	if p.Center == "" || p.Username == "" || p.Password == "" || p.DeviceName == "" {
+		return nil, &Error{Code: "invalid_request", Message: "center, username, password and device_name are required"}
+	}
+	e.stopSession()
+	e.setState(StateEnrolling, "")
+
+	priv := p.DeviceKey
+	if priv == nil {
+		var err error
+		priv, err = device.Generate()
+		if err != nil {
+			e.setState(StateError, err.Error())
+			return nil, &Error{Code: "internal", Message: err.Error()}
+		}
+	}
+	tr, err := transport.New(priv, e.log)
+	if err != nil {
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	cli, err := center.New(tr.Host(), p.Center, e.log)
+	if err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "invalid_center", Message: err.Error()}
+	}
+	resp, err := cli.Enroll(ctx, center.EnrollParams{
+		Username: p.Username, Password: p.Password, DeviceName: p.DeviceName,
+		Platform: p.Platform, DevicePrivateKey: priv,
+	})
+	if err != nil {
+		tr.Close()
+		code, msg := mapCenterError(err)
+		e.setState(StateError, msg)
+		return nil, &Error{Code: code, Message: msg}
+	}
+	if resp.Credential == nil {
+		tr.Close()
+		e.setState(StateError, "center returned no device credential")
+		return nil, &Error{Code: "internal", Message: "center returned no device credential"}
+	}
+	keyB, err := device.Marshal(priv)
+	if err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	credB, err := devicecred.Encode(resp.Credential)
+	if err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	if err := e.activate(tr, cli, priv, resp.Credential, resp.Networks, resp.Gateways); err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	return &EnrollResult{
+		Status:          e.Status(),
+		DeviceKey:       base64.StdEncoding.EncodeToString(keyB),
+		Credential:      base64.StdEncoding.EncodeToString(credB),
+		CenterPublicKey: base64.StdEncoding.EncodeToString(resp.CenterPublicKey),
+	}, nil
+}
+
+func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*Status, error) {
+	if p.Center == "" || p.DeviceKey == nil || p.Credential == nil {
+		return nil, &Error{Code: "invalid_request", Message: "center, device key and credential are required"}
+	}
+	e.stopSession()
+	e.setState(StateConnecting, "")
+
+	tr, err := transport.New(p.DeviceKey, e.log)
+	if err != nil {
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	cli, err := center.New(tr.Host(), p.Center, e.log)
+	if err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "invalid_center", Message: err.Error()}
+	}
+	resp, err := cli.Refresh(ctx, p.DeviceKey, p.Credential)
+	if err != nil {
+		tr.Close()
+		code, msg := mapCenterError(err)
+		state := StateError
+		if code == "credential_expired" || code == "device_revoked" || code == "unauthorized" {
+			state = StateUnauthorized
+		}
+		e.setState(state, msg)
+		return nil, &Error{Code: code, Message: msg}
+	}
+	if resp.Credential == nil {
+		tr.Close()
+		e.setState(StateError, "center returned no device credential")
+		return nil, &Error{Code: "internal", Message: "center returned no device credential"}
+	}
+	if err := e.activate(tr, cli, p.DeviceKey, resp.Credential, resp.Networks, resp.Gateways); err != nil {
+		tr.Close()
+		e.setState(StateError, err.Error())
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	st := e.Status()
+	return &st, nil
+}
+
+// activate 安装已解锁会话并启动本地 SOCKS5 与凭据续签循环。
+func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.PrivKey, cred *protocol.DeviceCredential, nets []*protocol.NetworkInfo, gws []*protocol.GatewayInfo) error {
+	catalog, err := gateway.NewCatalog(gws, e.settings.PreferredGateway)
+	if err != nil {
+		return err
+	}
+	dialer := gateway.NewDialer(tr, priv, cred, catalog, e.log)
+	counting := &countingDialer{engine: e, inner: dialer}
+	socks, err := socks5.New(counting, e.settings.SocksListen, e.log)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	e.mu.Lock()
+	e.tr = tr
+	e.center = cli
+	e.priv = priv
+	e.cred = cred
+	e.nets = nets
+	e.gws = gws
+	e.dialer = dialer
+	e.socks = socks
+	e.socksAddr = socks.Addr()
+	e.refreshCancel = cancel
+	e.state = StateOnline
+	e.lastErr = ""
+	e.mu.Unlock()
+
+	go func() {
+		if err := socks.Serve(ctx); err != nil {
+			e.log.Warn("local socks server exited", "err", err)
+		}
+	}()
+	go e.refreshLoop(ctx)
+	e.emitEvent("status.changed", e.Status())
+	e.emitEvent("device.changed", e.Status())
+	return nil
+}
+
+func (e *Engine) Refresh(ctx context.Context) (*Status, error) {
+	e.mu.Lock()
+	cli, priv, cred := e.center, e.priv, e.cred
+	e.mu.Unlock()
+	if cli == nil || priv == nil || cred == nil {
+		return nil, &Error{Code: "not_unlocked", Message: "engine is not unlocked"}
+	}
+	resp, err := cli.Refresh(ctx, priv, cred)
+	if err != nil {
+		code, msg := mapCenterError(err)
+		if code == "credential_expired" || code == "device_revoked" || code == "unauthorized" {
+			e.setState(StateUnauthorized, msg)
+		}
+		return nil, &Error{Code: code, Message: msg}
+	}
+	if err := e.applyRefresh(resp); err != nil {
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	st := e.Status()
+	return &st, nil
+}
+
+func (e *Engine) applyRefresh(resp *protocol.RefreshResponse) error {
+	catalog, err := gateway.NewCatalog(resp.Gateways, e.settings.PreferredGateway)
+	if err != nil {
+		return err
+	}
+	e.mu.Lock()
+	e.cred = resp.Credential
+	e.nets = resp.Networks
+	e.gws = resp.Gateways
+	if e.dialer != nil && e.priv != nil {
+		e.dialer.Update(catalog, e.priv, resp.Credential)
+	}
+	e.state = StateOnline
+	e.lastErr = ""
+	e.mu.Unlock()
+	e.emitEvent("device.changed", e.Status())
+	e.emitEvent("status.changed", e.Status())
+	return nil
+}
+
+func (e *Engine) refreshLoop(ctx context.Context) {
+	interval := defaultRenewInterval
+	backoff := minRetryInterval
+	for {
+		t := time.NewTimer(interval)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
+		e.mu.Lock()
+		cli, priv, cred := e.center, e.priv, e.cred
+		e.mu.Unlock()
+		if cli == nil || priv == nil || cred == nil {
+			return
+		}
+		resp, err := cli.Refresh(ctx, priv, cred)
+		if err != nil {
+			code, msg := mapCenterError(err)
+			if code == "credential_expired" || code == "device_revoked" || code == "unauthorized" {
+				e.setState(StateUnauthorized, msg)
+				return
+			}
+			e.log.Warn("credential refresh failed", "err", err, "retry_in", backoff.String())
+			interval = backoff
+			backoff = min(backoff*2, maxRetryInterval)
+			continue
+		}
+		if err := e.applyRefresh(resp); err != nil {
+			e.log.Warn("apply refreshed directory", "err", err)
+			interval = backoff
+			backoff = min(backoff*2, maxRetryInterval)
+			continue
+		}
+		backoff = minRetryInterval
+		interval = time.Duration(resp.RenewIntervalSec) * time.Second
+		if interval <= 0 {
+			interval = defaultRenewInterval
+		}
+	}
+}
+
+func (e *Engine) stopSession() {
+	e.mu.Lock()
+	cancel := e.refreshCancel
+	socks := e.socks
+	tr := e.tr
+	e.refreshCancel = nil
+	e.socks = nil
+	e.tr = nil
+	e.dialer = nil
+	e.center = nil
+	e.cred = nil
+	e.nets = nil
+	e.gws = nil
+	e.socksAddr = ""
+	e.state = StateLocked
+	e.lastErr = ""
+	e.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if socks != nil {
+		_ = socks.Close()
+	}
+	if tr != nil {
+		_ = tr.Close()
+	}
+}
+
+func (e *Engine) Shutdown() {
+	e.stopSession()
+	e.setState("stopped", "")
+}
+
+func mapCenterError(err error) (string, string) {
+	var ce *center.Error
+	if errors.As(err, &ce) {
+		switch ce.Code {
+		case "CODE_INVALID_CREDENTIALS":
+			return "invalid_credentials", "用户名或密码错误"
+		case "CODE_ACCOUNT_LOCKED":
+			return "account_locked", "尝试次数过多，请稍后重试"
+		case "CODE_RATE_LIMITED":
+			return "rate_limited", "请求过于频繁，请稍后重试"
+		case "CODE_DEVICE_CONFLICT":
+			return "device_conflict", "设备已绑定到其他账号"
+		case "CODE_CREDENTIAL_EXPIRED":
+			return "credential_expired", "设备凭据已过期，请重新绑定"
+		case "CODE_DEVICE_REVOKED":
+			return "device_revoked", "设备已被吊销"
+		case "CODE_UNAUTHORIZED":
+			return "unauthorized", "设备未授权或账号已禁用"
+		case "CODE_INVALID_REQUEST":
+			return "invalid_request", ce.Message
+		default:
+			return "center_error", ce.Message
+		}
+	}
+	return "center_unreachable", fmt.Sprintf("无法连接中心：%v", err)
+}
+
+type Error struct {
+	Code    string
+	Message string
+}
+
+func (e *Error) Error() string { return e.Code + ": " + e.Message }
