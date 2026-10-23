@@ -60,6 +60,7 @@ type proxyState struct {
 	idleTimeout time.Duration
 	udpEnabled  bool
 	isDangerous func(net.IP) bool
+	resolve     func(context.Context, string) ([]net.IP, error)
 }
 
 func (s *proxyServer) snapshot() (*proxyState, error) {
@@ -132,6 +133,7 @@ func (s *proxyServer) snapshot() (*proxyState, error) {
 		idleTimeout: idle,
 		udpEnabled:  udp,
 		isDangerous: s.isDangerous,
+		resolve:     resolveTarget,
 	}, nil
 }
 
@@ -250,7 +252,11 @@ func (st *proxyState) authorize(host string, port uint16, protocolName string) (
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	ips, err := resolveTarget(ctx, host)
+	resolve := st.resolve
+	if resolve == nil {
+		resolve = resolveTarget
+	}
+	ips, err := resolve(ctx, host)
 	if err != nil {
 		return nil, protocol.ProxyError_CODE_TARGET_UNREACHABLE, "target resolution failed"
 	}

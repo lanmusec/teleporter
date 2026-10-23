@@ -153,7 +153,7 @@ tgateway:
   listen: [/ip4/$net.0.2/udp/1405$sub/quic-v1]
   identity_key: /tmp/teleporter-netns-hp/gw-$side.key
   tcenter_endpoints: [/ip4/203.0.114.2/udp/14051/quic-v1/p2p/$PID_TCENTER]
-  reachable_subnets: [192.168.$sub.0/24]
+  egress_cidrs: [192.168.$sub.0/24]
 EOF
 done
 ip netns exec ns-ol-b ./bin/tgateway -c "$WORK/tgateway-b.yaml" 2>"$WORK/gw-b.log" &

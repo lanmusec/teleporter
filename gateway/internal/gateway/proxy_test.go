@@ -3,6 +3,7 @@ package gateway
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"net"
@@ -386,4 +387,46 @@ func TestProxyAuthRequiresState(t *testing.T) {
 	env.srv.client = fakeState{}
 	stream := env.open(t)
 	expectProxyError(t, stream, protocol.ProxyError_CODE_INTERNAL)
+}
+
+func TestAuthorizeDomainAndDangerous(t *testing.T) {
+	_, egress, _ := net.ParseCIDR("127.0.0.1/32")
+	_, lan, _ := net.ParseCIDR("10.1.0.0/16")
+	_, lanEgress, _ := net.ParseCIDR("10.0.0.0/8")
+	acl, err := proxyacl.New([]proxyacl.Rule{
+		{ID: 1, DestCIDR: "10.1.2.0/24", Protocol: proxyacl.ProtocolTCP, Ports: "443", Enabled: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolve := func(ctx context.Context, host string) ([]net.IP, error) {
+		if host == "svc.internal" {
+			return []net.IP{net.ParseIP("10.1.2.9")}, nil
+		}
+		if host == "loopback.internal" {
+			return []net.IP{net.ParseIP("127.0.0.1")}, nil
+		}
+		return nil, errors.New("nxdomain")
+	}
+	st := &proxyState{
+		egress: []*net.IPNet{egress, lanEgress}, acl: acl,
+		isDangerous: proxyacl.IsDangerous, resolve: resolve,
+	}
+	ip, code, _ := st.authorize("svc.internal", 443, proxyacl.ProtocolTCP)
+	if code != protocol.ProxyError_CODE_UNSPECIFIED || ip.String() != "10.1.2.9" {
+		t.Fatalf("domain allow = %v, %v", ip, code)
+	}
+	_, code, _ = st.authorize("svc.internal", 80, proxyacl.ProtocolTCP)
+	if code != protocol.ProxyError_CODE_ACL_DENIED {
+		t.Fatalf("port deny = %v", code)
+	}
+	_, code, _ = st.authorize("loopback.internal", 443, proxyacl.ProtocolTCP)
+	if code != protocol.ProxyError_CODE_EGRESS_DENIED {
+		t.Fatalf("dangerous address = %v, want egress denied", code)
+	}
+	_, code, _ = st.authorize("missing.internal", 443, proxyacl.ProtocolTCP)
+	if code != protocol.ProxyError_CODE_TARGET_UNREACHABLE {
+		t.Fatalf("nxdomain = %v", code)
+	}
+	_ = lan
 }

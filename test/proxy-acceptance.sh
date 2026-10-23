@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+# 无 TUN 代理链路验收：真实 tcenter + tgateway + teleporter-engine + 本地 SOCKS5。
+# 覆盖：设备 Enroll、TCP CONNECT（IP 目标）、UDP ASSOCIATE、ACL 拒绝、设备吊销。
+# 依赖：bin/tcenter、bin/tgateway、bin/teleporter-engine、python3、curl、iproute2。
+set -euo pipefail
+
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+WORK=$(mktemp -d /tmp/teleporter-proxy-XXXXXX)
+CENTER_HTTP=28090
+CENTER_P2P=24001
+GATEWAY_P2P=24002
+SOCKS_PORT=21080
+HTTP_TARGET=28099
+UDP_TARGET=28098
+ADMIN_USER=admin
+ADMIN_PASS=tp-proxy-acceptance-$(date +%s)
+PIDS=()
+
+cleanup() {
+  for pid in "${PIDS[@]:-}"; do
+    kill "$pid" 2>/dev/null || true
+  done
+  wait 2>/dev/null || true
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
+die() { printf '失败：%s\n' "$*" >&2; exit 1; }
+log() { printf '\n== %s ==\n' "$*"; }
+
+for bin in tcenter tgateway teleporter-engine; do
+  [ -x "$ROOT/bin/$bin" ] || die "缺少 bin/$bin，请先执行 make build"
+done
+command -v python3 >/dev/null || die "需要 python3"
+
+HOST_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')
+[ -n "$HOST_IP" ] || HOST_IP=$(hostname -I | awk '{print $1}')
+[ -n "$HOST_IP" ] || die "无法确定非回环 IPv4 地址"
+log "使用出口目标 IP $HOST_IP"
+
+TUN_BEFORE=$(ip -o link show type tun 2>/dev/null | wc -l || true)
+
+mkdir -p "$WORK"/{center,gateway}
+
+cat >"$WORK/center/tcenter.yaml" <<EOF
+tcenter:
+  listen:
+    - /ip4/127.0.0.1/tcp/$CENTER_P2P
+  identity_key: $WORK/center/tcenter.key
+  http_listen: 127.0.0.1:$CENTER_HTTP
+  lease_ttl: 30s
+  store: {}
+  admin_user: $ADMIN_USER
+  admin_password: "$ADMIN_PASS"
+  log:
+    level: warn
+EOF
+
+"$ROOT/bin/tcenter" -c "$WORK/center/tcenter.yaml" >"$WORK/center.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 50); do
+  curl -fsS "http://127.0.0.1:$CENTER_HTTP/v1/healthz" >/dev/null 2>&1 && break
+  sleep 0.2
+done
+curl -fsS "http://127.0.0.1:$CENTER_HTTP/v1/healthz" >/dev/null || die "tcenter 未就绪"
+CENTER_ID=$(curl -fsS "http://127.0.0.1:$CENTER_HTTP/v1/healthz" | python3 -c 'import json,sys; print(json.load(sys.stdin)["peer_id"])')
+ORIGIN="http://127.0.0.1:$CENTER_HTTP"
+COOKIE_JAR=$WORK/cookies.txt
+curl -fsS -c "$COOKIE_JAR" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$ADMIN_USER\",\"password\":\"$ADMIN_PASS\"}" \
+  "$ORIGIN/v1/auth/local/login" >/dev/null
+curl -fsS -b "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+  -d '{"id":"proxy-acceptance","name":"Proxy Acceptance"}' "$ORIGIN/v1/networks" >/dev/null
+
+# 网络默认续约 5s，加速网关 Sync（设备吊销验证）。
+curl -fsS -b "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+  -X PUT -d '{"egress_cidrs":null,"renew_interval_sec":5,"proxy_max_streams":64,"proxy_idle_timeout_sec":30,"proxy_udp_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}' \
+  "$ORIGIN/v1/networks/proxy-acceptance/config" >/dev/null
+
+add_acl() {
+  curl -fsS -b "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+    -d "$1" "$ORIGIN/v1/networks/proxy-acceptance/proxy-acl" >/dev/null
+}
+add_acl "{\"dest_cidr\":\"$HOST_IP/32\",\"protocol\":\"tcp\",\"ports\":\"$HTTP_TARGET\",\"enabled\":true}"
+add_acl "{\"dest_cidr\":\"$HOST_IP/32\",\"protocol\":\"udp\",\"ports\":\"$UDP_TARGET\",\"enabled\":true}"
+
+TOKEN_JSON=$(curl -fsS -b "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
+  -d '{"network":"proxy-acceptance","ttl_sec":3600,"uses":1}' "$ORIGIN/v1/tokens")
+TOKEN=$(printf '%s' "$TOKEN_JSON" | python3 -c 'import json,sys; print(json.load(sys.stdin)["plaintext"])')
+[ -n "$TOKEN" ] || die "令牌签发失败"
+
+cat >"$WORK/gateway/tgateway.yaml" <<EOF
+tgateway:
+  enroll_token: "$TOKEN"
+  listen:
+    - /ip4/127.0.0.1/tcp/$GATEWAY_P2P
+  identity_key: $WORK/gateway/tgateway.key
+  tcenter_endpoints:
+    - /ip4/127.0.0.1/tcp/$CENTER_P2P/p2p/$CENTER_ID
+  egress_cidrs:
+    - $HOST_IP/32
+  proxy:
+    max_streams: 64
+    idle_timeout_sec: 30
+    udp_enabled: true
+  state_cache: $WORK/gateway/state.json
+  log:
+    level: info
+EOF
+
+"$ROOT/bin/tgateway" -c "$WORK/gateway/tgateway.yaml" >"$WORK/gateway.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 80); do
+  grep -q 'registered with tcenter' "$WORK/gateway.log" 2>/dev/null && break
+  sleep 0.25
+done
+grep -q 'registered with tcenter' "$WORK/gateway.log" || {
+  tail -30 "$WORK/gateway.log" >&2
+  die "网关未注册"
+}
+
+cat >"$WORK/http_target.py" <<'PY'
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+class H(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b'proxy-ok')
+    def log_message(self, *args):
+        pass
+ThreadingHTTPServer(('0.0.0.0', 28099), H).serve_forever()
+PY
+cat >"$WORK/udp_target.py" <<'PY'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(('0.0.0.0', 28098))
+while True:
+    data, addr = s.recvfrom(65535)
+    s.sendto(b'udp:' + data, addr)
+PY
+python3 "$WORK/http_target.py" >/dev/null 2>&1 &
+PIDS+=($!)
+python3 "$WORK/udp_target.py" >/dev/null 2>&1 &
+PIDS+=($!)
+
+SOCKET=$WORK/engine.sock
+"$ROOT/bin/teleporter-engine" --control "$SOCKET" --socks-listen "127.0.0.1:$SOCKS_PORT" --log-level warn \
+  >"$WORK/engine.log" 2>&1 &
+PIDS+=($!)
+for _ in $(seq 1 50); do
+  [ -S "$SOCKET" ] && break
+  sleep 0.1
+done
+[ -S "$SOCKET" ] || die "engine 控制 socket 未创建"
+
+log "控制通道 Enroll + TCP/UDP/ACL/吊销验收"
+COOKIE_VALUE=$(awk '$6=="tcenter_session" {print "tcenter_session=" $7}' "$COOKIE_JAR")
+[ -n "$COOKIE_VALUE" ] || die "无法读取会话 Cookie"
+COOKIE="$COOKIE_VALUE" ORIGIN="$ORIGIN" CENTER_ID="$CENTER_ID" CENTER_P2P="$CENTER_P2P" \
+ADMIN_USER="$ADMIN_USER" ADMIN_PASS="$ADMIN_PASS" HOST_IP="$HOST_IP" SOCKS_PORT="$SOCKS_PORT" HTTP_TARGET="$HTTP_TARGET" UDP_TARGET="$UDP_TARGET" \
+SOCKET="$SOCKET" WORK="$WORK" python3 - <<'PY'
+import json, os, socket, struct, sys, time, urllib.request
+
+HOST = os.environ['HOST_IP']
+SOCKS = ('127.0.0.1', int(os.environ['SOCKS_PORT']))
+CTRL = os.environ['SOCKET']
+ORIGIN = os.environ['ORIGIN']
+COOKIE = os.environ['COOKIE']
+
+def send(sock, obj):
+    body = json.dumps(obj).encode()
+    sock.sendall(struct.pack('!I', len(body)) + body)
+
+def recv_exact(sock, n):
+    buf = b''
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise EOFError('connection closed')
+        buf += chunk
+    return buf
+
+def recv_msg(sock):
+    n = struct.unpack('!I', recv_exact(sock, 4))[0]
+    return json.loads(recv_exact(sock, n))
+
+def request(sock, req_id, method, params=None):
+    msg = {'id': req_id, 'method': method}
+    if params is not None:
+        msg['params'] = params
+    send(sock, msg)
+    while True:
+        resp = recv_msg(sock)
+        if 'event' in resp:
+            continue
+        if resp.get('id') != req_id:
+            continue
+        if 'error' in resp:
+            raise RuntimeError(f"{method}: {resp['error']}")
+        return resp.get('result')
+
+ctrl = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+for _ in range(50):
+    try:
+        ctrl.connect(CTRL)
+        break
+    except OSError:
+        time.sleep(0.1)
+else:
+    sys.exit('control connect failed')
+
+hello = request(ctrl, 1, 'hello', {'protocol_version': '1.0', 'app_version': 'acceptance', 'nonce': 'n'})
+assert hello['protocol_version'] == '1.0', hello
+center = f"/ip4/127.0.0.1/tcp/{os.environ['CENTER_P2P']}/p2p/{os.environ['CENTER_ID']}"
+result = request(ctrl, 2, 'enroll', {
+    'center': center,
+    'username': os.environ.get('ADMIN_USER', 'admin'),
+    'password': os.environ.get('ADMIN_PASS', ''),
+    'device_name': 'acceptance-pc',
+    'platform': 'linux',
+})
+status = result['status']
+assert status['state'] == 'online', status
+assert status['socks_addr'].endswith(str(os.environ['SOCKS_PORT'])), status
+
+def socks_connect(host, port):
+    t = socket.create_connection(SOCKS, timeout=5)
+    t.sendall(b'\x05\x01\x00')
+    if recv_exact(t, 2) != b'\x05\x00':
+        t.close(); raise RuntimeError('socks greeting failed')
+    t.sendall(b'\x05\x01\x00\x01' + socket.inet_aton(host) + struct.pack('!H', port))
+    rep = recv_exact(t, 10)
+    if rep[1] != 0:
+        t.close(); return None, rep[1]
+    return t, 0
+
+# TCP CONNECT（IP 目标）
+conn, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']))
+assert conn is not None, f'connect rep={rep}'
+conn.sendall(b'GET / HTTP/1.1\r\nHost: acceptance\r\nConnection: close\r\n\r\n')
+data = b''
+while True:
+    chunk = conn.recv(4096)
+    if not chunk:
+        break
+    data += chunk
+conn.close()
+assert b'proxy-ok' in data, data[:200]
+print('TCP CONNECT: ok')
+
+# ACL 拒绝（未授权端口）
+_, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']) + 1)
+assert rep != 0, 'ACL should deny unlisted port'
+print('ACL deny: ok')
+
+# UDP ASSOCIATE（echo）
+ctrl2 = socket.create_connection(SOCKS, timeout=5)
+ctrl2.sendall(b'\x05\x01\x00'); assert recv_exact(ctrl2, 2) == b'\x05\x00'
+ctrl2.sendall(b'\x05\x03\x00\x01' + b'\x00' * 6)
+rep = recv_exact(ctrl2, 10)
+assert rep[1] == 0, rep
+bind = (socket.inet_ntoa(rep[4:8]), struct.unpack('!H', rep[8:10])[0])
+udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+udp.settimeout(5)
+pkt = b'\x00\x00\x00\x01' + socket.inet_aton(HOST) + struct.pack('!H', int(os.environ['UDP_TARGET'])) + b'ping'
+udp.sendto(pkt, bind)
+data, _ = udp.recvfrom(65535)
+assert data[10:] == b'udp:ping', data
+udp.close(); ctrl2.close()
+print('UDP ASSOCIATE: ok')
+
+# 设备吊销：管理员 API 吊销后，网关 Sync 拒绝新连接。
+device_id = status['device_id']
+req = urllib.request.Request(
+    f'{ORIGIN}/v1/devices/{device_id}', method='DELETE',
+    headers={'Cookie': COOKIE, 'Origin': ORIGIN},
+)
+urllib.request.urlopen(req, timeout=5).read()
+time.sleep(8)
+_, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']))
+assert rep != 0, 'revoked device should be rejected'
+print('device revoke: ok')
+ctrl.close()
+PY
+
+TUN_AFTER=$(ip -o link show type tun 2>/dev/null | wc -l || true)
+[ "$TUN_BEFORE" = "$TUN_AFTER" ] || die "验收期间创建了 TUN 设备"
+
+log "通过：TCP/UDP 代理、ACL 拒绝、设备吊销；未使用 TUN"

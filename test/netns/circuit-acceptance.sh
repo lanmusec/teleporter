@@ -106,7 +106,7 @@ tgateway:
   listen: [/ip4/10.12.0.2/udp/14044/quic-v1]
   identity_key: /tmp/teleporter-netns/gw-b.key
   tcenter_endpoints: [/ip4/10.12.0.1/udp/14041/quic-v1/p2p/$PID_TCENTER]
-  reachable_subnets: [192.168.2.0/24]
+  egress_cidrs: [192.168.2.0/24]
 EOF
 ip netns exec ns-ol-b ./bin/tgateway -c "$WORK/tgateway-b.yaml" 2>"$WORK/gw-b.log" &
 PIDS+=($!)
@@ -130,7 +130,7 @@ tgateway:
   listen: [/ip4/10.11.0.2/udp/14043/quic-v1]
   identity_key: /tmp/teleporter-netns/gw-a.key
   tcenter_endpoints: [/ip4/10.11.0.1/udp/14041/quic-v1/p2p/$PID_TCENTER]
-  reachable_subnets: [192.168.1.0/24]
+  egress_cidrs: [192.168.1.0/24]
 EOF
 ip netns exec ns-ol-a ./bin/tgateway -c "$WORK/tgateway-a.yaml" --connect "$B_CIRCUIT" 2>"$WORK/gw-a.log" &
 PIDS+=($!)
