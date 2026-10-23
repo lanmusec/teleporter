@@ -71,3 +71,17 @@ func TestValidateEnrollmentGate(t *testing.T) {
 		t.Fatalf("validate with token = %v, want nil", err)
 	}
 }
+
+func TestExampleConfigLoads(t *testing.T) {
+	path := filepath.Join("..", "..", "..", "deploy", "gateway", "configs", "tgateway.example.yaml")
+	cfg, err := LoadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.EgressCIDRs) == 0 || cfg.Proxy.MaxStreams == 0 || cfg.Proxy.IdleTimeoutSec == 0 {
+		t.Fatalf("example config missing proxy fields: %+v", cfg)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("example config invalid: %v", err)
+	}
+}

@@ -25,8 +25,8 @@ cd teleporter-control-*
 
 - 数据持久化在本目录 `data/`（tcenter/trelay 身份密钥、PG 数据卷）——**升级/迁移请保留该目录**。
 - 端口（默认仅本机绑定，见 docker-compose.yml）：
-  - `4001/udp` tcenter（对公网开放给网关接入）
-  - `4002/udp` trelay（对公网开放给中继兜底）
+  - `4001/udp` tcenter libp2p：网关注册 + PC 客户端 Enroll/Refresh/Discover（对网关与客户端开放）
+  - `4002/udp` trelay：直连失败的代理流兜底（对网关与客户端开放）
   - `127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
 - **HTTPS 证书**：`up.sh` 在 `certs/` 无证书时自动生成**自签证书**
   （`certs/server.crt` + `server.key`，SAN 含本机 IP；可加 `CERT_EXTRA_IPS=<公网IP>`
@@ -44,6 +44,10 @@ cd teleporter-control-*
   网络 owner 可把已有用户加为只读成员。
 - 网关接入：tgateway 的 `tcenter_endpoints` 填 `/ip4/<主机公网IP>/udp/4001/quic-v1/p2p/<PeerID>`
   （`./up.sh` 输出中带完整示例），首次入网需在控制台签发 `enroll_token`。
+- PC 客户端同样通过 `4001/udp` 的 tcenter multiaddr 注册/续签，不调用管理 HTTP API。
+- 网络成员自动获得代理访问；目标必须命中网络“代理 ACL”（目标 CIDR + tcp/udp + 端口，
+  默认拒绝）。设备在控制台“设备”页管理/吊销；PC 客户端使用独立安装包，v1 仅支持能配置
+  SOCKS5/系统代理的应用（不支持 RDP/SMB/VNC/SSH）。
 
 ## 多实例 HA（Redis）
 
@@ -71,6 +75,11 @@ nginx 上游指向全部实例，见仓库 `deploy/README.md` 的 HA 一节。Re
 注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/tcenter.compose.yaml`
 中的人工配置（如 `admin_password_hash`、`admin_cookie_secure`）与 `certs/`（自签或自备
 证书；不在包内，勿删除）；重新解包会覆盖前两个文件（升级前先备份、解包后还原）。
+
+> **0018 迁移为破坏性变更**：升级前必须备份 PostgreSQL。迁移会删除
+> `teleporter_routes`、旧 `teleporter_acl`、节点 `vnets`，把
+> `reachable_subnets` 迁移为 `egress_cidrs`，并新增设备/目标型 ACL。旧 TUN
+> 网关与旧 ACL 不兼容，需升级网关并重建代理 ACL；旧客户端不再可用。
 
 ## 卸载
 
