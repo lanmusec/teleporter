@@ -396,16 +396,16 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer eng2.Shutdown()
-	st, err := eng2.Unlock(context.Background(), engine.UnlockParams{
+	res, err := eng2.Unlock(context.Background(), engine.UnlockParams{
 		Center: center.endpoint(), DeviceKey: priv, Credential: cred,
 	})
 	if err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
-	if st.State != engine.StateOnline || st.SocksAddr == "" {
-		t.Fatalf("unlock status = %+v", st)
+	if res.Status.State != engine.StateOnline || res.Status.SocksAddr == "" || res.Credential == "" {
+		t.Fatalf("unlock result = %+v", res)
 	}
-	socksEcho(t, st.SocksAddr, host, port)
+	socksEcho(t, res.Status.SocksAddr, host, port)
 }
 
 func socksUDPEcho(t *testing.T, proxyAddr, targetHost string, targetPort uint16) {

@@ -37,9 +37,9 @@ jobs:
       - name: Console test/build
         working-directory: center/console
         run: npm ci && npm test && npm run build
-      - name: Electron IPC test/typecheck
+      - name: Electron IPC test/build
         working-directory: client-pc/electron
-        run: npm ci && npm test && npm run typecheck
+        run: npm ci && npm test && npm run typecheck && npm run build
       - name: Vet
         run: make vet
       - name: Layout boundaries

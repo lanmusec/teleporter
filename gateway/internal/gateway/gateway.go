@@ -105,7 +105,12 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 	if cfg.MetricsListen != "" {
 		metricsReg = metrics.NewRegistry()
 	}
-	proxyMetrics := newProxyMetrics(metricsReg)
+	var proxyMetrics *proxyMetrics
+	if metricsReg != nil {
+		proxyMetrics = newProxyMetrics(metricsReg)
+	} else {
+		proxyMetrics = newProxyMetrics(nil)
+	}
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:    cfg.IdentityKey,

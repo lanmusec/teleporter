@@ -187,11 +187,11 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 		}
 		rctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 		defer cancel()
-		st, err := s.engine.Unlock(rctx, engine.UnlockParams{Center: p.Center, DeviceKey: priv, Credential: cred})
+		res, err := s.engine.Unlock(rctx, engine.UnlockParams{Center: p.Center, DeviceKey: priv, Credential: cred})
 		if err != nil {
 			return nil, toRPCError(err), false
 		}
-		return st, nil, false
+		return res, nil, false
 
 	case "enroll":
 		var p enrollParams
@@ -208,6 +208,9 @@ func (s *Server) dispatch(ctx context.Context, method string, raw json.RawMessag
 			return nil, toRPCError(err), false
 		}
 		return st, nil, false
+
+	case "lock":
+		return s.engine.Lock(), nil, false
 
 	case "status":
 		return s.engine.Status(), nil, false

@@ -90,6 +90,11 @@ type Status struct {
 	TrafficDown         uint64        `json:"traffic_down"`
 }
 
+type UnlockResult struct {
+	Status     Status `json:"status"`
+	Credential string `json:"credential"`
+}
+
 type EnrollResult struct {
 	Status          Status `json:"status"`
 	DeviceKey       string `json:"device_key"`        // base64，Electron safeStorage 保存
@@ -142,6 +147,17 @@ func (e *Engine) SetEmitter(fn func(event string, data any)) {
 	e.mu.Lock()
 	e.emit = fn
 	e.mu.Unlock()
+}
+
+func (e *Engine) emitCredential(cred *protocol.DeviceCredential) {
+	raw, err := devicecred.Encode(cred)
+	if err != nil {
+		e.log.Warn("encode refreshed credential", "err", err)
+		return
+	}
+	e.emitEvent("credential.updated", map[string]string{
+		"credential": base64.StdEncoding.EncodeToString(raw),
+	})
 }
 
 func (e *Engine) emitEvent(event string, data any) {
@@ -270,7 +286,7 @@ func (e *Engine) Enroll(ctx context.Context, p EnrollParams) (*EnrollResult, err
 	}, nil
 }
 
-func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*Status, error) {
+func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*UnlockResult, error) {
 	if p.Center == "" || p.DeviceKey == nil || p.Credential == nil {
 		return nil, &Error{Code: "invalid_request", Message: "center, device key and credential are required"}
 	}
@@ -309,8 +325,14 @@ func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*Status, error) {
 		e.setState(StateError, err.Error())
 		return nil, &Error{Code: "internal", Message: err.Error()}
 	}
-	st := e.Status()
-	return &st, nil
+	credB, err := devicecred.Encode(resp.Credential)
+	if err != nil {
+		return nil, &Error{Code: "internal", Message: err.Error()}
+	}
+	return &UnlockResult{
+		Status:     e.Status(),
+		Credential: base64.StdEncoding.EncodeToString(credB),
+	}, nil
 }
 
 // activate 安装已解锁会话并启动本地 SOCKS5 与凭据续签循环。
@@ -347,6 +369,7 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 		}
 	}()
 	go e.refreshLoop(ctx)
+	e.emitCredential(cred)
 	e.emitEvent("status.changed", e.Status())
 	e.emitEvent("device.changed", e.Status())
 	return nil
@@ -389,6 +412,7 @@ func (e *Engine) applyRefresh(resp *protocol.RefreshResponse) error {
 	e.state = StateOnline
 	e.lastErr = ""
 	e.mu.Unlock()
+	e.emitCredential(resp.Credential)
 	e.emitEvent("device.changed", e.Status())
 	e.emitEvent("status.changed", e.Status())
 	return nil
@@ -463,6 +487,12 @@ func (e *Engine) stopSession() {
 	if tr != nil {
 		_ = tr.Close()
 	}
+}
+
+func (e *Engine) Lock() Status {
+	e.stopSession()
+	e.setState(StateLocked, "")
+	return e.Status()
 }
 
 func (e *Engine) Shutdown() {
