@@ -157,9 +157,14 @@ func (e *ProxyError) Error() string {
 // ProxyCode 供本地 SOCKS5 服务映射到 REP。
 func (e *ProxyError) ProxyCode() protocol.ProxyError_Code { return e.Code }
 
+type transportClient interface {
+	Connect(ctx context.Context, id peer.ID, addrs []string) error
+	OpenStream(ctx context.Context, id peer.ID, protocolID string) (network.Stream, error)
+}
+
 // Dialer 持有设备凭据与网关目录；更新时整体替换（刷新/发现）。
 type Dialer struct {
-	transport *transport.Client
+	transport transportClient
 	log       *slog.Logger
 
 	mu      sync.RWMutex

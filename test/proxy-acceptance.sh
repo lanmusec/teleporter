@@ -123,6 +123,13 @@ cat >"$WORK/http_target.py" <<'PY'
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 class H(BaseHTTPRequestHandler):
     def do_GET(self):
+        if self.path == '/payload':
+            data = b'x' * (4 << 20)
+            self.send_response(200)
+            self.send_header('Content-Length', str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'proxy-ok')
@@ -260,6 +267,21 @@ conn.close()
 assert b'proxy-ok' in data, data[:200]
 print('TCP CONNECT: ok')
 
+# 本机吞吐基线（4 MiB 下载；非正式基准，仅记录链路边界）。
+conn, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']))
+assert conn is not None, f'bench connect rep={rep}'
+started = time.time()
+conn.sendall(b'GET /payload HTTP/1.1\r\nHost: bench\r\nConnection: close\r\n\r\n')
+total = 0
+while True:
+    chunk = conn.recv(65536)
+    if not chunk:
+        break
+    total += len(chunk)
+conn.close()
+elapsed = max(time.time() - started, 0.001)
+print(f'tcp throughput: {total * 8 / elapsed / 1e6:.1f} Mbps ({total} bytes)')
+
 # ACL 拒绝（未授权端口）
 _, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']) + 1)
 assert rep != 0, 'ACL should deny unlisted port'
@@ -278,6 +300,20 @@ pkt = b'\x00\x00\x00\x01' + socket.inet_aton(HOST) + struct.pack('!H', int(os.en
 udp.sendto(pkt, bind)
 data, _ = udp.recvfrom(65535)
 assert data[10:] == b'udp:ping', data
+latencies = []
+received = 0
+for i in range(50):
+    payload = f'p{i}'.encode()
+    pkt = b'\x00\x00\x00\x01' + socket.inet_aton(HOST) + struct.pack('!H', int(os.environ['UDP_TARGET'])) + payload
+    t0 = time.time()
+    udp.sendto(pkt, bind)
+    data, _ = udp.recvfrom(65535)
+    latencies.append((time.time() - t0) * 1000)
+    if data[10:] == b'udp:' + payload:
+        received += 1
+latencies.sort()
+print(f'udp echo: {received}/50, p50={latencies[len(latencies)//2]:.2f} ms')
+assert received == 50, f'udp loss: {50 - received}/50'
 udp.close(); ctrl2.close()
 print('UDP ASSOCIATE: ok')
 
