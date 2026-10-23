@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -109,6 +110,7 @@ type Engine struct {
 	settings Settings
 
 	mu            sync.Mutex
+	emitMu        sync.RWMutex
 	state         string
 	lastErr       string
 	priv          crypto.PrivKey
@@ -144,13 +146,15 @@ func New(settings Settings, log *slog.Logger) (*Engine, error) {
 	if ip == nil || !ip.IsLoopback() {
 		return nil, fmt.Errorf("engine: socks listen must bind to loopback, got %q", settings.SocksListen)
 	}
-	return &Engine{log: log, settings: settings, state: StateLocked, udpEnabled: !settings.DisableUDP}, nil
+	e := &Engine{settings: settings, state: StateLocked, udpEnabled: !settings.DisableUDP}
+	e.log = slog.New(&eventLogHandler{inner: log.Handler(), engine: e})
+	return e, nil
 }
 
 func (e *Engine) SetEmitter(fn func(event string, data any)) {
-	e.mu.Lock()
+	e.emitMu.Lock()
 	e.emit = fn
-	e.mu.Unlock()
+	e.emitMu.Unlock()
 }
 
 func (e *Engine) emitCredential(cred *protocol.DeviceCredential) {
@@ -165,12 +169,54 @@ func (e *Engine) emitCredential(cred *protocol.DeviceCredential) {
 }
 
 func (e *Engine) emitEvent(event string, data any) {
-	e.mu.Lock()
+	e.emitMu.RLock()
 	fn := e.emit
-	e.mu.Unlock()
+	e.emitMu.RUnlock()
 	if fn != nil {
 		fn(event, data)
 	}
+}
+
+// eventLogHandler 将 engine 日志写入本地 stderr，同时作为 log 事件发送给控制通道。
+type eventLogHandler struct {
+	inner  slog.Handler
+	engine *Engine
+}
+
+func (h *eventLogHandler) Enabled(ctx context.Context, level slog.Level) bool {
+	return h.inner.Enabled(ctx, level)
+}
+
+func (h *eventLogHandler) Handle(ctx context.Context, r slog.Record) error {
+	if err := h.inner.Handle(ctx, r); err != nil {
+		return err
+	}
+	at := r.Time
+	if at.IsZero() {
+		at = time.Now()
+	}
+	var b strings.Builder
+	b.WriteString(r.Message)
+	r.Attrs(func(a slog.Attr) bool {
+		b.WriteString(" ")
+		b.WriteString(a.Key)
+		b.WriteString("=")
+		b.WriteString(a.Value.String())
+		return true
+	})
+	h.engine.emitEvent("log", map[string]any{
+		"at": at.UnixMilli(), "source": "engine",
+		"level": strings.ToLower(r.Level.String()), "message": b.String(),
+	})
+	return nil
+}
+
+func (h *eventLogHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &eventLogHandler{inner: h.inner.WithAttrs(attrs), engine: h.engine}
+}
+
+func (h *eventLogHandler) WithGroup(name string) slog.Handler {
+	return &eventLogHandler{inner: h.inner.WithGroup(name), engine: h.engine}
 }
 
 func (e *Engine) setState(state, lastErr string) {

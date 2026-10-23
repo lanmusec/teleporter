@@ -321,6 +321,14 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	}
 	_ = readResponse(t, reader, 1)
 
+	// hello 之后再次 hello 且协议版本不匹配应拒绝。
+	if err := writer.WriteRequest(10, "hello", map[string]string{"protocol_version": "0.0"}); err != nil {
+		t.Fatal(err)
+	}
+	if code := readErrorCode(t, reader, 10); code != "version_mismatch" {
+		t.Fatalf("version mismatch code = %q", code)
+	}
+
 	enrollParams, _ := json.Marshal(map[string]string{
 		"center": center.endpoint(), "username": "alice", "password": "pw",
 		"device_name": "pc", "platform": "linux",

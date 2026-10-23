@@ -361,6 +361,14 @@ export class EngineManager {
       if (status?.state) this.setStatus(status)
       return
     }
+    if (event.event === 'log') {
+      const entry = event.data as LogEntry
+      if (entry?.at) {
+        this.recordLog(entry)
+      }
+      this.onEvent?.(event)
+      return
+    }
     if (event.event === 'error') {
       const message = (event.data as { message?: string } | null)?.message ?? 'engine error'
       this.setStatus({ ...this.status, last_error: message })
@@ -385,14 +393,22 @@ export class EngineManager {
       if (line) {
         const level = /level=(ERROR|WARN)/.exec(line)?.[1]?.toLowerCase() ?? 'info'
         this.addLog(source, level, line)
-        this.onEvent?.({ event: 'log', data: this.logs[this.logs.length - 1] })
       }
       idx = this.stderrBuffer.indexOf('\n')
     }
   }
 
   private addLog(source: 'engine' | 'app', level: string, message: string): void {
-    this.logs.push({ at: Date.now(), source, level, message })
+    this.recordLog({ at: Date.now(), source, level, message })
+  }
+
+  private recordLog(entry: LogEntry): void {
+    this.logs.push({
+      at: entry.at || Date.now(),
+      source: entry.source === 'app' ? 'app' : 'engine',
+      level: entry.level || 'info',
+      message: entry.message || '',
+    })
     if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS)
   }
 

@@ -287,6 +287,68 @@ _, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']) + 1)
 assert rep != 0, 'ACL should deny unlisted port'
 print('ACL deny: ok')
 
+# 出口 CIDR 拒绝（目标在 ACL 之外且不属于网关 egress）。
+_, rep = socks_connect('192.0.2.1', 80)
+assert rep != 0, 'egress CIDR should deny outside target'
+print('egress deny: ok')
+
+# 并发下载：8 条代理流，验证并发与聚合吞吐。
+import threading
+results = []
+lock = threading.Lock()
+
+def fetch_once():
+    c, r = socks_connect(HOST, int(os.environ['HTTP_TARGET']))
+    if c is None:
+        with lock:
+            results.append(None)
+        return
+    c.sendall(b'GET /payload HTTP/1.1\r\nHost: bench\r\nConnection: close\r\n\r\n')
+    n = 0
+    while True:
+        chunk = c.recv(65536)
+        if not chunk:
+            break
+        n += len(chunk)
+    c.close()
+    with lock:
+        results.append(n)
+
+started = time.time()
+threads = [threading.Thread(target=fetch_once) for _ in range(8)]
+for th in threads: th.start()
+for th in threads: th.join()
+elapsed = max(time.time() - started, 0.001)
+assert all(n and n > 4 << 20 for n in results), results
+print(f'concurrent 8x4MiB: {sum(results) * 8 / elapsed / 1e6:.1f} Mbps')
+
+# 域名目标（可选：依赖外部 DNS；解析到本机出口时验证网关 DNS + 逐 IP ACL）。
+domain = f'{HOST}.nip.io'
+try:
+    resolved = {ai[4][0] for ai in socket.getaddrinfo(domain, None, socket.AF_INET)}
+except OSError:
+    resolved = set()
+if HOST in resolved:
+    t = socket.create_connection(SOCKS, timeout=5)
+    t.sendall(b'\x05\x01\x00')
+    assert recv_exact(t, 2) == b'\x05\x00'
+    host_b = domain.encode()
+    t.sendall(b'\x05\x01\x00\x03' + bytes([len(host_b)]) + host_b + struct.pack('!H', int(os.environ['HTTP_TARGET'])))
+    rep = recv_exact(t, 10)
+    assert rep[1] == 0, rep
+    t.sendall(b'GET / HTTP/1.1\r\nHost: acceptance\r\nConnection: close\r\n\r\n')
+    body = b''
+    while True:
+        chunk = t.recv(4096)
+        if not chunk:
+            break
+        body += chunk
+    t.close()
+    assert b'proxy-ok' in body, body[:120]
+    print('domain DNS: ok')
+else:
+    print('domain DNS: skipped (nickname did not resolve to test host)')
+
 # UDP ASSOCIATE（echo）
 ctrl2 = socket.create_connection(SOCKS, timeout=5)
 ctrl2.sendall(b'\x05\x01\x00'); assert recv_exact(ctrl2, 2) == b'\x05\x00'

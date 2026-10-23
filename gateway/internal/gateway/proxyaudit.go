@@ -17,6 +17,9 @@ type proxyMetrics struct {
 	bytes         *prometheus.CounterVec
 	denials       *prometheus.CounterVec
 	udpPackets    *prometheus.CounterVec
+	udpActive     prometheus.Gauge
+	udpTotal      *prometheus.CounterVec
+	duration      *prometheus.HistogramVec
 	auditReported prometheus.Counter
 	auditDropped  prometheus.Counter
 }
@@ -33,13 +36,23 @@ func newProxyMetrics(reg prometheus.Registerer) *proxyMetrics {
 			Name: "tgateway_proxy_denials_total", Help: "Proxy denials by reason."}, []string{"reason"}),
 		udpPackets: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tgateway_proxy_udp_packets_total", Help: "Proxy UDP packets by direction."}, []string{"direction"}),
+		udpActive: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_proxy_udp_associations_active", Help: "Active proxy UDP associations."}),
+		udpTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_proxy_udp_associations_total", Help: "Proxy UDP associations opened."}, []string{"result"}),
+		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "tgateway_proxy_connection_duration_seconds",
+			Help:    "Proxy connection/association duration by protocol and path.",
+			Buckets: []float64{0.001, 0.01, 0.1, 0.5, 1, 5, 30, 120, 600},
+		}, []string{"protocol", "via"}),
 		auditReported: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tgateway_proxy_audit_reported_total", Help: "Proxy audit events accepted by tcenter."}),
 		auditDropped: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tgateway_proxy_audit_dropped_total", Help: "Proxy audit events dropped or failed to report."}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.active, m.connections, m.bytes, m.denials, m.udpPackets, m.auditReported, m.auditDropped)
+		reg.MustRegister(m.active, m.connections, m.bytes, m.denials, m.udpPackets,
+			m.udpActive, m.udpTotal, m.duration, m.auditReported, m.auditDropped)
 	}
 	return m
 }
@@ -79,6 +92,10 @@ func (s *proxyServer) auditOpen(remote peer.ID, networkUID uint64, claims *devic
 	}
 	s.metrics.active.WithLabelValues(t.protocol).Inc()
 	s.metrics.connections.WithLabelValues(t.protocol, "allowed").Inc()
+	if t.protocol == "udp" {
+		s.metrics.udpActive.Inc()
+		s.metrics.udpTotal.WithLabelValues("allowed").Inc()
+	}
 	s.log.Info("proxy connect",
 		"peer", remote.String(),
 		"user_id", userID,
@@ -100,8 +117,12 @@ func (s *proxyServer) auditClose(remote peer.ID, networkUID uint64, claims *devi
 		userID = claims.UserID
 	}
 	s.metrics.active.WithLabelValues(t.protocol).Dec()
+	if t.protocol == "udp" {
+		s.metrics.udpActive.Dec()
+	}
 	s.metrics.bytes.WithLabelValues(t.protocol, "up").Add(float64(up))
 	s.metrics.bytes.WithLabelValues(t.protocol, "down").Add(float64(down))
+	s.metrics.duration.WithLabelValues(t.protocol, via).Observe(time.Since(started).Seconds())
 	duration := time.Since(started)
 	s.log.Info("proxy close",
 		"peer", remote.String(),
