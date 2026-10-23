@@ -346,7 +346,11 @@ func TestRegisterAndListRelays(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rc, err := cli.RegisterRelay(ctx)
+	publicAddr := "/ip4/198.51.100.10/udp/4002/quic-v1"
+	rc, err := cli.RegisterRelay(ctx, []string{
+		publicAddr,
+		"/ip4/127.0.0.1/udp/4002/quic-v1",
+	})
 	if err != nil {
 		t.Fatalf("register relay: %v", err)
 	}
@@ -361,8 +365,17 @@ func TestRegisterAndListRelays(t *testing.T) {
 		t.Fatalf("relays = %+v", relays)
 	}
 	r := relays[0]
-	if peer.ID(r.PeerId) != node.Host.ID() || r.Region != "test" || r.MaxReservations != 7 || len(r.Addrs) == 0 {
-		t.Fatalf("relay = %+v（region/配额应来自中心配置）", r)
+	if peer.ID(r.PeerId) != node.Host.ID() || r.Region != "test" || r.MaxReservations != 7 || len(r.Addrs) != 1 {
+		t.Fatalf("relay = %+v（loopback 地址应被过滤）", r)
+	}
+	if r.Addrs[0] != publicAddr {
+		t.Fatalf("relay addrs = %v, want only %s", r.Addrs, publicAddr)
+	}
+
+	_, err = cli.RegisterRelay(ctx, []string{"/ip4/127.0.0.1/udp/4002/quic-v1"})
+	var loopErr *regclient.RegistryError
+	if !errors.As(err, &loopErr) || loopErr.Code != "bad_request" {
+		t.Fatalf("register relay with loopback-only addrs: err = %v, want bad_request", err)
 	}
 
 	_, err = cli.Call(ctx, &protocol.Request{Kind: &protocol.Request_RegisterRelay{
@@ -378,7 +391,7 @@ func TestRelayLeaseSweep(t *testing.T) {
 	env := newTestEnv(t, 200*time.Millisecond)
 	cli, _ := newTestClient(t, env)
 	ctx := context.Background()
-	if _, err := cli.RegisterRelay(ctx); err != nil {
+	if _, err := cli.RegisterRelay(ctx, []string{"/ip4/198.51.100.11/udp/4002/quic-v1"}); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, 3*time.Second, func() bool {

@@ -6,6 +6,11 @@ trelay:
   tcenter_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenterPlaceholder
   register_interval: 30s
+  # 对外通告地址：NAT/云 EIP 场景显式填写公网可达地址（支持 /ip4、/ip6、/dns4）。
+  # 留空时上报监听地址中的非 loopback 地址；无可用地址则启动失败。
+  # announce_addrs:
+  #   - /ip4/203.0.113.10/udp/4001/quic-v1
+  #   - /dns4/relay.example.com/udp/4001/quic-v1
   # region 与配额（max_reservations、电路限额）由中心配置下发（控制台
   # PUT /v1/relays/config），本地仅保留资源类参数：
   limits:

@@ -3,11 +3,13 @@ package relay
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
 	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/config"
@@ -29,8 +31,11 @@ type Config struct {
 	PrivateNetworkKey string          `yaml:"private_network_key"`
 	TcenterEndpoints  []string        `yaml:"tcenter_endpoints"`
 	RegisterInterval  config.Duration `yaml:"register_interval"`
-	Limits            LimitsConfig    `yaml:"limits"`
-	Log               config.Log      `yaml:"log"`
+	// AnnounceAddrs 是显式对外通告地址（NAT/云 EIP 场景填写公网地址）。
+	// 设置后原样上报；留空则上报监听地址中的非 loopback 地址。
+	AnnounceAddrs []string     `yaml:"announce_addrs"`
+	Limits        LimitsConfig `yaml:"limits"`
+	Log           config.Log   `yaml:"log"`
 }
 
 type file struct {
@@ -68,6 +73,15 @@ func (c *Config) Validate() error {
 	if len(c.TcenterEndpoints) == 0 {
 		return errors.New("tcenter_endpoints: at least one endpoint is required")
 	}
+	for _, s := range c.AnnounceAddrs {
+		addr, err := ma.NewMultiaddr(s)
+		if err != nil {
+			return fmt.Errorf("announce_addrs: invalid multiaddr %q: %w", s, err)
+		}
+		if !p2p.IsAdvertisableAddr(addr) {
+			return fmt.Errorf("announce_addrs: %q is loopback or unspecified; configure the public address", s)
+		}
+	}
 	if c.RegisterInterval.D() <= 0 {
 		return errors.New("register_interval: must be positive")
 	}
@@ -83,6 +97,31 @@ func (c *Config) Validate() error {
 	return nil
 }
 
+// advertisedAddrs 返回对外通告地址：显式 announce_addrs 优先；否则从监听地址
+// 中剔除 loopback/unspecified。无可用地址时报错，避免向中心上报不可达地址。
+func advertisedAddrs(cfg *Config, hostAddrs []ma.Multiaddr) ([]string, error) {
+	if len(cfg.AnnounceAddrs) > 0 {
+		return append([]string(nil), cfg.AnnounceAddrs...), nil
+	}
+	seen := make(map[string]struct{}, len(hostAddrs))
+	out := make([]string, 0, len(hostAddrs))
+	for _, addr := range hostAddrs {
+		if !p2p.IsAdvertisableAddr(addr) {
+			continue
+		}
+		s := addr.String()
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("no non-loopback address to advertise; set announce_addrs to the public address")
+	}
+	return out, nil
+}
+
 func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) error {
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:   cfg.IdentityKey,
@@ -95,9 +134,14 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer node.Close()
 
+	adv, err := advertisedAddrs(cfg, node.Host.Addrs())
+	if err != nil {
+		return err
+	}
 	log.Info("trelay host ready",
 		"peer_id", node.Host.ID().String(),
 		"addrs", node.AddrStrings(),
+		"announce_addrs", adv,
 	)
 
 	if err := node.DialAndPing(ctx, log, connect); err != nil {
@@ -110,7 +154,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err != nil {
 		return err
 	}
-	rc, err := firstRegister(ctx, client, log)
+	rc, err := firstRegister(ctx, client, cfg, node, log)
 	if err != nil {
 		return err
 	}
@@ -129,7 +173,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 
 	log.Info("trelay relay service ready", "region", rc.Region, "max_reservations", rc.MaxReservations)
 
-	go registerLoop(ctx, client, cfg, rc, log)
+	go registerLoop(ctx, client, cfg, node, rc, log)
 
 	<-ctx.Done()
 	log.Info("trelay shutting down")
@@ -137,10 +181,14 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 }
 
 // firstRegister 阻塞直至首次登记成功或 ctx 结束。
-func firstRegister(ctx context.Context, client *regclient.Client, log *slog.Logger) (*protocol.NodeConfig, error) {
+func firstRegister(ctx context.Context, client *regclient.Client, cfg *Config, node *p2p.Node, log *slog.Logger) (*protocol.NodeConfig, error) {
 	backoff := time.Second
 	for ctx.Err() == nil {
-		rc, err := client.RegisterRelay(ctx)
+		addrs, err := advertisedAddrs(cfg, node.Host.Addrs())
+		if err != nil {
+			return nil, err
+		}
+		rc, err := client.RegisterRelay(ctx, addrs)
 		if err == nil {
 			return rc, nil
 		}
@@ -176,7 +224,7 @@ func newRelayService(h host.Host, rc *protocol.NodeConfig, lim LimitsConfig) (*r
 // registerLoop 周期向注册中心登记（登记即续期；失败退避重试），
 // 并响应中心配置变更：region 由中心存储即时生效（登记值），
 // 配额（预留/电路限额）作用于 relay 服务构造参数 → 变更提示重启。
-func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, first *protocol.NodeConfig, log *slog.Logger) {
+func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, node *p2p.Node, first *protocol.NodeConfig, log *slog.Logger) {
 	current := first
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -186,7 +234,16 @@ func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, fi
 		case <-time.After(cfg.RegisterInterval.D()):
 		}
 
-		rc, err := client.RegisterRelay(ctx)
+		addrs, aerr := advertisedAddrs(cfg, node.Host.Addrs())
+		if aerr != nil {
+			log.Warn("relay advertise addrs unavailable", "err", aerr, "retry_in", backoff.String())
+			if !sleepCtx(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		rc, err := client.RegisterRelay(ctx, addrs)
 		if err != nil {
 			log.Warn("relay register failed", "err", err, "retry_in", backoff.String())
 			if !sleepCtx(ctx, backoff) {

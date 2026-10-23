@@ -21,6 +21,7 @@ import (
 
 	"github.com/lanmusec/teleporter/center/internal/store"
 	"github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/p2p"
 )
 
 type Options struct {
@@ -500,10 +501,19 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 	if len(req.Addrs) == 0 {
 		return errResp("bad_request", "addrs is required")
 	}
+	advertisable := make([]string, 0, len(req.Addrs))
 	for _, a := range req.Addrs {
-		if _, err := ma.NewMultiaddr(a); err != nil {
+		addr, err := ma.NewMultiaddr(a)
+		if err != nil {
 			return errResp("bad_request", fmt.Sprintf("invalid addr %q: %v", a, err))
 		}
+		if !p2p.IsAdvertisableAddr(addr) {
+			continue
+		}
+		advertisable = append(advertisable, a)
+	}
+	if len(advertisable) == 0 {
+		return errResp("bad_request", "addrs: at least one non-loopback address is required")
 	}
 
 	// region 与配额由中心配置填写（登记职责收敛为上报可达地址）
@@ -514,7 +524,7 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 	}
 	rec := store.Relay{
 		PeerID:          remote.String(),
-		Addrs:           req.Addrs,
+		Addrs:           advertisable,
 		Region:          rc.Region,
 		MaxReservations: rc.MaxReservations,
 		LastSeen:        time.Now(),
@@ -527,7 +537,7 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 		"peer", remote.String(),
 		"region", rc.Region,
 		"max_reservations", rc.MaxReservations,
-		"addrs", len(req.Addrs),
+		"addrs", len(advertisable),
 	)
 
 	rev, err := s.store.Revision(ctx)

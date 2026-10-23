@@ -331,13 +331,16 @@ func (c *Client) renewInterval() time.Duration {
 	return c.renewEvery
 }
 
-// RegisterRelay 上报可达地址（region/配额由中心配置，不再自报），
-// 返回中心下发的中继业务配置。
-func (c *Client) RegisterRelay(ctx context.Context) (*protocol.NodeConfig, error) {
+// RegisterRelay 上报对外可达地址（region/配额由中心配置，不再自报），
+// 返回中心下发的中继业务配置。addrs 由调用方筛选后的通告地址。
+func (c *Client) RegisterRelay(ctx context.Context, addrs []string) (*protocol.NodeConfig, error) {
+	if len(addrs) == 0 {
+		return nil, errors.New("regclient: relay addrs is required")
+	}
 	req := &protocol.Request{
 		Kind: &protocol.Request_RegisterRelay{RegisterRelay: &protocol.RegisterRelayReq{
 			PeerId: []byte(c.host.ID()),
-			Addrs:  p2p.AddrStrings(c.host.Addrs()),
+			Addrs:  append([]string(nil), addrs...),
 		}},
 	}
 	resp, err := c.Call(ctx, req)

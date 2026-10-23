@@ -22,6 +22,9 @@ PC 客户端 ──libp2p──> tcenter（设备注册/续签/发现 + ACL/撤�
 
 v1 不需要也不应暴露 tcenter 的 8090 管理 HTTP API（nginx 同源反代 `/v1`）。
 
+> 云主机还需在安全组/防火墙放行 UDP 4001（tcenter）与 UDP 4002（trelay）。仅放行
+> TCP 443 时控制台可以打开，但网关/PC 客户端无法注册，也无法使用中继。
+
 ## 控制面（tcenter + PostgreSQL + trelay + 控制台，docker compose）
 
 ```bash
@@ -34,6 +37,22 @@ sudo deploy/up.sh
 - **管理入口只有控制台**：tcenter HTTP API 仅在 compose 网络内监听，由 nginx
   同源反代 `/v1`；8090 不对主机/公网暴露。没有对外 API、API Token 或 Bearer 鉴权。
 - PC 客户端通过 tcenter libp2p（4001）注册/续签，不调用管理 HTTP API。
+
+### 中继公网地址
+
+云主机/EIP 或 NAT 后的 trelay 无法从网卡取得公网 IP，需要在
+`configs/trelay.compose.yaml.tpl`（重新运行 `up.sh` 会据此渲染）或已生成的
+`data/trelay.yaml` 中显式配置：
+
+```yaml
+trelay:
+  announce_addrs:
+    - /ip4/203.0.113.10/udp/4002/quic-v1
+```
+
+支持 `/ip4`、`/ip6` 和 `/dns4`；配置后原样上报。留空时只上报监听地址中的非
+loopback 地址，全部为 loopback 则启动失败。中心在登记时也会过滤 loopback，
+不会再把 127 地址写入中继列表。
 
 ## 账号、网络与设备
 
