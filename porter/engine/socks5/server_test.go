@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -78,7 +80,12 @@ func (e *codedError) ProxyCode() protocol.ProxyError_Code { return e.code }
 
 func startServer(t *testing.T, d Dialer) *Server {
 	t.Helper()
-	srv, err := New(d, "127.0.0.1:0", slog.New(slog.NewTextHandler(io.Discard, nil)))
+	return startServerWithLogger(t, d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+}
+
+func startServerWithLogger(t *testing.T, d Dialer, logger *slog.Logger) *Server {
+	t.Helper()
+	srv, err := New(d, "127.0.0.1:0", logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,6 +152,49 @@ func TestSOCKS5ConnectEcho(t *testing.T) {
 	}
 	if string(buf) != "ping" {
 		t.Fatalf("echo = %q", buf)
+	}
+}
+
+type syncBuffer struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
+}
+
+func TestSOCKS5ConnectLogsAccess(t *testing.T) {
+	out := &syncBuffer{}
+	srv := startServerWithLogger(t, &fakeDialer{}, slog.New(slog.NewTextHandler(out, nil)))
+	conn, err := net.Dial("tcp", srv.Addr())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	greeting(t, conn)
+	if rep := connectRequest(t, conn, "example.com", 443); rep != proxyproto.SOCKS5RepSuccess {
+		t.Fatalf("reply = %#x", rep)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		line := out.String()
+		if strings.Contains(line, "level=INFO") && strings.Contains(line, `msg="socks5 connect"`) &&
+			strings.Contains(line, "target=example.com:443") {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("connect log missing: %q", line)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 

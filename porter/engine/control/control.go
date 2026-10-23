@@ -43,19 +43,45 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	return s.ServeConn(ctx, conn)
 }
 
+type engineEvent struct {
+	name string
+	data any
+}
+
+// eventQueueSize 限制事件积压；队列满时丢弃，避免控制面阻塞数据面。
+const eventQueueSize = 256
+
+func (s *Server) writeEvents(ctx context.Context, writer *rpc.Writer, events <-chan engineEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev := <-events:
+			if err := writer.WriteEvent(ev.name, ev.data); err != nil {
+				s.log.Debug("control event write failed", "event", ev.name, "err", err)
+				return
+			}
+		}
+	}
+}
+
 func (s *Server) ServeConn(ctx context.Context, conn net.Conn) error {
 	defer conn.Close()
 	writer := rpc.NewWriter(conn)
 	reader := rpc.NewReader(conn)
+
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	events := make(chan engineEvent, eventQueueSize)
+	go s.writeEvents(ctx, writer, events)
 	s.engine.SetEmitter(func(event string, data any) {
-		if err := writer.WriteEvent(event, data); err != nil {
-			s.log.Debug("control event write failed", "event", event, "err", err)
+		select {
+		case events <- engineEvent{name: event, data: data}:
+		default:
 		}
 	})
 	defer s.engine.SetEmitter(nil)
 
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
 	helloCh := make(chan struct{})
 	var helloOnce sync.Once
 	go s.trafficLoop(ctx, helloCh, writer)

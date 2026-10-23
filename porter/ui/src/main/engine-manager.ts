@@ -39,6 +39,7 @@ interface EnrollResponse {
 
 const MAX_LOGS = 500
 const MAX_RESTARTS = 5
+const SLOG_LINE = /^time=\S+ level=(DEBUG|INFO|WARN|ERROR) msg=/
 
 export class EngineManager {
   private child: ChildProcess | null = null
@@ -392,7 +393,10 @@ export class EngineManager {
       this.stderrBuffer = this.stderrBuffer.slice(idx + 1)
       if (line) {
         const level = /level=(ERROR|WARN)/.exec(line)?.[1]?.toLowerCase() ?? 'info'
-        this.addLog(source, level, line)
+        // RPC 连接期间 engine 的 slog 日志已经作为事件上报，不再从 stderr 重复合成。
+        if (!(source === 'engine' && this.rpc?.connected && SLOG_LINE.test(line))) {
+          this.addLog(source, level, line)
+        }
       }
       idx = this.stderrBuffer.indexOf('\n')
     }

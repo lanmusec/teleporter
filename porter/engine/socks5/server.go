@@ -183,9 +183,10 @@ func readAddr(r io.Reader, atyp byte) (string, error) {
 func (s *Server) handleConnect(conn net.Conn, br *bufio.Reader, host string, port uint16) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	target := net.JoinHostPort(host, strconv.Itoa(int(port)))
 	stream, err := s.dialer.DialTCP(ctx, host, port)
 	if err != nil {
-		s.log.Debug("socks5 connect failed", "target", net.JoinHostPort(host, strconv.Itoa(int(port))), "err", err)
+		s.log.Warn("socks5 connect failed", "target", target, "err", err)
 		_ = writeReply(conn, replyFor(err))
 		return
 	}
@@ -193,6 +194,7 @@ func (s *Server) handleConnect(conn net.Conn, br *bufio.Reader, host string, por
 	if err := writeReply(conn, proxyproto.SOCKS5RepSuccess); err != nil {
 		return
 	}
+	s.log.Info("socks5 connect", "target", target)
 	done := make(chan struct{}, 2)
 	go func() { _, _ = io.Copy(stream, br); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(conn, stream); done <- struct{}{} }()
@@ -211,7 +213,7 @@ func (s *Server) handleUDP(conn net.Conn, br *bufio.Reader) {
 	defer udpConn.Close()
 	assoc, err := s.dialer.OpenUDP(context.Background())
 	if err != nil {
-		s.log.Debug("socks5 udp associate failed", "err", err)
+		s.log.Warn("socks5 udp associate failed", "err", err)
 		_ = writeReply(conn, replyFor(err))
 		return
 	}
@@ -219,6 +221,7 @@ func (s *Server) handleUDP(conn net.Conn, br *bufio.Reader) {
 		assoc.Close()
 		return
 	}
+	s.log.Info("socks5 udp associate")
 
 	var (
 		mu         sync.Mutex
