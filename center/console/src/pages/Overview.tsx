@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Alert, Button, Spin, Table } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
@@ -41,6 +42,7 @@ function Metric({
 }
 
 export default function Overview() {
+  const { t } = useTranslation()
   const [networks, setNetworks] = useState<Network[]>([])
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [relays, setRelays] = useState<Relay[]>([])
@@ -101,26 +103,30 @@ export default function Overview() {
       <PageHeader
         hero
         eyebrow="Control plane / private fabric"
-        title="私有网络，清晰可见。"
-        description="组网、网关与中继的实时状态。创建组网、签发令牌，或进入某个网络查看网关出口与代理 ACL。"
+        title={t('overview.title')}
+        description={t('overview.description')}
         actions={
           <Button type="primary" onClick={() => setCreateOpen(true)}>
-            创建组网
+            {t('overview.createNetwork')}
           </Button>
         }
       />
 
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
 
-      <Spin spinning={loading} tip="同步控制面状态…">
+      <Spin spinning={loading} tip={t('overview.syncing')}>
         <section className="topology-panel">
           <div className="topology-panel__head">
             <div>
               <div className="eyebrow">Signal path</div>
               <div className="panel-note">
                 {networks.length === 0
-                  ? '还没有组网。先创建网络，再为网关签发入网令牌。'
-                  : `${networks.length} 个组网 · ${nodes.length} 个网关 · ${relays.length} 个中继`}
+                  ? t('overview.noNetworksHint')
+                  : t('overview.summary', {
+                      networks: networks.length,
+                      gateways: nodes.length,
+                      relays: relays.length,
+                    })}
               </div>
             </div>
             <span className={`status-pill ${networks.length > 0 ? 'is-ok' : 'is-warn'}`}>
@@ -140,35 +146,39 @@ export default function Overview() {
         </section>
 
         <div className="metric-grid">
-          <Metric label="组网 / networks" value={networks.length} note="你当前可见的组网" />
           <Metric
-            label="在线网关 / gateways"
-            value={online}
-            suffix={`/ ${nodes.length}`}
-            note="最近心跳 ≤ 60s"
+            label={t('overview.networksLabel')}
+            value={networks.length}
+            note={t('overview.networksNote')}
           />
           <Metric
-            label="中继 / relays"
+            label={t('overview.onlineGatewaysLabel')}
+            value={online}
+            suffix={`/ ${nodes.length}`}
+            note={t('overview.onlineGatewaysNote')}
+          />
+          <Metric
+            label={t('overview.relaysLabel')}
             value={onlineRelays}
             suffix={`/ ${relays.length}`}
             note="Circuit Relay v2"
           />
           <Metric
-            label="待上线 / pending"
+            label={t('overview.pendingLabel')}
             value={pendingCount}
-            note="已入网，尚未注册"
+            note={t('overview.pendingNote')}
             warn={pendingCount > 0}
           />
           <Metric
-            label="待重启 / restart"
+            label={t('overview.restartLabel')}
             value={restartPending}
-            note="配置已下发，等待重启"
+            note={t('overview.restartNote')}
             warn={restartPending > 0}
           />
           <Metric
-            label="代理 ACL / rules"
+            label={t('overview.aclLabel')}
             value={aclCount}
-            note="目标型规则 · 默认拒绝"
+            note={t('overview.aclNote')}
           />
         </div>
 
@@ -176,8 +186,8 @@ export default function Overview() {
           <section className="panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">控制面状态</h2>
-                <p className="panel-note">tcenter 是唯一的控制路径；所有组网从这里下发。</p>
+                <h2 className="panel-title">{t('overview.controlPanelTitle')}</h2>
+                <p className="panel-note">{t('overview.controlPanelNote')}</p>
               </div>
             </div>
             <div className="panel-body">
@@ -210,7 +220,7 @@ export default function Overview() {
                 </div>
                 <div className="status-row">
                   <span className="status-row__label">Isolation</span>
-                  <span className="status-row__value">单租户 · 网络之间不可路由</span>
+                  <span className="status-row__value">{t('overview.isolation')}</span>
                 </div>
               </div>
             </div>
@@ -219,8 +229,8 @@ export default function Overview() {
           <section className="panel">
             <div className="panel-head">
               <div>
-                <h2 className="panel-title">常用操作</h2>
-                <p className="panel-note">当前账号可执行的下一步。</p>
+                <h2 className="panel-title">{t('overview.quickTitle')}</h2>
+                <p className="panel-note">{t('overview.quickNote')}</p>
               </div>
             </div>
             <div className="panel-body">
@@ -231,19 +241,19 @@ export default function Overview() {
                   onClick={() => setCreateOpen(true)}
                   style={{ border: 0, background: 'transparent', cursor: 'pointer', width: '100%' }}
                 >
-                  <span>创建组网</span>
+                  <span>{t('overview.quickCreate')}</span>
                   <span>＋</span>
                 </button>
                 <Link className="quick-link" to="/networks">
-                  <span>组网列表</span>
+                  <span>{t('overview.quickNetworks')}</span>
                   <span>→</span>
                 </Link>
                 <Link className="quick-link" to="/tokens">
-                  <span>签发入网令牌</span>
+                  <span>{t('overview.quickTokens')}</span>
                   <span>→</span>
                 </Link>
                 <Link className="quick-link" to="/relays">
-                  <span>查看中继状态</span>
+                  <span>{t('overview.quickRelays')}</span>
                   <span>→</span>
                 </Link>
               </div>
@@ -254,21 +264,21 @@ export default function Overview() {
         <section className="panel">
           <div className="panel-head">
             <div>
-              <h2 className="panel-title">组网一览</h2>
-              <p className="panel-note">按你的访问权限显示。只读成员不能修改网络资源。</p>
+              <h2 className="panel-title">{t('overview.networksOverviewTitle')}</h2>
+              <p className="panel-note">{t('overview.networksOverviewNote')}</p>
             </div>
             <Link to="/networks" className="quick-link" style={{ padding: 0 }}>
-              <span className="eyebrow">全部组网</span>
+              <span className="eyebrow">{t('overview.allNetworks')}</span>
               <span>→</span>
             </Link>
           </div>
           <div className="panel-body panel-body--flush">
             {networks.length === 0 ? (
               <div className="empty-state">
-                <strong>还没有组网</strong>
-                <span>创建第一个组网，再签发入网令牌，让网关接入这条私有通路。</span>
+                <strong>{t('overview.emptyTitle')}</strong>
+                <span>{t('overview.emptyDesc')}</span>
                 <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-                  创建组网
+                  {t('overview.createNetwork')}
                 </Button>
               </div>
             ) : (
@@ -280,28 +290,28 @@ export default function Overview() {
                 dataSource={networks}
                 columns={[
                   {
-                    title: 'ID',
+                    title: t('common.id'),
                     dataIndex: 'id',
                     render: (v: string) => <span className="mono">{v}</span>,
                   },
-                  { title: '名称', dataIndex: 'name' },
+                  { title: t('common.name'), dataIndex: 'name' },
                   {
-                    title: '所有者',
+                    title: t('common.owner'),
                     key: 'owner',
                     render: (_, r) => <span className="kicker">{ownerText(r)}</span>,
                   },
                   {
-                    title: '我的权限',
+                    title: t('common.myAccess'),
                     key: 'access',
                     render: (_, r) => <AccessTag access={r.access} />,
                   },
                   {
-                    title: '网关',
+                    title: t('common.gateways'),
                     dataIndex: 'nodes',
                     render: (v: number) => <span className="mono">{v}</span>,
                   },
                   {
-                    title: '创建时间',
+                    title: t('common.createdAt'),
                     dataIndex: 'created_at',
                     render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
                   },
@@ -311,7 +321,7 @@ export default function Overview() {
                     align: 'right',
                     render: (_, r) => (
                       <Link to={`/networks/${enc(r.id)}`} className="quick-link" style={{ padding: 0 }}>
-                        <span>查看</span>
+                        <span>{t('common.view')}</span>
                         <span>→</span>
                       </Link>
                     ),

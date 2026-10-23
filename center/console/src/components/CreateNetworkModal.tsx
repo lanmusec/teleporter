@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Alert, Form, Input, Modal, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 
 interface Props {
@@ -16,6 +17,7 @@ interface Fields {
 const ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 
 export default function CreateNetworkModal({ open, onClose, onCreated }: Props) {
+  const { t } = useTranslation()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -29,7 +31,7 @@ export default function CreateNetworkModal({ open, onClose, onCreated }: Props) 
         method: 'POST',
         body: JSON.stringify({ id: v.id, name: v.name || v.id }),
       })
-      message.success(`组网 ${v.id} 已创建`)
+      message.success(t('createNetwork.created', { id: v.id }))
       onCreated()
       onClose()
     } catch (e) {
@@ -41,32 +43,32 @@ export default function CreateNetworkModal({ open, onClose, onCreated }: Props) 
 
   return (
     <Modal
-      title="创建组网"
+      title={t('createNetwork.title')}
       open={open}
       onOk={() => void submit()}
       confirmLoading={busy}
       onCancel={onClose}
-      okText="创建"
-      cancelText="取消"
+      okText={t('common.create')}
+      cancelText={t('common.cancel')}
       destroyOnHidden
     >
       <p className="kicker" style={{ marginTop: 0 }}>
-        创建后你将自动成为该网络的所有者，可管理成员、网关、路由、ACL 与配置。
+        {t('createNetwork.note')}
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" requiredMark={false} preserve={false}>
         <Form.Item
-          label="组网 ID（slug，小写字母/数字/-/_）"
+          label={t('createNetwork.idLabel')}
           name="id"
           rules={[
-            { required: true, message: '请输入组网 ID' },
-            { pattern: ID_RE, message: '格式不合规：^[a-z0-9][a-z0-9_-]{0,31}$' },
+            { required: true, message: t('createNetwork.idRequired') },
+            { pattern: ID_RE, message: t('createNetwork.idPattern') },
           ]}
         >
           <Input placeholder="net-c" />
         </Form.Item>
-        <Form.Item label="名称" name="name">
-          <Input placeholder="厂区 C（缺省与 ID 相同）" />
+        <Form.Item label={t('common.name')} name="name">
+          <Input placeholder={t('createNetwork.namePlaceholder')} />
         </Form.Item>
       </Form>
     </Modal>

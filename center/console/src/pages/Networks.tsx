@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { Alert, Button, Popconfirm, Table, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import { canWriteNetwork } from '../auth-utils'
 import AccessTag from '../components/AccessTag'
@@ -16,10 +17,12 @@ function ownerText(n: Network): string {
 }
 
 export default function Networks() {
+  const { t } = useTranslation()
   const [networks, setNetworks] = useState<Network[]>([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
-  const [createOpen, setCreateOpen] = useState(false)
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [createOpen, setCreateOpen] = useState(() => searchParams.get('create') === '1')
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -38,10 +41,19 @@ export default function Networks() {
     void load()
   }, [load])
 
+  const closeCreate = () => {
+    setCreateOpen(false)
+    if (searchParams.has('create')) {
+      const next = new URLSearchParams(searchParams)
+      next.delete('create')
+      setSearchParams(next, { replace: true })
+    }
+  }
+
   const del = async (id: string) => {
     try {
       await api(`/v1/networks/${enc(id)}`, { method: 'DELETE' })
-      message.success(`已删除组网 ${id}`)
+      message.success(t('networks.deleted', { id }))
       void load()
     } catch (e) {
       message.error((e as Error).message)
@@ -52,11 +64,11 @@ export default function Networks() {
     <div className="page">
       <PageHeader
         eyebrow="Network fabric"
-        title="组网"
-        description="创建、查看与删除私有组网。任何已登录用户都可以创建组网并成为所有者。"
+        title={t('networks.title')}
+        description={t('networks.description')}
         actions={
           <Button type="primary" onClick={() => setCreateOpen(true)}>
-            创建组网
+            {t('networks.create')}
           </Button>
         }
       />
@@ -66,8 +78,8 @@ export default function Networks() {
       <section className="panel">
         <div className="panel-head">
           <div>
-            <h2 className="panel-title">可访问的组网</h2>
-            <p className="panel-note">只读成员只能查看网络资源；写操作需要 owner 或系统管理员。</p>
+            <h2 className="panel-title">{t('networks.listTitle')}</h2>
+            <p className="panel-note">{t('networks.listNote')}</p>
           </div>
         </div>
         <div className="panel-body panel-body--flush">
@@ -81,38 +93,38 @@ export default function Networks() {
             locale={{
               emptyText: (
                 <div className="empty-state">
-                  <strong>还没有组网</strong>
-                  <span>创建第一个组网，再签发入网令牌，让网关接入这条私有通路。</span>
+                  <strong>{t('networks.emptyTitle')}</strong>
+                  <span>{t('networks.emptyDesc')}</span>
                   <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-                    创建组网
+                    {t('networks.create')}
                   </Button>
                 </div>
               ),
             }}
             columns={[
               {
-                title: 'ID',
+                title: t('common.id'),
                 dataIndex: 'id',
                 render: (v: string) => <span className="mono">{v}</span>,
               },
-              { title: '名称', dataIndex: 'name' },
+              { title: t('common.name'), dataIndex: 'name' },
               {
-                title: '所有者',
+                title: t('common.owner'),
                 key: 'owner',
                 render: (_, r) => <span className="kicker">{ownerText(r)}</span>,
               },
               {
-                title: '我的权限',
+                title: t('common.myAccess'),
                 key: 'access',
                 render: (_, r) => <AccessTag access={r.access} />,
               },
               {
-                title: '网关',
+                title: t('common.gateways'),
                 dataIndex: 'nodes',
                 render: (v: number) => <span className="mono">{v}</span>,
               },
               {
-                title: '创建时间',
+                title: t('common.createdAt'),
                 dataIndex: 'created_at',
                 render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
               },
@@ -122,17 +134,17 @@ export default function Networks() {
                 align: 'right',
                 render: (_, r) => (
                   <>
-                    <Link to={`/networks/${enc(r.id)}`}>查看</Link>
+                    <Link to={`/networks/${enc(r.id)}`}>{t('common.view')}</Link>
                     {canWriteNetwork(r) && (
                       <Popconfirm
-                        title={`删除组网 ${r.id}？`}
-                        description="删除后不可恢复。"
-                        okText="删除"
-                        cancelText="取消"
+                        title={t('networks.deleteConfirmTitle', { id: r.id })}
+                        description={t('networks.deleteConfirmDesc')}
+                        okText={t('common.delete')}
+                        cancelText={t('common.cancel')}
                         onConfirm={() => void del(r.id)}
                       >
                         <Button type="link" size="small" danger style={{ marginLeft: 8 }}>
-                          删除
+                          {t('common.delete')}
                         </Button>
                       </Popconfirm>
                     )}
@@ -146,7 +158,7 @@ export default function Networks() {
 
       <CreateNetworkModal
         open={createOpen}
-        onClose={() => setCreateOpen(false)}
+        onClose={closeCreate}
         onCreated={() => void load()}
       />
     </div>

@@ -12,6 +12,7 @@ import {
   Typography,
   message,
 } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import PageHeader from '../components/PageHeader'
 import { useAuth } from '../auth'
@@ -27,6 +28,7 @@ interface ConfigFields {
 }
 
 export default function Relays() {
+  const { t } = useTranslation()
   const { user } = useAuth()
   // 中继列表对所有登录用户可见；配置仅系统管理员可改。
   const canConfig = isSystemAdmin(user)
@@ -77,7 +79,7 @@ export default function Relays() {
     setBusy(true)
     try {
       await api('/v1/relays/config', { method: 'PUT', body: JSON.stringify(v) })
-      message.success('中继配置已保存：region 随下次登记生效；配额变更需重启 trelay')
+      message.success(t('relays.saved'))
       setCfgOpen(false)
       void load()
     } catch (e) {
@@ -91,17 +93,17 @@ export default function Relays() {
     <>
       <PageHeader
         eyebrow="Relay / circuit v2"
-        title="中继"
-        description="中继为打洞失败的连接提供兜底路径。登记即续期，超过租约会自动摘除。"
+        title={t('relays.title')}
+        description={t('relays.description')}
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Card
         size="small"
-        title="中继节点"
+        title={t('relays.cardTitle')}
         extra={
           canConfig ? (
             <Button size="small" onClick={() => void openConfig()}>
-              中继配置
+              {t('relays.configButton')}
             </Button>
           ) : undefined
         }
@@ -113,24 +115,27 @@ export default function Relays() {
           pagination={false}
           loading={loading}
           dataSource={relays}
-          locale={{ emptyText: <div className="kicker">暂无中继登记</div> }}
+          locale={{ emptyText: <div className="kicker">{t('relays.empty')}</div> }}
           columns={[
             {
               title: 'PeerID',
               dataIndex: 'peer_id',
               render: (v: string) => (
-                <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+                <Typography.Text
+                  className="mono"
+                  copyable={{ text: v, tooltips: [t('common.copy'), t('common.copied')] }}
+                >
                   {shortId(v, 18)}
                 </Typography.Text>
               ),
             },
             {
-              title: '区域',
+              title: t('relays.region'),
               dataIndex: 'region',
-              render: (v: string) => v || <span className="kicker">—</span>,
+              render: (v: string) => v || <span className="kicker">{t('common.none')}</span>,
             },
             {
-              title: '地址',
+              title: t('relays.addrs'),
               dataIndex: 'addrs',
               render: (v: string[] | null) =>
                 v && v.length ? (
@@ -142,12 +147,12 @@ export default function Relays() {
                     ))}
                   </>
                 ) : (
-                  <span className="kicker">—</span>
+                  <span className="kicker">{t('common.none')}</span>
                 ),
             },
-            { title: '最大预留', dataIndex: 'max_reservations' },
+            { title: t('relays.maxReservations'), dataIndex: 'max_reservations' },
             {
-              title: '最近登记',
+              title: t('relays.lastSeen'),
               dataIndex: 'last_seen',
               render: (v: string) => <span className="kicker">{relTime(v)}</span>,
             },
@@ -155,26 +160,24 @@ export default function Relays() {
         />
       </Card>
       <div className="kicker" style={{ marginTop: 12 }}>
-        来源 GET /v1/relays（登记即续期，超租约自动摘除）。
-        {canConfig
-          ? ' region 与配额由中心下发（中继配置），trelay 登记仅上报可达地址。'
-          : ' 中继配置仅系统管理员可修改。'}
-        {health && <span> 控制面版本 {health.version}</span>}
+        {t('relays.footerSource')}
+        {canConfig ? t('relays.footerAdmin') : t('relays.footerReadOnly')}
+        {health && <span>{t('relays.footerVersion', { version: health.version })}</span>}
       </div>
 
       {canConfig && (
         <Drawer
-        title="中继配置（全局）"
+        title={t('relays.drawerTitle')}
         width={460}
         open={cfgOpen}
         onClose={() => setCfgOpen(false)}
         footer={
           <div style={{ textAlign: 'right' }}>
             <Button onClick={() => setCfgOpen(false)} style={{ marginRight: 8 }}>
-              取消
+              {t('common.cancel')}
             </Button>
             <Button type="primary" loading={busy} onClick={() => void saveConfig()}>
-              保存
+              {t('common.save')}
             </Button>
           </div>
         }
@@ -183,19 +186,23 @@ export default function Relays() {
           type="info"
           showIcon
           style={{ marginBottom: 16 }}
-          message="region 变更随下次登记生效（发现侧即读中心值）；预留/电路配额变更需重启 trelay 生效。"
+          message={t('relays.alert')}
         />
         <Form form={form} layout="vertical" requiredMark={false} initialValues={cfg ?? undefined}>
-          <Form.Item label="区域（region）" name="region" rules={[{ required: true, message: '必填' }]}>
+          <Form.Item
+            label={t('relays.regionLabel')}
+            name="region"
+            rules={[{ required: true, message: t('relays.required') }]}
+          >
             <Input placeholder="sh-1" />
           </Form.Item>
-          <Form.Item label="最大预留数（max_reservations）" name="max_reservations" rules={[{ required: true }]}>
+          <Form.Item label={t('relays.maxReservationsLabel')} name="max_reservations" rules={[{ required: true }]}>
             <InputNumber min={1} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item label="单电路时长上限（秒）" name="circuit_duration_sec" rules={[{ required: true }]}>
+          <Form.Item label={t('relays.circuitDuration')} name="circuit_duration_sec" rules={[{ required: true }]}>
             <InputNumber min={1} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item label="单电路数据上限（字节/方向）" name="circuit_data_bytes" rules={[{ required: true }]}>
+          <Form.Item label={t('relays.circuitBytes')} name="circuit_data_bytes" rules={[{ required: true }]}>
             <InputNumber min={1} style={{ width: '100%' }} />
           </Form.Item>
         </Form>

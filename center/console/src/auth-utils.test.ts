@@ -4,29 +4,30 @@ import {
   apiErrorCode,
   canWriteNetwork,
   isSystemAdmin,
-  loginErrorMessage,
-  networkAccessLabel,
-  roleLabel,
+  loginErrorKey,
+  networkAccessKey,
+  roleKey,
 } from './auth-utils'
 
-describe('loginErrorMessage', () => {
+describe('loginErrorKey', () => {
   it('maps known error codes generically', () => {
-    expect(loginErrorMessage('invalid_credentials')).toBe('用户名或密码错误')
-    expect(loginErrorMessage('invalid credentials')).toBe('用户名或密码错误')
-    expect(loginErrorMessage('account_disabled')).toBe('账号已被禁用，请联系系统管理员')
-    expect(loginErrorMessage('locked')).toContain('稍后重试')
+    expect(loginErrorKey('invalid_credentials')).toBe('auth.invalidCredentials')
+    expect(loginErrorKey('invalid credentials')).toBe('auth.invalidCredentials')
+    expect(loginErrorKey('account_disabled')).toBe('auth.accountDisabled')
+    expect(loginErrorKey('locked')).toBe('auth.locked')
+    expect(loginErrorKey('password_change_required')).toBe('auth.passwordChangeRequired')
   })
   it('does not leak unknown server messages', () => {
-    expect(loginErrorMessage('user bob does not exist')).toBe('登录失败，请稍后重试')
+    expect(loginErrorKey('user bob does not exist')).toBe('auth.loginFailed')
   })
 })
 
 describe('role helpers', () => {
-  it('labels global roles', () => {
-    expect(roleLabel('admin')).toBe('系统管理员')
-    expect(roleLabel('user')).toBe('普通用户')
-    expect(roleLabel(null)).toBe('—')
-    expect(roleLabel(undefined)).toBe('—')
+  it('maps global roles', () => {
+    expect(roleKey('admin')).toBe('roles.admin')
+    expect(roleKey('user')).toBe('roles.user')
+    expect(roleKey(null)).toBe('common.none')
+    expect(roleKey(undefined)).toBe('common.none')
   })
 
   it('identifies system administrators', () => {
@@ -44,11 +45,11 @@ describe('role helpers', () => {
     expect(canWriteNetwork(undefined)).toBe(false)
   })
 
-  it('labels network access', () => {
-    expect(networkAccessLabel('admin')).toBe('管理员')
-    expect(networkAccessLabel('owner')).toBe('所有者')
-    expect(networkAccessLabel('member')).toBe('只读成员')
-    expect(networkAccessLabel(null)).toBe('—')
+  it('maps network access labels', () => {
+    expect(networkAccessKey('admin')).toBe('access.admin')
+    expect(networkAccessKey('owner')).toBe('access.owner')
+    expect(networkAccessKey('member')).toBe('access.member')
+    expect(networkAccessKey(null)).toBe('common.none')
   })
 })
 

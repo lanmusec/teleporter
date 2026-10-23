@@ -2,7 +2,10 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
 import { ConfigProvider, type ThemeConfig } from 'antd'
-import zhCN from 'antd/locale/zh_CN'
+import antdEnUS from 'antd/locale/en_US'
+import antdZhCN from 'antd/locale/zh_CN'
+import antdZhTW from 'antd/locale/zh_TW'
+import { useTranslation } from 'react-i18next'
 import '@fontsource-variable/sora'
 import '@fontsource/ibm-plex-sans/400.css'
 import '@fontsource/ibm-plex-sans/500.css'
@@ -10,7 +13,14 @@ import '@fontsource/ibm-plex-sans/600.css'
 import '@fontsource/ibm-plex-mono/400.css'
 import '@fontsource/ibm-plex-mono/500.css'
 import App from './App'
+import { normalizeLanguage, type Language } from './i18n'
 import './index.css'
+
+const ANTD_LOCALES = {
+  'zh-CN': antdZhCN,
+  en: antdEnUS,
+  'zh-TW': antdZhTW,
+} satisfies Record<Language, typeof antdZhCN>
 
 const theme: ThemeConfig = {
   token: {
@@ -30,7 +40,7 @@ const theme: ThemeConfig = {
     borderRadius: 10,
     borderRadiusLG: 14,
     fontFamily:
-      "'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif",
+      "'IBM Plex Sans', 'PingFang SC', 'PingFang TC', 'Microsoft YaHei', 'Microsoft JhengHei', 'Noto Sans SC', 'Noto Sans TC', sans-serif",
     fontSize: 14,
     controlHeight: 38,
     boxShadow: '0 10px 30px rgba(18,32,28,0.06)',
@@ -51,12 +61,20 @@ const theme: ThemeConfig = {
   },
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <ConfigProvider locale={zhCN} theme={theme}>
+function Root() {
+  const { i18n } = useTranslation()
+  const language = normalizeLanguage(i18n.resolvedLanguage ?? i18n.language) ?? 'en'
+  return (
+    <ConfigProvider locale={ANTD_LOCALES[language]} theme={theme}>
       <BrowserRouter>
         <App />
       </BrowserRouter>
     </ConfigProvider>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <Root />
   </StrictMode>,
 )

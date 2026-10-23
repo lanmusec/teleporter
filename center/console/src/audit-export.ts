@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import { ApiError } from './api'
 import { apiErrorCode } from './auth-utils'
 
@@ -85,16 +86,16 @@ export function parseAuditExportError(status: number, body: string): ApiError {
   return new ApiError(status, message, code)
 }
 
-const EXPORT_ERROR_TEXT: Record<string, string> = {
-  unauthorized: '会话已失效，请重新登录',
-  forbidden: '当前账号无权导出审计日志',
-  not_found: '审计导出接口不可用',
+const EXPORT_ERROR_KEYS: Record<string, string> = {
+  unauthorized: 'audit.errors.unauthorized',
+  forbidden: 'audit.errors.exportForbidden',
+  not_found: 'audit.errors.exportNotFound',
 }
 
 export function auditExportErrorMessage(err: unknown): string {
-  const mapped = EXPORT_ERROR_TEXT[apiErrorCode(err)]
-  if (mapped) return mapped
-  return (err as Error)?.message || '导出失败'
+  const key = EXPORT_ERROR_KEYS[apiErrorCode(err)]
+  if (key) return translate(key)
+  return (err as Error)?.message || translate('audit.errors.exportFailed')
 }
 
 export interface AuditExportRequest {
@@ -120,7 +121,9 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
 }
 
 // 后端在导出超过 100000 行时设置 X-Audit-Truncated: true（同源可直接读取）。
-export const AUDIT_EXPORT_TRUNCATED_WARNING = '导出超过 100000 行，已截断；请缩小时间范围'
+export function auditExportTruncatedWarning(): string {
+  return translate('audit.errors.truncated')
+}
 
 export interface AuditExportResult {
   blob: Blob

@@ -1,27 +1,27 @@
 import { ApiError } from './api'
 import type { AuthUser, Network, NetworkAccess, UserRole } from './types'
 
-const LOGIN_ERROR_TEXT: Record<string, string> = {
-  invalid_credentials: '用户名或密码错误',
-  account_disabled: '账号已被禁用，请联系系统管理员',
-  locked: '尝试次数过多，请稍后重试',
-  password_change_required: '请先修改初始密码',
+const LOGIN_ERROR_KEYS: Record<string, string> = {
+  invalid_credentials: 'auth.invalidCredentials',
+  account_disabled: 'auth.accountDisabled',
+  locked: 'auth.locked',
+  password_change_required: 'auth.passwordChangeRequired',
 }
 
 // 认证错误一律给泛化提示，避免账号枚举；未知错误不向外透传后端原文。
-export function loginErrorMessage(codeOrMessage: string): string {
+export function loginErrorKey(codeOrMessage: string): string {
   const key = codeOrMessage.trim().toLowerCase().replace(/\s+/g, '_')
-  return LOGIN_ERROR_TEXT[key] ?? '登录失败，请稍后重试'
+  return LOGIN_ERROR_KEYS[key] ?? 'auth.loginFailed'
 }
 
-export function roleLabel(role?: UserRole | null): string {
+export function roleKey(role?: UserRole | null): string {
   switch (role) {
     case 'admin':
-      return '系统管理员'
+      return 'roles.admin'
     case 'user':
-      return '普通用户'
+      return 'roles.user'
     default:
-      return '—'
+      return 'common.none'
   }
 }
 
@@ -34,16 +34,16 @@ export function canWriteNetwork(network?: Pick<Network, 'access'> | null): boole
   return network?.access === 'admin' || network?.access === 'owner'
 }
 
-export function networkAccessLabel(access?: NetworkAccess | null): string {
+export function networkAccessKey(access?: NetworkAccess | null): string {
   switch (access) {
     case 'admin':
-      return '管理员'
+      return 'access.admin'
     case 'owner':
-      return '所有者'
+      return 'access.owner'
     case 'member':
-      return '只读成员'
+      return 'access.member'
     default:
-      return '—'
+      return 'common.none'
   }
 }
 

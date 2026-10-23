@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Alert, Form, Input, Modal, Select, Switch, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 
 interface Props {
@@ -17,6 +18,7 @@ interface Fields {
 }
 
 export default function AddRuleModal({ network, open, onClose, onDone }: Props) {
+  const { t } = useTranslation()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -42,7 +44,7 @@ export default function AddRuleModal({ network, open, onClose, onDone }: Props) 
           enabled: v.enabled ?? true,
         }),
       })
-      message.success('代理规则已添加')
+      message.success(t('acl.added'))
       onDone()
       onClose()
     } catch (e) {
@@ -54,17 +56,16 @@ export default function AddRuleModal({ network, open, onClose, onDone }: Props) 
 
   return (
     <Modal
-      title="新增代理 ACL 规则"
+      title={t('acl.modal.title')}
       open={open}
       onOk={() => void submit()}
       confirmLoading={busy}
       onCancel={onClose}
-      okText="添加"
-      cancelText="取消"
+      okText={t('common.add')}
+      cancelText={t('common.cancel')}
     >
       <p className="kicker" style={{ marginTop: 0 }}>
-        默认拒绝；网络成员自动获得代理权限，但只能访问此处授权的目标 CIDR /
-        协议 / 端口。域名由网关解析后按 IP 校验。
+        {t('acl.modal.note')}
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form
@@ -74,27 +75,30 @@ export default function AddRuleModal({ network, open, onClose, onDone }: Props) 
         initialValues={{ protocol: 'tcp', enabled: true }}
       >
         <Form.Item
-          label="目标 CIDR"
+          label={t('acl.modal.destCidr')}
           name="dest_cidr"
-          rules={[{ required: true, message: '请输入目标 CIDR' }]}
+          rules={[{ required: true, message: t('acl.modal.destRequired') }]}
         >
           <Input placeholder="192.168.1.0/24" className="mono" />
         </Form.Item>
         <div style={{ display: 'flex', gap: 12 }}>
-          <Form.Item label="协议" name="protocol" style={{ flex: 1 }}>
+          <Form.Item label={t('acl.modal.protocol')} name="protocol" style={{ flex: 1 }}>
             <Select options={['tcp', 'udp'].map((v) => ({ value: v, label: v }))} />
           </Form.Item>
           <Form.Item
-            label="端口"
+            label={t('acl.modal.ports')}
             name="ports"
             style={{ flex: 1 }}
-            extra="留空 = 任意端口；支持 443、80,443、8000-9000"
+            extra={t('acl.modal.portsExtra')}
           >
             <Input placeholder="443" className="mono" />
           </Form.Item>
         </div>
-        <Form.Item label="启用" name="enabled" valuePropName="checked">
-          <Switch checkedChildren="启用" unCheckedChildren="停用" />
+        <Form.Item label={t('acl.modal.enable')} name="enabled" valuePropName="checked">
+          <Switch
+            checkedChildren={t('common.enabled')}
+            unCheckedChildren={t('common.disabledState')}
+          />
         </Form.Item>
       </Form>
     </Modal>

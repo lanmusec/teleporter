@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Popconfirm, Table, Tag, Typography, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import PageHeader from '../components/PageHeader'
+import { translate } from '../i18n'
 import type { ClientDevice } from '../types'
 import { relTime, shortId } from '../utils'
 
 export default function Devices() {
+  const { t } = useTranslation()
   const [devices, setDevices] = useState<ClientDevice[]>([])
   const [err, setErr] = useState('')
   const [loading, setLoading] = useState(true)
@@ -30,7 +33,7 @@ export default function Devices() {
   const revoke = async (d: ClientDevice) => {
     try {
       const res = await api<{ epoch: number }>(`/v1/devices/${d.id}`, { method: 'DELETE' })
-      message.success(`已吊销设备 #${d.id}（撤销 epoch ${res.epoch}）`)
+      message.success(t('devices.revokedMessage', { id: d.id, epoch: res.epoch }))
       void load()
     } catch (e) {
       message.error((e as Error).message)
@@ -41,11 +44,11 @@ export default function Devices() {
     <>
       <PageHeader
         eyebrow="Devices / per-user"
-        title="设备"
-        description="PC 客户端首次用账号密码绑定后，以设备密钥续签。吊销后网关拒绝该设备的新代理连接；重新绑定需管理员处理。"
+        title={t('devices.title')}
+        description={t('devices.description')}
         actions={
           <Button size="small" onClick={() => void load()} loading={loading}>
-            刷新
+            {t('common.refresh')}
           </Button>
         }
       />
@@ -57,42 +60,46 @@ export default function Devices() {
         loading={loading}
         pagination={false}
         dataSource={devices}
-        locale={{ emptyText: <div className="kicker">暂无已绑定设备</div> }}
+        locale={{ emptyText: <div className="kicker">{t('devices.empty')}</div> }}
         columns={[
           { title: '#', dataIndex: 'id', width: 70, render: (v: number) => <span className="mono">{v}</span> },
           {
-            title: '设备',
+            title: t('devices.device'),
             key: 'device',
             render: (_, d) => (
               <>
-                <div>{d.name || <span className="kicker">未命名</span>}</div>
-                <span className="kicker">{d.platform || '—'}</span>
+                <div>{d.name || <span className="kicker">{t('devices.unnamed')}</span>}</div>
+                <span className="kicker">{d.platform || t('common.none')}</span>
               </>
             ),
           },
           {
-            title: '用户',
+            title: t('devices.user'),
             dataIndex: 'username',
-            render: (v: string | undefined, d) => v || `用户 #${d.user_id}`,
+            render: (v: string | undefined, d) =>
+              v || translate('common.userNumber', { id: d.user_id }),
           },
           {
             title: 'PeerID',
             dataIndex: 'peer_id',
             render: (v: string) => (
-              <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+              <Typography.Text
+                className="mono"
+                copyable={{ text: v, tooltips: [t('common.copy'), t('common.copied')] }}
+              >
                 {shortId(v, 18)}
               </Typography.Text>
             ),
           },
           {
-            title: '状态',
+            title: t('devices.status'),
             dataIndex: 'status',
             width: 100,
             render: (v: string) =>
-              v === 'active' ? <Tag color="green">已绑定</Tag> : <Tag color="red">已吊销</Tag>,
+              v === 'active' ? <Tag color="green">{t('devices.active')}</Tag> : <Tag color="red">{t('devices.revoked')}</Tag>,
           },
           {
-            title: '最近在线 / 绑定时间',
+            title: t('devices.seen'),
             key: 'seen',
             render: (_, d) => (
               <span className="kicker">
@@ -108,17 +115,17 @@ export default function Devices() {
             render: (_, d) =>
               d.status === 'active' ? (
                 <Popconfirm
-                  title={`吊销设备 ${d.name || `#${d.id}`}？（网关将拒绝该设备的新连接）`}
-                  okText="吊销"
-                  cancelText="取消"
+                  title={t('devices.revokeConfirm', { name: d.name || `#${d.id}` })}
+                  okText={t('common.revoke')}
+                  cancelText={t('common.cancel')}
                   onConfirm={() => void revoke(d)}
                 >
                   <Button type="link" size="small" danger>
-                    吊销
+                    {t('common.revoke')}
                   </Button>
                 </Popconfirm>
               ) : (
-                <span className="kicker">—</span>
+                <span className="kicker">{t('common.none')}</span>
               ),
           },
         ]}

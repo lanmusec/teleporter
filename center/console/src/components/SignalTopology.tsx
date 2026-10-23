@@ -1,3 +1,5 @@
+import { useTranslation } from 'react-i18next'
+
 function ratio(online: number, total: number): string {
   return `${online}/${total}`
 }
@@ -19,6 +21,7 @@ export default function SignalTopology({
   pending: number
   peerId?: string
 }) {
+  const { t } = useTranslation()
   const idle = networks === 0
   const peer = peerId ? `${peerId.slice(0, 7)}…${peerId.slice(-4)}` : '—'
   return (
@@ -27,9 +30,13 @@ export default function SignalTopology({
         className="signal-map__svg"
         viewBox="0 0 900 238"
         role="img"
-        aria-label={`控制路径：控制面、${totalRelays} 个中继、${totalGateways} 个网关，${networks} 个组网`}
+        aria-label={t('signal.ariaLabel', {
+          relays: totalRelays,
+          gateways: totalGateways,
+          networks,
+        })}
       >
-        <title>私有网络控制路径</title>
+        <title>{t('signal.title')}</title>
         <circle className="signal-halo" cx="450" cy="108" r="96" />
         <path
           className="signal-map__trace signal-map__trace--base"
@@ -84,10 +91,10 @@ export default function SignalTopology({
           <circle cx="330" cy="90" r="3" />
           <circle cx="650" cy="90" r="3" />
           <text className="signal-note" x="330" y="76" textAnchor="middle">
-            {networks} 组网
+            {t('signal.networks', { count: networks })}
           </text>
           <text className="signal-note" x="650" y="76" textAnchor="middle">
-            {pending > 0 ? `${pending} 待上线` : '无待上线'}
+            {pending > 0 ? t('signal.pending', { count: pending }) : t('common.noPending')}
           </text>
         </g>
 
@@ -97,8 +104,8 @@ export default function SignalTopology({
       </svg>
       {idle && (
         <div className="signal-map__idle">
-          <span>尚未建立私有通路</span>
-          <span className="mono">创建第一个组网后，这里会显示实时控制路径</span>
+          <span>{t('signal.idleTitle')}</span>
+          <span className="mono">{t('signal.idleDesc')}</span>
         </div>
       )}
     </div>

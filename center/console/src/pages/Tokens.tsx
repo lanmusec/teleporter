@@ -1,14 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Card, Popconfirm, Table, Tag, Typography, message } from 'antd'
+import { Link } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import { useAuth } from '../auth'
 import { canWriteNetwork, isSystemAdmin } from '../auth-utils'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import PageHeader from '../components/PageHeader'
+import { translate } from '../i18n'
 import type { Network, Token } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
 
 export default function Tokens() {
+  const { t } = useTranslation()
   const { user } = useAuth()
   const [tokens, setTokens] = useState<Token[]>([])
   const [networks, setNetworks] = useState<Network[]>([])
@@ -39,6 +43,7 @@ export default function Tokens() {
 
   const writableNetworks = networks.filter(canWriteNetwork)
   const canCreate = writableNetworks.length > 0
+  const noNetworks = networks.length === 0
 
   // 令牌只可按所属网络权限吊销；无法解析归属时仅系统管理员可尝试。
   const canRevoke = (r: Token): boolean => {
@@ -50,7 +55,7 @@ export default function Tokens() {
   const revoke = async (id: string) => {
     try {
       await api(`/v1/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' })
-      message.success('已吊销令牌')
+      message.success(t('tokens.revoked'))
       void load()
     } catch (e) {
       message.error((e as Error).message)
@@ -61,26 +66,43 @@ export default function Tokens() {
     <>
       <PageHeader
         eyebrow="Enrollment / access"
-        title="令牌"
-        description="为组网签发一次性或多次使用的入网令牌。明文只显示一次。"
+        title={t('tokens.title')}
+        description={t('tokens.description')}
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       {!loading && !canCreate && (
-        <Alert
-          type="info"
-          showIcon
-          message="只读访问：你可以查看令牌列表，但不能创建或吊销令牌。"
-          description="创建/吊销令牌需要是网络所有者或系统管理员。"
-          style={{ marginBottom: 16 }}
-        />
+        noNetworks ? (
+          <Alert
+            type="info"
+            showIcon
+            message={t('tokens.noNetworksTitle')}
+            description={t('tokens.noNetworksDesc')}
+            action={
+              <Link to="/networks?create=1">
+                <Button type="primary" size="small">
+                  {t('networks.create')}
+                </Button>
+              </Link>
+            }
+            style={{ marginBottom: 16 }}
+          />
+        ) : (
+          <Alert
+            type="info"
+            showIcon
+            message={t('tokens.readOnlyTitle')}
+            description={t('tokens.readOnlyDesc')}
+            style={{ marginBottom: 16 }}
+          />
+        )
       )}
       <Card
         size="small"
-        title="接入令牌"
+        title={t('tokens.cardTitle')}
         extra={
           canCreate ? (
             <Button type="primary" size="small" onClick={() => setCreateOpen(true)}>
-              生成令牌
+              {t('tokens.generate')}
             </Button>
           ) : undefined
         }
@@ -92,19 +114,28 @@ export default function Tokens() {
           pagination={false}
           loading={loading}
           dataSource={tokens}
-          locale={{ emptyText: <div className="kicker">暂无令牌——生成后交网关现场配置 enroll_token</div> }}
+          locale={{
+            emptyText: (
+              <div className="kicker">
+                {noNetworks ? t('tokens.emptyNoNetworks') : t('tokens.emptyNoTokens')}
+              </div>
+            ),
+          }}
           columns={[
             {
-              title: 'ID',
+              title: t('common.id'),
               dataIndex: 'id',
               render: (v: string) => (
-                <Typography.Text className="mono" copyable={{ text: v, tooltips: ['复制', '已复制'] }}>
+                <Typography.Text
+                  className="mono"
+                  copyable={{ text: v, tooltips: [t('common.copy'), t('common.copied')] }}
+                >
                   {shortId(v, 12)}
                 </Typography.Text>
               ),
             },
             {
-              title: '组网',
+              title: t('tokens.network'),
               dataIndex: 'network',
               render: (_: string | undefined, r: Token) =>
                 r.network ? (
@@ -112,46 +143,46 @@ export default function Tokens() {
                 ) : r.network_uid ? (
                   <span className="kicker">#{r.network_uid}</span>
                 ) : (
-                  <span className="kicker">—</span>
+                  <span className="kicker">{t('common.none')}</span>
                 ),
             },
             {
-              title: '创建者',
+              title: t('tokens.creator'),
               dataIndex: 'created_by_username',
               render: (_: string | undefined, r: Token) =>
                 r.created_by_username ? (
                   <span>{r.created_by_username}</span>
                 ) : r.created_by ? (
-                  <span className="kicker">用户 #{r.created_by}</span>
+                  <span className="kicker">{translate('common.userNumber', { id: r.created_by })}</span>
                 ) : (
-                  <span className="kicker">—</span>
+                  <span className="kicker">{t('common.none')}</span>
                 ),
             },
             {
-              title: '剩余次数',
+              title: t('tokens.remaining'),
               dataIndex: 'uses_left',
-              render: (v: number) => (v > 0 ? v : <Tag color="red">已用尽</Tag>),
+              render: (v: number) => (v > 0 ? v : <Tag color="red">{t('tokens.exhausted')}</Tag>),
             },
             {
-              title: '使用记录',
+              title: t('tokens.usage'),
               dataIndex: 'used_by',
               render: (v: string[] | null) =>
                 v && v.length ? (
                   <Typography.Text className="mono" ellipsis={{ tooltip: v.join('\n') }} style={{ maxWidth: 220 }}>
-                    {v.length} 个 PeerID：{shortId(v[0], 14)}
-                    {v.length > 1 ? ` 等` : ''}
+                    {t('tokens.peerCount', { count: v.length, peer: shortId(v[0], 14) })}
+                    {v.length > 1 ? t('tokens.peerMore') : ''}
                   </Typography.Text>
                 ) : (
-                  <span className="kicker">未使用</span>
+                  <span className="kicker">{t('tokens.unused')}</span>
                 ),
             },
             {
-              title: '有效期至',
+              title: t('tokens.expires'),
               dataIndex: 'expires_at',
               render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
             },
             {
-              title: '创建',
+              title: t('tokens.created'),
               dataIndex: 'created_at',
               render: (v: string) => <span className="kicker">{relTime(v)}</span>,
             },
@@ -162,13 +193,13 @@ export default function Tokens() {
               render: (_, r) =>
                 canRevoke(r) ? (
                   <Popconfirm
-                    title={`吊销令牌 ${shortId(r.id, 12)}？（已入网节点不受影响）`}
-                    okText="吊销"
-                    cancelText="取消"
+                    title={t('tokens.revokeConfirm', { id: shortId(r.id, 12) })}
+                    okText={t('common.revoke')}
+                    cancelText={t('common.cancel')}
                     onConfirm={() => void revoke(r.id)}
                   >
                     <Button type="link" size="small" danger>
-                      吊销
+                      {t('common.revoke')}
                     </Button>
                   </Popconfirm>
                 ) : null,
@@ -177,8 +208,10 @@ export default function Tokens() {
         />
       </Card>
       <div className="kicker" style={{ marginTop: 12 }}>
-        网关首启配置 <code>enroll_token: "tp-enr-…"</code> 即可入网；明文仅生成时显示一次，丢失请吊销后重发。
-        成员可查看其可见网络的令牌，创建与吊销仅限所有者/系统管理员。
+        {t('tokens.footerPrefix')}
+        <code>enroll_token: "tp-enr-…"</code>
+        {t('tokens.footerSuffix')}
+        {t('tokens.footerMembers')}
       </div>
 
       {canCreate && (

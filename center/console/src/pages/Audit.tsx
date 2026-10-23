@@ -13,16 +13,18 @@ import {
   message,
 } from 'antd'
 import { DownloadOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import { apiErrorCode } from '../auth-utils'
 import PageHeader from '../components/PageHeader'
 import {
-  AUDIT_EXPORT_TRUNCATED_WARNING,
   auditExportErrorMessage,
+  auditExportTruncatedWarning,
   buildQuery,
   downloadAuditExport,
   type AuditExportFormat,
 } from '../audit-export'
+import { translate } from '../i18n'
 import type { AuditEvent } from '../types'
 import { fmtTime } from '../utils'
 
@@ -38,16 +40,18 @@ interface AppliedFilters {
 
 const EMPTY_FILTERS: AppliedFilters = { actor: '', action: '' }
 
-const AUDIT_ERROR_TEXT: Record<string, string> = {
-  forbidden: '仅系统管理员可查看审计日志',
-  unauthorized: '会话已失效，请重新登录',
-  invalid_limit: '分页参数无效',
-  invalid_before_id: '分页游标无效',
-  not_found: '审计接口不可用',
+const AUDIT_ERROR_KEYS: Record<string, string> = {
+  forbidden: 'audit.errors.forbidden',
+  unauthorized: 'audit.errors.unauthorized',
+  invalid_limit: 'audit.errors.invalidLimit',
+  invalid_before_id: 'audit.errors.invalidBeforeId',
+  not_found: 'audit.errors.notFound',
 }
 
 function auditErrorMessage(err: unknown): string {
-  return AUDIT_ERROR_TEXT[apiErrorCode(err)] || (err as Error)?.message || '加载失败'
+  const key = AUDIT_ERROR_KEYS[apiErrorCode(err)]
+  if (key) return translate(key)
+  return (err as Error)?.message || translate('audit.errors.loadFailed')
 }
 
 function detailText(detail: unknown): string {
@@ -61,6 +65,7 @@ function detailText(detail: unknown): string {
 }
 
 export default function Audit() {
+  const { t } = useTranslation()
   const [events, setEvents] = useState<AuditEvent[]>([])
   const [nextBeforeId, setNextBeforeId] = useState<number | undefined>()
   const [limit, setLimit] = useState(50)
@@ -152,7 +157,7 @@ export default function Audit() {
       })
       if (result.truncated) {
         message.warning({
-          content: AUDIT_EXPORT_TRUNCATED_WARNING,
+          content: auditExportTruncatedWarning(),
           key: 'audit-export-truncated',
         })
       }
@@ -167,27 +172,27 @@ export default function Audit() {
     <>
       <PageHeader
         eyebrow="Audit / append-only"
-        title="审计"
-        description="全局 append-only 审计日志，仅系统管理员可见。actor 与 action 精确匹配，按事件 ID 倒序游标分页。"
+        title={t('audit.title')}
+        description={t('audit.description')}
       />
       <Card size="small" style={{ marginBottom: 12 }}>
         <Form<FilterFields> form={form} layout="inline" onFinish={applyFilters}>
-          <Form.Item label="操作者" name="actor">
-            <Input placeholder="精确用户名" allowClear style={{ width: 180 }} />
+          <Form.Item label={t('audit.actor')} name="actor">
+            <Input placeholder={t('audit.actorPlaceholder')} allowClear style={{ width: 180 }} />
           </Form.Item>
-          <Form.Item label="动作" name="action">
-            <Input placeholder="如 network.create" allowClear style={{ width: 240 }} />
+          <Form.Item label={t('audit.action')} name="action">
+            <Input placeholder={t('audit.actionPlaceholder')} allowClear style={{ width: 240 }} />
           </Form.Item>
           <Form.Item>
             <Space>
               <Button type="primary" size="small" htmlType="submit" icon={<SearchOutlined />}>
-                查询
+                {t('audit.search')}
               </Button>
               <Button size="small" onClick={resetFilters}>
-                重置
+                {t('common.reset')}
               </Button>
               <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
-                刷新
+                {t('common.refresh')}
               </Button>
             </Space>
           </Form.Item>
@@ -203,12 +208,12 @@ export default function Audit() {
             borderTop: '1px solid rgba(5, 5, 5, 0.06)',
           }}
         >
-          <span className="kicker">导出全局审计（可选时间范围）：</span>
+          <span className="kicker">{t('audit.exportLabel')}</span>
           <DatePicker.RangePicker
             size="small"
             format="YYYY-MM-DD"
             allowClear
-            placeholder={['开始日期', '结束日期']}
+            placeholder={[t('audit.startDate'), t('audit.endDate')]}
             onChange={(_, dates) =>
               setExportRange(dates[0] || dates[1] ? [dates[0], dates[1]] : null)
             }
@@ -220,7 +225,7 @@ export default function Audit() {
             disabled={exporting !== null && exporting !== 'jsonl'}
             onClick={() => void exportAudit('jsonl')}
           >
-            导出 JSONL
+            {t('audit.exportJsonl')}
           </Button>
           <Button
             size="small"
@@ -229,9 +234,9 @@ export default function Audit() {
             disabled={exporting !== null && exporting !== 'csv'}
             onClick={() => void exportAudit('csv')}
           >
-            导出 CSV
+            {t('audit.exportCsv')}
           </Button>
-          <span className="kicker">操作者/动作筛选不适用于导出；单次最多 10 万条。</span>
+          <span className="kicker">{t('audit.exportNote')}</span>
         </div>
       </Card>
 
@@ -243,7 +248,7 @@ export default function Audit() {
         loading={loading}
         pagination={false}
         dataSource={events}
-        locale={{ emptyText: <div className="kicker">暂无审计记录</div> }}
+        locale={{ emptyText: <div className="kicker">{t('audit.empty')}</div> }}
         expandable={{
           rowExpandable: (r) => Boolean(detailText(r.detail)),
           expandedRowRender: (r) => (
@@ -254,42 +259,47 @@ export default function Audit() {
         }}
         columns={[
           {
-            title: '时间',
+            title: t('audit.time'),
             dataIndex: 'at',
             width: 150,
             render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
           },
           {
-            title: '操作者',
+            title: t('audit.actor'),
             dataIndex: 'actor',
             width: 190,
             render: (_: string, r) => (
               <Space size={4} wrap>
-                <span>{r.actor || (r.actor_user_id ? `用户 #${r.actor_user_id}` : '系统')}</span>
+                <span>
+                  {r.actor ||
+                    (r.actor_user_id
+                      ? translate('common.userNumber', { id: r.actor_user_id })
+                      : t('common.system'))}
+                </span>
                 {(r.roles ?? []).map((x) => (
                   <Tag key={x}>{x}</Tag>
                 ))}
               </Space>
             ),
           },
-          { title: '动作', dataIndex: 'action', width: 220 },
+          { title: t('audit.action'), dataIndex: 'action', width: 220 },
           {
-            title: '目标',
+            title: t('audit.target'),
             dataIndex: 'target',
             ellipsis: true,
-            render: (v: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">—</span>),
+            render: (v: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">{t('common.none')}</span>),
           },
           {
-            title: '方法',
+            title: t('audit.method'),
             dataIndex: 'method',
             width: 90,
-            render: (v: string) => (v ? <Tag className="mono">{v}</Tag> : <span className="kicker">—</span>),
+            render: (v: string) => (v ? <Tag className="mono">{v}</Tag> : <span className="kicker">{t('common.none')}</span>),
           },
           {
             title: 'IP',
             dataIndex: 'ip',
             width: 140,
-            render: (v?: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">—</span>),
+            render: (v?: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">{t('common.none')}</span>),
           },
         ]}
       />
@@ -304,13 +314,16 @@ export default function Audit() {
           flexWrap: 'wrap',
         }}
       >
-        <span className="kicker">每页最多 200 条；翻页基于 before_id 游标。</span>
+        <span className="kicker">{t('audit.pagerNote')}</span>
         <Space>
           <Select
             size="small"
             value={limit}
             style={{ width: 100 }}
-            options={[20, 50, 100, 200].map((n) => ({ value: n, label: `${n} 条/页` }))}
+            options={[20, 50, 100, 200].map((n) => ({
+              value: n,
+              label: t('audit.perPage', { count: n }),
+            }))}
             onChange={(n) => {
               setLimit(n)
               setPageIndex(0)
@@ -318,11 +331,11 @@ export default function Audit() {
             }}
           />
           <Button size="small" disabled={pageIndex === 0} onClick={prevPage}>
-            上一页
+            {t('audit.prev')}
           </Button>
-          <span className="kicker">第 {pageIndex + 1} 页</span>
+          <span className="kicker">{t('audit.pageInfo', { page: pageIndex + 1 })}</span>
           <Button size="small" disabled={nextBeforeId === undefined} onClick={nextPage}>
-            下一页
+            {t('audit.next')}
           </Button>
         </Space>
       </div>

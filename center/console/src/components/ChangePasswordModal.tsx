@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { Alert, Form, Input, Modal, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, ApiError } from '../api'
 import { useAuth } from '../auth'
 
@@ -16,6 +17,7 @@ interface Fields {
 }
 
 export default function ChangePasswordModal({ open, onClose, onChanged }: Props) {
+  const { t } = useTranslation()
   const { refresh } = useAuth()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
@@ -36,7 +38,7 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
         method: 'PUT',
         body: JSON.stringify({ old_password: v.old_password, new_password: v.new_password }),
       })
-      message.success('密码已修改，其它登录会话已失效')
+      message.success(t('password.success'))
       try {
         await refresh()
       } catch {
@@ -48,7 +50,7 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
       const ae = e as ApiError
       const code = (ae.code || '').trim().toLowerCase().replace(/\s+/g, '_')
       if (code === 'invalid_credentials' || code === 'invalid_password' || code === 'wrong_password') {
-        setErr('当前密码不正确')
+        setErr(t('password.wrongCurrent'))
       } else {
         setErr(ae.message)
       }
@@ -59,43 +61,47 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
 
   return (
     <Modal
-      title="修改密码"
+      title={t('password.title')}
       open={open}
       onOk={() => void submit()}
       confirmLoading={busy}
       onCancel={close}
-      okText="修改"
-      cancelText="取消"
+      okText={t('password.submit')}
+      cancelText={t('common.cancel')}
     >
       <p className="kicker" style={{ marginTop: 0 }}>
-        修改成功后，其它登录会话将失效，当前会话保持登录。
+        {t('password.note')}
       </p>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Form form={form} layout="vertical" requiredMark={false}>
-        <Form.Item label="当前密码" name="old_password" rules={[{ required: true, message: '请输入当前密码' }]}>
+        <Form.Item
+          label={t('password.current')}
+          name="old_password"
+          rules={[{ required: true, message: t('password.currentRequired') }]}
+        >
           <Input.Password autoComplete="current-password" />
         </Form.Item>
         <Form.Item
-          label="新密码（至少 8 个字符）"
+          label={t('password.new')}
           name="new_password"
           rules={[
-            { required: true, message: '请输入新密码' },
-            { min: 8, message: '至少 8 个字符' },
-            { max: 72, message: '不能超过 72 字节' },
+            { required: true, message: t('password.newRequired') },
+            { min: 8, message: t('password.minLength') },
+            { max: 72, message: t('password.maxBytes') },
           ]}
         >
           <Input.Password autoComplete="new-password" />
         </Form.Item>
         <Form.Item
-          label="确认新密码"
+          label={t('password.confirm')}
           name="confirm"
           dependencies={['new_password']}
           rules={[
-            { required: true, message: '请再次输入新密码' },
+            { required: true, message: t('password.confirmRequired') },
             ({ getFieldValue }) => ({
               validator(_, value) {
                 if (!value || getFieldValue('new_password') === value) return Promise.resolve()
-                return Promise.reject(new Error('两次输入不一致'))
+                return Promise.reject(new Error(t('password.mismatch')))
               },
             }),
           ]}

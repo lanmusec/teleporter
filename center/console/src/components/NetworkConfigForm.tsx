@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Alert, Button, Form, InputNumber, Select, Space, Spin, Switch, Typography, message } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import type { NodeConfig } from '../types'
 
@@ -19,6 +20,7 @@ interface Fields {
 // NetworkConfigForm 编辑网络默认配置（生效 = 网络默认 ⊕ 节点覆盖）。
 // 中继字段（region/配额）对网关无意义，保存时原样回传保持占位一致。
 export default function NetworkConfigForm({ network, readOnly = false }: Props) {
+  const { t } = useTranslation()
   const [form] = Form.useForm<Fields>()
   const [full, setFull] = useState<NodeConfig | null>(null)
   const [revision, setRevision] = useState<number | null>(null)
@@ -72,7 +74,7 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
         body: JSON.stringify(merged),
       })
       setRevision(res.config_revision)
-      message.success('网络默认配置已保存，随下次同步生效')
+      message.success(t('config.saved'))
       void load()
     } catch (e) {
       setErr((e as Error).message)
@@ -83,7 +85,7 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
 
   return (
     <>
-      <Spin spinning={loading} tip="加载中…">
+      <Spin spinning={loading} tip={t('config.loading')}>
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 12 }} />}
       <Alert
         type="info"
@@ -91,11 +93,12 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
         style={{ marginBottom: 16 }}
         message={
           <>
-            网络默认配置对网内<strong>未被节点覆盖</strong>的项生效；出口 CIDR 与代理参数
-            随下次 Sync 下发。网络成员自动获得代理访问，具体目标仍由代理 ACL 逐条授权。
+            {t('config.notePrefix')}
+            <strong>{t('config.noteStrong')}</strong>
+            {t('config.noteSuffix')}
             {revision !== null && (
               <span className="kicker" style={{ marginLeft: 8 }}>
-                当前 config_revision {revision}
+                {t('config.revision', { revision })}
               </span>
             )}
           </>
@@ -105,41 +108,41 @@ export default function NetworkConfigForm({ network, readOnly = false }: Props) 
         <Alert
           type="warning"
           showIcon
-          message="只读成员：可查看网络配置，不能修改。"
+          message={t('config.readOnly')}
           style={{ marginBottom: 16 }}
         />
       )}
       <Form form={form} layout="vertical" requiredMark={false} style={{ maxWidth: 560 }} disabled={readOnly}>
         <Form.Item
-          label="出口 CIDR"
+          label={t('config.egress')}
           name="egress_cidrs"
-          extra="网络级出口缺省（一般留空：各网关以自身声明/覆盖为准）"
+          extra={t('config.egressExtra')}
         >
-          <Select mode="tags" open={false} suffixIcon={null} placeholder="留空 = 各网关自有" tokenSeparators={[',', ' ']} />
+          <Select mode="tags" open={false} suffixIcon={null} placeholder={t('config.egressPlaceholder')} tokenSeparators={[',', ' ']} />
         </Form.Item>
-        <Form.Item label="续约间隔（秒，1–3600）" name="renew_interval_sec">
+        <Form.Item label={t('config.renew')} name="renew_interval_sec">
           <InputNumber min={1} max={3600} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="最大并发流（1–65535）" name="proxy_max_streams">
+        <Form.Item label={t('config.maxStreams')} name="proxy_max_streams">
           <InputNumber min={1} max={65535} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="空闲超时（秒，1–86400）" name="proxy_idle_timeout_sec">
+        <Form.Item label={t('config.idle')} name="proxy_idle_timeout_sec">
           <InputNumber min={1} max={86400} style={{ width: '100%' }} />
         </Form.Item>
-        <Form.Item label="UDP ASSOCIATE" name="proxy_udp_enabled" valuePropName="checked">
-          <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+        <Form.Item label={t('config.udp')} name="proxy_udp_enabled" valuePropName="checked">
+          <Switch checkedChildren={t('config.on')} unCheckedChildren={t('config.off')} />
         </Form.Item>
         {!readOnly && (
           <Space>
             <Button type="primary" loading={busy} onClick={() => void save()}>
-              保存
+              {t('common.save')}
             </Button>
-            <Button onClick={() => void load()}>重置</Button>
+            <Button onClick={() => void load()}>{t('common.reset')}</Button>
           </Space>
         )}
       </Form>
       <Typography.Paragraph className="kicker" style={{ marginTop: 16, marginBottom: 0 }}>
-        中继（trelay）的 region 与配额是全局配置，在“中继”页由系统管理员编辑。
+        {t('config.relayNote')}
       </Typography.Paragraph>
       </Spin>
     </>

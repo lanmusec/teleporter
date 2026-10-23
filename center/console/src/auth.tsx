@@ -9,6 +9,7 @@ import {
 } from 'react'
 import { Link, Navigate, useLocation } from 'react-router-dom'
 import { Result, Spin } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { api, setRestrictionHandler, setUnauthorizedHandler } from './api'
 import { isSystemAdmin } from './auth-utils'
 import type { AuthResponse, AuthUser, LoginPayload, Restriction } from './types'
@@ -131,6 +132,7 @@ export function RequireAuth({ children }: { children: ReactNode }) {
 
 export function RequireSystemAdmin({ children }: { children: ReactNode }) {
   const { authed, user } = useAuth()
+  const { t } = useTranslation()
   const location = useLocation()
   if (authed === null) return <PageSpinner />
   if (!authed) return <Navigate to="/login" replace state={{ from: location }} />
@@ -138,9 +140,9 @@ export function RequireSystemAdmin({ children }: { children: ReactNode }) {
     return (
       <Result
         status="403"
-        title="无权访问"
-        subTitle="该页面仅系统管理员可用。"
-        extra={<Link to="/">返回概览</Link>}
+        title={t('auth.forbiddenTitle')}
+        subTitle={t('auth.forbiddenSubtitle')}
+        extra={<Link to="/">{t('auth.backOverview')}</Link>}
       />
     )
   }

@@ -1,12 +1,17 @@
 import { beforeEach, describe, expect, it } from 'vitest'
+import i18n from './i18n'
 import {
-  AUDIT_EXPORT_TRUNCATED_WARNING,
   auditExportErrorMessage,
+  auditExportTruncatedWarning,
   buildAuditExportQuery,
   downloadAuditExport,
   parseAuditExportError,
   parseContentDispositionFilename,
 } from './audit-export'
+
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN')
+})
 
 describe('buildAuditExportQuery', () => {
   it('always includes format and omits empty filters', () => {
@@ -79,7 +84,7 @@ describe('downloadAuditExport', () => {
     expect(result.filename).toBe('teleporter-audit-20260101T000000Z.csv')
     expect(await result.blob.text()).toContain('id,action')
     expect(downloads).toEqual([{ blob: result.blob, filename: result.filename }])
-    expect(AUDIT_EXPORT_TRUNCATED_WARNING).toContain('100000')
+    expect(auditExportTruncatedWarning()).toContain('100000')
   })
 
   it('treats a missing header as not truncated and uses the fallback filename', async () => {

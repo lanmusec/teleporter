@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { api, setRestrictionHandler, setUnauthorizedHandler } from './api'
+import i18n from './i18n'
 
 function mockFetch(status: number, body: unknown) {
   vi.stubGlobal(
@@ -12,6 +13,10 @@ function mockFetch(status: number, body: unknown) {
     ),
   )
 }
+
+beforeEach(async () => {
+  await i18n.changeLanguage('zh-CN')
+})
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -62,6 +67,22 @@ describe('api error handling', () => {
     mockFetch(401, { error: 'invalid_credentials' })
     await expect(api('/v1/auth/local/login', { method: 'POST', body: '{}' })).rejects.toMatchObject({
       message: '用户名或密码错误',
+    })
+  })
+
+  it('localizes known error codes in English', async () => {
+    await i18n.changeLanguage('en')
+    mockFetch(401, { error: 'invalid_credentials' })
+    await expect(api('/v1/auth/local/login', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      message: 'Incorrect username or password',
+    })
+  })
+
+  it('prefers the localized code over a raw server message', async () => {
+    await i18n.changeLanguage('en')
+    mockFetch(409, { error: 'user_exists', message: '用户名已存在' })
+    await expect(api('/v1/users', { method: 'POST', body: '{}' })).rejects.toMatchObject({
+      message: 'Username already exists',
     })
   })
 })

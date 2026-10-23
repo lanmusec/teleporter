@@ -15,10 +15,12 @@ import {
   message,
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import { useAuth } from '../auth'
-import { apiErrorCode, roleLabel } from '../auth-utils'
+import { apiErrorCode, roleKey } from '../auth-utils'
 import PageHeader from '../components/PageHeader'
+import { translate } from '../i18n'
 import type { AdminUser, UserRole } from '../types'
 import { fmtTime, relTime } from '../utils'
 
@@ -33,42 +35,45 @@ interface ResetFields {
   confirm: string
 }
 
-const USER_ERROR_TEXT: Record<string, string> = {
-  last_admin: '至少保留一个启用的系统管理员',
-  last_admin_required: '至少保留一个启用的系统管理员',
-  last_system_admin: '至少保留一个启用的系统管理员',
-  cannot_disable_last_admin: '至少保留一个启用的系统管理员',
-  cannot_demote_last_admin: '至少保留一个启用的系统管理员',
-  self_disable: '不能禁用当前登录账号',
-  cannot_disable_self: '不能禁用当前登录账号',
-  self_protected: '不能禁用当前登录账号',
-  username_taken: '用户名已存在',
-  user_exists: '用户名已存在',
-  user_not_found: '用户不存在',
-  not_found: '用户不存在',
-  invalid_role: '角色无效',
-  invalid_password: '密码不符合要求',
-  forbidden: '仅系统管理员可管理用户',
+const USER_ERROR_KEYS: Record<string, string> = {
+  last_admin: 'users.errors.lastAdmin',
+  last_admin_required: 'users.errors.lastAdmin',
+  last_system_admin: 'users.errors.lastAdmin',
+  cannot_disable_last_admin: 'users.errors.lastAdmin',
+  cannot_demote_last_admin: 'users.errors.lastAdmin',
+  self_disable: 'users.errors.selfDisable',
+  cannot_disable_self: 'users.errors.selfDisable',
+  self_protected: 'users.errors.selfDisable',
+  username_taken: 'users.errors.usernameTaken',
+  user_exists: 'users.errors.usernameTaken',
+  user_not_found: 'users.errors.userNotFound',
+  not_found: 'users.errors.userNotFound',
+  invalid_role: 'users.errors.invalidRole',
+  invalid_password: 'users.errors.invalidPassword',
+  forbidden: 'users.errors.forbidden',
 }
 
 function userErrorMessage(err: unknown): string {
   const code = apiErrorCode(err)
-  const mapped = USER_ERROR_TEXT[code]
-  if (mapped) return mapped
+  const mapped = USER_ERROR_KEYS[code]
+  if (mapped) return translate(mapped)
   // 后端 last-admin 相关 code 命名可能略有差异，按语义兜底。
-  if (code.includes('last') && code.includes('admin')) return '至少保留一个启用的系统管理员'
-  if (code.includes('self') && (code.includes('disable') || code.includes('demote'))) {
-    return '不能禁用或降级当前登录账号'
+  if (code.includes('last') && code.includes('admin')) {
+    return translate('users.errors.lastAdmin')
   }
-  return (err as Error)?.message || '操作失败'
+  if (code.includes('self') && (code.includes('disable') || code.includes('demote'))) {
+    return translate('users.errors.selfDisableOrDemote')
+  }
+  return (err as Error)?.message || translate('users.errors.operationFailed')
 }
 
 function lastLoginText(v?: string | null): string {
-  if (!v || v.startsWith('0001-01-01')) return '从未登录'
+  if (!v || v.startsWith('0001-01-01')) return translate('users.neverLoggedIn')
   return relTime(v)
 }
 
 export default function Users() {
+  const { t } = useTranslation()
   const { user, refresh } = useAuth()
   const [users, setUsers] = useState<AdminUser[]>([])
   const [err, setErr] = useState('')
@@ -114,7 +119,7 @@ export default function Users() {
         method: 'POST',
         body: JSON.stringify({ username: v.username.trim(), password: v.password, role: v.role }),
       })
-      message.success(`用户 ${v.username.trim()} 已创建`)
+      message.success(t('users.created', { username: v.username.trim() }))
       setCreateOpen(false)
       void load()
     } catch (e) {
@@ -141,7 +146,9 @@ export default function Users() {
         body: JSON.stringify({ password: v.password }),
       })
       message.success(
-        `已重置 ${resetTarget.username} 的密码${resetTarget.id === user?.id ? '' : '；该用户下次登录须修改密码'}`,
+        resetTarget.id === user?.id
+          ? t('users.resetDoneSelf', { username: resetTarget.username })
+          : t('users.resetDoneOther', { username: resetTarget.username }),
       )
       setResetTarget(null)
       void load()
@@ -158,7 +165,11 @@ export default function Users() {
         method: 'PUT',
         body: JSON.stringify({ disabled }),
       })
-      message.success(disabled ? `已禁用用户 ${u.username}` : `已启用用户 ${u.username}`)
+      message.success(
+        disabled
+          ? t('users.disabledDone', { username: u.username })
+          : t('users.enabledDone', { username: u.username }),
+      )
       void load()
       if (u.id === user?.id) void refresh()
     } catch (e) {
@@ -173,7 +184,12 @@ export default function Users() {
         method: 'PUT',
         body: JSON.stringify({ role }),
       })
-      message.success(`已将 ${u.username} 的角色调整为${roleLabel(role)}`)
+      message.success(
+        t('users.roleChanged', {
+          username: u.username,
+          role: translate(roleKey(role)),
+        }),
+      )
       void load()
       if (u.id === user?.id) void refresh()
     } catch (e) {
@@ -186,20 +202,20 @@ export default function Users() {
     <>
       <PageHeader
         eyebrow="Accounts / access"
-        title="用户"
-        description="系统管理员创建账号、重置密码、启用或禁用账号，并调整全局角色。系统始终保留至少一个启用管理员。"
+        title={t('users.title')}
+        description={t('users.description')}
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Card
         size="small"
-        title="全部用户"
+        title={t('users.cardTitle')}
         extra={
           <Space>
             <Button size="small" icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
-              刷新
+              {t('common.refresh')}
             </Button>
             <Button type="primary" size="small" icon={<PlusOutlined />} onClick={openCreate}>
-              创建用户
+              {t('users.create')}
             </Button>
           </Space>
         }
@@ -211,21 +227,21 @@ export default function Users() {
           loading={loading}
           dataSource={users}
           pagination={{ pageSize: 20, hideOnSinglePage: true }}
-          locale={{ emptyText: <div className="kicker">暂无用户</div> }}
+          locale={{ emptyText: <div className="kicker">{t('users.empty')}</div> }}
           columns={[
             {
-              title: '用户',
+              title: t('users.user'),
               dataIndex: 'username',
               render: (_: string, r) => (
                 <Space size={6}>
                   <span>{r.username}</span>
                   <span className="kicker mono">#{r.id}</span>
-                  {r.id === user?.id && <Tag>当前</Tag>}
+                  {r.id === user?.id && <Tag>{t('users.current')}</Tag>}
                 </Space>
               ),
             },
             {
-              title: '角色',
+              title: t('users.role'),
               dataIndex: 'role',
               width: 150,
               render: (v: UserRole, r) => (
@@ -234,62 +250,62 @@ export default function Users() {
                   value={v}
                   style={{ width: 130 }}
                   options={[
-                    { value: 'admin', label: '系统管理员' },
-                    { value: 'user', label: '普通用户' },
+                    { value: 'admin', label: t('users.roleAdmin') },
+                    { value: 'user', label: t('users.roleUser') },
                   ]}
                   onChange={(role) => void setRole(r, role)}
                 />
               ),
             },
             {
-              title: '状态',
+              title: t('users.status'),
               key: 'status',
               render: (_, r) => (
                 <Space size={4} wrap>
-                  {r.disabled ? <Tag color="red">已禁用</Tag> : <Tag color="green">正常</Tag>}
-                  {r.must_change_password && <Tag color="orange">需修改密码</Tag>}
+                  {r.disabled ? <Tag color="red">{t('users.disabledTag')}</Tag> : <Tag color="green">{t('users.activeTag')}</Tag>}
+                  {r.must_change_password && <Tag color="orange">{t('users.mustChangeTag')}</Tag>}
                 </Space>
               ),
             },
             {
-              title: '创建时间',
+              title: t('users.createdAt'),
               dataIndex: 'created_at',
               render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
             },
             {
-              title: '最近登录',
+              title: t('users.lastLogin'),
               dataIndex: 'last_login_at',
               render: (v?: string | null) => <span className="kicker">{lastLoginText(v)}</span>,
             },
             {
-              title: '操作',
+              title: t('users.actions'),
               key: 'ops',
               align: 'right',
               render: (_, r) => (
                 <Space size={0} wrap>
                   <Button type="link" size="small" onClick={() => openReset(r)}>
-                    重置密码
+                    {t('users.resetPassword')}
                   </Button>
                   {r.id === user?.id ? (
-                    <Tooltip title="不能禁用当前登录账号">
+                    <Tooltip title={t('users.cannotDisableSelf')}>
                       <Button type="link" size="small" disabled>
-                        禁用
+                        {t('common.disableAction')}
                       </Button>
                     </Tooltip>
                   ) : (
                     <Popconfirm
                       title={
                         r.disabled
-                          ? `启用用户 ${r.username}？`
-                          : `禁用用户 ${r.username}？其登录会话将被撤销。`
+                          ? t('users.enableConfirm', { username: r.username })
+                          : t('users.disableConfirm', { username: r.username })
                       }
-                      okText={r.disabled ? '启用' : '禁用'}
-                      cancelText="取消"
+                      okText={r.disabled ? t('common.enableAction') : t('common.disableAction')}
+                      cancelText={t('common.cancel')}
                       okButtonProps={{ danger: !r.disabled }}
                       onConfirm={() => void setDisabled(r, !r.disabled)}
                     >
                       <Button type="link" size="small" danger={!r.disabled}>
-                        {r.disabled ? '启用' : '禁用'}
+                        {r.disabled ? t('common.enableAction') : t('common.disableAction')}
                       </Button>
                     </Popconfirm>
                   )}
@@ -301,48 +317,48 @@ export default function Users() {
       </Card>
 
       <Modal
-        title="创建用户"
+        title={t('users.createTitle')}
         open={createOpen}
         onOk={() => void createUser()}
         confirmLoading={creating}
         onCancel={() => {
           if (!creating) setCreateOpen(false)
         }}
-        okText="创建"
-        cancelText="取消"
+        okText={t('common.create')}
+        cancelText={t('common.cancel')}
         destroyOnHidden
       >
         {createErr && <Alert type="error" showIcon message={createErr} style={{ marginBottom: 12 }} />}
         <p className="kicker" style={{ marginTop: 0 }}>
-          仅创建本地用户名/密码账号，不发送邮件。密码需由管理员当面或通过安全渠道转交。
+          {t('users.createNote')}
         </p>
         <Form form={createForm} layout="vertical" requiredMark={false} preserve={false}>
           <Form.Item
-            label="用户名"
+            label={t('common.username')}
             name="username"
             rules={[
-              { required: true, whitespace: true, message: '请输入用户名' },
-              { max: 64, message: '不能超过 64 个字符' },
+              { required: true, whitespace: true, message: t('users.usernameRequired') },
+              { max: 64, message: t('users.usernameMax') },
             ]}
           >
             <Input autoComplete="off" placeholder="alice" />
           </Form.Item>
           <Form.Item
-            label="初始密码（至少 8 个字符）"
+            label={t('users.initialPassword')}
             name="password"
             rules={[
-              { required: true, message: '请输入初始密码' },
-              { min: 8, message: '至少 8 个字符' },
-              { max: 72, message: '不能超过 72 字节' },
+              { required: true, message: t('users.initialPasswordRequired') },
+              { min: 8, message: t('users.passwordMin') },
+              { max: 72, message: t('users.passwordMax') },
             ]}
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
-          <Form.Item label="全局角色" name="role" initialValue="user">
+          <Form.Item label={t('users.globalRole')} name="role" initialValue="user">
             <Select
               options={[
-                { value: 'user', label: '普通用户（可创建网络并成为所有者）' },
-                { value: 'admin', label: '系统管理员（可管理所有用户与网络）' },
+                { value: 'user', label: t('users.roleUserOption') },
+                { value: 'admin', label: t('users.roleAdminOption') },
               ]}
             />
           </Form.Item>
@@ -350,43 +366,45 @@ export default function Users() {
       </Modal>
 
       <Modal
-        title={resetTarget ? `重置密码 · ${resetTarget.username}` : '重置密码'}
+        title={
+          resetTarget ? t('users.resetTitleWithUser', { username: resetTarget.username }) : t('users.resetTitle')
+        }
         open={resetTarget !== null}
         onOk={() => void resetPassword()}
         confirmLoading={resetting}
         onCancel={() => {
           if (!resetting) setResetTarget(null)
         }}
-        okText="重置"
-        cancelText="取消"
+        okText={t('users.resetAction')}
+        cancelText={t('common.cancel')}
         destroyOnHidden
       >
         {resetErr && <Alert type="error" showIcon message={resetErr} style={{ marginBottom: 12 }} />}
         <p className="kicker" style={{ marginTop: 0 }}>
-          设置新密码后，目标用户的其它登录会话将失效，下次登录需要修改密码。
+          {t('users.resetNote')}
         </p>
         <Form form={resetForm} layout="vertical" requiredMark={false} preserve={false}>
           <Form.Item
-            label="新密码（至少 8 个字符）"
+            label={t('users.newPassword')}
             name="password"
             rules={[
-              { required: true, message: '请输入新密码' },
-              { min: 8, message: '至少 8 个字符' },
-              { max: 72, message: '不能超过 72 字节' },
+              { required: true, message: t('users.newPasswordRequired') },
+              { min: 8, message: t('users.passwordMin') },
+              { max: 72, message: t('users.passwordMax') },
             ]}
           >
             <Input.Password autoComplete="new-password" />
           </Form.Item>
           <Form.Item
-            label="确认新密码"
+            label={t('users.confirmPassword')}
             name="confirm"
             dependencies={['password']}
             rules={[
-              { required: true, message: '请再次输入新密码' },
+              { required: true, message: t('users.confirmRequired') },
               ({ getFieldValue }) => ({
                 validator(_, value) {
                   if (!value || getFieldValue('password') === value) return Promise.resolve()
-                  return Promise.reject(new Error('两次输入不一致'))
+                  return Promise.reject(new Error(t('users.mismatch')))
                 },
               }),
             ]}

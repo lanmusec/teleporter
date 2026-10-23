@@ -16,11 +16,14 @@ import {
   TeamOutlined,
   UserOutlined,
 } from '@ant-design/icons'
+import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import BrandMark from '../components/BrandMark'
 import ChangePasswordModal from '../components/ChangePasswordModal'
+import LocaleSwitch from '../components/LocaleSwitch'
 import { useAuth } from '../auth'
-import { isSystemAdmin, roleLabel } from '../auth-utils'
+import { isSystemAdmin, roleKey } from '../auth-utils'
+import { translate } from '../i18n'
 import type { Healthz } from '../types'
 import { APP_VERSION } from '../version'
 
@@ -49,8 +52,9 @@ function NavContent({
   active: string
   onNavigate: (key: string) => void
 }) {
+  const { t } = useTranslation()
   return (
-    <nav className="rail__nav" aria-label="主导航">
+    <nav className="rail__nav" aria-label={t('nav.main')}>
       {items.map((item) => (
         <button
           key={item.key}
@@ -70,6 +74,7 @@ function NavContent({
 }
 
 export default function ConsoleLayout() {
+  const { t } = useTranslation()
   const nav = useNavigate()
   const { pathname } = useLocation()
   const { user, restrictions, logout } = useAuth()
@@ -102,15 +107,15 @@ export default function ConsoleLayout() {
   const active = selectedKey(pathname)
 
   const navItems: NavItem[] = [
-    { key: '/', icon: <DashboardOutlined />, label: '概览' },
-    { key: '/networks', icon: <ClusterOutlined />, label: '组网' },
-    { key: '/tokens', icon: <KeyOutlined />, label: '令牌' },
-    { key: '/relays', icon: <ApiOutlined />, label: '中继' },
+    { key: '/', icon: <DashboardOutlined />, label: t('nav.overview') },
+    { key: '/networks', icon: <ClusterOutlined />, label: t('nav.networks') },
+    { key: '/tokens', icon: <KeyOutlined />, label: t('nav.tokens') },
+    { key: '/relays', icon: <ApiOutlined />, label: t('nav.relays') },
     ...(admin
       ? [
-          { key: '/devices', icon: <DesktopOutlined />, label: '设备' },
-          { key: '/users', icon: <TeamOutlined />, label: '用户' },
-          { key: '/audit', icon: <AuditOutlined />, label: '审计' },
+          { key: '/devices', icon: <DesktopOutlined />, label: t('nav.devices') },
+          { key: '/users', icon: <TeamOutlined />, label: t('nav.users') },
+          { key: '/audit', icon: <AuditOutlined />, label: t('nav.audit') },
         ]
       : []),
   ]
@@ -121,9 +126,9 @@ export default function ConsoleLayout() {
   }
 
   const userMenuItems: MenuProps['items'] = [
-    { key: 'pwd', icon: <LockOutlined />, label: '修改密码' },
+    { key: 'pwd', icon: <LockOutlined />, label: t('nav.changePassword') },
     { type: 'divider' },
-    { key: 'logout', icon: <LogoutOutlined />, label: '退出登录' },
+    { key: 'logout', icon: <LogoutOutlined />, label: t('nav.logout') },
   ]
 
   const userMenu = (
@@ -138,7 +143,7 @@ export default function ConsoleLayout() {
       trigger={['click']}
     >
       <Button type="text" className="user-trigger" icon={<UserOutlined />}>
-        {user?.username ?? '账户'} <DownOutlined style={{ fontSize: 10 }} />
+        {user?.username ?? t('nav.account')} <DownOutlined style={{ fontSize: 10 }} />
       </Button>
     </Dropdown>
   )
@@ -155,6 +160,20 @@ export default function ConsoleLayout() {
     </span>
   )
 
+  const railStatus = (
+    <>
+      <div className="rail__status">
+        <span className={`status-dot${health ? ' is-ok' : ' is-warn'}`} />
+        <strong>{health ? t('nav.controlOnline') : t('nav.controlOffline')}</strong>
+      </div>
+      <div className="rail__version">
+        {health
+          ? `revision ${health.revision} · ${health.version}`
+          : t('nav.controlOffline')}
+      </div>
+    </>
+  )
+
   return (
     <div className="shell">
       <aside className="rail">
@@ -168,15 +187,7 @@ export default function ConsoleLayout() {
 
         <NavContent items={navItems} active={active} onNavigate={go} />
 
-        <div className="rail__footer">
-          <div className="rail__status">
-            <span className={`status-dot${health ? ' is-ok' : ' is-warn'}`} />
-            <strong>{health ? '控制面在线' : '控制面不可达'}</strong>
-          </div>
-          <div className="rail__version">
-            {health ? `revision ${health.revision} · ${health.version}` : 'tcenter unreachable'}
-          </div>
-        </div>
+        <div className="rail__footer">{railStatus}</div>
       </aside>
 
       <div className="workspace-wrap">
@@ -186,7 +197,7 @@ export default function ConsoleLayout() {
             className="nav-link"
             style={{ padding: 8, width: 38, justifyContent: 'center' }}
             onClick={() => setMenuOpen(true)}
-            aria-label="打开导航"
+            aria-label={t('nav.openMenu')}
           >
             <MenuOutlined />
           </button>
@@ -195,6 +206,7 @@ export default function ConsoleLayout() {
             <span className="rail__wordmark">teleporter</span>
           </div>
           <span className="mobile-bar__spacer" />
+          <LocaleSwitch />
           {userMenu}
         </div>
 
@@ -208,7 +220,8 @@ export default function ConsoleLayout() {
             {status}
           </div>
           <div className="topbar__right">
-            {user && <span className="role-chip">{roleLabel(user.role)}</span>}
+            <LocaleSwitch />
+            {user && <span className="role-chip">{translate(roleKey(user.role))}</span>}
             {userMenu}
           </div>
         </header>
@@ -218,8 +231,11 @@ export default function ConsoleLayout() {
             <Alert
               type="warning"
               showIcon
-              message={`前端构建版本（${APP_VERSION}）与 tcenter 版本（${health?.version}）不一致`}
-              description="请确认 center/console/dist 与 tcenter 是否来自同一版本发布。"
+              message={t('nav.versionMismatchTitle', {
+                app: APP_VERSION,
+                center: health?.version,
+              })}
+              description={t('nav.versionMismatchDesc')}
               style={{ marginBottom: 16 }}
             />
           )}
@@ -227,11 +243,11 @@ export default function ConsoleLayout() {
             <Alert
               type="warning"
               showIcon
-              message="需要修改初始密码"
-              description="修改密码前，业务操作会被拒绝（403 password_change_required）。"
+              message={t('nav.passwordRequiredTitle')}
+              description={t('nav.passwordRequiredDesc')}
               action={
                 <Button size="small" onClick={() => setPwdOpen(true)}>
-                  修改密码
+                  {t('nav.changePassword')}
                 </Button>
               }
               style={{ marginBottom: 16 }}
@@ -258,15 +274,7 @@ export default function ConsoleLayout() {
       >
         <div className="mobile-nav">
           <NavContent items={navItems} active={active} onNavigate={go} />
-          <div className="rail__footer">
-            <div className="rail__status">
-              <span className={`status-dot${health ? ' is-ok' : ' is-warn'}`} />
-              <strong>{health ? '控制面在线' : '控制面不可达'}</strong>
-            </div>
-            <div className="rail__version">
-              {health ? `revision ${health.revision} · ${health.version}` : 'tcenter unreachable'}
-            </div>
-          </div>
+          <div className="rail__footer">{railStatus}</div>
         </div>
       </Drawer>
 

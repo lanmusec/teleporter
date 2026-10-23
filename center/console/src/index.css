@@ -97,6 +97,20 @@ select {
   letter-spacing: 0.01em;
 }
 
+.locale-switch {
+  color: var(--tp-ink-soft);
+  font-family: var(--tp-font-mono);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+}
+
+.login-locale {
+  position: absolute;
+  top: 24px;
+  right: 28px;
+  z-index: 2;
+}
+
 .kicker {
   color: var(--tp-ink-soft);
   font-size: 12px;
@@ -1422,6 +1436,11 @@ code {
 
   .login-panel {
     padding: 40px 24px 54px;
+  }
+
+  .login-locale {
+    top: 16px;
+    right: 16px;
   }
 }
 

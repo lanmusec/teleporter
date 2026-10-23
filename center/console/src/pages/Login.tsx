@@ -1,10 +1,13 @@
 import { useState } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { Alert, Button, Form, Input } from 'antd'
+import { useTranslation } from 'react-i18next'
 import { ApiError } from '../api'
 import { useAuth } from '../auth'
-import { loginErrorMessage } from '../auth-utils'
+import { loginErrorKey } from '../auth-utils'
 import BrandMark from '../components/BrandMark'
+import LocaleSwitch from '../components/LocaleSwitch'
+import { translate } from '../i18n'
 import type { LoginPayload } from '../types'
 
 interface Fields {
@@ -13,6 +16,7 @@ interface Fields {
 }
 
 export default function Login() {
+  const { t } = useTranslation()
   const { authed, login } = useAuth()
   const nav = useNavigate()
   const location = useLocation()
@@ -20,20 +24,20 @@ export default function Login() {
     (location.state as { from?: { pathname?: string } } | null)?.from?.pathname ?? '/'
 
   const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState('')
+  const [errKey, setErrKey] = useState('')
 
   if (authed) return <Navigate to={intendedDest} replace />
 
   const onFinish = async (v: Fields) => {
     setBusy(true)
-    setErr('')
+    setErrKey('')
     try {
       const payload: LoginPayload = { username: v.username, password: v.password }
       await login(payload)
       nav(intendedDest, { replace: true })
     } catch (e) {
       const ae = e as ApiError
-      setErr(loginErrorMessage(ae.code || ae.message))
+      setErrKey(loginErrorKey(ae.code || ae.message))
     } finally {
       setBusy(false)
     }
@@ -59,10 +63,8 @@ export default function Login() {
               <span>Audit trail</span>
             </div>
           </div>
-          <h1 className="login-stage__title">一条受控通路，连接每一个网络。</h1>
-          <p className="login-stage__sub">
-            本地认证、单租户控制面。组网、网关与中继在同一处被看见和管理。
-          </p>
+          <h1 className="login-stage__title">{t('auth.stageTitle')}</h1>
+          <p className="login-stage__sub">{t('auth.stageSubtitle')}</p>
         </div>
 
         <div className="login-stage__foot">
@@ -73,38 +75,44 @@ export default function Login() {
       </section>
 
       <section className="login-panel">
+        <div className="login-locale">
+          <LocaleSwitch />
+        </div>
         <div className="login-card">
           <div className="eyebrow login-card__eyebrow">Control plane access</div>
-          <h2 className="login-card__title">登录控制台</h2>
-          <p className="login-card__sub">
-            使用管理员分配的用户名和密码。首次登录会要求修改初始密码。
-          </p>
+          <h2 className="login-card__title">{t('auth.loginTitle')}</h2>
+          <p className="login-card__sub">{t('auth.loginSubtitle')}</p>
 
-          {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
+          {errKey && (
+            <Alert
+              type="error"
+              showIcon
+              message={translate(errKey)}
+              style={{ marginBottom: 16 }}
+            />
+          )}
 
           <Form<Fields> layout="vertical" requiredMark={false} onFinish={(v) => void onFinish(v)}>
             <Form.Item
-              label="用户名"
+              label={t('common.username')}
               name="username"
-              rules={[{ required: true, message: '请输入用户名' }]}
+              rules={[{ required: true, message: t('auth.usernameRequired') }]}
             >
               <Input autoComplete="username" autoFocus />
             </Form.Item>
             <Form.Item
-              label="密码"
+              label={t('common.password')}
               name="password"
-              rules={[{ required: true, message: '请输入密码' }]}
+              rules={[{ required: true, message: t('auth.passwordRequired') }]}
             >
               <Input.Password autoComplete="current-password" />
             </Form.Item>
             <Button type="primary" htmlType="submit" block loading={busy}>
-              进入控制台
+              {t('auth.submit')}
             </Button>
           </Form>
 
-          <div className="login-card__foot">
-            私有部署 · 本地密码认证 · 会话保存在 tcenter
-          </div>
+          <div className="login-card__foot">{t('auth.footer')}</div>
         </div>
       </section>
     </div>
