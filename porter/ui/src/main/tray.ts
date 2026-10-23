@@ -20,7 +20,8 @@ export class TrayController {
     if (process.platform === 'darwin') image.setTemplateImage(true)
     this.tray = new Tray(image)
     this.tray.setToolTip('tporter')
-    this.tray.on('click', this.showWindow)
+    // macOS 上 setContextMenu 接管点击事件：只弹菜单，不唤起主窗口。
+    if (process.platform !== 'darwin') this.tray.on('click', this.showWindow)
     this.update(this.status)
   }
 
