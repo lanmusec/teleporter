@@ -1,0 +1,47 @@
+appId: io.lanmusec.teleporter
+productName: tporter
+artifactName: tporter-${version}-${os}-${arch}.${ext}
+asar: true
+directories:
+  output: ../dist
+  buildResources: assets
+files:
+  - dist-electron/**/*
+  - dist/renderer/**/*
+  - assets/**/*
+  - package.json
+extraResources:
+  - from: resources/engine
+    to: engine
+    filter: ["**/*"]
+npmRebuild: false
+linux:
+  target:
+    - AppImage
+    - deb
+    - rpm
+  category: Network
+  icon: assets/icon.png
+  executableName: tporter
+  synopsis: tporter private proxy client
+  maintainer: lanmusec <dev@lanmusec.invalid>
+  syncDesktopName: true
+win:
+  target:
+    - nsis
+    - msi
+  icon: assets/icon.ico
+  executableName: tporter
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+mac:
+  target:
+    - dmg
+    - zip
+  category: public.app-category.utilities
+  icon: assets/icon.png
+  hardenedRuntime: true
+  gatekeeperAssess: false

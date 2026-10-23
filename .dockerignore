@@ -4,8 +4,10 @@ deploy/data
 deploy/certs
 center/console/node_modules
 center/console/dist
-client-pc/ui/node_modules
-client-pc/ui/dist
-client-pc/ui/dist-electron
-client-pc/ui/release
-client-pc/ui/resources
+porter/ui/node_modules
+porter/ui/dist
+porter/ui/dist-electron
+porter/bin
+porter/dist
+porter/ui/release
+porter/ui/resources

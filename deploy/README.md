@@ -188,7 +188,7 @@ tar xzf teleporter-control-*.tar.gz && cd teleporter-control-* && ./up.sh
 升级时保留包内 `data/`、`configs/` 中的人工配置和 `certs/`，用 `FORCE_LOAD=1`
 重载同版本镜像。详见包内 README。
 
-PC 客户端使用独立安装包（AppImage/deb/NSIS/dmg 由 CI 分平台构建并签名），v1 不放入
+PC 客户端使用独立安装包（AppImage/deb/rpm/NSIS/dmg 由 CI 分平台构建并签名），v1 不放入
 控制面离线包。
 
 ## tcenter / trelay systemd（非容器部署）

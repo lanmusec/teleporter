@@ -1,5 +1,7 @@
 MODULE    := github.com/lanmusec/teleporter
-TARGETS   := tcenter=center trelay=relay tgateway=gateway teleporter-engine=client-pc/engine
+TARGETS   := tcenter=center trelay=relay tgateway=gateway
+CLIENT_ENGINE     := porter/bin/tporter-engine
+CLIENT_ENGINE_PKG := ./porter/engine
 PLATFORMS := linux/amd64 linux/arm64
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -11,18 +13,22 @@ LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/ve
 .PHONY: build build-all vet test check-layout web clean control-pkg gw-pkg client-pkg
 
 build:
-	@mkdir -p bin
+	@mkdir -p bin porter/bin
 	@for t in $(TARGETS); do \
 		bin=$${t%%=*}; pkg=$${t#*=}; \
 		go build -ldflags '$(LDFLAGS)' -o bin/$$bin ./$$pkg || exit 1; \
 	done
+	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_ENGINE) $(CLIENT_ENGINE_PKG)
 
 build-all:
-	@mkdir -p bin
+	@mkdir -p bin porter/bin
 	@for t in $(TARGETS); do for plat in $(PLATFORMS); do \
 		bin=$${t%%=*}; pkg=$${t#*=}; \
 		GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/$$bin-$${plat%/*}-$${plat#*/} ./$$pkg || exit 1; \
 	done; done
+	@for plat in $(PLATFORMS); do \
+		GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-engine-$${plat%/*}-$${plat#*/} $(CLIENT_ENGINE_PKG) || exit 1; \
+	done
 
 vet:
 	go vet ./...
@@ -49,14 +55,15 @@ web:
 control-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
 
-# 打 PC 客户端 Linux 安装包（AppImage + deb）；Windows/macOS 由对应平台执行
-# client-pc/ui 的 package:win / package:mac。
+# 打 PC 客户端 Linux 安装包（AppImage + deb + rpm）；Windows/macOS 由对应平台执行
+# rpm 目标需要系统安装 rpmbuild（Debian/Ubuntu: rpm 包；Fedora/RHEL: rpm-build）。
+# porter/ui 的 package:win / package:mac。
 client-pkg: build
-	cd client-pc/ui && npm ci --no-audit --no-fund && npm run package:linux
+	cd porter/ui && npm ci --no-audit --no-fund && npm run package:linux
 
 # 打网关离线包（linux/amd64 + linux/arm64 交叉编译 → dist/teleporter-gateway-<version>-linux-<arch>.tar.gz）
 gw-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/gateway/pack.sh
 
 clean:
-	rm -rf bin center/console/dist dist
+	rm -rf bin center/console/dist dist porter/bin porter/dist

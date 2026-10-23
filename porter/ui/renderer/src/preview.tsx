@@ -1,0 +1,139 @@
+import { StrictMode, useState } from 'react'
+import { createRoot } from 'react-dom/client'
+import { ConfigProvider } from 'antd'
+import zhCN from 'antd/locale/zh_CN'
+import '@fontsource-variable/sora'
+import '@fontsource/ibm-plex-sans/400.css'
+import '@fontsource/ibm-plex-sans/500.css'
+import '@fontsource/ibm-plex-sans/600.css'
+import '@fontsource/ibm-plex-mono/400.css'
+import '@fontsource/ibm-plex-mono/500.css'
+import { Brand, StatusPill } from './components'
+import HomePage from './pages/HomePage'
+import NetworksPage from './pages/NetworksPage'
+import DevicePage from './pages/DevicePage'
+import SettingsPage from './pages/SettingsPage'
+import LogsPage from './pages/LogsPage'
+import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
+import type { EngineStatus, LogEntry, TeleporterAPI } from '../../src/shared/types'
+import './styles.css'
+
+const demoStatus: EngineStatus = {
+  state: 'online',
+  socks_addr: '127.0.0.1:1080',
+  device_id: 12,
+  user_id: 3,
+  peer_id: '12D3KooWSoQNtMoEWu49Cv3hMeczTk9V1Ydd2eoJDtDmJrKXKUTf',
+  credential_expires_at: Math.floor(Date.now() / 1000) + 2700,
+  networks: [
+    { uid: 4, id: 'lab', name: '研发实验室', policy_revision: 18 },
+    { uid: 9, id: 'office', name: '办公室网络', policy_revision: 22 },
+  ],
+  gateways: [
+    {
+      peer_id: '12D3KooWQCMm1QGyL4pEf363xBNyRkckJAPjUEeaAyWXt2cpbfwe',
+      network_uid: 4,
+      addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1'],
+      relay_addrs: ['/ip4/198.51.100.9/udp/4002/quic-v1/p2p/relay/p2p-circuit'],
+      egress_cidrs: ['192.168.10.0/24', '10.10.0.0/16'],
+      version: '0.4.0',
+    },
+    {
+      peer_id: '12D3KooWBUDLGdrC3oVyR286WBt4MNZ4hjZrHP7qaLTTYGCTD7oC',
+      network_uid: 9,
+      addrs: ['/ip4/203.0.113.18/udp/4001/quic-v1'],
+      egress_cidrs: ['10.20.0.0/16'],
+      version: '0.4.0',
+    },
+  ],
+  traffic_up: 18_432_110,
+  traffic_down: 152_880_900,
+}
+
+const demoLogs: LogEntry[] = [
+  { at: Date.now() - 22000, source: 'engine', level: 'info', message: 'teleporter engine starting version=0.4.0' },
+  { at: Date.now() - 21000, source: 'engine', level: 'info', message: 'proxy protocol serving protocol=/teleporter/proxy/1.0.0' },
+  { at: Date.now() - 18000, source: 'engine', level: 'info', message: 'registered with tcenter egress_cidrs=[192.168.10.0/24] proxy_acl=2' },
+  { at: Date.now() - 12000, source: 'engine', level: 'info', message: 'proxy connect user_id=3 device_id=12 protocol=tcp target=192.168.10.21:443' },
+  { at: Date.now() - 8000, source: 'engine', level: 'info', message: 'proxy close bytes_up=1820 bytes_down=48620 duration=4.6s via=direct' },
+]
+
+window.teleporter = {
+  copyText: async () => undefined,
+} as unknown as TeleporterAPI
+
+const pages = {
+  home: HomePage,
+  networks: NetworksPage,
+  device: DevicePage,
+  settings: SettingsPage,
+  logs: LogsPage,
+} as const
+
+type PageKey = keyof typeof pages
+
+function Preview() {
+  const params = new URLSearchParams(location.search)
+  const initial = (params.get('page') as PageKey) || 'home'
+  const [page, setPage] = useState<PageKey>(initial in pages ? initial : 'home')
+  const identity = { center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenter', deviceName: '办公笔记本' }
+  const noop = async () => undefined
+  return (
+    <div className="app-shell">
+      <aside className="rail">
+        <Brand />
+        <div className="rail__status">
+          <StatusPill state={demoStatus.state} />
+          <div className="mono rail__proxy">{demoStatus.socks_addr}</div>
+          <span className="kicker">本地 SOCKS5</span>
+        </div>
+        <nav className="rail__nav">
+          {(Object.keys(pages) as PageKey[]).map((key) => (
+            <button type="button" key={key} className={`nav-link${page === key ? ' is-active' : ''}`} onClick={() => setPage(key)}>
+              <span className="nav-link__icon">{key.slice(0, 1).toUpperCase()}</span>
+              <span>{labelOf(key)}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="rail__foot">tporter 0.4.0</div>
+      </aside>
+      <main className="main">
+        {page === 'home' && (
+          <HomePage
+            status={demoStatus}
+            traffic={{ up: demoStatus.traffic_up, down: demoStatus.traffic_down, rateUp: 42_100, rateDown: 380_000 }}
+            onConnect={noop}
+            onDisconnect={noop}
+            onRefresh={noop}
+          />
+        )}
+        {page === 'networks' && <NetworksPage status={demoStatus} />}
+        {page === 'device' && (
+          <DevicePage identity={identity} status={demoStatus} onRefresh={noop} onClearIdentity={noop} />
+        )}
+        {page === 'settings' && (
+          <SettingsPage
+            settings={{ ...DEFAULT_SETTINGS, center: identity.center, deviceName: identity.deviceName }}
+            status={demoStatus}
+            version="0.4.0"
+            platform="linux"
+            onSave={noop}
+          />
+        )}
+        {page === 'logs' && <LogsPage logs={demoLogs} onReload={noop} />}
+      </main>
+    </div>
+  )
+}
+
+function labelOf(key: PageKey): string {
+  return { home: '概览', networks: '网络', device: '设备', settings: '设置', logs: '日志' }[key]
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#0B6B5F', fontFamily: "'IBM Plex Sans', sans-serif", borderRadius: 10 } }}>
+      <Preview />
+    </ConfigProvider>
+  </StrictMode>,
+)

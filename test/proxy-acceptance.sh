@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 无 TUN 代理链路验收：真实 tcenter + tgateway + teleporter-engine + 本地 SOCKS5。
+# 无 TUN 代理链路验收：真实 tcenter + tgateway + tporter-engine + 本地 SOCKS5。
 # 覆盖：设备 Enroll、TCP CONNECT（IP 目标）、UDP ASSOCIATE、ACL 拒绝、设备吊销。
-# 依赖：bin/tcenter、bin/tgateway、bin/teleporter-engine、python3、curl、iproute2。
+# 依赖：bin/tcenter、bin/tgateway、porter/bin/tporter-engine、python3、curl、iproute2。
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -28,9 +28,10 @@ trap cleanup EXIT
 die() { printf '失败：%s\n' "$*" >&2; exit 1; }
 log() { printf '\n== %s ==\n' "$*"; }
 
-for bin in tcenter tgateway teleporter-engine; do
+for bin in tcenter tgateway; do
   [ -x "$ROOT/bin/$bin" ] || die "缺少 bin/$bin，请先执行 make build"
 done
+[ -x "$ROOT/porter/bin/tporter-engine" ] || die "缺少 porter/bin/tporter-engine，请先执行 make build"
 command -v python3 >/dev/null || die "需要 python3"
 
 HOST_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}')
@@ -151,7 +152,7 @@ python3 "$WORK/udp_target.py" >/dev/null 2>&1 &
 PIDS+=($!)
 
 SOCKET=$WORK/engine.sock
-"$ROOT/bin/teleporter-engine" --control "$SOCKET" --socks-listen "127.0.0.1:$SOCKS_PORT" --log-level warn \
+"$ROOT/porter/bin/tporter-engine" --control "$SOCKET" --socks-listen "127.0.0.1:$SOCKS_PORT" --log-level warn \
   >"$WORK/engine.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do
