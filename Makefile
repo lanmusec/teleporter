@@ -50,9 +50,9 @@ control-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
 
 # 打 PC 客户端 Linux 安装包（AppImage + deb）；Windows/macOS 由对应平台执行
-# client-pc/electron 的 package:win / package:mac。
+# client-pc/ui 的 package:win / package:mac。
 client-pkg: build
-	cd client-pc/electron && npm ci --no-audit --no-fund && npm run package:linux
+	cd client-pc/ui && npm ci --no-audit --no-fund && npm run package:linux
 
 # 打网关离线包（linux/amd64 + linux/arm64 交叉编译 → dist/teleporter-gateway-<version>-linux-<arch>.tar.gz）
 gw-pkg:

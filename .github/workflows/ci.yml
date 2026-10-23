@@ -33,12 +33,12 @@ jobs:
           cache: npm
           cache-dependency-path: |
             center/console/package-lock.json
-            client-pc/electron/package-lock.json
+            client-pc/ui/package-lock.json
       - name: Console test/build
         working-directory: center/console
         run: npm ci && npm test && npm run build
-      - name: Electron IPC test/build
-        working-directory: client-pc/electron
+      - name: UI IPC test/build
+        working-directory: client-pc/ui
         run: npm ci && npm test && npm run typecheck && npm run build
       - name: Vet
         run: make vet

@@ -3,7 +3,7 @@
 # Linux → AppImage + deb；macOS → dmg + zip。
 #
 # 用法：
-#   ./client-pc/scripts/build-linux-macos.sh [--skip-tests] [--no-install]
+#   ./client-pc/build-linux-macos.sh [--skip-tests] [--no-install]
 #
 # 环境变量：
 #   TELEPORTER_ENGINE_BIN   可选：使用已有的 engine 二进制（跳过 Go 编译）
@@ -12,11 +12,11 @@
 #   ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR
 #                           网络受限时可指向镜像（脚本会透传）
 #
-# 版本：使用 client-pc/electron/package.json 的 version，保证 engine、renderer
+# 版本：使用 client-pc/ui/package.json 的 version，保证 engine、renderer
 # 与安装包版本一致；发布前请先更新该 version。
 set -euo pipefail
 
-ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$ROOT"
 
 SKIP_TESTS=0
@@ -57,8 +57,8 @@ case "$OS" in
     ;;
 esac
 
-[ -f client-pc/electron/package.json ] || die "找不到 client-pc/electron/package.json"
-APP_VERSION=$(node -p "require('./client-pc/electron/package.json').version")
+[ -f client-pc/ui/package.json ] || die "找不到 client-pc/ui/package.json"
+APP_VERSION=$(node -p "require('./client-pc/ui/package.json').version")
 COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 MODULE=github.com/lanmusec/teleporter
@@ -77,7 +77,7 @@ else
   CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o bin/teleporter-engine ./client-pc/engine
 fi
 
-cd client-pc/electron
+cd client-pc/ui
 if [ "$NO_INSTALL" -eq 0 ]; then
   echo "-- 安装 Electron 依赖"
   npm ci --no-audit --no-fund

@@ -2,11 +2,11 @@
 # 产物：release\Teleporter-<version>-win-<arch>.exe / .msi
 #
 # 用法（在仓库根目录或任意目录）：
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\scripts\build-windows.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\scripts\build-windows.ps1 -Arch arm64
-#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\scripts\build-windows.ps1 -NsisOnly
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\build-windows.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\build-windows.ps1 -Arch arm64
+#   powershell -NoProfile -ExecutionPolicy Bypass -File .\client-pc\build-windows.ps1 -NsisOnly
 #
-# 版本：使用 client-pc/electron/package.json 的 version；发布前先更新该值。
+# 版本：使用 client-pc/ui/package.json 的 version；发布前先更新该值。
 # 签名：设置 CSC_LINK / CSC_KEY_PASSWORD 后 electron-builder 会自动签名。
 # 网络受限：可设置 ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR；
 #           MSI 需要下载 WiX，失败时用 -NsisOnly 只打 NSIS。
@@ -20,7 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$Root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $Root
 
 foreach ($cmd in @('go', 'node', 'npm')) {
@@ -29,7 +29,7 @@ foreach ($cmd in @('go', 'node', 'npm')) {
     }
 }
 
-$pkgPath = Join-Path $Root 'client-pc\electron\package.json'
+$pkgPath = Join-Path $Root 'client-pc\ui\package.json'
 if (-not (Test-Path $pkgPath)) { throw "找不到 $pkgPath" }
 $AppVersion = (Get-Content $pkgPath -Raw | ConvertFrom-Json).version
 
@@ -60,7 +60,7 @@ if ($env:TELEPORTER_ENGINE_BIN) {
     if ($LASTEXITCODE -ne 0) { throw 'Go engine 编译失败' }
 }
 
-Set-Location (Join-Path $Root 'client-pc\electron')
+Set-Location (Join-Path $Root 'client-pc\ui')
 if (-not $NoInstall) {
     Write-Host '-- 安装 Electron 依赖'
     & npm ci --no-audit --no-fund
@@ -95,7 +95,7 @@ if ($LASTEXITCODE -ne 0) { throw 'electron-builder 失败（MSI 需要 WiX；可
 
 Write-Host ''
 Write-Host '完成：'
-Get-ChildItem (Join-Path $Root 'client-pc\electron\release') -File -ErrorAction SilentlyContinue |
+Get-ChildItem (Join-Path $Root 'client-pc\ui\release') -File -ErrorAction SilentlyContinue |
     Where-Object { $_.Extension -in '.exe', '.msi' } |
     Select-Object Name, Length |
     Format-Table -AutoSize

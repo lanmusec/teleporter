@@ -4,8 +4,8 @@ deploy/data
 deploy/certs
 center/console/node_modules
 center/console/dist
-client-pc/electron/node_modules
-client-pc/electron/dist
-client-pc/electron/dist-electron
-client-pc/electron/release
-client-pc/electron/resources
+client-pc/ui/node_modules
+client-pc/ui/dist
+client-pc/ui/dist-electron
+client-pc/ui/release
+client-pc/ui/resources
