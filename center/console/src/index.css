@@ -793,6 +793,23 @@ select {
   white-space: nowrap;
 }
 
+.status-row__value--wrap {
+  overflow: visible;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+  white-space: normal;
+}
+
+.access-addrs {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.access-addrs .ant-typography {
+  word-break: break-all;
+}
+
 .quick-links {
   display: flex;
   flex-direction: column;

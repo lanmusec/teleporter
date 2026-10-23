@@ -155,6 +155,8 @@ const en = {
     controlPanelTitle: 'Control plane status',
     controlPanelNote: 'tcenter is the only control path; every network is delivered from here.',
     isolation: 'Single tenant · Networks cannot route to each other',
+    accessLabel: 'Access address',
+    accessUnset: 'Not configured · set tcenter.enroll_endpoints to show it',
     quickTitle: 'Quick actions',
     quickNote: 'Next steps available to this account.',
     quickCreate: 'Create network',

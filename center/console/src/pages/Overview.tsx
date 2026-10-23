@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Alert, Button, Spin, Table } from 'antd'
+import { Alert, Button, Spin, Table, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import AccessTag from '../components/AccessTag'
@@ -97,6 +97,11 @@ export default function Overview() {
   const online = nodes.filter((n) => isOnline(n.last_seen)).length
   const restartPending = nodes.filter((n) => n.restart_pending).length
   const onlineRelays = relays.filter((r) => isOnline(r.last_seen)).length
+  // 网关 --registry 与 PC 客户端“中心接入点”均使用 enroll 端点 + /p2p/<peer-id>。
+  const peerID = health?.peer_id ?? ''
+  const accessAddrs = peerID
+    ? (health?.enroll_endpoints ?? []).map((ep) => `${ep.replace(/\/+$/, '')}/p2p/${peerID}`)
+    : []
 
   return (
     <div className="page">
@@ -209,6 +214,26 @@ export default function Overview() {
                 <div className="status-row">
                   <span className="status-row__label">Peer ID</span>
                   <span className="status-row__value mono">{health?.peer_id ?? '—'}</span>
+                </div>
+                <div className="status-row">
+                  <span className="status-row__label">{t('overview.accessLabel')}</span>
+                  <span className="status-row__value status-row__value--wrap">
+                    {accessAddrs.length > 0 ? (
+                      <span className="access-addrs">
+                        {accessAddrs.map((addr) => (
+                          <Typography.Text
+                            key={addr}
+                            className="mono"
+                            copyable={{ text: addr, tooltips: [t('common.copy'), t('common.copied')] }}
+                          >
+                            {addr}
+                          </Typography.Text>
+                        ))}
+                      </span>
+                    ) : (
+                      <span className="kicker">{t('overview.accessUnset')}</span>
+                    )}
+                  </span>
                 </div>
                 <div className="status-row">
                   <span className="status-row__label">Revision</span>

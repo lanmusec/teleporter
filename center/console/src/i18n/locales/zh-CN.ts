@@ -148,6 +148,8 @@ const zhCN = {
     controlPanelTitle: '控制面状态',
     controlPanelNote: 'tcenter 是唯一的控制路径；所有组网从这里下发。',
     isolation: '单租户 · 网络之间不可路由',
+    accessLabel: '接入地址',
+    accessUnset: '未配置 · 在 tcenter 配置 enroll_endpoints 后显示',
     quickTitle: '常用操作',
     quickNote: '当前账号可执行的下一步。',
     quickCreate: '创建组网',

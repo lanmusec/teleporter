@@ -148,6 +148,8 @@ const zhTW = {
     controlPanelTitle: '控制面狀態',
     controlPanelNote: 'tcenter 是唯一的控制路徑；所有網路皆由此下發。',
     isolation: '單一租戶 · 網路之間無法路由',
+    accessLabel: '接入位址',
+    accessUnset: '未設定 · 在 tcenter 設定 enroll_endpoints 後顯示',
     quickTitle: '常用操作',
     quickNote: '目前帳號可執行的下一步。',
     quickCreate: '建立網路',
