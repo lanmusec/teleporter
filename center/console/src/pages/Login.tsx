@@ -49,7 +49,7 @@ export default function Login() {
         <div className="login-stage__brand">
           <BrandMark size={32} />
           <div>
-            <div className="login-stage__word">teleporter</div>
+            <div className="login-stage__word">tcenter</div>
             <div className="login-stage__eyebrow">Private network fabric</div>
           </div>
         </div>
@@ -79,7 +79,7 @@ export default function Login() {
           <LocaleSwitch />
         </div>
         <div className="login-card">
-          <div className="eyebrow login-card__eyebrow">Control plane access</div>
+          <div className="eyebrow login-card__eyebrow">{t('eyebrow.login')}</div>
           <h2 className="login-card__title">{t('auth.loginTitle')}</h2>
           <p className="login-card__sub">{t('auth.loginSubtitle')}</p>
 

@@ -92,7 +92,7 @@ export default function Relays() {
   return (
     <>
       <PageHeader
-        eyebrow="Relay / circuit v2"
+        eyebrow={t('eyebrow.relays')}
         title={t('relays.title')}
         description={t('relays.description')}
       />

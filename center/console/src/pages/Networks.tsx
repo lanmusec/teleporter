@@ -63,7 +63,7 @@ export default function Networks() {
   return (
     <div className="page">
       <PageHeader
-        eyebrow="Network fabric"
+        eyebrow={t('eyebrow.networks')}
         title={t('networks.title')}
         description={t('networks.description')}
         actions={

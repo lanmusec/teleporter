@@ -65,7 +65,7 @@ export default function Tokens() {
   return (
     <>
       <PageHeader
-        eyebrow="Enrollment / access"
+        eyebrow={t('eyebrow.tokens')}
         title={t('tokens.title')}
         description={t('tokens.description')}
       />

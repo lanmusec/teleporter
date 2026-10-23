@@ -360,7 +360,7 @@ export default function NetworkDetail() {
         items={[{ title: <Link to="/networks">{t('networkDetail.breadcrumb')}</Link> }, { title: id }]}
       />
       <PageHeader
-        eyebrow="Network detail"
+        eyebrow={t('eyebrow.networkDetail')}
         title={network?.name || id}
         description={
           <>

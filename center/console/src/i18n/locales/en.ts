@@ -1,6 +1,19 @@
 const en = {
   app: {
-    title: 'teleporter Console',
+    title: 'tcenter Console',
+  },
+  eyebrow: {
+    topbar: 'tcenter',
+    overview: 'tcenter / private fabric',
+    networks: 'Networks / private fabric',
+    tokens: 'Enrollment / access',
+    relays: 'Relays / Circuit Relay v2',
+    devices: 'Devices / per-user',
+    users: 'Accounts / access',
+    audit: 'Audit / append-only',
+    networkDetail: 'Network detail',
+    login: 'tcenter access',
+    signalPath: 'Signal path',
   },
   locale: {
     switch: 'Switch language',
@@ -24,8 +37,8 @@ const en = {
     logout: 'Sign out',
     account: 'Account',
     openMenu: 'Open navigation',
-    controlOnline: 'Control plane online',
-    controlOffline: 'Control plane unreachable',
+    controlOnline: 'tcenter online',
+    controlOffline: 'tcenter unreachable',
     versionMismatchTitle: 'Console build ({{app}}) does not match tcenter ({{center}})',
     versionMismatchDesc: 'Make sure center/console/dist and tcenter come from the same release.',
     passwordRequiredTitle: 'Initial password change required',
@@ -91,7 +104,7 @@ const en = {
   auth: {
     stageTitle: 'One controlled path to every network.',
     stageSubtitle:
-      'Local authentication, single-tenant control plane. Networks, gateways, and relays in one place.',
+      'Local authentication, single-tenant deployment. Networks, gateways, and relays in one place.',
     loginTitle: 'Sign in',
     loginSubtitle:
       'Use the username and password assigned by your administrator. You will be asked to change your initial password on first sign-in.',
@@ -138,7 +151,7 @@ const en = {
     description:
       'Live status of networks, gateways, and relays. Create a network, issue a token, or inspect a network’s egress and proxy ACL.',
     createNetwork: 'Create network',
-    syncing: 'Syncing control plane state…',
+    syncing: 'Syncing tcenter state…',
     noNetworksHint: 'No networks yet. Create one, then issue an enrollment token for your gateway.',
     summary: 'Networks {{networks}} · Gateways {{gateways}} · Relays {{relays}}',
     networksLabel: 'Networks',
@@ -152,8 +165,8 @@ const en = {
     restartNote: 'Config delivered, awaiting restart',
     aclLabel: 'Proxy ACL rules',
     aclNote: 'Target-based rules · default deny',
-    controlPanelTitle: 'Control plane status',
-    controlPanelNote: 'tcenter is the only control path; every network is delivered from here.',
+    controlPanelTitle: 'tcenter status',
+    controlPanelNote: 'tcenter is the only management and configuration source; every network is delivered from here.',
     isolation: 'Single tenant · Networks cannot route to each other',
     accessLabel: 'Access address',
     accessUnset: 'Not configured · set tcenter.enroll_endpoints to show it',
@@ -420,7 +433,7 @@ const en = {
     footerAdmin:
       ' Region and quotas are delivered by the center (relay configuration); trelay registration only reports reachable addresses.',
     footerReadOnly: ' Relay configuration can only be changed by a system administrator.',
-    footerVersion: ' Control plane version {{version}}',
+    footerVersion: ' tcenter version {{version}}',
     drawerTitle: 'Relay configuration (global)',
     saved:
       'Relay configuration saved: region applies on the next registration; quota changes require a trelay restart.',
@@ -551,8 +564,8 @@ const en = {
   },
   signal: {
     ariaLabel:
-      'Control path: control plane, {{relays}} relays, {{gateways}} gateways, {{networks}} networks',
-    title: 'Private network control path',
+      'Signal path: tcenter, {{relays}} relays, {{gateways}} gateways, {{networks}} networks',
+    title: 'Private network signal path',
     networks_one: '{{count}} network',
     networks_other: '{{count}} networks',
     pending_one: '{{count}} pending',

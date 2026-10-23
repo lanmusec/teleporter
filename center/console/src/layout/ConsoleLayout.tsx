@@ -180,7 +180,7 @@ export default function ConsoleLayout() {
         <div className="rail__brand">
           <BrandMark size={34} />
           <div>
-            <div className="rail__wordmark">teleporter</div>
+            <div className="rail__wordmark">tcenter</div>
             <div className="rail__meta">Private network fabric</div>
           </div>
         </div>
@@ -203,7 +203,7 @@ export default function ConsoleLayout() {
           </button>
           <div className="mobile-bar__brand">
             <BrandMark size={26} />
-            <span className="rail__wordmark">teleporter</span>
+            <span className="rail__wordmark">tcenter</span>
           </div>
           <span className="mobile-bar__spacer" />
           <LocaleSwitch />
@@ -212,7 +212,7 @@ export default function ConsoleLayout() {
 
         <header className="topbar">
           <div className="topbar__context">
-            <span className="eyebrow">Control plane</span>
+            <span className="eyebrow">{t('eyebrow.topbar')}</span>
             <span className="topbar__divider" />
             <span className="topbar__peer">
               {health?.peer_id ? `peer ${health.peer_id}` : 'peer —'}
@@ -266,7 +266,7 @@ export default function ConsoleLayout() {
           <div className="rail__brand" style={{ padding: 0 }}>
             <BrandMark size={28} />
             <div>
-              <div className="rail__wordmark">teleporter</div>
+              <div className="rail__wordmark">tcenter</div>
               <div className="rail__meta">Private network fabric</div>
             </div>
           </div>

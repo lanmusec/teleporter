@@ -43,7 +43,7 @@ export default function Devices() {
   return (
     <>
       <PageHeader
-        eyebrow="Devices / per-user"
+        eyebrow={t('eyebrow.devices')}
         title={t('devices.title')}
         description={t('devices.description')}
         actions={

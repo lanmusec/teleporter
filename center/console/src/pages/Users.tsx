@@ -201,7 +201,7 @@ export default function Users() {
   return (
     <>
       <PageHeader
-        eyebrow="Accounts / access"
+        eyebrow={t('eyebrow.users')}
         title={t('users.title')}
         description={t('users.description')}
       />

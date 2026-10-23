@@ -107,7 +107,7 @@ export default function Overview() {
     <div className="page">
       <PageHeader
         hero
-        eyebrow="Control plane / private fabric"
+        eyebrow={t('eyebrow.overview')}
         title={t('overview.title')}
         description={t('overview.description')}
         actions={
@@ -123,7 +123,7 @@ export default function Overview() {
         <section className="topology-panel">
           <div className="topology-panel__head">
             <div>
-              <div className="eyebrow">Signal path</div>
+              <div className="eyebrow">{t('eyebrow.signalPath')}</div>
               <div className="panel-note">
                 {networks.length === 0
                   ? t('overview.noNetworksHint')
@@ -198,7 +198,7 @@ export default function Overview() {
             <div className="panel-body">
               <div className="status-rows">
                 <div className="status-row">
-                  <span className="status-row__label">Control</span>
+                  <span className="status-row__label">tcenter</span>
                   <span className="status-row__value">
                     {health ? (
                       <span className="status-pill is-ok">

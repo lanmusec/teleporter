@@ -171,7 +171,7 @@ export default function Audit() {
   return (
     <>
       <PageHeader
-        eyebrow="Audit / append-only"
+        eyebrow={t('eyebrow.audit')}
         title={t('audit.title')}
         description={t('audit.description')}
       />
