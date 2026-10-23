@@ -261,6 +261,27 @@ func (c *Client) Sync(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
+// ReportProxyAudit 上报一批代理连接审计事件；返回中心确认接收数量。
+func (c *Client) ReportProxyAudit(ctx context.Context, events []*protocol.ProxyAuditEvent) error {
+	if len(events) == 0 {
+		return nil
+	}
+	resp, err := c.Call(ctx, &protocol.Request{Kind: &protocol.Request_ReportProxyAudit{
+		ReportProxyAudit: &protocol.ReportProxyAuditReq{Events: events},
+	}})
+	if err != nil {
+		return err
+	}
+	r := resp.GetReportProxyAudit()
+	if r == nil {
+		return errors.New("unexpected response type for report_proxy_audit")
+	}
+	if int(r.Accepted) != len(events) {
+		return fmt.Errorf("proxy audit accepted %d/%d", r.Accepted, len(events))
+	}
+	return nil
+}
+
 // SetRelayAddrs 设置中继可达地址（/p2p-circuit 形式），随下次注册上报。
 func (c *Client) SetRelayAddrs(addrs []string) {
 	c.mu.Lock()

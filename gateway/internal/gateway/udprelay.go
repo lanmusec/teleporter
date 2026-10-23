@@ -22,13 +22,13 @@ import (
 func (s *proxyServer) handleUDPAssociate(stream network.Stream, st *proxyState, remote peer.ID, claims devicecred.Claims, deviceID uint64) {
 	at := auditTarget{protocol: proxyacl.ProtocolUDP, target: "association"}
 	if !st.udpEnabled {
-		s.auditDeny(remote, &claims, deviceID, at, protocol.ProxyError_CODE_UDP_DISABLED, "udp disabled")
+		s.auditDeny(remote, st.networkUID, &claims, deviceID, at, protocol.ProxyError_CODE_UDP_DISABLED, "udp disabled")
 		s.writeError(stream, protocol.ProxyError_CODE_UDP_DISABLED, "UDP ASSOCIATE is disabled")
 		return
 	}
 	conn, err := net.ListenUDP("udp", nil)
 	if err != nil {
-		s.auditDeny(remote, &claims, deviceID, at, protocol.ProxyError_CODE_INTERNAL, err.Error())
+		s.auditDeny(remote, st.networkUID, &claims, deviceID, at, protocol.ProxyError_CODE_INTERNAL, err.Error())
 		s.writeError(stream, protocol.ProxyError_CODE_INTERNAL, "udp socket unavailable")
 		return
 	}
@@ -39,7 +39,8 @@ func (s *proxyServer) handleUDPAssociate(stream network.Stream, st *proxyState, 
 	}}); err != nil {
 		return
 	}
-	s.auditOpen(remote, &claims, deviceID, at)
+	via := connVia(stream)
+	s.auditOpen(remote, st.networkUID, &claims, deviceID, at, via)
 	started := time.Now()
 	writer := &lockedStreamWriter{stream: stream}
 	// 仅回传本关联已发送过目标的数据报，避免任意主机向临时端口注入。
@@ -95,7 +96,7 @@ func (s *proxyServer) handleUDPAssociate(stream network.Stream, st *proxyState, 
 		target := net.JoinHostPort(pkt.Host, strconv.Itoa(int(pkt.Port)))
 		ip, code, reason := st.authorize(pkt.Host, uint16(pkt.Port), proxyacl.ProtocolUDP)
 		if code != protocol.ProxyError_CODE_UNSPECIFIED {
-			s.auditDeny(remote, &claims, deviceID,
+			s.auditDeny(remote, st.networkUID, &claims, deviceID,
 				auditTarget{protocol: proxyacl.ProtocolUDP, target: target}, code, reason)
 			_ = writer.write(proxyproto.ErrorMessage(code, reason))
 			continue
@@ -113,7 +114,7 @@ func (s *proxyServer) handleUDPAssociate(stream network.Stream, st *proxyState, 
 
 	_ = conn.Close()
 	wg.Wait()
-	s.auditClose(remote, &claims, deviceID, at, up.Load(), down.Load(), started, connVia(stream))
+	s.auditClose(remote, st.networkUID, &claims, deviceID, at, up.Load(), down.Load(), started, via)
 }
 
 // lockedStreamWriter 串行化 UDP 回程帧与错误帧，避免并发写坏帧边界。

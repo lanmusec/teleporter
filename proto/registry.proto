@@ -15,6 +15,7 @@ message Request {
     RegisterRelayReq register_relay = 4;
     ListRelaysReq list_relays = 5;
     SyncReq sync = 6;
+    ReportProxyAuditReq report_proxy_audit = 7;
   }
 }
 
@@ -26,6 +27,7 @@ message Response {
     RegisterRelayResp register_relay = 4;
     ListRelaysResp list_relays = 5;
     SyncResp sync = 6;
+    ReportProxyAuditResp report_proxy_audit = 7;
     RpcError error = 15;
   }
 }
@@ -39,14 +41,13 @@ message RegisterReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
   repeated string relay_addrs = 3;
-  // 兼容期保留；代理模式网关改用 egress_cidrs。
-  repeated string reachable_subnets = 4;
+  reserved 4; // 原 reachable_subnets；代理模式使用 egress_cidrs
   string version = 5;
   // 旧的自报组网字段已移除（归属由 enroll_token / known_peers 决定）。
   reserved 6;
   // 首次入网令牌（tp-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
   string enroll_token = 7;
-  // 代理模式：网关可出口的 CIDR（取代 reachable_subnets）。
+  // 代理模式：网关可出口的 CIDR。
   repeated string egress_cidrs = 8;
   bool proxy_enabled = 9;
   // 代理协议名，如 /teleporter/proxy/1.0.0。
@@ -80,7 +81,7 @@ message NodeConfig {
   uint32 max_reservations = 9;
   uint32 circuit_duration_sec = 10;
   uint64 circuit_data_bytes = 11;
-  // 代理模式：中心权威的出口 CIDR；取代 reachable_subnets（字段 3 待 M1 预留）。
+  // 代理模式：中心权威的出口 CIDR。
   repeated string egress_cidrs = 12;
   ProxyConfig proxy = 13;
 }
@@ -100,7 +101,7 @@ message SyncResp {
   reserved 2, 3;
   uint64 revision = 1;
   string network = 4;
-  // 运行期热更：与路由/ACL 共用既有 revision 同步通道。
+  // 运行期热更：代理 ACL/配置/设备撤销共用既有 revision 同步通道。
   NodeConfig config = 5;
   bytes center_public_key = 6;
   repeated ProxyAclRule proxy_acl = 7;
@@ -122,6 +123,30 @@ message ProxyAclRule {
 message DeviceRevocations {
   uint64 epoch = 1;
   repeated uint64 device_ids = 2;
+}
+
+// ProxyAuditEvent 由网关上报道中心的代理连接审计。
+message ProxyAuditEvent {
+  string action = 1;      // proxy.connect | proxy.deny | proxy.close
+  uint64 user_id = 2;
+  uint64 device_id = 3;
+  uint64 network_uid = 4;
+  string protocol = 5;    // tcp | udp | auth
+  string target = 6;
+  uint64 bytes_up = 7;
+  uint64 bytes_down = 8;
+  uint64 duration_ms = 9;
+  string result = 10;     // allowed | denied | closed
+  string reason = 11;
+  string via = 12;        // direct | relay
+}
+
+message ReportProxyAuditReq {
+  repeated ProxyAuditEvent events = 1;
+}
+
+message ReportProxyAuditResp {
+  uint32 accepted = 1;
 }
 
 message RenewReq {

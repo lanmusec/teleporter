@@ -181,6 +181,9 @@ func (s *Server) handleEnroll(ctx context.Context, remote peer.ID, req *protocol
 	if user.Disabled {
 		return errResp(protocol.ClientError_CODE_UNAUTHORIZED, "account is disabled")
 	}
+	if user.MustChangePassword {
+		return errResp(protocol.ClientError_CODE_PASSWORD_CHANGE_REQUIRED, "password change required in the web console")
+	}
 
 	device, err := s.store.CreateClientDevice(ctx, store.ClientDevice{
 		UserID:   user.ID,

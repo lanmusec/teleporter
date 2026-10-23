@@ -688,3 +688,57 @@ func TestNetworkIsolation(t *testing.T) {
 		t.Fatalf("net-b sync proxy acl = %+v", aclB)
 	}
 }
+
+func TestReportProxyAudit(t *testing.T) {
+	env := newTestEnv(t, time.Minute)
+	cli, _ := newTestClient(t, env)
+	ctx := context.Background()
+	netA := env.network(t, "net-a")
+	if _, err := cli.Register(ctx, regclient.Params{
+		EnrollToken: env.mintToken(t, "net-a"),
+		EgressCIDRs: []string{"192.168.1.0/24"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	events := []*protocol.ProxyAuditEvent{
+		{
+			Action: "proxy.connect", UserId: env.ownerID, DeviceId: 99,
+			NetworkUid: netA.UID, Protocol: "tcp", Target: "192.168.1.10:443",
+			Result: "allowed", Via: "direct",
+		},
+		{
+			Action: "proxy.close", UserId: env.ownerID, DeviceId: 99,
+			NetworkUid: netA.UID, Protocol: "tcp", Target: "192.168.1.10:443",
+			BytesUp: 123, BytesDown: 456, DurationMs: 789, Result: "closed", Via: "direct",
+		},
+	}
+	if err := cli.ReportProxyAudit(ctx, events); err != nil {
+		t.Fatalf("report audit: %v", err)
+	}
+	if _, err := env.store.ProcessAuditOutbox(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	got, err := env.store.ListAudit(ctx, store.AuditFilter{Action: "proxy.close", Limit: 10})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("audit list = %+v, %v", got, err)
+	}
+	ev := got[0]
+	if ev.Actor != "test-owner" || ev.ActorUserID != env.ownerID || ev.Method != "libp2p" {
+		t.Fatalf("audit actor = %+v", ev)
+	}
+	if fmt.Sprint(ev.Detail["device_id"]) != "99" || fmt.Sprint(ev.Detail["bytes_down"]) != "456" ||
+		fmt.Sprint(ev.Detail["network_uid"]) != fmt.Sprint(netA.UID) {
+		t.Fatalf("audit detail = %+v", ev.Detail)
+	}
+
+	// 伪造其他网络的事件必须被拒绝。
+	err = cli.ReportProxyAudit(ctx, []*protocol.ProxyAuditEvent{{
+		Action: "proxy.connect", NetworkUid: netA.UID + 1, Protocol: "tcp",
+		Target: "192.168.1.10:443", Result: "allowed",
+	}})
+	var regErr *regclient.RegistryError
+	if !errors.As(err, &regErr) || regErr.Code != "bad_request" {
+		t.Fatalf("cross-network audit err = %v, want bad_request", err)
+	}
+}

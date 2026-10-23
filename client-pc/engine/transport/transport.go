@@ -65,6 +65,17 @@ func (c *Client) Connect(ctx context.Context, id peer.ID, addrs []string) error 
 	return nil
 }
 
+// Ping 测量到目标 peer 的 RTT（libp2p ping）。调用方负责先建立连接。
+func (c *Client) Ping(ctx context.Context, id peer.ID, timeout time.Duration) (time.Duration, error) {
+	pctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res := <-c.node.Ping.Ping(pctx, id)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return res.RTT, nil
+}
+
 // OpenStream 打开控制/代理协议流；调用方负责超时与关闭。
 func (c *Client) OpenStream(ctx context.Context, id peer.ID, protocolID string) (network.Stream, error) {
 	sctx, cancel := context.WithTimeout(ctx, dialTimeout)

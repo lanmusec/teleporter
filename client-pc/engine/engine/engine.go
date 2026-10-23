@@ -42,6 +42,7 @@ const (
 type Settings struct {
 	SocksListen      string
 	PreferredGateway string
+	DisableUDP       bool
 }
 
 type EnrollParams struct {
@@ -74,6 +75,7 @@ type GatewayView struct {
 	RelayAddrs  []string `json:"relay_addrs,omitempty"`
 	EgressCIDRs []string `json:"egress_cidrs,omitempty"`
 	Version     string   `json:"version,omitempty"`
+	LatencyMs   uint32   `json:"latency_ms,omitempty"`
 }
 
 type Status struct {
@@ -119,6 +121,8 @@ type Engine struct {
 	socks         *socks5.Server
 	socksAddr     string
 	refreshCancel context.CancelFunc
+	latencies     map[string]uint32
+	udpEnabled    bool
 	emit          func(event string, data any)
 
 	trafficUp   atomic.Uint64
@@ -140,7 +144,7 @@ func New(settings Settings, log *slog.Logger) (*Engine, error) {
 	if ip == nil || !ip.IsLoopback() {
 		return nil, fmt.Errorf("engine: socks listen must bind to loopback, got %q", settings.SocksListen)
 	}
-	return &Engine{log: log, settings: settings, state: StateLocked}, nil
+	return &Engine{log: log, settings: settings, state: StateLocked, udpEnabled: !settings.DisableUDP}, nil
 }
 
 func (e *Engine) SetEmitter(fn func(event string, data any)) {
@@ -214,6 +218,7 @@ func (e *Engine) Status() Status {
 		st.Gateways = append(st.Gateways, GatewayView{
 			PeerID: pid, NetworkUID: g.NetworkUid, Addrs: g.Addrs,
 			RelayAddrs: g.RelayAddrs, EgressCIDRs: g.EgressCidrs, Version: g.Version,
+			LatencyMs: e.latencies[pid],
 		})
 	}
 	return st
@@ -372,6 +377,7 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 	e.emitCredential(cred)
 	e.emitEvent("status.changed", e.Status())
 	e.emitEvent("device.changed", e.Status())
+	go e.measureLatencies(tr, gws)
 	return nil
 }
 
@@ -411,10 +417,14 @@ func (e *Engine) applyRefresh(resp *protocol.RefreshResponse) error {
 	}
 	e.state = StateOnline
 	e.lastErr = ""
+	tr := e.tr
 	e.mu.Unlock()
 	e.emitCredential(resp.Credential)
 	e.emitEvent("device.changed", e.Status())
 	e.emitEvent("status.changed", e.Status())
+	if tr != nil {
+		go e.measureLatencies(tr, resp.Gateways)
+	}
 	return nil
 }
 
@@ -459,6 +469,38 @@ func (e *Engine) refreshLoop(ctx context.Context) {
 			interval = defaultRenewInterval
 		}
 	}
+}
+
+// measureLatencies 探测各网关 RTT 并更新状态；失败时保留无延迟显示。
+func (e *Engine) measureLatencies(tr *transport.Client, gws []*protocol.GatewayInfo) {
+	if tr == nil || len(gws) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	lat := make(map[string]uint32, len(gws))
+	for _, g := range gws {
+		id, err := peer.IDFromBytes(g.PeerId)
+		if err != nil {
+			continue
+		}
+		if err := tr.Connect(ctx, id, g.Addrs); err != nil && len(g.RelayAddrs) > 0 {
+			_ = tr.Connect(ctx, id, g.RelayAddrs)
+		}
+		rtt, err := tr.Ping(ctx, id, 3*time.Second)
+		if err != nil {
+			continue
+		}
+		ms := uint32(rtt.Milliseconds())
+		if ms == 0 {
+			ms = 1
+		}
+		lat[id.String()] = ms
+	}
+	e.mu.Lock()
+	e.latencies = lat
+	e.mu.Unlock()
+	e.emitEvent("device.changed", e.Status())
 }
 
 func (e *Engine) stopSession() {
@@ -518,6 +560,8 @@ func mapCenterError(err error) (string, string) {
 			return "device_revoked", "设备已被吊销"
 		case "CODE_UNAUTHORIZED":
 			return "unauthorized", "设备未授权或账号已禁用"
+		case "CODE_PASSWORD_CHANGE_REQUIRED":
+			return "password_change_required", "请先在浏览器控制台修改密码"
 		case "CODE_INVALID_REQUEST":
 			return "invalid_request", ce.Message
 		default:

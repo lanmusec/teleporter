@@ -21,6 +21,7 @@ export interface GatewayView {
   relay_addrs?: string[]
   egress_cidrs?: string[]
   version?: string
+  latency_ms?: number
 }
 
 export interface EngineStatus {
@@ -42,6 +43,7 @@ export interface AppSettings {
   deviceName: string
   socksListen: string
   preferredGateway: string
+  udpEnabled: boolean
   autoStart: boolean
   closeToTray: boolean
 }

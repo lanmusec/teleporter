@@ -25,14 +25,14 @@ func (s *proxyServer) handleConnect(stream network.Stream, st *proxyState, remot
 
 	ip, code, reason := st.authorize(req.Host, uint16(req.Port), proxyacl.ProtocolTCP)
 	if code != protocol.ProxyError_CODE_UNSPECIFIED {
-		s.auditDeny(remote, &claims, deviceID, at, code, reason)
+		s.auditDeny(remote, st.networkUID, &claims, deviceID, at, code, reason)
 		s.writeError(stream, code, reason)
 		return
 	}
 	addr := net.JoinHostPort(ip.String(), strconv.Itoa(int(req.Port)))
 	conn, err := net.DialTimeout("tcp", addr, targetDialTimeout)
 	if err != nil {
-		s.auditDeny(remote, &claims, deviceID, at, protocol.ProxyError_CODE_TARGET_UNREACHABLE, err.Error())
+		s.auditDeny(remote, st.networkUID, &claims, deviceID, at, protocol.ProxyError_CODE_TARGET_UNREACHABLE, err.Error())
 		s.writeError(stream, protocol.ProxyError_CODE_TARGET_UNREACHABLE, "target unreachable")
 		return
 	}
@@ -43,11 +43,11 @@ func (s *proxyServer) handleConnect(stream network.Stream, st *proxyState, remot
 	}}); err != nil {
 		return
 	}
-	s.auditOpen(remote, &claims, deviceID, at)
 	via := connVia(stream)
+	s.auditOpen(remote, st.networkUID, &claims, deviceID, at, via)
 	started := time.Now()
 	up, down := relayStream(stream, conn, st.idleTimeout)
-	s.auditClose(remote, &claims, deviceID, at, up, down, started, via)
+	s.auditClose(remote, st.networkUID, &claims, deviceID, at, up, down, started, via)
 }
 
 // relayStream 双向转发并按空闲超时关闭；返回客户端→目标、目标→客户端字节数。

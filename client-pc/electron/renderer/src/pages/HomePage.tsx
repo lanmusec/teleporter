@@ -146,7 +146,10 @@ export default function HomePage({ status, traffic, onConnect, onDisconnect, onR
                     <span className="kicker">无出口声明</span>
                   )}
                 </div>
-                <span className="kicker">{(g.relay_addrs ?? []).length ? '中继已预留' : '直连'}</span>
+                <span className="kicker">
+                  {(g.relay_addrs ?? []).length ? '中继已预留' : '直连'}
+                  {g.latency_ms ? ` · ${g.latency_ms} ms` : ''}
+                </span>
               </div>
             ))}
           </div>

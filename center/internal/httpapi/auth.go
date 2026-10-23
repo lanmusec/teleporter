@@ -37,6 +37,9 @@ const dummyPasswordHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y
 type AuthConfig struct {
 	CookieSecure bool // 置于 nginx TLS 之后时开启
 
+	// Limiter 可选：与客户端 libp2p 协议共享的登录限流/锁定实例。
+	Limiter sharedstate.Limiter
+
 	// SessionBackend 是会话/限流后端：memory（默认，单实例）或 redis（HA，
 	// 多实例共享）。redis 后端不可用时认证 fail-closed（503）。
 	SessionBackend string
@@ -96,7 +99,11 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 	switch strings.TrimSpace(cfg.SessionBackend) {
 	case "", SessionBackendMemory:
 		a.sessions = sharedstate.NewMemorySessionStore()
-		a.limiter = sharedstate.NewMemoryLimiter()
+		if cfg.Limiter != nil {
+			a.limiter = cfg.Limiter
+		} else {
+			a.limiter = sharedstate.NewMemoryLimiter()
+		}
 	case SessionBackendRedis:
 		if cfg.Redis.Addr == "" {
 			return nil, errors.New("redis.addr: required when session_backend=redis")
@@ -106,7 +113,11 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 			return nil, err
 		}
 		a.sessions = rs
-		a.limiter = sharedstate.NewRedisLimiter(rs.Client())
+		if cfg.Limiter != nil {
+			a.limiter = cfg.Limiter
+		} else {
+			a.limiter = sharedstate.NewRedisLimiter(rs.Client())
+		}
 	default:
 		return nil, fmt.Errorf("session_backend: must be %q or %q", SessionBackendMemory, SessionBackendRedis)
 	}

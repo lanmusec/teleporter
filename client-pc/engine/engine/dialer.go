@@ -6,6 +6,7 @@ import (
 
 	"github.com/lanmusec/teleporter/client-pc/engine/gateway"
 	"github.com/lanmusec/teleporter/client-pc/engine/socks5"
+	protocol "github.com/lanmusec/teleporter/proto"
 )
 
 // countingDialer 包装网关 dialer，累计应用侧上下行字节供 status/traffic 事件。
@@ -23,6 +24,12 @@ func (d *countingDialer) DialTCP(ctx context.Context, host string, port uint16) 
 }
 
 func (d *countingDialer) OpenUDP(ctx context.Context) (socks5.UDPAssociation, error) {
+	if !d.engine.udpEnabled {
+		return nil, &gateway.ProxyError{
+			Code:    protocol.ProxyError_CODE_UDP_DISABLED,
+			Message: "UDP is disabled in client settings",
+		}
+	}
 	assoc, err := d.inner.OpenUDP(ctx)
 	if err != nil {
 		return nil, err

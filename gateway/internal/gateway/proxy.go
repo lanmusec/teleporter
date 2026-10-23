@@ -32,6 +32,7 @@ type proxyServer struct {
 	cfg         *Config
 	log         *slog.Logger
 	metrics     *proxyMetrics
+	audit       *proxyAuditReporter
 	active      atomic.Int64
 	isDangerous func(net.IP) bool
 }
@@ -172,7 +173,7 @@ func (s *proxyServer) handleStream(stream network.Stream) {
 	}
 	claims, deviceID, code, reason := s.authenticate(st, remote, auth)
 	if code != protocol.ProxyError_CODE_UNSPECIFIED {
-		s.auditDeny(remote, nil, deviceID, auditTarget{protocol: "auth", target: ""}, code, reason)
+		s.auditDeny(remote, st.networkUID, nil, deviceID, auditTarget{protocol: "auth", target: ""}, code, reason)
 		s.writeError(stream, code, reason)
 		return
 	}

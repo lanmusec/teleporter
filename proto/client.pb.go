@@ -24,43 +24,46 @@ const (
 type ClientError_Code int32
 
 const (
-	ClientError_CODE_UNSPECIFIED         ClientError_Code = 0
-	ClientError_CODE_INVALID_CREDENTIALS ClientError_Code = 1
-	ClientError_CODE_ACCOUNT_LOCKED      ClientError_Code = 2
-	ClientError_CODE_RATE_LIMITED        ClientError_Code = 3
-	ClientError_CODE_DEVICE_CONFLICT     ClientError_Code = 4
-	ClientError_CODE_UNAUTHORIZED        ClientError_Code = 5
-	ClientError_CODE_CREDENTIAL_EXPIRED  ClientError_Code = 6
-	ClientError_CODE_DEVICE_REVOKED      ClientError_Code = 7
-	ClientError_CODE_INVALID_REQUEST     ClientError_Code = 8
-	ClientError_CODE_INTERNAL            ClientError_Code = 9
+	ClientError_CODE_UNSPECIFIED              ClientError_Code = 0
+	ClientError_CODE_INVALID_CREDENTIALS      ClientError_Code = 1
+	ClientError_CODE_ACCOUNT_LOCKED           ClientError_Code = 2
+	ClientError_CODE_RATE_LIMITED             ClientError_Code = 3
+	ClientError_CODE_DEVICE_CONFLICT          ClientError_Code = 4
+	ClientError_CODE_UNAUTHORIZED             ClientError_Code = 5
+	ClientError_CODE_CREDENTIAL_EXPIRED       ClientError_Code = 6
+	ClientError_CODE_DEVICE_REVOKED           ClientError_Code = 7
+	ClientError_CODE_INVALID_REQUEST          ClientError_Code = 8
+	ClientError_CODE_INTERNAL                 ClientError_Code = 9
+	ClientError_CODE_PASSWORD_CHANGE_REQUIRED ClientError_Code = 10
 )
 
 // Enum value maps for ClientError_Code.
 var (
 	ClientError_Code_name = map[int32]string{
-		0: "CODE_UNSPECIFIED",
-		1: "CODE_INVALID_CREDENTIALS",
-		2: "CODE_ACCOUNT_LOCKED",
-		3: "CODE_RATE_LIMITED",
-		4: "CODE_DEVICE_CONFLICT",
-		5: "CODE_UNAUTHORIZED",
-		6: "CODE_CREDENTIAL_EXPIRED",
-		7: "CODE_DEVICE_REVOKED",
-		8: "CODE_INVALID_REQUEST",
-		9: "CODE_INTERNAL",
+		0:  "CODE_UNSPECIFIED",
+		1:  "CODE_INVALID_CREDENTIALS",
+		2:  "CODE_ACCOUNT_LOCKED",
+		3:  "CODE_RATE_LIMITED",
+		4:  "CODE_DEVICE_CONFLICT",
+		5:  "CODE_UNAUTHORIZED",
+		6:  "CODE_CREDENTIAL_EXPIRED",
+		7:  "CODE_DEVICE_REVOKED",
+		8:  "CODE_INVALID_REQUEST",
+		9:  "CODE_INTERNAL",
+		10: "CODE_PASSWORD_CHANGE_REQUIRED",
 	}
 	ClientError_Code_value = map[string]int32{
-		"CODE_UNSPECIFIED":         0,
-		"CODE_INVALID_CREDENTIALS": 1,
-		"CODE_ACCOUNT_LOCKED":      2,
-		"CODE_RATE_LIMITED":        3,
-		"CODE_DEVICE_CONFLICT":     4,
-		"CODE_UNAUTHORIZED":        5,
-		"CODE_CREDENTIAL_EXPIRED":  6,
-		"CODE_DEVICE_REVOKED":      7,
-		"CODE_INVALID_REQUEST":     8,
-		"CODE_INTERNAL":            9,
+		"CODE_UNSPECIFIED":              0,
+		"CODE_INVALID_CREDENTIALS":      1,
+		"CODE_ACCOUNT_LOCKED":           2,
+		"CODE_RATE_LIMITED":             3,
+		"CODE_DEVICE_CONFLICT":          4,
+		"CODE_UNAUTHORIZED":             5,
+		"CODE_CREDENTIAL_EXPIRED":       6,
+		"CODE_DEVICE_REVOKED":           7,
+		"CODE_INVALID_REQUEST":          8,
+		"CODE_INTERNAL":                 9,
+		"CODE_PASSWORD_CHANGE_REQUIRED": 10,
 	}
 )
 
@@ -1128,10 +1131,10 @@ const file_client_proto_rawDesc = "" +
 	"relayAddrs\x12!\n" +
 	"\fegress_cidrs\x18\x05 \x03(\tR\vegressCidrs\x12\x18\n" +
 	"\aversion\x18\x06 \x01(\tR\aversion\x12#\n" +
-	"\rproxy_enabled\x18\a \x01(\bR\fproxyEnabled\"\xe4\x02\n" +
+	"\rproxy_enabled\x18\a \x01(\bR\fproxyEnabled\"\x87\x03\n" +
 	"\vClientError\x12:\n" +
 	"\x04code\x18\x01 \x01(\x0e2&.teleporter.client.v1.ClientError.CodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xfe\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x02\n" +
 	"\x04Code\x12\x14\n" +
 	"\x10CODE_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18CODE_INVALID_CREDENTIALS\x10\x01\x12\x17\n" +
@@ -1142,7 +1145,9 @@ const file_client_proto_rawDesc = "" +
 	"\x17CODE_CREDENTIAL_EXPIRED\x10\x06\x12\x17\n" +
 	"\x13CODE_DEVICE_REVOKED\x10\a\x12\x18\n" +
 	"\x14CODE_INVALID_REQUEST\x10\b\x12\x11\n" +
-	"\rCODE_INTERNAL\x10\tB/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
+	"\rCODE_INTERNAL\x10\t\x12!\n" +
+	"\x1dCODE_PASSWORD_CHANGE_REQUIRED\x10\n" +
+	"B/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
 
 var (
 	file_client_proto_rawDescOnce sync.Once

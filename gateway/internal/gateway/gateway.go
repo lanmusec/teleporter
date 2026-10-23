@@ -143,6 +143,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string, c
 		go metrics.Serve(ctx, cfg.MetricsListen, metricsReg, log)
 	}
 	proxySrv := newProxyServer(node.Host, client, cfg, log, proxyMetrics)
+	proxySrv.audit = newProxyAuditReporter(ctx, client, log, proxyMetrics)
 	proxySrv.Start()
 	params := regclient.Params{
 		EnrollToken: cfg.EnrollToken,

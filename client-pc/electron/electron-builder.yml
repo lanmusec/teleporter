@@ -28,6 +28,7 @@ linux:
 win:
   target:
     - nsis
+    - msi
   icon: assets/icon.ico
   executableName: Teleporter
 nsis:

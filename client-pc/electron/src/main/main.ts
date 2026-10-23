@@ -200,7 +200,9 @@ function registerIPC(): void {
       throw new Error('本地代理地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
     }
     const restartNeeded =
-      next.socksListen !== settings.socksListen || next.preferredGateway !== settings.preferredGateway
+      next.socksListen !== settings.socksListen ||
+      next.preferredGateway !== settings.preferredGateway ||
+      next.udpEnabled !== settings.udpEnabled
     settings = next
     settingsStore.save(next)
     applyAutoStart(next.autoStart)

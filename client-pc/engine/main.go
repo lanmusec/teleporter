@@ -22,6 +22,7 @@ func main() {
 		controlStdio     bool
 		socksListen      string
 		preferredGateway string
+		udpEnabled       bool
 		logLevel         string
 		showVersion      bool
 	)
@@ -29,6 +30,7 @@ func main() {
 	flag.BoolVar(&controlStdio, "control-stdio", false, "serve JSON-RPC over stdio (dev/test only)")
 	flag.StringVar(&socksListen, "socks-listen", "127.0.0.1:1080", "local SOCKS5 listen address")
 	flag.StringVar(&preferredGateway, "preferred-gateway", "", "preferred gateway peer id")
+	flag.BoolVar(&udpEnabled, "udp-enabled", true, "enable local SOCKS5 UDP ASSOCIATE")
 	flag.StringVar(&logLevel, "log-level", "info", "log level: debug|info|warn|error")
 	flag.BoolVar(&showVersion, "version", false, "print version")
 	flag.Parse()
@@ -61,6 +63,7 @@ func main() {
 	eng, err := engine.New(engine.Settings{
 		SocksListen:      socksListen,
 		PreferredGateway: preferredGateway,
+		DisableUDP:       !udpEnabled,
 	}, logger)
 	if err != nil {
 		logger.Error("engine init failed", "err", err)

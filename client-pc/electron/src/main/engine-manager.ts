@@ -132,6 +132,7 @@ export class EngineManager {
     if (this.settings.preferredGateway) {
       args.push('--preferred-gateway', this.settings.preferredGateway)
     }
+    args.push(`--udp-enabled=${this.settings.udpEnabled}`)
     const child = spawn(this.opts.enginePath, args, {
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,

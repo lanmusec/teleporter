@@ -19,7 +19,7 @@
     "stage-engine": "node scripts/stage-engine.mjs",
     "package": "npm run build && npm run stage-engine && electron-builder",
     "package:linux": "npm run build && npm run stage-engine && electron-builder --linux AppImage deb",
-    "package:win": "npm run build && npm run stage-engine && electron-builder --win nsis",
+    "package:win": "npm run build && npm run stage-engine && electron-builder --win nsis msi",
     "package:mac": "npm run build && npm run stage-engine && electron-builder --mac dmg zip"
   },
   "dependencies": {

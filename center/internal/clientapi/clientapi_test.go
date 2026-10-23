@@ -307,3 +307,63 @@ func TestRefreshReflectsNewMembership(t *testing.T) {
 		t.Fatalf("credential networks = %v, want 2", resp.GetRefresh().Credential.Networks)
 	}
 }
+
+func TestEnrollRejectsMustChangePassword(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	if err := e.store.SetUserMustChangePassword(ctx, e.userID, true); err != nil {
+		t.Fatal(err)
+	}
+	devicePub := e.devicePriv.GetPublic()
+	pubB, _ := crypto.MarshalPublicKey(devicePub)
+	resp := e.server.dispatch(ctx, e.deviceID, &protocol.ClientRequest{
+		Kind: &protocol.ClientRequest_Enroll{Enroll: &protocol.EnrollRequest{
+			Username: "alice", Password: e.password, DeviceName: "laptop", Platform: "linux",
+			PeerId: []byte(e.deviceID), DevicePublicKey: pubB,
+		}},
+	})
+	if got := resp.GetError().GetCode(); got != protocol.ClientError_CODE_PASSWORD_CHANGE_REQUIRED {
+		t.Fatalf("code = %v, want password change required", got)
+	}
+}
+
+func TestRefreshAfterMemberRemoval(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	ownerB, err := e.store.CreateUser(ctx, store.User{Username: "bob"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.CreateNetwork(ctx, store.Network{ID: "net-b", OwnerUserID: ownerB}); err != nil {
+		t.Fatal(err)
+	}
+	netB, err := e.store.GetNetworkByID(ctx, "net-b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.store.AddNetworkMember(ctx, netB.UID, e.userID, ownerB); err != nil {
+		t.Fatal(err)
+	}
+	cred := e.enroll(t).Credential
+	if len(cred.Networks) != 2 {
+		t.Fatalf("initial networks = %v, want 2", cred.Networks)
+	}
+	if err := e.store.RemoveNetworkMember(ctx, netB.UID, e.userID); err != nil {
+		t.Fatal(err)
+	}
+	resp := e.server.dispatch(ctx, e.deviceID, &protocol.ClientRequest{
+		Kind: &protocol.ClientRequest_Refresh{Refresh: &protocol.RefreshRequest{
+			Auth: e.auth(t, cred, devicecred.ActionRefresh),
+		}},
+	})
+	if err := resp.GetError(); err != nil {
+		t.Fatalf("refresh: %v", err)
+	}
+	next := resp.GetRefresh()
+	if len(next.Networks) != 1 || next.Networks[0].Uid != e.network.UID {
+		t.Fatalf("networks after removal = %+v", next.Networks)
+	}
+	if len(next.Credential.Networks) != 1 || next.Credential.Networks[0] != e.network.UID {
+		t.Fatalf("credential networks after removal = %v", next.Credential.Networks)
+	}
+}

@@ -116,6 +116,7 @@ message ClientError {
     CODE_DEVICE_REVOKED = 7;
     CODE_INVALID_REQUEST = 8;
     CODE_INTERNAL = 9;
+    CODE_PASSWORD_CHANGE_REQUIRED = 10;
   }
   Code code = 1;
   string message = 2;

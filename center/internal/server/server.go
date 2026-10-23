@@ -176,6 +176,8 @@ func requestMethod(req *protocol.Request) string {
 		return "list_relays"
 	case *protocol.Request_Sync:
 		return "sync"
+	case *protocol.Request_ReportProxyAudit:
+		return "report_proxy_audit"
 	default:
 		return "unknown"
 	}
@@ -195,6 +197,8 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Req
 		return s.handleListRelays(ctx, remote, k.ListRelays)
 	case *protocol.Request_Sync:
 		return s.handleSync(ctx, remote, k.Sync)
+	case *protocol.Request_ReportProxyAudit:
+		return s.handleReportProxyAudit(ctx, remote, k.ReportProxyAudit)
 	default:
 		return errResp("bad_request", "unknown request kind")
 	}
@@ -696,4 +700,94 @@ func peerIDBytes(s string) []byte {
 		return nil
 	}
 	return []byte(pid)
+}
+
+// handleReportProxyAudit 接收网关代理连接审计并写入中心全局审计链。
+// 仅已注册网关可上报；事件网络必须与网关归属一致。
+func (s *Server) handleReportProxyAudit(ctx context.Context, remote peer.ID, req *protocol.ReportProxyAuditReq) *protocol.Response {
+	const maxEvents = 100
+	node, err := s.store.GetNode(ctx, remote.String())
+	if errors.Is(err, store.ErrNotFound) {
+		return errResp("not_registered", "audit before registration")
+	}
+	if err != nil {
+		s.log.Error("load audit reporter", "peer", remote.String(), "err", err)
+		return errResp("internal", "store failure")
+	}
+	events := req.GetEvents()
+	if len(events) > maxEvents {
+		return errResp("bad_request", "too many audit events")
+	}
+	users := make(map[uint64]store.User)
+	now := time.Now()
+	accepted := 0
+	for _, ev := range events {
+		if err := validateProxyAuditEvent(ev, node.NetworkUID); err != nil {
+			return errResp("bad_request", err.Error())
+		}
+		actor := ""
+		var roles []string
+		if ev.UserId > 0 {
+			u, ok := users[ev.UserId]
+			if !ok {
+				if loaded, uerr := s.store.GetUserByID(ctx, ev.UserId); uerr == nil {
+					u = loaded
+					users[ev.UserId] = u
+					ok = true
+				}
+			}
+			if ok {
+				actor = u.Username
+				roles = []string{u.Role}
+			}
+		}
+		audit := store.AuditEvent{
+			At:          now,
+			ActorUserID: ev.UserId,
+			Actor:       actor,
+			Roles:       roles,
+			Method:      "libp2p",
+			Action:      ev.Action,
+			Target:      ev.Target,
+			IP:          remote.String(),
+			Detail: map[string]any{
+				"device_id":    ev.DeviceId,
+				"network_uid":  ev.NetworkUid,
+				"protocol":     ev.Protocol,
+				"bytes_up":     ev.BytesUp,
+				"bytes_down":   ev.BytesDown,
+				"duration_ms":  ev.DurationMs,
+				"result":       ev.Result,
+				"reason":       ev.Reason,
+				"via":          ev.Via,
+				"gateway_peer": remote.String(),
+			},
+		}
+		if err := s.store.AppendAuditOutbox(ctx, audit); err != nil {
+			s.log.Error("append proxy audit", "action", ev.Action, "err", err)
+			return errResp("internal", "store failure")
+		}
+		accepted++
+	}
+	return &protocol.Response{Kind: &protocol.Response_ReportProxyAudit{
+		ReportProxyAudit: &protocol.ReportProxyAuditResp{Accepted: uint32(accepted)},
+	}}
+}
+
+func validateProxyAuditEvent(ev *protocol.ProxyAuditEvent, networkUID uint64) error {
+	if ev == nil {
+		return errors.New("nil audit event")
+	}
+	switch ev.Action {
+	case "proxy.connect", "proxy.deny", "proxy.close":
+	default:
+		return fmt.Errorf("invalid audit action %q", ev.Action)
+	}
+	if ev.NetworkUid != networkUID {
+		return errors.New("audit network does not match gateway network")
+	}
+	if len(ev.Target) > 1024 || len(ev.Reason) > 1024 || len(ev.Protocol) > 16 || len(ev.Result) > 32 || len(ev.Via) > 16 {
+		return errors.New("audit field too long")
+	}
+	return nil
 }

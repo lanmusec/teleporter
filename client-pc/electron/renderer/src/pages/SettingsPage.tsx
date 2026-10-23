@@ -17,6 +17,7 @@ interface Fields {
   deviceName: string
   socksListen: string
   preferredGateway: string
+  udpEnabled: boolean
   autoStart: boolean
   closeToTray: boolean
 }
@@ -32,6 +33,7 @@ export default function SettingsPage({ settings, status, version, platform, onSa
       deviceName: settings.deviceName,
       socksListen: settings.socksListen,
       preferredGateway: settings.preferredGateway,
+      udpEnabled: settings.udpEnabled,
       autoStart: settings.autoStart,
       closeToTray: settings.closeToTray,
     })
@@ -47,6 +49,7 @@ export default function SettingsPage({ settings, status, version, platform, onSa
         deviceName: v.deviceName.trim() || 'My PC',
         socksListen: v.socksListen.trim(),
         preferredGateway: v.preferredGateway || '',
+        udpEnabled: v.udpEnabled,
         autoStart: v.autoStart,
         closeToTray: v.closeToTray,
       })
@@ -94,13 +97,16 @@ export default function SettingsPage({ settings, status, version, platform, onSa
           >
             <Input className="mono" />
           </Form.Item>
+          <Form.Item label="UDP ASSOCIATE" name="udpEnabled" valuePropName="checked" extra="关闭后本地 SOCKS5 拒绝 UDP ASSOCIATE；重启 engine 生效。">
+            <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+          </Form.Item>
           <Form.Item label="首选网关（域名目标/默认出口）" name="preferredGateway">
             <Select
               allowClear
               placeholder="自动选择"
               options={gateways.map((g) => ({
                 value: g.peer_id,
-                label: `${shortID(g.peer_id, 16)} · ${(g.egress_cidrs ?? []).join(', ') || '无出口声明'}`,
+                label: `${shortID(g.peer_id, 16)}${g.latency_ms ? ` · ${g.latency_ms}ms` : ''} · ${(g.egress_cidrs ?? []).join(', ') || '无出口声明'}`,
               }))}
             />
           </Form.Item>

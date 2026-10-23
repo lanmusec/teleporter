@@ -12,11 +12,13 @@ import (
 
 // proxyMetrics 是代理数据面的 Prometheus 指标（连接/字节/拒绝/UDP）。
 type proxyMetrics struct {
-	active      *prometheus.GaugeVec
-	connections *prometheus.CounterVec
-	bytes       *prometheus.CounterVec
-	denials     *prometheus.CounterVec
-	udpPackets  *prometheus.CounterVec
+	active        *prometheus.GaugeVec
+	connections   *prometheus.CounterVec
+	bytes         *prometheus.CounterVec
+	denials       *prometheus.CounterVec
+	udpPackets    *prometheus.CounterVec
+	auditReported prometheus.Counter
+	auditDropped  prometheus.Counter
 }
 
 func newProxyMetrics(reg prometheus.Registerer) *proxyMetrics {
@@ -31,9 +33,13 @@ func newProxyMetrics(reg prometheus.Registerer) *proxyMetrics {
 			Name: "tgateway_proxy_denials_total", Help: "Proxy denials by reason."}, []string{"reason"}),
 		udpPackets: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tgateway_proxy_udp_packets_total", Help: "Proxy UDP packets by direction."}, []string{"direction"}),
+		auditReported: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_proxy_audit_reported_total", Help: "Proxy audit events accepted by tcenter."}),
+		auditDropped: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_proxy_audit_dropped_total", Help: "Proxy audit events dropped or failed to report."}),
 	}
 	if reg != nil {
-		reg.MustRegister(m.active, m.connections, m.bytes, m.denials, m.udpPackets)
+		reg.MustRegister(m.active, m.connections, m.bytes, m.denials, m.udpPackets, m.auditReported, m.auditDropped)
 	}
 	return m
 }
@@ -43,7 +49,7 @@ type auditTarget struct {
 	target   string
 }
 
-func (s *proxyServer) auditDeny(remote peer.ID, claims *devicecred.Claims, deviceID uint64, t auditTarget, code protocol.ProxyError_Code, reason string) {
+func (s *proxyServer) auditDeny(remote peer.ID, networkUID uint64, claims *devicecred.Claims, deviceID uint64, t auditTarget, code protocol.ProxyError_Code, reason string) {
 	userID := uint64(0)
 	if claims != nil {
 		userID = claims.UserID
@@ -53,14 +59,20 @@ func (s *proxyServer) auditDeny(remote peer.ID, claims *devicecred.Claims, devic
 		"peer", remote.String(),
 		"user_id", userID,
 		"device_id", deviceID,
+		"network_uid", networkUID,
 		"protocol", t.protocol,
 		"target", t.target,
 		"code", proxyErrorName(code),
 		"reason", reason,
 	)
+	s.auditReport(&protocol.ProxyAuditEvent{
+		Action: "proxy.deny", UserId: userID, DeviceId: deviceID, NetworkUid: networkUID,
+		Protocol: t.protocol, Target: t.target, Result: "denied",
+		Reason: proxyErrorName(code) + ": " + reason,
+	})
 }
 
-func (s *proxyServer) auditOpen(remote peer.ID, claims *devicecred.Claims, deviceID uint64, t auditTarget) {
+func (s *proxyServer) auditOpen(remote peer.ID, networkUID uint64, claims *devicecred.Claims, deviceID uint64, t auditTarget, via string) {
 	userID := uint64(0)
 	if claims != nil {
 		userID = claims.UserID
@@ -71,12 +83,18 @@ func (s *proxyServer) auditOpen(remote peer.ID, claims *devicecred.Claims, devic
 		"peer", remote.String(),
 		"user_id", userID,
 		"device_id", deviceID,
+		"network_uid", networkUID,
 		"protocol", t.protocol,
 		"target", t.target,
+		"via", via,
 	)
+	s.auditReport(&protocol.ProxyAuditEvent{
+		Action: "proxy.connect", UserId: userID, DeviceId: deviceID, NetworkUid: networkUID,
+		Protocol: t.protocol, Target: t.target, Result: "allowed", Via: via,
+	})
 }
 
-func (s *proxyServer) auditClose(remote peer.ID, claims *devicecred.Claims, deviceID uint64, t auditTarget, up, down uint64, started time.Time, via string) {
+func (s *proxyServer) auditClose(remote peer.ID, networkUID uint64, claims *devicecred.Claims, deviceID uint64, t auditTarget, up, down uint64, started time.Time, via string) {
 	userID := uint64(0)
 	if claims != nil {
 		userID = claims.UserID
@@ -84,17 +102,30 @@ func (s *proxyServer) auditClose(remote peer.ID, claims *devicecred.Claims, devi
 	s.metrics.active.WithLabelValues(t.protocol).Dec()
 	s.metrics.bytes.WithLabelValues(t.protocol, "up").Add(float64(up))
 	s.metrics.bytes.WithLabelValues(t.protocol, "down").Add(float64(down))
+	duration := time.Since(started)
 	s.log.Info("proxy close",
 		"peer", remote.String(),
 		"user_id", userID,
 		"device_id", deviceID,
+		"network_uid", networkUID,
 		"protocol", t.protocol,
 		"target", t.target,
 		"bytes_up", up,
 		"bytes_down", down,
-		"duration", time.Since(started).String(),
+		"duration", duration.String(),
 		"via", via,
 	)
+	s.auditReport(&protocol.ProxyAuditEvent{
+		Action: "proxy.close", UserId: userID, DeviceId: deviceID, NetworkUid: networkUID,
+		Protocol: t.protocol, Target: t.target, BytesUp: up, BytesDown: down,
+		DurationMs: uint64(duration.Milliseconds()), Result: "closed", Via: via,
+	})
+}
+
+func (s *proxyServer) auditReport(ev *protocol.ProxyAuditEvent) {
+	if s.audit != nil {
+		s.audit.report(ev)
+	}
 }
 
 func proxyErrorName(code protocol.ProxyError_Code) string {
@@ -124,8 +155,4 @@ func proxyErrorName(code protocol.ProxyError_Code) string {
 	default:
 		return "unknown"
 	}
-}
-
-func logAttrTarget(protocol, target string) auditTarget {
-	return auditTarget{protocol: protocol, target: target}
 }

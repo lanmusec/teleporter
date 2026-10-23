@@ -228,6 +228,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Log:   log,
 		Auth: httpapi.AuthConfig{
 			CookieSecure:   cfg.AdminCookieSecure,
+			Limiter:        limiter,
 			SessionBackend: cfg.sessionBackend(),
 			Redis:          cfg.Redis,
 		},
@@ -291,7 +292,7 @@ func runAuditOutboxDispatcher(ctx context.Context, st store.Store, log *slog.Log
 	}
 }
 
-// clientLimiter 为客户端 libp2p 协议提供与 HTTP 会话后端同源的登录限流。
+// clientLimiter 为控制台与客户端 libp2p 协议提供同一个登录限流/锁定实例。
 func clientLimiter(ctx context.Context, cfg *Config) (sharedstate.Limiter, func(), error) {
 	if cfg.sessionBackend() != httpapi.SessionBackendRedis {
 		return sharedstate.NewMemoryLimiter(), func() {}, nil

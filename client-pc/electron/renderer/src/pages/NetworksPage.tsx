@@ -66,7 +66,10 @@ function NetworkCard({ network, gateways }: { network: NetworkView; gateways: Ga
                 <ShareAltOutlined className="signal-icon" />
                 <div>
                   <div className="mono">{shortID(g.peer_id, 18)}</div>
-                  <span className="kicker">{g.version || 'unknown'}</span>
+                  <span className="kicker">
+                    {g.version || 'unknown'}
+                    {g.latency_ms ? ` · ${g.latency_ms} ms` : ''}
+                  </span>
                 </div>
               </div>
               <div className="gateway-row__egress">

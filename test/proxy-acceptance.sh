@@ -223,6 +223,18 @@ status = result['status']
 assert status['state'] == 'online', status
 assert status['socks_addr'].endswith(str(os.environ['SOCKS_PORT'])), status
 
+# 网关延迟上报（engine 异步探测 RTT）。
+latency = 0
+for i in range(40):
+    st = request(ctrl, 100 + i, 'status')
+    gws = st.get('gateways') or []
+    if gws and gws[0].get('latency_ms'):
+        latency = gws[0]['latency_ms']
+        break
+    time.sleep(0.25)
+assert latency > 0, 'gateway latency not reported'
+print(f'gateway latency: {latency}ms')
+
 def socks_connect(host, port):
     t = socket.create_connection(SOCKS, timeout=5)
     t.sendall(b'\x05\x01\x00')
@@ -268,6 +280,20 @@ data, _ = udp.recvfrom(65535)
 assert data[10:] == b'udp:ping', data
 udp.close(); ctrl2.close()
 print('UDP ASSOCIATE: ok')
+
+# 中心全局审计：网关通过 registry libp2p 上报 proxy.connect/close。
+def admin_get(path):
+    req = urllib.request.Request(ORIGIN + path, headers={'Cookie': COOKIE})
+    return json.load(urllib.request.urlopen(req, timeout=5))
+
+audit = []
+for _ in range(30):
+    time.sleep(0.5)
+    audit = admin_get('/v1/audit?action=proxy.close&limit=20').get('events') or []
+    if audit:
+        break
+assert audit, 'central proxy audit not recorded'
+print('central proxy audit: ok')
 
 # 设备吊销：管理员 API 吊销后，网关 Sync 拒绝新连接。
 device_id = status['device_id']
