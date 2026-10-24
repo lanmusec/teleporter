@@ -116,13 +116,21 @@ export function PeerTag({ id }: { id: string }) {
   return <Tag className="mono peer-tag">{shortID(id, 16)}</Tag>
 }
 
-export function CopyValue({ value, label }: { value: string; label?: string }) {
+export function CopyValue({
+  value,
+  label,
+  display,
+}: {
+  value: string
+  label?: string
+  display?: string
+}) {
   const copy = async () => {
     await window.teleporter.copyText(value)
   }
   return (
     <button type="button" className="copy-value" onClick={() => void copy()} title="复制">
-      <span className="mono">{value || '—'}</span>
+      <span className="mono">{display ?? (value || '—')}</span>
       <span className="copy-value__hint">{label ?? '复制'}</span>
     </button>
   )

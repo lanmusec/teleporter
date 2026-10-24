@@ -298,7 +298,7 @@ export default function App() {
         )}
         {page === 'networks' && <NetworksPage status={status} />}
         {page === 'device' && (
-          <DevicePage identity={identity} status={status} onRefresh={refresh} onLogout={logout} />
+          <DevicePage identity={identity} status={status} onRefresh={refresh} />
         )}
         {page === 'settings' && (
           <SettingsPage

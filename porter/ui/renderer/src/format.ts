@@ -38,3 +38,18 @@ export function expiry(ms?: number): string {
   if (!ms) return '—'
   return new Date(ms * 1000).toLocaleString('zh-CN', { hour12: false })
 }
+
+/** 把凭据到期时间（秒）格式化为剩余时长。 */
+export function remainingUntil(unixSeconds?: number, now = Date.now()): string {
+  if (!unixSeconds) return '—'
+  const delta = unixSeconds * 1000 - now
+  if (delta <= 0) return '已过期'
+  const min = Math.ceil(delta / 60_000)
+  if (min < 60) return `${min}m`
+  const hr = Math.floor(min / 60)
+  const mins = min % 60
+  if (hr < 24) return mins ? `${hr}h ${mins}m` : `${hr}h`
+  const days = Math.floor(hr / 24)
+  const hours = hr % 24
+  return hours ? `${days}d ${hours}h` : `${days}d`
+}

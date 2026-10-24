@@ -15,6 +15,7 @@ import NetworksPage from './pages/NetworksPage'
 import DevicePage from './pages/DevicePage'
 import SettingsPage from './pages/SettingsPage'
 import LogsPage from './pages/LogsPage'
+import BindPage from './pages/BindPage'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
 import type { EngineStatus, LogEntry, SystemProxyState, TeleporterAPI } from '../../src/shared/types'
 import './styles.css'
@@ -84,11 +85,33 @@ type PageKey = keyof typeof pages
 
 function Preview() {
   const params = new URLSearchParams(location.search)
-  const initial = (params.get('page') as PageKey) || 'home'
-  const [page, setPage] = useState<PageKey>(initial in pages ? initial : 'home')
+  const requested = params.get('page')
+  const [page, setPage] = useState<PageKey | 'bind'>(
+    requested === 'bind' ? 'bind' : requested && requested in pages ? (requested as PageKey) : 'home',
+  )
   const identity = { center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenter', deviceName: '办公笔记本' }
   const noop = async () => undefined
   const noopProxy = async () => demoProxy
+  const bindState = params.get('state')
+  if (page === 'bind') {
+    return (
+      <BindPage
+        identity={bindState === 'rebind' ? identity : null}
+        status={
+          bindState === 'rebind'
+            ? { state: 'unauthorized', last_error: '凭据已失效', traffic_up: 0, traffic_down: 0 }
+            : { state: 'stopped', traffic_up: 0, traffic_down: 0 }
+        }
+        settings={{ ...DEFAULT_SETTINGS, center: identity.center }}
+        encryptionAvailable
+        loggedOut={bindState === 'loggedOut'}
+        systemProxy={{ desired: false, phase: 'disabled' }}
+        defaultDeviceName="mac-2.local"
+        onEnroll={noop}
+        onLogout={noop}
+      />
+    )
+  }
   return (
     <div className="app-shell">
       <aside className="rail">
@@ -133,7 +156,7 @@ function Preview() {
         )}
         {page === 'networks' && <NetworksPage status={demoStatus} />}
         {page === 'device' && (
-          <DevicePage identity={identity} status={demoStatus} onRefresh={noop} onLogout={noop} />
+          <DevicePage identity={identity} status={demoStatus} onRefresh={noop} />
         )}
         {page === 'settings' && (
           <SettingsPage
