@@ -200,6 +200,63 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
 }
 
+func TestHeartbeatRenewsClientLease(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	clock := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
+	controller.now = func() time.Time { return clock }
+
+	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	identity := Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	vip := join.VirtualIp
+
+	// A heartbeat after the TTL window renews the lease: a cutoff of t0+3s is
+	// older than the t0+8s heartbeat and must not expire the binding.
+	clock = clock.Add(8 * time.Second)
+	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{})
+	if oerr != nil {
+		t.Fatalf("Heartbeat: %v", oerr)
+	}
+	if beat.RenewIntervalSec != 10 {
+		t.Fatalf("renew interval = %d, want 10", beat.RenewIntervalSec)
+	}
+	if expired := controller.ExpireClients(clock.Add(-5 * time.Second)); len(expired) != 0 {
+		t.Fatalf("leased client expired after heartbeat: %v", expired)
+	}
+	if _, _, ok := controller.ClientBinding(identity.DeviceID); !ok {
+		t.Fatal("client binding missing after heartbeat")
+	}
+
+	// Without another heartbeat the binding expires once lastSeen falls beyond
+	// the TTL, and the gateway snapshot stops advertising it.
+	clock = clock.Add(10 * time.Second)
+	expired := controller.ExpireClients(clock.Add(-5 * time.Second))
+	if len(expired) != 1 || expired[0] != identity.DeviceID {
+		t.Fatalf("expired = %v, want [%d]", expired, identity.DeviceID)
+	}
+	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{})
+	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+	syncResp, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte("gateway-b"),
+		NetworkUid: 100,
+	})
+	if oerr != nil || len(syncResp.Clients) != 0 {
+		t.Fatalf("expired client still synced: %+v, %v", syncResp, oerr)
+	}
+
+	// Expiry releases the VIP; the same device gets it back on rejoin.
+	rejoin, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("rejoin: %v", oerr)
+	}
+	if rejoin.VirtualIp != vip {
+		t.Fatalf("rejoin VIP = %s, want released %s", rejoin.VirtualIp, vip)
+	}
+}
+
 func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	first := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")

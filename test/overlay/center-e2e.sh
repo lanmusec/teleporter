@@ -63,6 +63,7 @@ CURL=$TMP/curl.txt
 BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
+REVOKED_PING=$TMP/revoked-ping.txt
 NFT=$TMP/nft.txt
 CENTER_PID=
 GWPID=
@@ -88,11 +89,13 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CENTER_STATE" "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
-rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$NFT"
+rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$REVOKED_PING" "$NFT"
 
+# Short lease so the E2E proves that client heartbeats keep the binding alive
+# and that revocation removes it on the next gateway sync.
 "$CENTER_BIN" -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
   -identity-key "$CENTER_KEY" -state-file "$CENTER_STATE" \
-  -networks "$NETWORK" > "$CENTER_LOG" 2>&1 &
+  -networks "$NETWORK" -renew 2s -lease-ttl 6s -sweep-interval 1s > "$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
 for _ in $(seq 1 100); do [ -f "$CENTER_STATE" ] && break; sleep 0.1; done
 if [ ! -f "$CENTER_STATE" ]; then
@@ -162,6 +165,19 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
   exit 1
 }
 
+wait_no_binding() {
+  local file=$1
+  for _ in $(seq 1 120); do
+    if [ -f "$file" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if not d.get("clients") else 1)' "$file"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
 PING_RC=$?
 ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
@@ -183,6 +199,22 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
+# Revoke the test device while the client is still running. The client keeps
+# heartbeating, but the center must reject it and the gateway must drop the
+# binding on the next sync.
+REVOKE_SEEN=0
+BINDING_DROPPED=0
+kill -USR1 "$CENTER_PID"
+for _ in $(seq 1 100); do
+  if grep -q 'overlay device revoked' "$CENTER_LOG"; then REVOKE_SEEN=1; break; fi
+  sleep 0.1
+done
+wait_no_binding "$GW_BINDINGS" && BINDING_DROPPED=1
+ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" > "$REVOKED_PING" 2>&1
+REVOKED_RC=$?
+REVOKED_DROP=0
+grep -q 'gateway drop: no client binding' "$GLOG" && REVOKED_DROP=1
+
 nft -a list table ip tpovl > "$NFT" 2>&1
 sleep 0.3
 
@@ -194,6 +226,7 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; echo "== body head =="; head -5 "$
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== revoke (seen=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP ping_rc=$REVOKED_RC) =="; cat "$REVOKED_PING"
 echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0
@@ -221,4 +254,8 @@ FAIL=0
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
+[ "$REVOKE_SEEN" -ne 1 ] && FAIL=1
+[ "$BINDING_DROPPED" -ne 1 ] && FAIL=1
+[ "$REVOKED_DROP" -ne 1 ] && FAIL=1
+[ "$REVOKED_RC" -eq 0 ] && FAIL=1
 exit "$FAIL"

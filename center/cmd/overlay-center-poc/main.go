@@ -44,16 +44,30 @@ func main() {
 		networks    = flag.String("networks", "100,101", "comma-separated test network UIDs authorized for clients")
 		deviceID    = flag.Uint64("device-id", 1, "test device id returned by the PoC authenticator")
 		renew       = flag.Duration("renew", 30*time.Second, "renew interval returned to clients")
+		leaseTTL    = flag.Duration("lease-ttl", 0, "client lease TTL; 0 disables the sweeper (PoC/E2E use a few seconds)")
+		sweep       = flag.Duration("sweep-interval", time.Second, "lease sweeper interval")
 	)
 	flag.Parse()
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
 	testNetworks, err := parseNetworks(*networks)
 	if err != nil {
 		fatal(fmt.Errorf("networks: %w", err))
 	}
 	if *deviceID == 0 {
 		fatal(fmt.Errorf("device-id must be positive"))
+	}
+	if *leaseTTL < 0 {
+		fatal(fmt.Errorf("lease-ttl must not be negative"))
+	}
+	if *sweep <= 0 {
+		fatal(fmt.Errorf("sweep-interval must be positive"))
+	}
+	if *leaseTTL > 0 && *leaseTTL < *renew*2 {
+		logger.Warn("lease ttl is shorter than two renew intervals; clients may expire between heartbeats",
+			"lease_ttl", *leaseTTL, "renew", *renew)
 	}
 	if err := os.MkdirAll(filepath.Dir(*identityKey), 0o700); err != nil {
 		fatal(fmt.Errorf("identity key dir: %w", err))
@@ -104,6 +118,11 @@ func main() {
 	server.Start()
 	defer server.Close()
 
+	if *leaseTTL > 0 {
+		go runLeaseSweeper(ctx, logger, controller, *leaseTTL, *sweep)
+	}
+	go runRevokeSignal(ctx, logger, controller, *deviceID)
+
 	state := centerState{PeerID: node.Host.ID().String()}
 	for _, addr := range node.Host.Addrs() {
 		value := addr.String()
@@ -119,13 +138,52 @@ func main() {
 		fatal(fmt.Errorf("write state: %w", err))
 	}
 
-	fmt.Printf("overlay center ready peer_id=%s state=%s addrs=%v\n", state.PeerID, *stateFile, state.Addrs)
-	fmt.Println("WARNING: permissive PoC authentication; do not expose this service")
+	fmt.Printf("overlay center ready peer_id=%s state=%s addrs=%v lease_ttl=%s\n",
+		state.PeerID, *stateFile, state.Addrs, *leaseTTL)
+	fmt.Printf("WARNING: permissive PoC authentication; do not expose this service\n")
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	<-ctx.Done()
 	fmt.Println("overlay center stopping")
+}
+
+// runLeaseSweeper expires client bindings whose last heartbeat is older than
+// ttl. Gateways observe the removal on their next gateway_sync.
+func runLeaseSweeper(ctx context.Context, logger *slog.Logger, controller *overlayapi.Controller, ttl, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			expired := controller.ExpireClients(now.Add(-ttl))
+			if len(expired) > 0 {
+				logger.Info("overlay client leases expired",
+					"devices", expired, "revision", controller.Revision())
+			}
+		}
+	}
+}
+
+// runRevokeSignal lets an operator/E2E revoke the test device without stopping
+// the center. This is test wiring; real revocation comes from the admin API.
+func runRevokeSignal(ctx context.Context, logger *slog.Logger, controller *overlayapi.Controller, deviceID uint64) {
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, syscall.SIGUSR1)
+	defer signal.Stop(signals)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-signals:
+			if controller.ReleaseDevice(deviceID) {
+				logger.Info("overlay device revoked",
+					"device_id", deviceID, "revision", controller.Revision())
+			} else {
+				logger.Warn("overlay device revoke: no active binding", "device_id", deviceID)
+			}
+		}
+	}
 }
 
 func parseNetworks(value string) ([]uint64, error) {

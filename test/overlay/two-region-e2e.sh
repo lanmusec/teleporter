@@ -90,9 +90,11 @@ trap cleanup EXIT
 cleanup
 rm -f "$CENTER_STATE" "$B_STATE" "$C_STATE" "$B_BINDINGS" "$C_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$B_LOG" "$C_LOG" "$CLOG" "$LANLOG"
 # center
+# Short lease: the client heartbeat keeps the VIP while running; after the
+# client dies the sweeper expires it and both gateways drop the binding.
 ${CENTER_BIN:-} -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
   -identity-key "$TMP/center.key" -state-file "$CENTER_STATE" \
-  -networks "$NETWORK_B,$NETWORK_C" > "$CENTER_LOG" 2>&1 &
+  -networks "$NETWORK_B,$NETWORK_C" -renew 2s -lease-ttl 6s -sweep-interval 1s > "$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
 for _ in $(seq 1 100); do [ -f "$CENTER_STATE" ] && break; sleep 0.1; done
 [ -f "$CENTER_STATE" ] || { echo "center not ready"; cat "$CENTER_LOG"; exit 1; }
@@ -222,6 +224,24 @@ sys.exit(0 if any(c.get("virtual_ip") == sys.argv[2] for c in d.get("clients", [
 wait_binding "$B_BINDINGS" "$VIP" || { echo "gateway B did not sync $VIP"; cat "$B_LOG"; exit 1; }
 wait_binding "$C_BINDINGS" "$VIP" || { echo "gateway C did not sync $VIP"; cat "$C_LOG"; exit 1; }
 
+bindings_empty() {
+  local file=$1
+  [ -f "$file" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if not d.get("clients") else 1)' "$file"
+}
+wait_sync_empty() {
+  local log=$1 start=$2
+  for _ in $(seq 1 150); do
+    if tail -n +"$((start + 1))" "$log" 2>/dev/null |
+      grep -q 'gateway sync: revision=.*clients=0'; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+
 DENY_B=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$B_PREFIX',strict=False).network_address+81)")
 DENY_C=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$C_PREFIX',strict=False).network_address+81)")
 
@@ -238,6 +258,25 @@ nft -a list table ip tpovl > "$NFT_B_FILE" 2>&1
 ip netns exec "$GWC_NS" nft -a list table ip tpovl > "$NFT_C_FILE" 2>&1
 sleep 0.3
 
+# Stop the client without revoking: heartbeats cease, the center sweeper expires
+# the VIP after the lease TTL, and both gateways must drop the binding.
+B_SYNC_LINES=$(wc -l < "$B_LOG")
+C_SYNC_LINES=$(wc -l < "$C_LOG")
+LEASE_EXPIRED=0
+kill "$CLPID" 2>/dev/null
+wait "$CLPID" 2>/dev/null
+CLPID=
+for _ in $(seq 1 150); do
+  if bindings_empty "$B_BINDINGS" && bindings_empty "$C_BINDINGS" &&
+     grep -q 'overlay client leases expired' "$CENTER_LOG"; then
+    LEASE_EXPIRED=1
+    break
+  fi
+  sleep 0.1
+done
+SYNC_EMPTY_B=0; wait_sync_empty "$B_LOG" "$B_SYNC_LINES" && SYNC_EMPTY_B=1
+SYNC_EMPTY_C=0; wait_sync_empty "$C_LOG" "$C_SYNC_LINES" && SYNC_EMPTY_C=1
+
 echo "== center =="; cat "$CENTER_LOG"
 echo "== gateway B =="; cat "$B_LOG"
 echo "== gateway C =="; cat "$C_LOG"
@@ -251,6 +290,7 @@ echo "== deny C rc=$DENY_RC_C =="; cat "$DENY_C_FILE"
 echo "== spoof rc=$SPOOF_RC =="; cat "$SPOOF_FILE"
 echo "== nft B =="; cat "$NFT_B_FILE"
 echo "== nft C =="; cat "$NFT_C_FILE"
+echo "== lease expiry (expired=$LEASE_EXPIRED sync_empty_b=$SYNC_EMPTY_B sync_empty_c=$SYNC_EMPTY_C) =="
 
 C_MARKER=0
 grep -q 'teleporter-overlay-region-c' "$BODY_C_FILE" && C_MARKER=1
@@ -282,4 +322,7 @@ FAIL=0
 [ "$DENY_HIT_C" -ne 1 ] && FAIL=1
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
+[ "$LEASE_EXPIRED" -ne 1 ] && FAIL=1
+[ "$SYNC_EMPTY_B" -ne 1 ] && FAIL=1
+[ "$SYNC_EMPTY_C" -ne 1 ] && FAIL=1
 exit "$FAIL"
