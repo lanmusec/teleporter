@@ -47,6 +47,8 @@ TMP=$(mktemp -d /tmp/tp-overlay-two-region.XXXXXX)
 CENTER_STATE=$TMP/center.json
 B_STATE=$TMP/gateway-b.json
 C_STATE=$TMP/gateway-c.json
+B_BINDINGS=$TMP/bindings-b.json
+C_BINDINGS=$TMP/bindings-c.json
 CLIENT_READY=$TMP/client.json
 CENTER_LOG=$TMP/center.log
 B_LOG=$TMP/gateway-b.log
@@ -86,7 +88,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cleanup
-rm -f "$CENTER_STATE" "$B_STATE" "$C_STATE" "$CLIENT_READY" "$CENTER_LOG" "$B_LOG" "$C_LOG" "$CLOG" "$LANLOG"
+rm -f "$CENTER_STATE" "$B_STATE" "$C_STATE" "$B_BINDINGS" "$C_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$B_LOG" "$C_LOG" "$CLOG" "$LANLOG"
 # center
 ${CENTER_BIN:-} -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
   -identity-key "$TMP/center.key" -state-file "$CENTER_STATE" \
@@ -163,10 +165,11 @@ for _ in $(seq 1 100); do grep -q 'lanc https ready' "$LANLOG" && break; sleep 0
 ${BIN:-} -mode gateway \
   -center-state "$CENTER_STATE" -network "$NETWORK_B" \
   -real-prefix "$REAL_PREFIX" -target-real "$TARGET_REAL" \
-  -client-ip "$EXPECTED_VIP" -gateway-ip "$GATEWAY_B_LAN" \
+  -gateway-ip "$GATEWAY_B_LAN" \
   -lan-if "$LAN_IF" -tun tpovl0 -mtu "$MTU" \
   -relay-listen "/ip4/$CLIENT_GW_IP/udp/$RELAY_PORT/quic-v1" \
-  -state-file "$B_STATE" -timeout "${TIMEOUT}s" > "$B_LOG" 2>&1 &
+  -state-file "$B_STATE" -bindings-file "$B_BINDINGS" -sync-interval 500ms \
+  -timeout "${TIMEOUT}s" > "$B_LOG" 2>&1 &
 GWPID=$!
 for _ in $(seq 1 150); do [ -f "$B_STATE" ] && break; sleep 0.1; done
 [ -f "$B_STATE" ] || { echo "gateway B not ready"; cat "$B_LOG"; exit 1; }
@@ -175,10 +178,11 @@ for _ in $(seq 1 150); do [ -f "$B_STATE" ] && break; sleep 0.1; done
 ip netns exec "$GWC_NS" ${BIN:-} -mode gateway \
   -center-state "$CENTER_STATE" -network "$NETWORK_C" \
   -real-prefix "$REAL_PREFIX" -target-real "$LANC_TARGET" \
-  -client-ip "$EXPECTED_VIP" -gateway-ip "$GATEWAY_C_LAN" \
+  -gateway-ip "$GATEWAY_C_LAN" \
   -lan-if "$GLAN_IF" -tun tpovl0 -mtu "$MTU" \
   -relay-listen "/ip4/$GWC_IP_ADDR/udp/$RELAY_PORT/quic-v1" \
-  -state-file "$C_STATE" -timeout "${TIMEOUT}s" > "$C_LOG" 2>&1 &
+  -state-file "$C_STATE" -bindings-file "$C_BINDINGS" -sync-interval 500ms \
+  -timeout "${TIMEOUT}s" > "$C_LOG" 2>&1 &
 GWC_PID=$!
 for _ in $(seq 1 150); do [ -f "$C_STATE" ] && break; sleep 0.1; done
 [ -f "$C_STATE" ] || { echo "gateway C not ready"; cat "$C_LOG"; exit 1; }
@@ -202,6 +206,21 @@ echo "C: target=$C_TARGET prefix=$C_PREFIX"
 echo "client: vip=$VIP"
 [ "$VIP" = "$EXPECTED_VIP" ] || { echo "unexpected VIP $VIP"; exit 1; }
 [ "$B_PREFIX" != "$C_PREFIX" ] || { echo "overlapping prefixes not separated"; exit 1; }
+
+wait_binding() {
+  local file=$1 vip=$2
+  for _ in $(seq 1 120); do
+    if [ -f "$file" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if any(c.get("virtual_ip") == sys.argv[2] for c in d.get("clients", [])) else 1)' "$file" "$vip"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+wait_binding "$B_BINDINGS" "$VIP" || { echo "gateway B did not sync $VIP"; cat "$B_LOG"; exit 1; }
+wait_binding "$C_BINDINGS" "$VIP" || { echo "gateway C did not sync $VIP"; cat "$C_LOG"; exit 1; }
 
 DENY_B=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$B_PREFIX',strict=False).network_address+81)")
 DENY_C=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$C_PREFIX',strict=False).network_address+81)")

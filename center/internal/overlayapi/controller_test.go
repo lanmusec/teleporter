@@ -2,6 +2,7 @@ package overlayapi
 
 import (
 	"net/netip"
+	"strconv"
 	"testing"
 	"time"
 
@@ -79,7 +80,7 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 		t.Fatalf("UnmapAddr = %s, %v", unmapped, err)
 	}
 
-	identity := Identity{DeviceID: 42, Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 42, PeerID: peer.ID("device-42"), Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{
 		Networks: []uint64{100, 101},
 		Posture:  &protocol.OverlayPosture{Os: "linux"},
@@ -153,7 +154,47 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 		t.Fatalf("unexpected audit events: %+v", got)
 	}
 
-	_, oerr = controller.Join(Identity{DeviceID: 42, Networks: []uint64{100}}, &protocol.OverlayJoinRequest{
+	syncB, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte("gateway-b"),
+		NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync B: %v", oerr)
+	}
+	if len(syncB.Clients) != 1 || syncB.Clients[0].VirtualIp != vip ||
+		string(syncB.Clients[0].PeerId) != "device-42" ||
+		len(syncB.Prefixes) != 1 {
+		t.Fatalf("unexpected gateway B sync: %+v", syncB)
+	}
+	syncC, oerr := controller.GatewaySync(peer.ID("gateway-c"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte("gateway-c"),
+		NetworkUid: 101,
+	})
+	if oerr != nil || len(syncC.Clients) != 1 || syncC.Clients[0].VirtualIp != vip {
+		t.Fatalf("unexpected gateway C sync: %+v, %v", syncC, oerr)
+	}
+	_, oerr = controller.GatewaySync(peer.ID("gateway-c"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte("gateway-c"),
+		NetworkUid: 100,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
+
+	expired := controller.ExpireClients(time.Now().Add(time.Hour))
+	if len(expired) != 1 || expired[0] != 42 {
+		t.Fatalf("expired clients = %v, want [42]", expired)
+	}
+	if _, _, ok := controller.ClientBinding(42); ok {
+		t.Fatal("expired client binding still exists")
+	}
+	syncAfter, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte("gateway-b"),
+		NetworkUid: 100,
+	})
+	if oerr != nil || len(syncAfter.Clients) != 0 {
+		t.Fatalf("expired client still synced: %+v, %v", syncAfter, oerr)
+	}
+
+	_, oerr = controller.Join(Identity{DeviceID: 42, PeerID: peer.ID("device-42"), Networks: []uint64{100}}, &protocol.OverlayJoinRequest{
 		Networks: []uint64{101},
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
@@ -223,7 +264,7 @@ func TestClientAddressAllocationAndRelease(t *testing.T) {
 
 	join := func(device uint64) *protocol.OverlayJoinResponse {
 		t.Helper()
-		resp, oerr := controller.Join(Identity{DeviceID: device, Networks: []uint64{100}},
+		resp, oerr := controller.Join(Identity{DeviceID: device, PeerID: peer.ID("device-" + strconv.FormatUint(device, 10)), Networks: []uint64{100}},
 			&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 		if oerr != nil {
 			t.Fatalf("Join(%d): %v", device, oerr)
@@ -235,7 +276,7 @@ func TestClientAddressAllocationAndRelease(t *testing.T) {
 	if first.VirtualIp == second.VirtualIp {
 		t.Fatalf("two devices got the same virtual IP %s", first.VirtualIp)
 	}
-	_, oerr := controller.Join(Identity{DeviceID: 3, Networks: []uint64{100}},
+	_, oerr := controller.Join(Identity{DeviceID: 3, PeerID: peer.ID("device-3"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NO_CAPACITY)
 
@@ -276,10 +317,10 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 	}
 	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
 
-	_, oerr := controller.Sync(Identity{DeviceID: 7, Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
+	_, oerr := controller.Sync(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
 	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
 
-	join, oerr := controller.Join(Identity{DeviceID: 7, Networks: []uint64{100}},
+	join, oerr := controller.Join(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)

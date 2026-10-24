@@ -53,6 +53,7 @@ CENTER_STATE=$TMP/center.json
 CENTER_KEY=$TMP/center.key
 CENTER_LOG=$TMP/center.log
 GW_STATE=$TMP/gateway.json
+GW_BINDINGS=$TMP/gateway-bindings.json
 CLIENT_READY=$TMP/client.json
 GLOG=$TMP/gateway.log
 CLOG=$TMP/client.log
@@ -86,7 +87,7 @@ cleanup() {
 trap cleanup EXIT
 
 cleanup
-rm -f "$CENTER_STATE" "$GW_STATE" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
+rm -f "$CENTER_STATE" "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
 rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$NFT"
 
 "$CENTER_BIN" -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
@@ -111,10 +112,11 @@ ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
 "$BIN" -mode gateway \
   -center-state "$CENTER_STATE" -network "$NETWORK" \
   -real-prefix "$REAL_PREFIX" -target-real "$TARGET_REAL" \
-  -client-ip "$EXPECTED_VIP" -gateway-ip "$GATEWAY_IP" \
+  -gateway-ip "$GATEWAY_IP" \
   -lan-if "$LAN_IF" -tun tpovl0 -mtu "$MTU" \
   -relay-listen "/ip4/$VETH_PREFIX.1/udp/$RELAY_PORT/quic-v1" \
-  -state-file "$GW_STATE" -timeout "${TIMEOUT}s" > "$GLOG" 2>&1 &
+  -state-file "$GW_STATE" -bindings-file "$GW_BINDINGS" -sync-interval 500ms \
+  -timeout "${TIMEOUT}s" > "$GLOG" 2>&1 &
 GWPID=$!
 for _ in $(seq 1 150); do [ -f "$GW_STATE" ] && break; sleep 0.1; done
 if [ ! -f "$GW_STATE" ]; then
@@ -138,9 +140,27 @@ DENY_TARGET=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$PREFIX',
 
 echo "center target=$TARGET vip=$VIP prefix=$PREFIX deny=$DENY_TARGET"
 if [ "$VIP" != "$EXPECTED_VIP" ]; then
-  echo "center assigned virtual IP $VIP, gateway expects $EXPECTED_VIP" >&2
+  echo "center assigned virtual IP $VIP, expected $EXPECTED_VIP" >&2
   exit 1
 fi
+
+wait_binding() {
+  local file=$1 vip=$2
+  for _ in $(seq 1 120); do
+    if [ -f "$file" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if any(c.get("virtual_ip") == sys.argv[2] for c in d.get("clients", [])) else 1)' "$file" "$vip"; then
+      return 0
+    fi
+    sleep 0.1
+  done
+  return 1
+}
+wait_binding "$GW_BINDINGS" "$VIP" || {
+  echo "gateway did not sync client binding $VIP" >&2
+  cat "$GLOG" >&2
+  exit 1
+}
 
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
 PING_RC=$?

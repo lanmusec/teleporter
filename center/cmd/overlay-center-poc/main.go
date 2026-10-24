@@ -90,8 +90,8 @@ func main() {
 		Controller: controller,
 		// PoC only: every client is the same test device and every gateway is
 		// trusted. The real tcenter path is wired in center/internal/app.
-		AuthenticateClient: func(context.Context, peer.ID, *protocol.DeviceAuth, devicecred.Action) (overlayapi.Identity, error) {
-			return overlayapi.Identity{DeviceID: *deviceID, Networks: testNetworks}, nil
+		AuthenticateClient: func(_ context.Context, remote peer.ID, _ *protocol.DeviceAuth, _ devicecred.Action) (overlayapi.Identity, error) {
+			return overlayapi.Identity{DeviceID: *deviceID, PeerID: remote, Networks: testNetworks}, nil
 		},
 		AuthenticateGateway: func(context.Context, peer.ID, *protocol.OverlayGatewayRegisterRequest) error {
 			return nil

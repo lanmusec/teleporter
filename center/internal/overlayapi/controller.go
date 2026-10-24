@@ -28,6 +28,7 @@ import (
 // Networks are the networks the device credential is allowed to use.
 type Identity struct {
 	DeviceID uint64
+	PeerID   peer.ID
 	Networks []uint64
 }
 
@@ -74,6 +75,7 @@ type gateway struct {
 
 type clientBinding struct {
 	deviceID    uint64
+	peerID      peer.ID
 	virtualIP   netip.Addr
 	networks    []uint64
 	posture     *protocol.OverlayPosture
@@ -277,6 +279,7 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 		}
 		binding = &clientBinding{
 			deviceID:  identity.DeviceID,
+			peerID:    identity.PeerID,
 			virtualIP: addr,
 		}
 		c.clients[identity.DeviceID] = binding
@@ -284,6 +287,10 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 	}
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
+		changed = true
+	}
+	if binding.peerID != identity.PeerID {
+		binding.peerID = identity.PeerID
 		changed = true
 	}
 	if posture := req.GetPosture(); posture != nil {
@@ -404,6 +411,90 @@ func (c *Controller) Revision() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.revision
+}
+
+// GatewaySync returns a full snapshot for one registered gateway: the clients
+// currently bound to its network (VIP and libp2p peer), the network prefixes,
+// and optional base ACL rules. The gateway uses the client bindings for
+// per-stream source validation.
+func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyncRequest) (*protocol.OverlayGatewaySyncResponse, *Error) {
+	if remote == "" {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "missing remote peer")
+	}
+	if len(req.GetPeerId()) == 0 || !bytes.Equal(req.GetPeerId(), []byte(remote)) {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "peer_id does not match the stream peer")
+	}
+	if req.GetNetworkUid() == 0 {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "network_uid is required")
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	gw := c.gateways[req.GetNetworkUid()]
+	if gw == nil || gw.peerID != remote {
+		return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
+			"gateway is not registered for network %d", req.GetNetworkUid())
+	}
+	resp := &protocol.OverlayGatewaySyncResponse{
+		PolicyRevision:   c.revision,
+		RenewIntervalSec: c.renewSeconds(),
+	}
+	for _, binding := range c.clients {
+		if binding.peerID == "" || !slices.Contains(binding.networks, req.GetNetworkUid()) {
+			continue
+		}
+		resp.Clients = append(resp.Clients, &protocol.OverlayClientBinding{
+			DeviceId:     binding.deviceID,
+			PeerId:       []byte(binding.peerID),
+			Networks:     slices.Clone(binding.networks),
+			VirtualIp:    binding.virtualIP.String(),
+			LastSeenUnix: binding.lastSeen.Unix(),
+		})
+	}
+	sort.Slice(resp.Clients, func(i, j int) bool {
+		if resp.Clients[i].DeviceId != resp.Clients[j].DeviceId {
+			return resp.Clients[i].DeviceId < resp.Clients[j].DeviceId
+		}
+		return bytes.Compare(resp.Clients[i].PeerId, resp.Clients[j].PeerId) < 0
+	})
+	for _, real := range sortedReals(gw.prefixes) {
+		resp.Prefixes = append(resp.Prefixes, &protocol.OverlayPrefixMapping{
+			RealPrefix:    real.String(),
+			VirtualPrefix: gw.prefixes[real].String(),
+		})
+	}
+	for _, rule := range c.baseACL {
+		if uid := rule.GetNetworkUid(); uid != 0 && uid != req.GetNetworkUid() {
+			continue
+		}
+		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
+		clone.Revision = c.revision
+		resp.Acl = append(resp.Acl, clone)
+	}
+	return resp, nil
+}
+
+// ExpireClients releases bindings whose lastSeen is before the cutoff and
+// removes them from future gateway snapshots. The control-plane owner decides
+// the lease TTL and calls this from its sweep loop.
+func (c *Controller) ExpireClients(before time.Time) []uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var expired []uint64
+	for deviceID, binding := range c.clients {
+		if !binding.lastSeen.Before(before) {
+			continue
+		}
+		_ = c.pools.ReleaseClient(binding.virtualIP)
+		delete(c.clients, deviceID)
+		expired = append(expired, deviceID)
+	}
+	if len(expired) > 0 {
+		c.revision++
+		sort.Slice(expired, func(i, j int) bool { return expired[i] < expired[j] })
+	}
+	return expired
 }
 
 // ClientBinding returns a device's virtual IP and networks (for tests/admin).
@@ -580,7 +671,7 @@ func validateMultiaddrs(field string, values []string) *Error {
 }
 
 func authorizeNetworks(identity Identity, requested []uint64) ([]uint64, *Error) {
-	if identity.DeviceID == 0 {
+	if identity.DeviceID == 0 || identity.PeerID == "" {
 		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "missing device identity")
 	}
 	allowed := normalizeNetworks(identity.Networks)

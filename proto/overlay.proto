@@ -22,6 +22,8 @@ message OverlayRequest {
     // 网关通过同一控制流注册/续期自己的虚拟网段映射；认证由 libp2p 对端
     // peer_id + 中心已有 enrollment/known peer 完成，不使用 DeviceAuth。
     OverlayGatewayRegisterRequest gateway_register = 5;
+    // 网关拉取本网络的客户端 VIP↔peer 绑定、ACL 和前缀映射。
+    OverlayGatewaySyncRequest gateway_sync = 6;
   }
 }
 
@@ -32,6 +34,7 @@ message OverlayResponse {
     OverlayHeartbeatResponse heartbeat = 3;
     OverlayAuditResponse report_audit = 4;
     OverlayGatewayRegisterResponse gateway_register = 5;
+    OverlayGatewaySyncResponse gateway_sync = 6;
     OverlayError error = 15;
   }
 }
@@ -117,6 +120,30 @@ message OverlayGatewayRegisterResponse {
 message OverlayPrefixMapping {
   string real_prefix = 1;
   string virtual_prefix = 2;
+}
+
+message OverlayGatewaySyncRequest {
+  bytes peer_id = 1;
+  uint64 network_uid = 2;
+  uint64 since_revision = 3;
+}
+
+message OverlayGatewaySyncResponse {
+  uint64 policy_revision = 1;
+  // 本网络当前在线的客户端 VIP↔peer 绑定；网关用于按流校验源地址。
+  repeated OverlayClientBinding clients = 2;
+  // ACL 和前缀是全量快照；P0 网关仍以本地 NAT 目标白名单为准。
+  repeated OverlayAclRule acl = 3;
+  repeated OverlayPrefixMapping prefixes = 4;
+  uint32 renew_interval_sec = 5;
+}
+
+message OverlayClientBinding {
+  uint64 device_id = 1;
+  bytes peer_id = 2;
+  repeated uint64 networks = 3;
+  string virtual_ip = 4;
+  int64 last_seen_unix = 5;
 }
 
 message OverlayRoute {

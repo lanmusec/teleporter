@@ -81,6 +81,8 @@ type config struct {
 	networks      []uint64
 	realPrefix    string
 	region        string
+	bindingsFile  string
+	syncInterval  time.Duration
 }
 
 type gatewayState struct {
@@ -125,6 +127,8 @@ func main() {
 		networks      = flag.String("networks", "", "comma-separated network UIDs for multi-client join")
 		realPrefix    = flag.String("real-prefix", "", "real LAN prefix registered with the center (gateway mode)")
 		region        = flag.String("region", "poc", "gateway region reported to the center")
+		bindingsFile  = flag.String("bindings-file", "", "gateway sync snapshot file (center mode)")
+		syncInterval  = flag.Duration("sync-interval", time.Second, "gateway sync poll interval")
 	)
 	flag.Parse()
 
@@ -142,6 +146,8 @@ func main() {
 	cfg.network = *network
 	cfg.realPrefix = *realPrefix
 	cfg.region = *region
+	cfg.bindingsFile = *bindingsFile
+	cfg.syncInterval = *syncInterval
 	if *networks != "" {
 		cfg.networks, err = parseNetworkList(*networks)
 		if err != nil {
@@ -331,7 +337,7 @@ func runSynthetic(ctx context.Context, cfg config, log *slog.Logger) error {
 		return fmt.Errorf("gateway reserve: %w", err)
 	}
 	gatewayNode.Host.SetStreamHandler(streamProto, func(stream network.Stream) {
-		handleGatewayStream(stream, hub, cfg.timeout, cfg.clientIP)
+		handleGatewayStream(stream, hub, cfg.timeout, staticClientPolicy{addr: cfg.clientIP})
 	})
 
 	circuit, err := circuitAddr(relayInfo, gatewayNode.Host.ID())
@@ -437,8 +443,16 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	fmt.Printf("gateway TUN %s ready: %s route %s, %s -> %s (NAT %s via %s)\n",
 		netState.ifName, tunAddr, tunRoute, cfg.targetVirtual, cfg.targetReal, cfg.gatewayIP, cfg.lanIface)
 	hub := newPacketHub(netState.dev)
+	var policy clientPolicy
+	if cfg.centerState != "" {
+		synced := newSyncedClientPolicy()
+		policy = synced
+		go runGatewaySync(ctx, cfg, gatewayNode, synced)
+	} else {
+		policy = staticClientPolicy{addr: cfg.clientIP}
+	}
 	gatewayNode.Host.SetStreamHandler(streamProto, func(stream network.Stream) {
-		handleGatewayStream(stream, hub, 0, cfg.clientIP) // long-lived overlay stream
+		handleGatewayStream(stream, hub, 0, policy) // long-lived overlay stream
 	})
 
 	circuit, err := circuitAddr(relayInfo, gatewayNode.Host.ID())
@@ -1378,9 +1392,9 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
   }
 }
 `, nftTable,
-		cfg.clientIP, cfg.targetVirtual, cfg.targetVirtual, cfg.targetReal, extraDNAT,
-		cfg.clientIP, cfg.targetVirtual,
-		cfg.clientIP, clientPool, cfg.lanIface, cfg.gatewayIP,
+		clientPool, cfg.targetVirtual, cfg.targetVirtual, cfg.targetReal, extraDNAT,
+		clientPool, cfg.targetVirtual,
+		clientPool, clientPool, cfg.lanIface, cfg.gatewayIP,
 		ifName, cfg.lanIface, cfg.lanIface, ifName,
 		ifName, clientPool, ifName, allowedVirtual)
 	if err := runNft(ctx, script); err != nil {
@@ -1519,13 +1533,123 @@ func (h *packetHub) readTUN() {
 	}
 }
 
-func handleGatewayStream(stream network.Stream, hub *packetHub, timeout time.Duration, allowedClient netip.Addr) {
+type clientPolicy interface {
+	allowed(remote peer.ID) (netip.Addr, bool)
+}
+
+type staticClientPolicy struct {
+	addr netip.Addr
+}
+
+func (p staticClientPolicy) allowed(peer.ID) (netip.Addr, bool) {
+	return p.addr, p.addr.IsValid()
+}
+
+// syncedClientPolicy maps a client's libp2p peer to the VIP assigned by the
+// center. It is replaced atomically on each gateway sync.
+type syncedClientPolicy struct {
+	mu     sync.RWMutex
+	byPeer map[peer.ID]netip.Addr
+}
+
+func newSyncedClientPolicy() *syncedClientPolicy {
+	return &syncedClientPolicy{byPeer: make(map[peer.ID]netip.Addr)}
+}
+
+func (p *syncedClientPolicy) replace(clients []*tpproto.OverlayClientBinding) int {
+	next := make(map[peer.ID]netip.Addr, len(clients))
+	for _, binding := range clients {
+		if binding == nil || len(binding.GetPeerId()) == 0 || binding.GetVirtualIp() == "" {
+			continue
+		}
+		addr, err := netip.ParseAddr(binding.GetVirtualIp())
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		next[peer.ID(binding.GetPeerId())] = addr
+	}
+	p.mu.Lock()
+	p.byPeer = next
+	p.mu.Unlock()
+	return len(next)
+}
+
+func (p *syncedClientPolicy) allowed(remote peer.ID) (netip.Addr, bool) {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	addr, ok := p.byPeer[remote]
+	return addr, ok
+}
+
+type gatewayBindingState struct {
+	DeviceID  uint64   `json:"device_id"`
+	PeerID    string   `json:"peer_id"`
+	VirtualIP string   `json:"virtual_ip"`
+	Networks  []uint64 `json:"networks"`
+}
+
+type gatewayBindingsState struct {
+	PolicyRevision uint64                `json:"policy_revision"`
+	Network        uint64                `json:"network"`
+	Clients        []gatewayBindingState `json:"clients"`
+}
+
+func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, policy *syncedClientPolicy) {
+	state, err := readCenterState(cfg.centerState)
+	if err != nil {
+		fmt.Printf("gateway sync: read center state: %v\n", err)
+		return
+	}
+	interval := cfg.syncInterval
+	if interval <= 0 {
+		interval = time.Second
+	}
+	for {
+		resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
+			Kind: &tpproto.OverlayRequest_GatewaySync{GatewaySync: &tpproto.OverlayGatewaySyncRequest{
+				PeerId:     []byte(gatewayNode.Host.ID()),
+				NetworkUid: cfg.network,
+			}},
+		})
+		if err != nil {
+			fmt.Printf("gateway sync failed: %v\n", err)
+		} else if centerErr := resp.GetError(); centerErr != nil {
+			fmt.Printf("gateway sync error: %s (%s)\n", centerErr.Message, centerErr.Code)
+		} else if syncResp := resp.GetGatewaySync(); syncResp != nil {
+			count := policy.replace(syncResp.Clients)
+			if cfg.bindingsFile != "" {
+				snapshot := gatewayBindingsState{PolicyRevision: syncResp.PolicyRevision, Network: cfg.network}
+				for _, binding := range syncResp.Clients {
+					snapshot.Clients = append(snapshot.Clients, gatewayBindingState{
+						DeviceID:  binding.GetDeviceId(),
+						PeerID:    peer.ID(binding.GetPeerId()).String(),
+						VirtualIP: binding.GetVirtualIp(),
+						Networks:  binding.GetNetworks(),
+					})
+				}
+				if err := writeJSONAtomic(cfg.bindingsFile, snapshot); err != nil {
+					fmt.Printf("gateway sync: write bindings: %v\n", err)
+				}
+			}
+			fmt.Printf("gateway sync: revision=%d clients=%d active=%d\n", syncResp.PolicyRevision, len(syncResp.Clients), count)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+	}
+}
+
+func handleGatewayStream(stream network.Stream, hub *packetHub, timeout time.Duration, policy clientPolicy) {
 	defer stream.Close()
 	defer hub.remove(stream)
 	hub.add(stream)
 	if timeout > 0 {
 		_ = stream.SetDeadline(time.Now().Add(timeout))
 	}
+	remote := stream.Conn().RemotePeer()
+	fmt.Printf("gateway overlay stream from %s\n", remote)
 
 	// client -> TUN: inbound virtual packets enter the kernel, where DNAT/SNAT
 	// and forwarding send them to the real LAN target.
@@ -1537,12 +1661,17 @@ func handleGatewayStream(stream network.Stream, hub *packetHub, timeout time.Dur
 		if len(pkt) < 20 || pkt[0]>>4 != 4 {
 			continue // PoC is IPv4-only.
 		}
+		allowed, ok := policy.allowed(remote)
+		if !ok {
+			fmt.Printf("gateway drop: no client binding for %s %s\n", remote, packetSummary(pkt))
+			continue
+		}
 		// The stream belongs to one client; reject inner spoofing even when the
 		// forged source is inside the overlay pool (the nft ACL is defense in
 		// depth for sources outside the pool).
-		if src := packetSource(pkt); allowedClient.IsValid() && src != allowedClient {
-			fmt.Printf("gateway drop spoofed source: %s (expected %s) %s\n",
-				src, allowedClient, packetSummary(pkt))
+		if src := packetSource(pkt); src != allowed {
+			fmt.Printf("gateway drop spoofed source: %s (expected %s for %s) %s\n",
+				src, allowed, remote, packetSummary(pkt))
 			continue
 		}
 		fmt.Printf("gateway <- client: %dB %s\n", len(pkt), packetSummary(pkt))

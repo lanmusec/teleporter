@@ -389,7 +389,7 @@ func overlayClientAuth(clientSrv *clientapi.Server, st store.Store) overlayapi.C
 				ids = append(ids, network.UID)
 			}
 		}
-		return overlayapi.Identity{DeviceID: device.ID, Networks: ids}, nil
+		return overlayapi.Identity{DeviceID: device.ID, PeerID: remote, Networks: ids}, nil
 	}
 }
 

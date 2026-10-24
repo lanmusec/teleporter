@@ -158,6 +158,15 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 		}
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_GatewayRegister{GatewayRegister: resp}}
 
+	case *protocol.OverlayRequest_GatewaySync:
+		// Sync is authorized by the gateway registration bound to this network
+		// and remote peer (RegisterGateway required the Node/enrollment auth).
+		resp, cErr := s.controller.GatewaySync(remote, kind.GatewaySync)
+		if cErr != nil {
+			return errorFailure(cErr)
+		}
+		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_GatewaySync{GatewaySync: resp}}
+
 	default:
 		return errorFailure(newError(protocol.OverlayError_CODE_INVALID_REQUEST, "unsupported overlay request"))
 	}
