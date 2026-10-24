@@ -35,6 +35,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
@@ -44,7 +45,9 @@ import (
 	"golang.org/x/sys/unix"
 
 	tpproto "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/devicecred"
 	"github.com/lanmusec/teleporter/shared/p2p"
+	"github.com/lanmusec/teleporter/shared/regclient"
 )
 
 const (
@@ -83,6 +86,15 @@ type config struct {
 	region        string
 	bindingsFile  string
 	syncInterval  time.Duration
+
+	// Real tcenter: clients enroll with a username/password over ClientID and
+	// sign overlay requests; gateways enroll with a network token over the
+	// registry protocol so the overlay gateway auth can find the Node.
+	enrollUser     string
+	enrollPassword string
+	enrollDevice   string
+	enrollToken    string
+	gatewayListen  string
 }
 
 type gatewayState struct {
@@ -129,6 +141,11 @@ func main() {
 		region        = flag.String("region", "poc", "gateway region reported to the center")
 		bindingsFile  = flag.String("bindings-file", "", "gateway sync snapshot file (center mode)")
 		syncInterval  = flag.Duration("sync-interval", time.Second, "gateway sync poll interval")
+		enrollUser    = flag.String("enroll-user", "", "real tcenter username used by client enrollment")
+		enrollPass    = flag.String("enroll-password", "", "real tcenter password used by client enrollment (test only)")
+		enrollDevice  = flag.String("enroll-device", "overlay-poc", "device name used by client enrollment")
+		enrollToken   = flag.String("enroll-token", "", "real tcenter gateway enrollment token")
+		gatewayListen = flag.String("gateway-listen", "", "gateway libp2p listen multiaddr required for tcenter enrollment")
 	)
 	flag.Parse()
 
@@ -148,6 +165,11 @@ func main() {
 	cfg.region = *region
 	cfg.bindingsFile = *bindingsFile
 	cfg.syncInterval = *syncInterval
+	cfg.enrollUser = *enrollUser
+	cfg.enrollPassword = *enrollPass
+	cfg.enrollDevice = *enrollDevice
+	cfg.enrollToken = *enrollToken
+	cfg.gatewayListen = *gatewayListen
 	if *networks != "" {
 		cfg.networks, err = parseNetworkList(*networks)
 		if err != nil {
@@ -203,14 +225,14 @@ func (c config) validate() error {
 		return fmt.Errorf("ready-file is required for %s mode", c.mode)
 	}
 	if c.centerState != "" {
-		if c.mode == "gateway" && c.network == 0 {
-			return errors.New("network is required for gateway center registration")
+		if c.mode == "gateway" && c.network == 0 && c.enrollToken == "" {
+			return errors.New("network is required for gateway center registration (or use enroll-token)")
 		}
-		if c.mode == "multi-client" && c.network == 0 && len(c.networks) == 0 {
-			return errors.New("network/networks is required for multi-client center join")
+		if c.mode == "multi-client" && c.network == 0 && len(c.networks) == 0 && c.enrollUser == "" {
+			return errors.New("network/networks is required for multi-client center join (or use enroll-user)")
 		}
-		if c.mode == "client" && c.network == 0 {
-			return errors.New("network is required for client center join")
+		if c.mode == "client" && c.network == 0 && c.enrollUser == "" {
+			return errors.New("network is required for client center join (or use enroll-user)")
 		}
 		if c.mode == "gateway" {
 			realPrefix, err := netip.ParsePrefix(c.realPrefix)
@@ -224,6 +246,39 @@ func (c config) validate() error {
 			if !realPrefix.Contains(c.targetReal) {
 				return fmt.Errorf("target-real %s is outside real-prefix %s", c.targetReal, realPrefix)
 			}
+		}
+	}
+	if c.enrollUser != "" {
+		if c.mode != "client" && c.mode != "multi-client" {
+			return errors.New("enroll-user is only supported for client/multi-client")
+		}
+		if c.centerState == "" {
+			return errors.New("enroll-user requires center-state")
+		}
+		if c.enrollPassword == "" || c.enrollDevice == "" {
+			return errors.New("enroll-password and enroll-device are required with enroll-user")
+		}
+	}
+	if c.enrollPassword != "" && c.enrollUser == "" {
+		return errors.New("enroll-password requires enroll-user")
+	}
+	if c.enrollToken != "" {
+		if c.mode != "gateway" {
+			return errors.New("enroll-token is only supported for gateway mode")
+		}
+		if c.centerState == "" {
+			return errors.New("enroll-token requires center-state")
+		}
+		if c.gatewayListen == "" {
+			return errors.New("gateway-listen is required with enroll-token")
+		}
+	}
+	if c.gatewayListen != "" {
+		if c.mode != "gateway" {
+			return errors.New("gateway-listen is only supported for gateway mode")
+		}
+		if _, err := ma.NewMultiaddr(c.gatewayListen); err != nil {
+			return fmt.Errorf("gateway-listen: %w", err)
 		}
 	}
 	if c.mode == "gateway" {
@@ -310,7 +365,7 @@ func runSynthetic(ctx context.Context, cfg config, log *slog.Logger) error {
 		netState.ifName, cfg.targetVirtual, cfg.targetReal, cfg.gatewayIP, cfg.lanIface)
 	hub := newPacketHub(netState.dev)
 
-	relayNode, err := newNode(dir, "relay", []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, log)
+	relayNode, err := newNode(dir, "relay", []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, false, log)
 	if err != nil {
 		return err
 	}
@@ -322,12 +377,12 @@ func runSynthetic(ctx context.Context, cfg config, log *slog.Logger) error {
 	defer relaySvc.Close()
 	relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: relayNode.Host.Addrs()}
 
-	gatewayNode, err := newNode(dir, "gateway", nil, log)
+	gatewayNode, err := newNode(dir, "gateway", nil, true, log)
 	if err != nil {
 		return err
 	}
 	defer gatewayNode.Close()
-	clientNode, err := newNode(dir, "client", nil, log)
+	clientNode, err := newNode(dir, "client", nil, true, log)
 	if err != nil {
 		return err
 	}
@@ -386,7 +441,7 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer os.RemoveAll(dir)
 
-	relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, log)
+	relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, false, log)
 	if err != nil {
 		return err
 	}
@@ -402,14 +457,30 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 		return fmt.Errorf("relay-listen: %w", err)
 	}
 	relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
+	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
 
-	gatewayNode, err := newNode(dir, "gateway", nil, log)
+	var gatewayListen []string
+	if cfg.gatewayListen != "" {
+		gatewayListen = []string{cfg.gatewayListen}
+	}
+	gatewayNode, err := newNode(dir, "gateway", gatewayListen, true, log)
 	if err != nil {
 		return err
 	}
 	defer gatewayNode.Close()
 	if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
 		return fmt.Errorf("gateway reserve: %w", err)
+	}
+	if cfg.enrollToken != "" {
+		networkUID, err := enrollGatewayWithCenter(ctx, cfg, gatewayNode, relayFull, log)
+		if err != nil {
+			return err
+		}
+		if cfg.network != 0 && cfg.network != networkUID {
+			return fmt.Errorf("enrolled network %d does not match -network %d", networkUID, cfg.network)
+		}
+		cfg.network = networkUID
+		fmt.Printf("gateway enrolled with tcenter: network_uid=%d\n", networkUID)
 	}
 
 	var virtualPrefix netip.Prefix
@@ -459,7 +530,6 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
 	st := gatewayState{
 		Relay:         relayFull,
 		Circuit:       circuit,
@@ -535,7 +605,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer os.RemoveAll(dir)
 
-	clientNode, err := newNode(dir, "client", nil, log)
+	clientNode, err := newNode(dir, "client", nil, true, log)
 	if err != nil {
 		return err
 	}
@@ -569,7 +639,25 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 		relayLabel   string
 	)
 	if cfg.centerState != "" {
-		joined, err := joinCenter(ctx, cfg, clientNode)
+		var centerAuth *clientCenterAuth
+		if cfg.enrollUser != "" {
+			auth, enrolled, err := enrollClient(ctx, cfg, clientNode)
+			if err != nil {
+				return err
+			}
+			centerAuth = auth
+			if cfg.network == 0 && len(cfg.networks) == 0 {
+				for _, network := range enrolled.GetNetworks() {
+					cfg.networks = append(cfg.networks, network.GetUid())
+				}
+				if len(cfg.networks) == 0 {
+					return errors.New("client enrollment returned no networks")
+				}
+			}
+			fmt.Printf("client enrolled: device_id=%d networks=%v\n",
+				centerAuth.credential.GetDeviceId(), cfg.networks)
+		}
+		joined, err := joinCenter(ctx, cfg, clientNode, centerAuth)
 		if err != nil {
 			return err
 		}
@@ -617,7 +705,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			RelayAddrs: endpoint.GetRelayAddrs(),
 		}
 		fmt.Printf("client joined center: vip=%s routes=%v gateway=%s\n", vip, routeStrings, gatewayLabel)
-		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayAddr.ID, relayLabel, &heartbeatPaused)
+		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayAddr.ID, relayLabel, &heartbeatPaused, centerAuth)
 		defer stopHeartbeat()
 	} else {
 		st, err := waitGatewayState(ctx, cfg.stateFile)
@@ -799,13 +887,31 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	}
 	defer os.RemoveAll(dir)
 
-	clientNode, err := newNode(dir, "client", nil, log)
+	clientNode, err := newNode(dir, "client", nil, true, log)
 	if err != nil {
 		return err
 	}
 	defer clientNode.Close()
 
-	joined, err := joinCenter(ctx, cfg, clientNode)
+	var centerAuth *clientCenterAuth
+	if cfg.enrollUser != "" {
+		auth, enrolled, err := enrollClient(ctx, cfg, clientNode)
+		if err != nil {
+			return err
+		}
+		centerAuth = auth
+		if cfg.network == 0 && len(cfg.networks) == 0 {
+			for _, network := range enrolled.GetNetworks() {
+				cfg.networks = append(cfg.networks, network.GetUid())
+			}
+			if len(cfg.networks) == 0 {
+				return errors.New("client enrollment returned no networks")
+			}
+		}
+		fmt.Printf("multi-client enrolled: device_id=%d networks=%v\n",
+			centerAuth.credential.GetDeviceId(), cfg.networks)
+	}
+	joined, err := joinCenter(ctx, cfg, clientNode, centerAuth)
 	if err != nil {
 		return err
 	}
@@ -835,7 +941,7 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	}
 	stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined,
 		peer.ID(planned[0].endpoint.GetPeerId()),
-		strings.Join(planned[0].endpoint.GetRelayAddrs(), ","), nil)
+		strings.Join(planned[0].endpoint.GetRelayAddrs(), ","), nil, centerAuth)
 	defer stopHeartbeat()
 
 	netState, err := setupClientNetwork(ctx, cfg, vip, prefixes)
@@ -1072,24 +1178,32 @@ func readCenterState(path string) (centerState, error) {
 	return state, nil
 }
 
-func callCenter(ctx context.Context, node *p2p.Node, state centerState, req *tpproto.OverlayRequest) (*tpproto.OverlayResponse, error) {
+func dialCenter(ctx context.Context, node *p2p.Node, state centerState) (peer.ID, error) {
 	id, err := peer.Decode(state.PeerID)
 	if err != nil {
-		return nil, fmt.Errorf("center peer_id %q: %w", state.PeerID, err)
+		return "", fmt.Errorf("center peer_id %q: %w", state.PeerID, err)
 	}
 	addrs := make([]ma.Multiaddr, 0, len(state.Addrs))
 	for _, value := range state.Addrs {
 		addr, err := ma.NewMultiaddr(value)
 		if err != nil {
-			return nil, fmt.Errorf("center addr %q: %w", value, err)
+			return "", fmt.Errorf("center addr %q: %w", value, err)
 		}
 		addrs = append(addrs, addr)
 	}
 	if len(addrs) == 0 {
-		return nil, errors.New("center has no usable addresses")
+		return "", errors.New("center has no usable addresses")
 	}
 	if err := node.Host.Connect(ctx, peer.AddrInfo{ID: id, Addrs: addrs}); err != nil {
-		return nil, fmt.Errorf("connect center: %w", err)
+		return "", fmt.Errorf("connect center: %w", err)
+	}
+	return id, nil
+}
+
+func callCenter(ctx context.Context, node *p2p.Node, state centerState, req *tpproto.OverlayRequest) (*tpproto.OverlayResponse, error) {
+	id, err := dialCenter(ctx, node, state)
+	if err != nil {
+		return nil, err
 	}
 	stream, err := node.Host.NewStream(ctx, id, tpproto.OverlayID)
 	if err != nil {
@@ -1105,6 +1219,109 @@ func callCenter(ctx context.Context, node *p2p.Node, state centerState, req *tpp
 		return nil, fmt.Errorf("read center response: %w", err)
 	}
 	return &resp, nil
+}
+
+// clientCenterAuth signs overlay requests with the enrolled device key. The
+// audience is the center's libp2p peer id, matching clientapi.AuthenticateDevice.
+type clientCenterAuth struct {
+	privateKey crypto.PrivKey
+	credential *tpproto.DeviceCredential
+	centerPeer peer.ID
+}
+
+func (a *clientCenterAuth) auth(action devicecred.Action) (*tpproto.DeviceAuth, error) {
+	timestamp := time.Now().Unix()
+	sig, err := devicecred.SignAuth(a.privateKey, a.credential, action, a.centerPeer.String(), timestamp)
+	if err != nil {
+		return nil, err
+	}
+	cred, err := devicecred.Encode(a.credential)
+	if err != nil {
+		return nil, err
+	}
+	return &tpproto.DeviceAuth{Credential: cred, Timestamp: timestamp, Signature: sig}, nil
+}
+
+func enrollClient(ctx context.Context, cfg config, node *p2p.Node) (*clientCenterAuth, *tpproto.EnrollResponse, error) {
+	state, err := readCenterState(cfg.centerState)
+	if err != nil {
+		return nil, nil, err
+	}
+	centerID, err := dialCenter(ctx, node, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	priv := node.Host.Peerstore().PrivKey(node.Host.ID())
+	if priv == nil {
+		return nil, nil, errors.New("client identity key is unavailable")
+	}
+	pubBytes, err := crypto.MarshalPublicKey(priv.GetPublic())
+	if err != nil {
+		return nil, nil, fmt.Errorf("marshal device public key: %w", err)
+	}
+	stream, err := node.Host.NewStream(ctx, centerID, protocol.ID(tpproto.ClientID))
+	if err != nil {
+		return nil, nil, fmt.Errorf("open client enroll stream: %w", err)
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(10 * time.Second))
+	req := &tpproto.ClientRequest{Kind: &tpproto.ClientRequest_Enroll{Enroll: &tpproto.EnrollRequest{
+		Username:        cfg.enrollUser,
+		Password:        cfg.enrollPassword,
+		DeviceName:      cfg.enrollDevice,
+		Platform:        "linux",
+		PeerId:          []byte(node.Host.ID()),
+		DevicePublicKey: pubBytes,
+	}}}
+	if err := tpproto.WriteMsg(stream, req); err != nil {
+		return nil, nil, fmt.Errorf("write enroll request: %w", err)
+	}
+	var resp tpproto.ClientResponse
+	if err := tpproto.ReadMsg(stream, &resp); err != nil {
+		return nil, nil, fmt.Errorf("read enroll response: %w", err)
+	}
+	if centerErr := resp.GetError(); centerErr != nil {
+		return nil, nil, fmt.Errorf("center enroll: %s (%s)", centerErr.GetMessage(), centerErr.GetCode())
+	}
+	enrolled := resp.GetEnroll()
+	if enrolled == nil || enrolled.GetCredential() == nil {
+		return nil, nil, errors.New("center returned no enrollment credential")
+	}
+	return &clientCenterAuth{
+		privateKey: priv,
+		credential: enrolled.GetCredential(),
+		centerPeer: centerID,
+	}, enrolled, nil
+}
+
+// enrollGatewayWithCenter registers this gateway's libp2p peer as a tcenter
+// Node so the overlay gateway auth accepts its gateway_register/sync calls.
+func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, relayFull string, log *slog.Logger) (uint64, error) {
+	state, err := readCenterState(cfg.centerState)
+	if err != nil {
+		return 0, err
+	}
+	endpoints := make([]string, 0, len(state.Addrs))
+	for _, addr := range state.Addrs {
+		endpoints = append(endpoints, addr+"/p2p/"+state.PeerID)
+	}
+	client, err := regclient.New(node.Host, endpoints, 30*time.Second, log)
+	if err != nil {
+		return 0, fmt.Errorf("registry client: %w", err)
+	}
+	resp, err := client.Register(ctx, regclient.Params{
+		EnrollToken: cfg.enrollToken,
+		EgressCIDRs: []string{cfg.realPrefix},
+		RelayAddrs:  []string{relayFull},
+		Version:     "overlay-poc",
+	})
+	if err != nil {
+		return 0, fmt.Errorf("tcenter gateway enroll: %w", err)
+	}
+	if resp.GetNetworkUid() == 0 {
+		return 0, errors.New("tcenter gateway enroll returned no network uid")
+	}
+	return resp.GetNetworkUid(), nil
 }
 
 func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode, relayNode *p2p.Node) ([]*tpproto.OverlayPrefixMapping, error) {
@@ -1142,7 +1359,7 @@ func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode, rel
 	return registered.Prefixes, nil
 }
 
-func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node) (*tpproto.OverlayJoinResponse, error) {
+func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node, auth *clientCenterAuth) (*tpproto.OverlayJoinResponse, error) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		return nil, err
@@ -1151,12 +1368,20 @@ func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node) (*tpproto
 	if len(networks) == 0 && cfg.network != 0 {
 		networks = []uint64{cfg.network}
 	}
+	join := &tpproto.OverlayJoinRequest{
+		Networks:   networks,
+		Platform:   "linux",
+		AppVersion: "overlay-poc",
+	}
+	if auth != nil {
+		deviceAuth, err := auth.auth(devicecred.ActionOverlayJoin)
+		if err != nil {
+			return nil, fmt.Errorf("sign overlay join: %w", err)
+		}
+		join.Auth = deviceAuth
+	}
 	resp, err := callCenter(ctx, clientNode, state, &tpproto.OverlayRequest{
-		Kind: &tpproto.OverlayRequest_Join{Join: &tpproto.OverlayJoinRequest{
-			Networks:   networks,
-			Platform:   "linux",
-			AppVersion: "overlay-poc",
-		}},
+		Kind: &tpproto.OverlayRequest_Join{Join: join},
 	})
 	if err != nil {
 		return nil, err
@@ -1173,12 +1398,12 @@ func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node) (*tpproto
 
 // startClientHeartbeat renews the center lease until the returned stop func is
 // called. The center revokes/expires the binding if heartbeats stop.
-func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool) func() {
+func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool, auth *clientCenterAuth) func() {
 	hbCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runClientHeartbeat(hbCtx, cfg, node, joined, gateway, relay, pause)
+		runClientHeartbeat(hbCtx, cfg, node, joined, gateway, relay, pause, auth)
 	}()
 	return func() {
 		cancel()
@@ -1186,7 +1411,7 @@ func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joine
 	}
 }
 
-func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool) {
+func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool, auth *clientCenterAuth) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		fmt.Printf("client heartbeat disabled: %v\n", err)
@@ -1204,13 +1429,27 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 			}
 			continue
 		}
+		heartbeat := &tpproto.OverlayHeartbeatRequest{
+			PolicyRevision: revision,
+			GatewayPeerId:  []byte(gateway),
+			Relay:          relay,
+		}
+		if auth != nil {
+			deviceAuth, err := auth.auth(devicecred.ActionOverlayHeartbeat)
+			if err != nil {
+				fmt.Printf("client heartbeat sign: %v\n", err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(interval):
+				}
+				continue
+			}
+			heartbeat.Auth = deviceAuth
+		}
 		hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		resp, err := callCenter(hbCtx, node, state, &tpproto.OverlayRequest{
-			Kind: &tpproto.OverlayRequest_Heartbeat{Heartbeat: &tpproto.OverlayHeartbeatRequest{
-				PolicyRevision: revision,
-				GatewayPeerId:  []byte(gateway),
-				Relay:          relay,
-			}},
+			Kind: &tpproto.OverlayRequest_Heartbeat{Heartbeat: heartbeat},
 		})
 		cancel()
 		switch {
@@ -1219,7 +1458,7 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 		case resp.GetError() != nil:
 			centerErr := resp.GetError()
 			if centerErr.GetCode() == tpproto.OverlayError_CODE_LEASE_EXPIRED {
-				rejoined, err := rejoinCenter(ctx, cfg, node)
+				rejoined, err := rejoinCenter(ctx, cfg, node, auth)
 				switch {
 				case err != nil:
 					fmt.Printf("client re-join failed: %v\n", err)
@@ -1259,10 +1498,10 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 	}
 }
 
-func rejoinCenter(ctx context.Context, cfg config, node *p2p.Node) (*tpproto.OverlayJoinResponse, error) {
+func rejoinCenter(ctx context.Context, cfg config, node *p2p.Node, auth *clientCenterAuth) (*tpproto.OverlayJoinResponse, error) {
 	joinCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return joinCenter(joinCtx, cfg, node)
+	return joinCenter(joinCtx, cfg, node, auth)
 }
 
 func heartbeatInterval(seconds uint32) time.Duration {
@@ -1347,16 +1586,14 @@ func circuitForEndpoint(endpoint *tpproto.OverlayGatewayEndpoint) (string, error
 	return circuit, nil
 }
 
-func newNode(dir, name string, listenAddrs []string, log *slog.Logger) (*p2p.Node, error) {
+func newNode(dir, name string, listenAddrs []string, enableRelay bool, log *slog.Logger) (*p2p.Node, error) {
 	opts := p2p.Options{
-		IdentityKeyPath: filepath.Join(dir, name+".key"),
-		Logger:          log,
+		IdentityKeyPath:      filepath.Join(dir, name+".key"),
+		EnableRelayTransport: enableRelay,
+		Logger:               log,
 	}
 	if len(listenAddrs) > 0 {
 		opts.ListenAddrs = listenAddrs
-	} else {
-		// Relay-only peers: the test must not silently use a direct connection.
-		opts.EnableRelayTransport = true
 	}
 	return p2p.New(opts)
 }
