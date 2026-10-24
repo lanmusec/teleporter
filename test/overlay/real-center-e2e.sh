@@ -43,6 +43,7 @@ CLIENT_VETH=${CLIENT_VETH:-tp-cl0}
 VETH_PREFIX=${VETH_PREFIX:-192.168.99}
 RELAY_PORT=${RELAY_PORT:-47011}
 RELAY2_PORT=${RELAY2_PORT:-47013}
+RELAY_HEALTH_INTERVAL=${RELAY_HEALTH_INTERVAL:-500ms}
 CENTER_PORT=${CENTER_PORT:-14501}
 HTTP_PORT=${HTTP_PORT:-18090}
 GW_P2P_PORT=${GW_P2P_PORT:-45001}
@@ -113,6 +114,7 @@ SPOOF=$TMP/spoof.txt
 PORT_DENY=$TMP/port-deny.txt
 PORT_DEFAULT=$TMP/port-default.txt
 FAILOVER_PING=$TMP/failover-ping.txt
+RELAY_READD_PING=$TMP/relay-readd-ping.txt
 PAUSED_PING=$TMP/paused-ping.txt
 REJOIN_PING=$TMP/rejoin-ping.txt
 RESTART_PING=$TMP/restart-ping.txt
@@ -137,7 +139,15 @@ CLIENT_RELAY_COUNT=0
 FAILOVER=0
 FAILOVER_PING_RC=1
 KILLED_RELAY_PORT=
+KILLED_RELAY_INDEX=-1
 STREAMS_BEFORE=0
+RELAY_HEALTH_UPDATED=0
+CENTER_REREGISTERED=0
+RELAY_RESTARTED=0
+RELAY_REMOVED_STATE=0
+RELAY_READDED=0
+RELAY_READDED_STATE=0
+RELAY_READD_PING_RC=1
 
 cleanup() {
   set +e
@@ -169,7 +179,7 @@ rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$RELAYS_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
-  "$FAILOVER_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
+  "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -339,6 +349,7 @@ fi
   "${RELAY_OPTS[@]}" \
   -gateway-listen "/ip4/0.0.0.0/udp/$GW_P2P_PORT/quic-v1" \
   -enroll-token "$ENROLL_TOKEN" \
+  -relay-health-interval "$RELAY_HEALTH_INTERVAL" \
   -state-file "$GW_STATE" -bindings-file "$GW_BINDINGS" -sync-interval 500ms \
   -timeout "${TIMEOUT}s" > "$GLOG" 2>&1 &
 GWPID=$!
@@ -486,6 +497,7 @@ if [ "$RELAY_COUNT" -gt 1 ]; then
     echo "active relay $ACTIVE_RELAY not found in RELAY_PORTS" >&2
   else
     KILLED_RELAY_PORT=${RELAY_PORTS[$KILL_IDX]}
+    KILLED_RELAY_INDEX=$KILL_IDX
     kill "${RELAY_PIDS[$KILL_IDX]}" 2>/dev/null
     wait "${RELAY_PIDS[$KILL_IDX]}" 2>/dev/null
     for _ in $(seq 1 300); do
@@ -501,6 +513,54 @@ if [ "$RELAY_COUNT" -gt 1 ]; then
     done
     ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$FAILOVER_PING" 2>&1
     FAILOVER_PING_RC=$?
+
+    # The gateway must notice the dead relay, drop it from its center
+    # registration, then re-add it when the relay comes back.
+    for _ in $(seq 1 300); do
+      if grep -q 'overlay gateway re-registered: relays=1' "$GLOG"; then
+        RELAY_HEALTH_UPDATED=1
+        break
+      fi
+      sleep 0.1
+    done
+    for _ in $(seq 1 300); do
+      if grep 'overlay gateway registered' "$CENTER_LOG" | grep -q '"relay_addrs":1'; then
+        CENTER_REREGISTERED=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [ -f "$GW_STATE" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if len(d.get("relays") or []) == 1 else 1)' "$GW_STATE" 2>/dev/null; then
+      RELAY_REMOVED_STATE=1
+    fi
+
+    restart_log=$TMP/trelay-$KILL_IDX-restart.log
+    "$TRELAY_BIN" -c "$TMP/trelay-$KILL_IDX.yaml" > "$restart_log" 2>&1 &
+    RELAY_PIDS[$KILL_IDX]=$!
+    RELAY_LOGS[$KILL_IDX]=$restart_log
+    for _ in $(seq 1 200); do
+      if grep -q 'trelay relay service ready' "$restart_log"; then
+        RELAY_RESTARTED=1
+        break
+      fi
+      sleep 0.1
+    done
+    for _ in $(seq 1 300); do
+      if grep -q 'overlay gateway re-registered: relays=2' "$GLOG"; then
+        RELAY_READDED=1
+        break
+      fi
+      sleep 0.1
+    done
+    if [ -f "$GW_STATE" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if len(d.get("relays") or []) == 2 else 1)' "$GW_STATE" 2>/dev/null; then
+      RELAY_READDED_STATE=1
+    fi
+    ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$RELAY_READD_PING" 2>&1
+    RELAY_READD_PING_RC=$?
   fi
 fi
 
@@ -630,6 +690,8 @@ fi
 if [ "$RELAY_COUNT" -gt 1 ]; then
   echo "== relay failover (killed_port=$KILLED_RELAY_PORT streams_before=$STREAMS_BEFORE streams_after=$(grep -c 'client stream ready #' "$CLOG") ok=$FAILOVER ping_rc=$FAILOVER_PING_RC) =="
   cat "$FAILOVER_PING" 2>/dev/null
+  echo "== relay health (dropped=$RELAY_HEALTH_UPDATED center=$CENTER_REREGISTERED removed_state=$RELAY_REMOVED_STATE restarted=$RELAY_RESTARTED readded=$RELAY_READDED readded_state=$RELAY_READDED_STATE ping_rc=$RELAY_READD_PING_RC) =="
+  cat "$RELAY_READD_PING" 2>/dev/null
 fi
 echo "== gateway =="; cat "$GLOG"
 echo "== client =="; cat "$CLOG"
@@ -707,6 +769,13 @@ fi
 if [ "$RELAY_COUNT" -gt 1 ]; then
   [ "$FAILOVER" -ne 1 ] && FAIL=1
   [ "$FAILOVER_PING_RC" -ne 0 ] && FAIL=1
+  [ "$RELAY_HEALTH_UPDATED" -ne 1 ] && FAIL=1
+  [ "$CENTER_REREGISTERED" -ne 1 ] && FAIL=1
+  [ "$RELAY_REMOVED_STATE" -ne 1 ] && FAIL=1
+  [ "$RELAY_RESTARTED" -ne 1 ] && FAIL=1
+  [ "$RELAY_READDED" -ne 1 ] && FAIL=1
+  [ "$RELAY_READDED_STATE" -ne 1 ] && FAIL=1
+  [ "$RELAY_READD_PING_RC" -ne 0 ] && FAIL=1
 fi
 if [ "$RESTART_CHECK" = "1" ]; then
   [ "$RESTORED" -ne 1 ] && FAIL=1

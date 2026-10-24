@@ -156,6 +156,11 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 		if cErr != nil {
 			return errorFailure(cErr)
 		}
+		s.log.Info("overlay gateway registered",
+			"peer", remote.String(),
+			"network", kind.GatewayRegister.GetNetworkUid(),
+			"relay_addrs", len(kind.GatewayRegister.GetRelayAddrs()),
+			"real_prefixes", kind.GatewayRegister.GetRealPrefixes())
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_GatewayRegister{GatewayRegister: resp}}
 
 	case *protocol.OverlayRequest_GatewaySync:
