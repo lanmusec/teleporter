@@ -108,6 +108,7 @@ type gatewayState struct {
 
 type clientState struct {
 	VirtualIP  string   `json:"virtual_ip"`
+	PeerID     string   `json:"peer_id,omitempty"`
 	Routes     []string `json:"routes"`
 	Gateway    string   `json:"gateway"`
 	RelayAddrs []string `json:"relay_addrs"`
@@ -700,6 +701,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 		relayLabel = strings.Join(endpoint.GetRelayAddrs(), ",")
 		readyState = clientState{
 			VirtualIP:  vip.String(),
+			PeerID:     clientNode.Host.ID().String(),
 			Routes:     routeStrings,
 			Gateway:    gatewayLabel,
 			RelayAddrs: endpoint.GetRelayAddrs(),
@@ -999,6 +1001,7 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 
 	ready := clientState{
 		VirtualIP:  vip.String(),
+		PeerID:     clientNode.Host.ID().String(),
 		Routes:     readyRoutes,
 		Gateway:    gatewayLabels[0],
 		RelayAddrs: firstRelay,
@@ -1420,6 +1423,7 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 	interval := heartbeatInterval(joined.GetRenewIntervalSec())
 	revision := joined.GetPolicyRevision()
 	logged := false
+	failing := false
 	for {
 		if pause != nil && pause.Load() {
 			select {
@@ -1437,6 +1441,7 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 		if auth != nil {
 			deviceAuth, err := auth.auth(devicecred.ActionOverlayHeartbeat)
 			if err != nil {
+				failing = true
 				fmt.Printf("client heartbeat sign: %v\n", err)
 				select {
 				case <-ctx.Done():
@@ -1454,8 +1459,10 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 		cancel()
 		switch {
 		case err != nil:
+			failing = true
 			fmt.Printf("client heartbeat failed: %v\n", err)
 		case resp.GetError() != nil:
+			failing = true
 			centerErr := resp.GetError()
 			if centerErr.GetCode() == tpproto.OverlayError_CODE_LEASE_EXPIRED {
 				rejoined, err := rejoinCenter(ctx, cfg, node, auth)
@@ -1478,12 +1485,17 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 				fmt.Printf("client heartbeat rejected: %s (%s)\n", centerErr.GetMessage(), centerErr.GetCode())
 			}
 		case resp.GetHeartbeat() == nil:
+			failing = true
 			fmt.Println("client heartbeat: empty response")
 		default:
 			hb := resp.GetHeartbeat()
 			revision = hb.GetPolicyRevision()
 			if renew := hb.GetRenewIntervalSec(); renew > 0 {
 				interval = heartbeatInterval(renew)
+			}
+			if failing {
+				fmt.Printf("client heartbeat recovered: revision=%d\n", revision)
+				failing = false
 			}
 			if !logged {
 				fmt.Printf("client heartbeat ok: revision=%d interval=%s\n", revision, interval)

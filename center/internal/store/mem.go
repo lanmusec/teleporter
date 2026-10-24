@@ -25,6 +25,9 @@ type Mem struct {
 	deviceEpoch    uint64
 	revision       uint64
 
+	overlayState    []byte
+	overlayRevision uint64
+
 	tokens   map[string]*memToken // id → token
 	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
 	known    map[string]KnownPeer

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lanmusec/teleporter/center/internal/store"
+	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
@@ -22,6 +23,13 @@ type OverlayRevoker interface {
 	ReleaseDevice(deviceID uint64) bool
 }
 
+// OverlayACLManager exposes the overlay administrator ACL for one network.
+type OverlayACLManager interface {
+	ListNetworkACL(networkUID uint64) []*protocol.OverlayAclRule
+	ReplaceNetworkACL(networkUID uint64, rules []*protocol.OverlayAclRule) ([]*protocol.OverlayAclRule, uint64, error)
+	Revision() uint64
+}
+
 // Options 是管理 API 的构造参数。
 type Options struct {
 	Store           store.Store
@@ -29,7 +37,8 @@ type Options struct {
 	Auth            AuthConfig
 	PeerID          string
 	EnrollEndpoints []string
-	OverlayRevoker  OverlayRevoker // optional
+	OverlayRevoker  OverlayRevoker    // optional
+	OverlayACL      OverlayACLManager // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -88,6 +97,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerNetworkRoutes(mux, authState, log)
 	registerMemberRoutes(mux, authState, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
+	registerOverlayACLRoutes(mux, authState, opts.OverlayACL, log)
 	registerAuditRoutes(mux, authState, log)
 
 	// —— 中继（列表登录可见；配置仅管理员）——

@@ -211,6 +211,26 @@ func (p *Pools) segmentAvailableLocked(prefix netip.Prefix) bool {
 	return true
 }
 
+// ReserveNetworkSegment marks an existing virtual segment as allocated during
+// rehydration. The segment must be inside the network pool and must not overlap
+// reserved prefixes or another allocated segment.
+func (p *Pools) ReserveNetworkSegment(prefix netip.Prefix) error {
+	prefix, err := normalizeSegment("network segment", prefix)
+	if err != nil {
+		return err
+	}
+	if !prefixWithin(p.networks, prefix) {
+		return fmt.Errorf("network segment %s is outside network pool %s", prefix, p.networks)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.segmentAvailableLocked(prefix) {
+		return fmt.Errorf("network segment %s overlaps a reserved or allocated prefix", prefix)
+	}
+	p.segments = append(p.segments, prefix)
+	return nil
+}
+
 // ReleaseNetworkSegment releases a previously allocated segment. Releasing an
 // unknown segment is a no-op.
 func (p *Pools) ReleaseNetworkSegment(prefix netip.Prefix) error {

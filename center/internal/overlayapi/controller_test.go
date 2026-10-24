@@ -262,6 +262,185 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 	}
 }
 
+func TestHeartbeatMovesPeerBinding(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gateway := peer.ID("gateway-b")
+	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
+	identity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-1"), Networks: []uint64{100}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	revision := join.PolicyRevision
+	newIdentity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-2"), Networks: []uint64{100}}
+	beat, oerr := controller.Heartbeat(newIdentity, &protocol.OverlayHeartbeatRequest{})
+	if oerr != nil {
+		t.Fatalf("Heartbeat: %v", oerr)
+	}
+	if beat.PolicyRevision != revision+1 {
+		t.Fatalf("heartbeat peer move revision = %d, want %d", beat.PolicyRevision, revision+1)
+	}
+	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(gateway),
+		NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync: %v", oerr)
+	}
+	if len(syncResp.Clients) != 1 || string(syncResp.Clients[0].GetPeerId()) != "device-peer-2" ||
+		syncResp.Clients[0].GetVirtualIp() != join.VirtualIp {
+		t.Fatalf("gateway binding not moved: %+v", syncResp.Clients)
+	}
+}
+
+func gatewayWithTarget(t *testing.T, controller *Controller, network uint64, gateway peer.ID, target string) {
+	t.Helper()
+	req := &protocol.OverlayGatewayRegisterRequest{
+		PeerId:             []byte(gateway),
+		NetworkUid:         network,
+		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:       []string{"192.168.31.0/24"},
+		OverlayEnabled:     true,
+		AllowedRealTargets: []string{target},
+	}
+	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
+		t.Fatalf("RegisterGateway: %v", oerr)
+	}
+}
+
+func hasRule(rules []*protocol.OverlayAclRule, dest, protoName, ports, action string) bool {
+	for _, rule := range rules {
+		if rule.GetDestPrefix() == dest && rule.GetProtocol() == protoName &&
+			rule.GetPorts() == ports && rule.GetAction() == action {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReplaceNetworkACL(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gateway := peer.ID("gateway-b")
+	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+
+	baseline, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gateway), NetworkUid: 100,
+	})
+	if oerr != nil || !hasRule(baseline.Acl, "10.241.0.80/32", "any", "any", "allow") {
+		t.Fatalf("baseline auto ACL missing: %+v, %v", baseline, oerr)
+	}
+
+	rules := []*protocol.OverlayAclRule{
+		{
+			DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
+			Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true,
+		},
+		{
+			DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
+			Protocol: "tcp", Ports: "22", Action: "deny", Enabled: true,
+		},
+	}
+	saved, revision, err := controller.ReplaceNetworkACL(100, rules)
+	if err != nil {
+		t.Fatalf("ReplaceNetworkACL: %v", err)
+	}
+	if len(saved) != 2 || revision != controller.Revision() || saved[0].GetId() == 0 ||
+		saved[0].GetRevision() != revision {
+		t.Fatalf("saved ACL = %+v revision=%d", saved, revision)
+	}
+	list := controller.ListNetworkACL(100)
+	if len(list) != 2 || !hasRule(list, "10.241.0.80/32", "tcp", "443", "allow") ||
+		!hasRule(list, "10.241.0.80/32", "tcp", "22", "deny") {
+		t.Fatalf("list ACL = %+v", list)
+	}
+	if len(controller.ListNetworkACL(101)) != 0 {
+		t.Fatalf("network 101 has rules: %+v", controller.ListNetworkACL(101))
+	}
+	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gateway), NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync: %v", oerr)
+	}
+	if hasRule(syncResp.Acl, "10.241.0.80/32", "any", "any", "allow") {
+		t.Fatalf("auto allow survived admin ACL: %+v", syncResp.Acl)
+	}
+	if !hasRule(syncResp.Acl, "10.241.0.80/32", "tcp", "443", "allow") ||
+		!hasRule(syncResp.Acl, "10.241.0.80/32", "tcp", "22", "deny") {
+		t.Fatalf("gateway admin ACL missing: %+v", syncResp.Acl)
+	}
+
+	// Validation failures do not mutate state or revision.
+	revBeforeInvalid := controller.Revision()
+	if _, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
+		DestPrefix: "10.241.0.80/32", Protocol: "sctp", Action: "allow", Enabled: true,
+	}}); err == nil {
+		t.Fatal("invalid ACL accepted")
+	}
+	if controller.Revision() != revBeforeInvalid || len(controller.ListNetworkACL(100)) != 2 {
+		t.Fatal("invalid ACL mutated state")
+	}
+
+	if _, _, err := controller.ReplaceNetworkACL(100, nil); err != nil {
+		t.Fatalf("clear ACL: %v", err)
+	}
+	if len(controller.ListNetworkACL(100)) != 0 {
+		t.Fatal("ACL not cleared")
+	}
+	syncResp, oerr = controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gateway), NetworkUid: 100,
+	})
+	if oerr != nil || !hasRule(syncResp.Acl, "10.241.0.80/32", "any", "any", "allow") {
+		t.Fatalf("auto ACL not restored after clear: %+v, %v", syncResp, oerr)
+	}
+}
+
+func TestSnapshotRestoresACL(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gateway := snapshotPeerID(t)
+	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+	saved, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
+		DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
+		Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true,
+	}})
+	if err != nil {
+		t.Fatalf("ReplaceNetworkACL: %v", err)
+	}
+	data, revision, err := controller.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	restored := newTestController(t, "10.240.0.0/16")
+	if err := restored.Restore(data); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	list := restored.ListNetworkACL(100)
+	if len(list) != 1 || list[0].GetId() != saved[0].GetId() ||
+		!hasRule(list, "10.241.0.80/32", "tcp", "443", "allow") {
+		t.Fatalf("restored ACL = %+v", list)
+	}
+	syncResp, oerr := restored.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gateway), NetworkUid: 100,
+	})
+	if oerr != nil || len(syncResp.Acl) != 1 ||
+		!hasRule(syncResp.Acl, "10.241.0.80/32", "tcp", "443", "allow") {
+		t.Fatalf("restored gateway ACL = %+v, %v", syncResp, oerr)
+	}
+	if restored.Revision() != revision {
+		t.Fatalf("restored revision = %d, want %d", restored.Revision(), revision)
+	}
+	// New rules use IDs after the restored max.
+	newRules, _, err := restored.ReplaceNetworkACL(100, append(list, &protocol.OverlayAclRule{
+		DestPrefix: "10.241.0.80/32", Protocol: "icmp", Action: "allow", Enabled: true,
+	}))
+	if err != nil {
+		t.Fatalf("replace after restore: %v", err)
+	}
+	if newRules[0].GetId() == saved[0].GetId() || newRules[1].GetId() <= saved[0].GetId() {
+		t.Fatalf("rule IDs reused after restore: old=%d new=%+v", saved[0].GetId(), newRules)
+	}
+}
+
 func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	first := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")

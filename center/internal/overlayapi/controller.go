@@ -97,6 +97,7 @@ type Controller struct {
 	now       func() time.Time
 	centerKey []byte
 	baseACL   []*protocol.OverlayAclRule
+	nextACLID uint64
 	maxAudit  int
 
 	revision uint64
@@ -134,12 +135,25 @@ func New(opts Options) (*Controller, error) {
 		}
 		acl = append(acl, clone)
 	}
+	nextACLID := uint64(1)
+	for _, rule := range acl {
+		if rule.GetId() >= nextACLID {
+			nextACLID = rule.GetId() + 1
+		}
+	}
+	for _, rule := range acl {
+		if rule.GetId() == 0 {
+			rule.Id = nextACLID
+			nextACLID++
+		}
+	}
 	return &Controller{
 		pools:     opts.Pools,
 		renew:     renew,
 		now:       now,
 		centerKey: slices.Clone(opts.CenterPublicKey),
 		baseACL:   acl,
+		nextACLID: nextACLID,
 		maxAudit:  maxAudit,
 		revision:  1,
 		gateways:  make(map[uint64]*gateway),
@@ -357,6 +371,13 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	if binding == nil {
 		return nil, newError(protocol.OverlayError_CODE_LEASE_EXPIRED, "overlay lease expired; re-join required")
 	}
+	// A client may reconnect with a new libp2p identity (e.g. agent restart)
+	// without re-joining; keep the VIP but move the peer binding so gateways
+	// update their per-stream source policy on the next sync.
+	if identity.PeerID != "" && binding.peerID != identity.PeerID {
+		binding.peerID = identity.PeerID
+		c.revision++
+	}
 	binding.lastSeen = c.now()
 	if gatewayID := req.GetGatewayPeerId(); len(gatewayID) > 0 {
 		binding.lastGateway = peer.ID(gatewayID)
@@ -424,6 +445,71 @@ func (c *Controller) Revision() uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.revision
+}
+
+const maxNetworkACLRules = 1024
+
+// ListNetworkACL returns the administrator rules scoped to one network.
+func (c *Controller) ListNetworkACL(networkUID uint64) []*protocol.OverlayAclRule {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]*protocol.OverlayAclRule, 0)
+	for _, rule := range c.baseACL {
+		if rule.GetNetworkUid() != networkUID {
+			continue
+		}
+		out = append(out, proto.Clone(rule).(*protocol.OverlayAclRule))
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].GetId() < out[j].GetId() })
+	return out
+}
+
+// ReplaceNetworkACL atomically replaces the administrator rules of one network.
+// Global rules (network_uid 0, typically startup policy) are preserved. Rule
+// IDs are reassigned; the returned rules carry the new IDs and revision.
+func (c *Controller) ReplaceNetworkACL(networkUID uint64, rules []*protocol.OverlayAclRule) ([]*protocol.OverlayAclRule, uint64, error) {
+	if networkUID == 0 {
+		return nil, 0, errors.New("network_uid is required")
+	}
+	if len(rules) > maxNetworkACLRules {
+		return nil, 0, fmt.Errorf("too many ACL rules (%d > %d)", len(rules), maxNetworkACLRules)
+	}
+	prepared := make([]*protocol.OverlayAclRule, 0, len(rules))
+	for i, rule := range rules {
+		if rule == nil {
+			return nil, 0, fmt.Errorf("ACL rule %d is empty", i+1)
+		}
+		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
+		clone.NetworkUid = networkUID
+		clone.Id = 0
+		if err := overlayacl.ValidateRule(clone); err != nil {
+			return nil, 0, fmt.Errorf("ACL rule %d: %w", i+1, err)
+		}
+		prepared = append(prepared, clone)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	revision := c.revision + 1
+	kept := make([]*protocol.OverlayAclRule, 0, len(c.baseACL)+len(prepared))
+	for _, rule := range c.baseACL {
+		if rule.GetNetworkUid() != networkUID {
+			kept = append(kept, rule)
+		}
+	}
+	for _, rule := range prepared {
+		c.nextACLID++
+		rule.Id = c.nextACLID
+		rule.Revision = revision
+		kept = append(kept, rule)
+	}
+	c.baseACL = kept
+	c.revision = revision
+	out := make([]*protocol.OverlayAclRule, 0, len(prepared))
+	for _, rule := range prepared {
+		out = append(out, proto.Clone(rule).(*protocol.OverlayAclRule))
+	}
+	return out, revision, nil
 }
 
 // GatewaySync returns a full snapshot for one registered gateway: the clients

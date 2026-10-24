@@ -39,15 +39,16 @@ type centerState struct {
 
 func main() {
 	var (
-		listen      = flag.String("listen", "/ip4/0.0.0.0/udp/14501/quic-v1", "center libp2p listen multiaddr")
-		identityKey = flag.String("identity-key", "/tmp/tp-overlay-center.key", "libp2p identity key")
-		stateFile   = flag.String("state-file", "/tmp/tp-overlay-center.json", "peer id/addrs state for gateways/clients")
-		networks    = flag.String("networks", "100,101", "comma-separated test network UIDs authorized for clients")
-		deviceID    = flag.Uint64("device-id", 1, "test device id returned by the PoC authenticator")
-		renew       = flag.Duration("renew", 30*time.Second, "renew interval returned to clients")
-		leaseTTL    = flag.Duration("lease-ttl", 0, "client lease TTL; 0 disables the sweeper (PoC/E2E use a few seconds)")
-		sweep       = flag.Duration("sweep-interval", time.Second, "lease sweeper interval")
-		aclFile     = flag.String("acl-file", "", "JSON array of administrator ACL rules (PoC)")
+		listen       = flag.String("listen", "/ip4/0.0.0.0/udp/14501/quic-v1", "center libp2p listen multiaddr")
+		identityKey  = flag.String("identity-key", "/tmp/tp-overlay-center.key", "libp2p identity key")
+		stateFile    = flag.String("state-file", "/tmp/tp-overlay-center.json", "peer id/addrs state for gateways/clients")
+		networks     = flag.String("networks", "100,101", "comma-separated test network UIDs authorized for clients")
+		deviceID     = flag.Uint64("device-id", 1, "test device id returned by the PoC authenticator")
+		renew        = flag.Duration("renew", 30*time.Second, "renew interval returned to clients")
+		leaseTTL     = flag.Duration("lease-ttl", 0, "client lease TTL; 0 disables the sweeper (PoC/E2E use a few seconds)")
+		sweep        = flag.Duration("sweep-interval", time.Second, "lease sweeper interval")
+		aclFile      = flag.String("acl-file", "", "JSON array of administrator ACL rules (PoC)")
+		overlayState = flag.String("overlay-state", "", "overlay controller snapshot file for restart rehydration (PoC)")
 	)
 	flag.Parse()
 
@@ -109,6 +110,23 @@ func main() {
 	if err != nil {
 		fatal(fmt.Errorf("controller: %w", err))
 	}
+	if *overlayState != "" {
+		data, err := os.ReadFile(*overlayState)
+		switch {
+		case err == nil:
+			if err := controller.Restore(data); err != nil {
+				fatal(fmt.Errorf("restore overlay state: %w", err))
+			}
+			logger.Info("overlay state restored",
+				"path", *overlayState, "revision", controller.Revision())
+		case os.IsNotExist(err):
+			logger.Info("overlay state absent; starting empty", "path", *overlayState)
+		default:
+			fatal(fmt.Errorf("read overlay state: %w", err))
+		}
+		stopStateSaver := startOverlayStateSaver(ctx, logger, controller, *overlayState, time.Second)
+		defer stopStateSaver()
+	}
 	var deviceRevoked atomic.Bool
 	server, err := overlayapi.NewServer(overlayapi.ServerOptions{
 		Host:       node.Host,
@@ -163,6 +181,53 @@ func main() {
 
 	<-ctx.Done()
 	fmt.Println("overlay center stopping")
+}
+
+// startOverlayStateSaver atomically writes the overlay controller snapshot on
+// an interval and once at shutdown. The returned stop func waits for the final
+// write.
+func startOverlayStateSaver(ctx context.Context, logger *slog.Logger, controller *overlayapi.Controller, path string, interval time.Duration) func() {
+	saveCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		save := func() {
+			data, revision, err := controller.Snapshot()
+			if err != nil {
+				logger.Warn("overlay state snapshot", "err", err)
+				return
+			}
+			tmp := path + ".tmp"
+			if err := os.WriteFile(tmp, append(data, '\n'), 0o600); err != nil {
+				logger.Warn("overlay state write", "path", tmp, "err", err)
+				return
+			}
+			if err := os.Rename(tmp, path); err != nil {
+				logger.Warn("overlay state rename", "path", path, "err", err)
+				return
+			}
+			logger.Debug("overlay state saved", "revision", revision, "bytes", len(data))
+		}
+		save()
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-saveCtx.Done():
+				save()
+				return
+			case <-ctx.Done():
+				save()
+				return
+			case <-ticker.C:
+				save()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // runLeaseSweeper expires client bindings whose last heartbeat is older than

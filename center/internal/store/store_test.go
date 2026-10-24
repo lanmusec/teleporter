@@ -46,6 +46,24 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.GetNode(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("GetNode(absent) err = %v, want ErrNotFound", err)
 	}
+	if _, _, err := s.LoadOverlayState(ctx); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("LoadOverlayState(absent) err = %v, want ErrNotFound", err)
+	}
+	overlayState := []byte(`{"version":1}`)
+	if err := s.SaveOverlayState(ctx, 7, overlayState); err != nil {
+		t.Fatalf("SaveOverlayState: %v", err)
+	}
+	overlayState[0] = 'x'
+	revision, loaded, err := s.LoadOverlayState(ctx)
+	if err != nil || revision != 7 || string(loaded) != `{"version":1}` {
+		t.Fatalf("LoadOverlayState = %d %s %v", revision, loaded, err)
+	}
+	if err := s.SaveOverlayState(ctx, 8, []byte(`{"version":1,"revision":8}`)); err != nil {
+		t.Fatalf("upsert overlay state: %v", err)
+	}
+	if revision, loaded, err = s.LoadOverlayState(ctx); err != nil || revision != 8 || string(loaded) != `{"version":1,"revision":8}` {
+		t.Fatalf("updated overlay state = %d %s %v", revision, loaded, err)
+	}
 
 	// —— 用户 ——
 	adminID := mustCreateUser(t, s, "admin", UserRoleAdmin)

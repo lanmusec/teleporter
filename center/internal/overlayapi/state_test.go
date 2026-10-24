@@ -1,0 +1,197 @@
+package overlayapi
+
+import (
+	"crypto/rand"
+	"encoding/json"
+	"testing"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	protocol "github.com/lanmusec/teleporter/proto"
+)
+
+func snapshotPeerID(t *testing.T) peer.ID {
+	t.Helper()
+	_, pub, err := crypto.GenerateEd25519Key(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+func TestControllerSnapshotRestore(t *testing.T) {
+	gatewayB := snapshotPeerID(t)
+	gatewayC := snapshotPeerID(t)
+	gatewayD := snapshotPeerID(t)
+	clientPeer := snapshotPeerID(t)
+	clientPeer2 := snapshotPeerID(t)
+
+	controller := newTestController(t, "10.240.0.0/16")
+	b := registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
+	c := registerGateway(t, controller, 101, gatewayC, "192.168.31.0/24")
+	identity := Identity{DeviceID: 42, PeerID: clientPeer, Networks: []uint64{100, 101}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	vip := join.VirtualIp
+	if _, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
+		GatewayPeerId: []byte(gatewayB),
+		Relay:         "relay-b",
+	}); oerr != nil {
+		t.Fatalf("Heartbeat: %v", oerr)
+	}
+	data, revision, err := controller.Snapshot()
+	if err != nil {
+		t.Fatalf("Snapshot: %v", err)
+	}
+	if revision != controller.Revision() {
+		t.Fatalf("snapshot revision %d != controller %d", revision, controller.Revision())
+	}
+
+	restored := newTestController(t, "10.240.0.0/16")
+	if err := restored.Restore(data); err != nil {
+		t.Fatalf("Restore: %v", err)
+	}
+	if restored.Revision() != revision {
+		t.Fatalf("restored revision = %d, want %d", restored.Revision(), revision)
+	}
+	restoredVIP, _, ok := restored.ClientBinding(42)
+	if !ok || restoredVIP.String() != vip {
+		t.Fatalf("restored binding = %s, %v; want %s", restoredVIP, ok, vip)
+	}
+	syncB, oerr := restored.GatewaySync(gatewayB, &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(gatewayB),
+		NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync B: %v", oerr)
+	}
+	if len(syncB.Clients) != 1 || syncB.Clients[0].GetVirtualIp() != vip ||
+		peer.ID(syncB.Clients[0].GetPeerId()).String() != clientPeer.String() {
+		t.Fatalf("restored gateway B sync: %+v", syncB)
+	}
+	if len(syncB.Prefixes) != 1 || syncB.Prefixes[0].GetVirtualPrefix() != b.Prefixes[0].GetVirtualPrefix() {
+		t.Fatalf("restored prefixes = %+v, want %s", syncB.Prefixes, b.Prefixes[0].GetVirtualPrefix())
+	}
+	if len(syncB.Acl) != 0 {
+		t.Fatalf("unexpected ACL after restore: %+v", syncB.Acl)
+	}
+
+	// A re-join keeps the restored stable VIP and only updates the peer.
+	rejoin, oerr := restored.Join(Identity{DeviceID: 42, PeerID: clientPeer2, Networks: []uint64{100, 101}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	if oerr != nil {
+		t.Fatalf("rejoin: %v", oerr)
+	}
+	if rejoin.VirtualIp != vip {
+		t.Fatalf("rejoin VIP = %s, want %s", rejoin.VirtualIp, vip)
+	}
+
+	// The restored client address is reserved for other devices.
+	other, oerr := restored.Join(Identity{DeviceID: 43, PeerID: snapshotPeerID(t), Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("new client join: %v", oerr)
+	}
+	if other.VirtualIp == vip {
+		t.Fatalf("new client reused restored VIP %s", vip)
+	}
+
+	// The restored virtual segment is reserved for new gateway mappings.
+	newGateway := registerGateway(t, restored, 102, gatewayD, "192.168.31.0/24")
+	if newGateway.Prefixes[0].GetVirtualPrefix() == c.Prefixes[0].GetVirtualPrefix() ||
+		newGateway.Prefixes[0].GetVirtualPrefix() == b.Prefixes[0].GetVirtualPrefix() {
+		t.Fatalf("new gateway reused restored segment %s", newGateway.Prefixes[0].GetVirtualPrefix())
+	}
+
+	// Restore requires an empty controller.
+	if err := restored.Restore(data); err == nil {
+		t.Fatal("restore over a live controller was accepted")
+	}
+}
+
+func TestControllerRestoreInvalidState(t *testing.T) {
+	validPeer := snapshotPeerID(t)
+	validGateway := func(network uint64) GatewayState {
+		return GatewayState{
+			NetworkUID:     network,
+			PeerID:         validPeer.String(),
+			OverlayEnabled: true,
+			ForwardMode:    "nat",
+			Prefixes: []PrefixState{{
+				RealPrefix:    "192.168.31.0/24",
+				VirtualPrefix: "10.241.0.0/24",
+			}},
+		}
+	}
+	validClient := func(deviceID uint64, vip string) ClientState {
+		return ClientState{
+			DeviceID:  deviceID,
+			PeerID:    validPeer.String(),
+			VirtualIP: vip,
+			Networks:  []uint64{100},
+		}
+	}
+
+	cases := []struct {
+		name  string
+		state State
+	}{
+		{"version", State{Version: 2}},
+		{"invalid gateway peer", State{Version: 1, Gateways: []GatewayState{{
+			NetworkUID: 100, PeerID: "not-a-peer", Prefixes: validGateway(100).Prefixes,
+		}}}},
+		{"overlapping virtual segments", State{Version: 1, Gateways: []GatewayState{
+			validGateway(100), validGateway(101),
+		}}},
+		{"allowed target outside real", State{Version: 1, Gateways: []GatewayState{{
+			NetworkUID: 100, PeerID: validPeer.String(), Prefixes: validGateway(100).Prefixes,
+			AllowedTargets: []string{"192.168.32.1"},
+		}}}},
+		{"duplicate VIP", State{Version: 1, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+			validClient(42, "10.240.0.1"), validClient(43, "10.240.0.1"),
+		}}},
+		{"VIP outside pool", State{Version: 1, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+			validClient(42, "192.0.2.1"),
+		}}},
+		{"invalid last gateway", State{Version: 1, Clients: []ClientState{{
+			DeviceID: 42, PeerID: validPeer.String(), VirtualIP: "10.240.0.1",
+			LastGateway: "not-a-peer",
+		}}}},
+		{"invalid ACL", State{Version: 1, ACL: []ACLState{{
+			NetworkUID: 100, DestPrefix: "", Action: "allow", Enabled: true,
+		}}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data, err := json.Marshal(&tc.state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			controller := newTestController(t, "10.240.0.0/16")
+			if err := controller.Restore(data); err == nil {
+				t.Fatalf("invalid state accepted: %s", data)
+			}
+			if got := clientCount(controller); got != 0 {
+				t.Fatalf("failed restore left %d clients", got)
+			}
+		})
+	}
+
+	controller := newTestController(t, "10.240.0.0/16")
+	if err := controller.Restore([]byte("{")); err == nil {
+		t.Fatal("malformed JSON accepted")
+	}
+}
+
+func clientCount(c *Controller) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.clients)
+}

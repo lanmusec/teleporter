@@ -191,6 +191,38 @@ func TestAllocateNetworkSegment(t *testing.T) {
 	}
 }
 
+func TestReserveNetworkSegment(t *testing.T) {
+	pools, err := NewPools(
+		mustPrefix("10.240.0.0/12"),
+		mustPrefix("10.240.0.0/28"),
+		mustPrefix("10.241.0.0/16"),
+		[]netip.Prefix{mustPrefix("10.240.0.2/32")},
+	)
+	if err != nil {
+		t.Fatalf("new pools: %v", err)
+	}
+	restored := mustPrefix("10.241.0.0/24")
+	if err := pools.ReserveNetworkSegment(restored); err != nil {
+		t.Fatalf("ReserveNetworkSegment: %v", err)
+	}
+	if err := pools.ReserveNetworkSegment(restored); err == nil {
+		t.Fatal("duplicate reserved segment accepted")
+	}
+	if err := pools.ReserveNetworkSegment(mustPrefix("10.242.0.0/24")); err == nil {
+		t.Fatal("segment outside the network pool accepted")
+	}
+	next, err := pools.AllocateNetworkSegment(24)
+	if err != nil {
+		t.Fatalf("AllocateNetworkSegment: %v", err)
+	}
+	if next == restored || next.Overlaps(restored) {
+		t.Fatalf("allocated restored segment %s", next)
+	}
+	if got := pools.Segments(); len(got) != 2 {
+		t.Fatalf("segments = %v, want 2", got)
+	}
+}
+
 func TestAllocateNetworkSegmentsFromLargePool(t *testing.T) {
 	pools, err := NewPools(
 		mustPrefix("10.240.0.0/12"),

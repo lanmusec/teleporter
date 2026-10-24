@@ -384,6 +384,11 @@ type Store interface {
 	DeleteNode(ctx context.Context, peerID string) error
 	Revision(ctx context.Context) (uint64, error)
 
+	// SaveOverlayState 覆盖保存 overlay 控制器快照（网关映射/VIP/绑定/revision）。
+	SaveOverlayState(ctx context.Context, revision uint64, state []byte) error
+	// LoadOverlayState 读取快照；不存在返回 ErrNotFound。
+	LoadOverlayState(ctx context.Context) (uint64, []byte, error)
+
 	// PutRelay 写入/替换中继登记（重复登记即续期；中继不参与 revision）。
 	PutRelay(ctx context.Context, r Relay) error
 	// ExpireRelays 摘除 LastSeen 早于 before 的中继，返回 PeerID（升序）。

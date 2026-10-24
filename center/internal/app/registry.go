@@ -294,6 +294,16 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	if err != nil {
 		return fmt.Errorf("overlay controller: %w", err)
 	}
+	if revision, state, err := st.LoadOverlayState(ctx); err == nil {
+		if err := overlayController.Restore(state); err != nil {
+			return fmt.Errorf("restore overlay state: %w", err)
+		}
+		log.Info("overlay state restored", "revision", revision, "bytes", len(state))
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return fmt.Errorf("load overlay state: %w", err)
+	}
+	stopOverlayStateSaver := startOverlayStateSaver(ctx, st, overlayController, log)
+	defer stopOverlayStateSaver()
 	overlaySrv, err := overlayapi.NewServer(overlayapi.ServerOptions{
 		Host:                node.Host,
 		Controller:          overlayController,
@@ -324,6 +334,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		PeerID:          node.Host.ID().String(),
 		EnrollEndpoints: cfg.EnrollEndpoints,
 		OverlayRevoker:  overlayController,
+		OverlayACL:      overlayController,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)
@@ -430,6 +441,48 @@ func overlayGatewayAuth(st store.Store) overlayapi.GatewayAuthFunc {
 			}
 		}
 		return nil
+	}
+}
+
+// startOverlayStateSaver persists the overlay snapshot every second and once
+// more on shutdown. The returned stop function waits for the final write so the
+// store is not closed underneath it.
+func startOverlayStateSaver(ctx context.Context, st store.Store, controller *overlayapi.Controller, log *slog.Logger) func() {
+	saveCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		save := func() {
+			timeoutCtx, timeoutCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer timeoutCancel()
+			state, revision, err := controller.Snapshot()
+			if err != nil {
+				log.Warn("overlay state snapshot", "err", err)
+				return
+			}
+			if err := st.SaveOverlayState(timeoutCtx, revision, state); err != nil {
+				log.Warn("overlay state save", "revision", revision, "err", err)
+			}
+		}
+		save()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-saveCtx.Done():
+				save()
+				return
+			case <-ctx.Done():
+				save()
+				return
+			case <-ticker.C:
+				save()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 

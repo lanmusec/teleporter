@@ -6,17 +6,21 @@
 #     -> client TUN -> relay -> gateway TUN -> DNAT/SNAT -> LAN target
 #
 # Requires root, TCENTER_BIN, BIN, and TP_CENTER_PASS (admin password; never
-# commit a password). The tcenter uses its in-memory store.
+# commit a password). Without STORE_DSN the tcenter uses its in-memory store.
+# With STORE_DSN (Postgres) the script also restarts tcenter and verifies
+# overlay-state rehydrate; use a fresh database.
 #
 # Example:
 #   BIN=/root/tp-e2e-real/tp-overlay-gateway-poc \
 #   TCENTER_BIN=/root/tp-e2e-real/tcenter TP_CENTER_PASS=... \
+#   STORE_DSN=postgres://... \
 #   TARGET_REAL=192.168.31.80 GATEWAY_IP=192.168.31.90 LAN_IF=ens160 \
 #     test/overlay/real-center-e2e.sh
 set +e
 
 BIN=${BIN:-}
 TCENTER_BIN=${TCENTER_BIN:-}
+STORE_DSN=${STORE_DSN:-}
 LAN_IF=${LAN_IF:-ens160}
 GATEWAY_IP=${GATEWAY_IP:-192.168.31.90}
 TARGET_REAL=${TARGET_REAL:-192.168.31.80}
@@ -66,6 +70,8 @@ COOKIE=$TMP/cookies.txt
 LOGIN=$TMP/login.json
 NETWORK_JSON=$TMP/network.json
 TOKEN_JSON=$TMP/token.json
+ACL_JSON=$TMP/overlay-acl.json
+ACL_AFTER=$TMP/overlay-acl-after.json
 REVOKE_JSON=$TMP/revoke.json
 GW_STATE=$TMP/gateway.json
 GW_BINDINGS=$TMP/gateway-bindings.json
@@ -78,10 +84,14 @@ CURL=$TMP/curl.txt
 BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
+PORT_DENY=$TMP/port-deny.txt
+PORT_DEFAULT=$TMP/port-default.txt
 PAUSED_PING=$TMP/paused-ping.txt
 REJOIN_PING=$TMP/rejoin-ping.txt
+RESTART_PING=$TMP/restart-ping.txt
 REVOKED_PING=$TMP/revoked-ping.txt
 NFT=$TMP/nft.txt
+NFT_ACL=$TMP/nft-acl.txt
 CENTER_PID=
 GWPID=
 CLPID=
@@ -106,9 +116,10 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
-  "$NETWORK_JSON" "$TOKEN_JSON" "$REVOKE_JSON" "$GW_STATE" "$GW_BINDINGS" \
-  "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" "$CURL" "$BODY" "$DENY" \
-  "$SPOOF" "$PAUSED_PING" "$REJOIN_PING" "$REVOKED_PING" "$NFT"
+  "$NETWORK_JSON" "$TOKEN_JSON" "$ACL_JSON" "$ACL_AFTER" "$REVOKE_JSON" \
+  "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
+  "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
+  "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -123,36 +134,48 @@ tcenter:
     reserved: [10.240.255.0/24]
     renew_interval: 2s
     lease_ttl: 6s
+  store:
+    dsn: "$STORE_DSN"
   admin_user: $ADMIN_USER
   admin_password: "$TP_CENTER_PASS"
   log:
     level: info
 EOF
 
-"$TCENTER_BIN" -c "$CONFIG" > "$CENTER_LOG" 2>&1 &
-CENTER_PID=$!
 ADMIN_BASE="http://127.0.0.1:$HTTP_PORT"
-READY=0
-for _ in $(seq 1 200); do
-  if curl -fsS "$ADMIN_BASE/v1/healthz" > "$HEALTH" 2>/dev/null; then READY=1; break; fi
-  sleep 0.1
-done
-if [ "$READY" -ne 1 ]; then
-  echo "tcenter did not become ready"; cat "$CENTER_LOG"; exit 1
-fi
-PEER_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["peer_id"])' "$HEALTH")
-cat > "$CENTER_STATE" <<EOF
+start_center() {
+  "$TCENTER_BIN" -c "$CONFIG" >> "$CENTER_LOG" 2>&1 &
+  CENTER_PID=$!
+  READY=0
+  for _ in $(seq 1 200); do
+    if curl -fsS "$ADMIN_BASE/v1/healthz" > "$HEALTH" 2>/dev/null; then READY=1; break; fi
+    sleep 0.1
+  done
+  if [ "$READY" -ne 1 ]; then
+    echo "tcenter did not become ready"; cat "$CENTER_LOG"; return 1
+  fi
+  PEER_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["peer_id"])' "$HEALTH")
+  cat > "$CENTER_STATE" <<EOF
 {"peer_id":"$PEER_ID","addrs":["/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1"]}
 EOF
+  return 0
+}
 
-LOGIN_BODY=$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1],"password":sys.argv[2]}))' \
-  "$ADMIN_USER" "$TP_CENTER_PASS")
-LOGIN_CODE=$(curl -sS -o "$LOGIN" -w '%{http_code}' -c "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -d "$LOGIN_BODY" "$ADMIN_BASE/v1/auth/local/login")
-if [ "$LOGIN_CODE" != "200" ]; then
-  echo "admin login failed: $LOGIN_CODE"; cat "$LOGIN"; exit 1
-fi
+login_admin() {
+  LOGIN_BODY=$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1],"password":sys.argv[2]}))' \
+    "$ADMIN_USER" "$TP_CENTER_PASS")
+  LOGIN_CODE=$(curl -sS -o "$LOGIN" -w '%{http_code}' -c "$COOKIE" \
+    -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+    -d "$LOGIN_BODY" "$ADMIN_BASE/v1/auth/local/login")
+  if [ "$LOGIN_CODE" != "200" ]; then
+    echo "admin login failed: $LOGIN_CODE"; cat "$LOGIN"; return 1
+  fi
+  return 0
+}
+
+: > "$CENTER_LOG"
+start_center || exit 1
+login_admin || exit 1
 
 NETWORK_BODY=$(python3 -c 'import json,sys;print(json.dumps({"id":sys.argv[1],"name":"Overlay E2E"}))' "$NETWORK_ID")
 NETWORK_CODE=$(curl -sS -o "$NETWORK_JSON" -w '%{http_code}' -b "$COOKIE" \
@@ -252,6 +275,35 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
   echo "gateway did not sync client binding $VIP" >&2; cat "$GLOG" >&2; exit 1
 }
 
+# Management overlay ACL: allow TCP/443 + ICMP from this VIP, deny TCP/22.
+# The gateway must replace its default any/any target allow on the next sync.
+ACL_BODY=$(python3 -c 'import json,sys
+vip,target=sys.argv[1],sys.argv[2]
+print(json.dumps({"rules":[
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow"},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow"},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny"}
+]}))' "$VIP" "$TARGET")
+ACL_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/overlay-acl"
+ACL_CODE=$(curl -sS -o "$ACL_JSON" -w '%{http_code}' -b "$COOKIE" \
+  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+  -X PUT -d "$ACL_BODY" "$ACL_URL")
+ACL_RULES=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(len(d.get("rules",[])))' "$ACL_JSON" 2>/dev/null)
+ACL_REVISION=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(d.get("revision",0))' "$ACL_JSON" 2>/dev/null)
+ACL_APPLIED=0
+for _ in $(seq 1 100); do
+  if grep -q 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG"; then ACL_APPLIED=1; break; fi
+  sleep 0.1
+done
+if [ "$ACL_CODE" != "200" ] || [ "$ACL_RULES" != "3" ] || [ "$ACL_APPLIED" -ne 1 ]; then
+  echo "overlay ACL setup failed: code=$ACL_CODE rules=$ACL_RULES applied=$ACL_APPLIED"
+  cat "$ACL_JSON"; tail -30 "$GLOG"; exit 1
+fi
+
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
 PING_RC=$?
 ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
@@ -272,6 +324,15 @@ for _ in $(seq 1 100); do
 done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
+
+# ACL L4 dimensions via the management API: TCP/22 deny counter and TCP/4443
+# default drop counter (neither port is allowed by the rules above).
+ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/22" > "$PORT_DENY" 2>&1
+PORT_DENY_RC=$?
+ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/4443" > "$PORT_DEFAULT" 2>&1
+PORT_DEFAULT_RC=$?
+sleep 0.2
+nft -a list table ip tpovl > "$NFT_ACL" 2>&1
 
 # Real-center lease sweeper + signed re-join: pause heartbeats, wait for the
 # TTL expiry and gateway unbind, verify traffic fails, then resume and verify
@@ -298,6 +359,65 @@ REBOUND=0
 wait_binding "$GW_BINDINGS" "$VIP" && REBOUND=1
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$REJOIN_PING" 2>&1
 REJOIN_PING_RC=$?
+
+# Persistence/rehydrate (Postgres store only): stop the center, restart it with
+# the same identity key, and verify the overlay snapshot is restored while the
+# existing client and gateway resume without re-enrolling.
+RESTART_CHECK=0
+[ -n "$STORE_DSN" ] && RESTART_CHECK=1
+RESTORED=0
+SYNC_RESUMED=0
+HEARTBEAT_RECOVERED=0
+ACL_RESTORED=0
+RESTART_PING_RC=0
+if [ "$RESTART_CHECK" = "1" ]; then
+  sleep 1.5 # let the saver persist the re-joined binding
+  PEER_ID_BEFORE=$PEER_ID
+  FAILS_BEFORE=$(grep -c 'client heartbeat failed' "$CLOG")
+  GW_SYNC_BEFORE=$(grep -c 'gateway sync: revision=' "$GLOG")
+  kill "$CENTER_PID" 2>/dev/null
+  wait "$CENTER_PID" 2>/dev/null
+  CENTER_PID=
+  sleep 1.5
+  start_center || exit 1
+  PEER_STABLE=0
+  [ "$PEER_ID" = "$PEER_ID_BEFORE" ] && PEER_STABLE=1
+  login_admin || exit 1
+  for _ in $(seq 1 100); do
+    if grep -q 'overlay state restored' "$CENTER_LOG"; then RESTORED=1; break; fi
+    sleep 0.1
+  done
+  for _ in $(seq 1 100); do
+    ACL_GET_CODE=$(curl -sS -o "$ACL_AFTER" -w '%{http_code}' -b "$COOKIE" \
+      -H "Origin: $ADMIN_BASE" "$ACL_URL")
+    if [ "$ACL_GET_CODE" = "200" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(len(d.get("rules",[])))' "$ACL_AFTER" 2>/dev/null | grep -qx 3; then
+      ACL_RESTORED=1
+      break
+    fi
+    sleep 0.1
+  done
+  for _ in $(seq 1 150); do
+    if [ "$(grep -c 'gateway sync: revision=' "$GLOG")" -gt "$GW_SYNC_BEFORE" ]; then
+      SYNC_RESUMED=1
+      break
+    fi
+    sleep 0.1
+  done
+  if [ "$(grep -c 'client heartbeat failed' "$CLOG")" -gt "$FAILS_BEFORE" ]; then
+    for _ in $(seq 1 100); do
+      if grep -q 'client heartbeat recovered' "$CLOG"; then HEARTBEAT_RECOVERED=1; break; fi
+      sleep 0.1
+    done
+  else
+    # The outage was shorter than one heartbeat interval; no failure to recover.
+    HEARTBEAT_RECOVERED=1
+  fi
+  ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$RESTART_PING" 2>&1
+  RESTART_PING_RC=$?
+  [ "$PEER_STABLE" -ne 1 ] && RESTORED=0
+fi
 
 # Admin revoke via the real tcenter HTTP API; the overlay binding must be
 # released immediately and the client's signed heartbeat must be rejected.
@@ -335,17 +455,26 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; head -5 "$BODY" 2>/dev/null
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== overlay ACL (code=$ACL_CODE rules=$ACL_RULES revision=$ACL_REVISION applied=$ACL_APPLIED) =="
+echo "== ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
+grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP swept=$LEASE_SWEPT paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC) =="
 cat "$PAUSED_PING"; cat "$REJOIN_PING"
+echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED acl_restored=$ACL_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
+cat "$RESTART_PING" 2>/dev/null
 echo "== revoke (code=$REVOKE_CODE released=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP revoked_log=$DEVICE_REVOKED_LOG heartbeat_ok=$HEARTBEAT_OK rejoin=$REJOIN_COUNT ping_rc=$REVOKED_RC) =="
 cat "$REVOKED_PING"
 echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0
 if grep 'deny-virt-dst' "$NFT" | grep -Eq 'packets [1-9]'; then DENY_HIT=1; fi
+ACL_DENY_HIT=0
+if grep 'acl-deny' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DENY_HIT=1; fi
+ACL_DEFAULT_HIT=0
+if grep 'acl-default' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DEFAULT_HIT=1; fi
 SPOOF_HIT=0
 if grep -q 'drop spoofed source' "$GLOG"; then SPOOF_HIT=1; fi
-echo "== negative checks: deny_hit=$DENY_HIT spoof_hit=$SPOOF_HIT =="
+echo "== negative checks: deny_hit=$DENY_HIT acl_deny=$ACL_DENY_HIT acl_default=$ACL_DEFAULT_HIT spoof_hit=$SPOOF_HIT =="
 
 cleanup
 trap - EXIT
@@ -364,6 +493,11 @@ FAIL=0
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
 [ "$DENY_HIT" -ne 1 ] && FAIL=1
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
+[ "$ACL_CODE" != "200" ] && FAIL=1
+[ "$ACL_RULES" != "3" ] && FAIL=1
+[ "$ACL_APPLIED" -ne 1 ] && FAIL=1
+[ "$ACL_DENY_HIT" -ne 1 ] && FAIL=1
+[ "$ACL_DEFAULT_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
 [ "$PAUSED" -ne 1 ] && FAIL=1
@@ -380,4 +514,11 @@ FAIL=0
 [ "$HEARTBEAT_OK" -ne 1 ] && FAIL=1
 [ "$REJOIN_COUNT" -ne 1 ] && FAIL=1
 [ "$REVOKED_RC" -eq 0 ] && FAIL=1
+if [ "$RESTART_CHECK" = "1" ]; then
+  [ "$RESTORED" -ne 1 ] && FAIL=1
+  [ "$ACL_RESTORED" -ne 1 ] && FAIL=1
+  [ "$SYNC_RESUMED" -ne 1 ] && FAIL=1
+  [ "$HEARTBEAT_RECOVERED" -ne 1 ] && FAIL=1
+  [ "$RESTART_PING_RC" -ne 0 ] && FAIL=1
+fi
 exit "$FAIL"

@@ -32,7 +32,8 @@ func resetPostgresStore(t *testing.T, p *Postgres) {
 			teleporter_networks, teleporter_tokens,
 			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
 			teleporter_users, teleporter_network_members,
-			teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox
+			teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox,
+			teleporter_overlay_state
 			RESTART IDENTITY CASCADE;
 		 UPDATE teleporter_meta SET revision = 0, device_revocation_epoch = 0`); err != nil {
 		t.Fatalf("reset: %v", err)

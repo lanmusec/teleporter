@@ -1,0 +1,376 @@
+package overlayapi
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"sort"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+
+	"github.com/lanmusec/teleporter/center/internal/overlay"
+	protocol "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/overlayacl"
+)
+
+const stateVersion = 1
+
+// State is the persisted overlay control-plane snapshot. It intentionally
+// excludes transport/audit buffers: gateways and clients re-sync, while audit
+// retention is owned by the central audit store.
+type State struct {
+	Version   int            `json:"version"`
+	Revision  uint64         `json:"revision"`
+	Gateways  []GatewayState `json:"gateways"`
+	Clients   []ClientState  `json:"clients"`
+	ACL       []ACLState     `json:"acl,omitempty"`
+	NextACLID uint64         `json:"next_acl_id,omitempty"`
+}
+
+// ACLState is the persisted form of protocol.OverlayAclRule. The network UID is
+// explicit so startup/global rules survive as well.
+type ACLState struct {
+	ID         uint64   `json:"id"`
+	NetworkUID uint64   `json:"network_uid"`
+	DeviceIDs  []uint64 `json:"device_ids,omitempty"`
+	SrcPrefix  string   `json:"src_prefix,omitempty"`
+	DestPrefix string   `json:"dest_prefix"`
+	Protocol   string   `json:"protocol,omitempty"`
+	Ports      string   `json:"ports,omitempty"`
+	Action     string   `json:"action"`
+	Enabled    bool     `json:"enabled"`
+	Revision   uint64   `json:"revision,omitempty"`
+}
+
+type GatewayState struct {
+	NetworkUID     uint64        `json:"network_uid"`
+	PeerID         string        `json:"peer_id"`
+	Region         string        `json:"region,omitempty"`
+	Addrs          []string      `json:"addrs,omitempty"`
+	RelayAddrs     []string      `json:"relay_addrs,omitempty"`
+	OverlayEnabled bool          `json:"overlay_enabled"`
+	ForwardMode    string        `json:"forward_mode,omitempty"`
+	Prefixes       []PrefixState `json:"prefixes"`
+	AllowedTargets []string      `json:"allowed_targets,omitempty"`
+	LastSeenUnix   int64         `json:"last_seen_unix"`
+}
+
+type PrefixState struct {
+	RealPrefix    string `json:"real_prefix"`
+	VirtualPrefix string `json:"virtual_prefix"`
+}
+
+type ClientState struct {
+	DeviceID     uint64   `json:"device_id"`
+	PeerID       string   `json:"peer_id"`
+	VirtualIP    string   `json:"virtual_ip"`
+	Networks     []uint64 `json:"networks"`
+	Platform     string   `json:"platform,omitempty"`
+	AppVersion   string   `json:"app_version,omitempty"`
+	LastGateway  string   `json:"last_gateway,omitempty"`
+	LastRelay    string   `json:"last_relay,omitempty"`
+	LastSeenUnix int64    `json:"last_seen_unix"`
+}
+
+// Snapshot serializes a consistent view of gateways, clients and revision.
+// The caller decides where to persist it and how often.
+func (c *Controller) Snapshot() ([]byte, uint64, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	state := State{Version: stateVersion, Revision: c.revision}
+	networks := make([]uint64, 0, len(c.gateways))
+	for networkUID := range c.gateways {
+		networks = append(networks, networkUID)
+	}
+	sort.Slice(networks, func(i, j int) bool { return networks[i] < networks[j] })
+	for _, networkUID := range networks {
+		gw := c.gateways[networkUID]
+		snapshot := GatewayState{
+			NetworkUID:     gw.networkUID,
+			PeerID:         gw.peerID.String(),
+			Region:         gw.region,
+			Addrs:          append([]string(nil), gw.addrs...),
+			RelayAddrs:     append([]string(nil), gw.relayAddrs...),
+			OverlayEnabled: gw.overlayEnabled,
+			ForwardMode:    gw.forwardMode,
+			LastSeenUnix:   unixOrZero(gw.lastSeen),
+		}
+		for _, real := range sortedReals(gw.prefixes) {
+			snapshot.Prefixes = append(snapshot.Prefixes, PrefixState{
+				RealPrefix:    real.String(),
+				VirtualPrefix: gw.prefixes[real].String(),
+			})
+		}
+		for _, target := range gw.allowedTargets {
+			snapshot.AllowedTargets = append(snapshot.AllowedTargets, target.String())
+		}
+		state.Gateways = append(state.Gateways, snapshot)
+	}
+
+	deviceIDs := make([]uint64, 0, len(c.clients))
+	for deviceID := range c.clients {
+		deviceIDs = append(deviceIDs, deviceID)
+	}
+	sort.Slice(deviceIDs, func(i, j int) bool { return deviceIDs[i] < deviceIDs[j] })
+	for _, deviceID := range deviceIDs {
+		binding := c.clients[deviceID]
+		snapshot := ClientState{
+			DeviceID:     binding.deviceID,
+			PeerID:       binding.peerID.String(),
+			VirtualIP:    binding.virtualIP.String(),
+			Networks:     append([]uint64(nil), binding.networks...),
+			Platform:     binding.platform,
+			AppVersion:   binding.appVersion,
+			LastGateway:  binding.lastGateway.String(),
+			LastRelay:    binding.lastRelay,
+			LastSeenUnix: unixOrZero(binding.lastSeen),
+		}
+		state.Clients = append(state.Clients, snapshot)
+	}
+
+	aclRules := append([]*protocol.OverlayAclRule(nil), c.baseACL...)
+	sort.Slice(aclRules, func(i, j int) bool {
+		if aclRules[i].GetNetworkUid() != aclRules[j].GetNetworkUid() {
+			return aclRules[i].GetNetworkUid() < aclRules[j].GetNetworkUid()
+		}
+		return aclRules[i].GetId() < aclRules[j].GetId()
+	})
+	for _, rule := range aclRules {
+		state.ACL = append(state.ACL, ACLState{
+			ID:         rule.GetId(),
+			NetworkUID: rule.GetNetworkUid(),
+			DeviceIDs:  append([]uint64(nil), rule.GetDeviceIds()...),
+			SrcPrefix:  rule.GetSrcPrefix(),
+			DestPrefix: rule.GetDestPrefix(),
+			Protocol:   rule.GetProtocol(),
+			Ports:      rule.GetPorts(),
+			Action:     rule.GetAction(),
+			Enabled:    rule.GetEnabled(),
+			Revision:   rule.GetRevision(),
+		})
+	}
+	state.NextACLID = c.nextACLID
+
+	data, err := json.MarshalIndent(&state, "", "  ")
+	if err != nil {
+		return nil, 0, fmt.Errorf("overlay state: marshal: %w", err)
+	}
+	return data, c.revision, nil
+}
+
+// Restore rehydrates a controller from Snapshot output. It must run before the
+// controller serves traffic (the maps must be empty); reservations are rolled
+// back if validation fails, so a failed restore leaves the pools unchanged.
+func (c *Controller) Restore(data []byte) error {
+	var state State
+	if err := json.Unmarshal(data, &state); err != nil {
+		return fmt.Errorf("overlay state: %w", err)
+	}
+	if state.Version != stateVersion {
+		return fmt.Errorf("overlay state: unsupported version %d", state.Version)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.gateways) != 0 || len(c.clients) != 0 {
+		return errors.New("overlay state: restore requires an empty controller")
+	}
+
+	gateways := make(map[uint64]*gateway, len(state.Gateways))
+	clients := make(map[uint64]*clientBinding, len(state.Clients))
+	var reservedSegments []netip.Prefix
+	var reservedClients []netip.Addr
+	fail := func(err error) error {
+		for _, segment := range reservedSegments {
+			_ = c.pools.ReleaseNetworkSegment(segment)
+		}
+		for _, addr := range reservedClients {
+			_ = c.pools.ReleaseClient(addr)
+		}
+		return err
+	}
+
+	for i, snapshot := range state.Gateways {
+		if snapshot.NetworkUID == 0 {
+			return fail(fmt.Errorf("overlay state: gateway %d has no network_uid", i+1))
+		}
+		if _, exists := gateways[snapshot.NetworkUID]; exists {
+			return fail(fmt.Errorf("overlay state: duplicate gateway network %d", snapshot.NetworkUID))
+		}
+		peerID, err := peer.Decode(snapshot.PeerID)
+		if err != nil {
+			return fail(fmt.Errorf("overlay state: gateway network %d peer %q: %w",
+				snapshot.NetworkUID, snapshot.PeerID, err))
+		}
+		for _, value := range append(append([]string(nil), snapshot.Addrs...), snapshot.RelayAddrs...) {
+			if _, err := ma.NewMultiaddr(value); err != nil {
+				return fail(fmt.Errorf("overlay state: gateway network %d addr %q: %w",
+					snapshot.NetworkUID, value, err))
+			}
+		}
+		rawReals := make([]string, 0, len(snapshot.Prefixes))
+		virtuals := make(map[netip.Prefix]netip.Prefix, len(snapshot.Prefixes))
+		for _, pair := range snapshot.Prefixes {
+			real, err := netip.ParsePrefix(pair.RealPrefix)
+			if err != nil {
+				return fail(fmt.Errorf("overlay state: gateway network %d real %q: %w",
+					snapshot.NetworkUID, pair.RealPrefix, err))
+			}
+			rawReals = append(rawReals, pair.RealPrefix)
+			virtual, err := netip.ParsePrefix(pair.VirtualPrefix)
+			if err != nil {
+				return fail(fmt.Errorf("overlay state: gateway network %d virtual %q: %w",
+					snapshot.NetworkUID, pair.VirtualPrefix, err))
+			}
+			if !virtual.Addr().Is4() || virtual.Bits() != real.Bits() {
+				return fail(fmt.Errorf("overlay state: network %d mapping %s -> %s has invalid masks",
+					snapshot.NetworkUID, real, virtual))
+			}
+			if _, err := overlay.MapPrefix(real, virtual); err != nil {
+				return fail(fmt.Errorf("overlay state: network %d mapping %s -> %s: %w",
+					snapshot.NetworkUID, real, virtual, err))
+			}
+			if err := c.pools.ReserveNetworkSegment(virtual); err != nil {
+				return fail(fmt.Errorf("overlay state: network %d virtual %s: %w",
+					snapshot.NetworkUID, virtual, err))
+			}
+			reservedSegments = append(reservedSegments, virtual.Masked())
+			virtuals[real.Masked()] = virtual.Masked()
+		}
+		sorted, err := parseRealPrefixes(rawReals)
+		if err != nil {
+			return fail(fmt.Errorf("overlay state: gateway network %d prefixes: %w", snapshot.NetworkUID, err))
+		}
+		allowedTargets, err := parseAllowedTargets(snapshot.AllowedTargets, sorted)
+		if err != nil {
+			return fail(fmt.Errorf("overlay state: gateway network %d allowed targets: %w", snapshot.NetworkUID, err))
+		}
+		forward := snapshot.ForwardMode
+		if forward == "" {
+			forward = "nat"
+		}
+		if forward != "nat" {
+			return fail(fmt.Errorf("overlay state: gateway network %d forward_mode %q", snapshot.NetworkUID, forward))
+		}
+		lastSeen := time.Unix(snapshot.LastSeenUnix, 0)
+		if snapshot.LastSeenUnix <= 0 {
+			lastSeen = c.now()
+		}
+		gateways[snapshot.NetworkUID] = &gateway{
+			networkUID:     snapshot.NetworkUID,
+			peerID:         peerID,
+			region:         snapshot.Region,
+			addrs:          append([]string(nil), snapshot.Addrs...),
+			relayAddrs:     append([]string(nil), snapshot.RelayAddrs...),
+			overlayEnabled: snapshot.OverlayEnabled,
+			forwardMode:    forward,
+			prefixes:       virtuals,
+			allowedTargets: allowedTargets,
+			lastSeen:       lastSeen,
+		}
+	}
+
+	for i, snapshot := range state.Clients {
+		if snapshot.DeviceID == 0 {
+			return fail(fmt.Errorf("overlay state: client %d has no device_id", i+1))
+		}
+		if _, exists := clients[snapshot.DeviceID]; exists {
+			return fail(fmt.Errorf("overlay state: duplicate device %d", snapshot.DeviceID))
+		}
+		peerID, err := peer.Decode(snapshot.PeerID)
+		if err != nil {
+			return fail(fmt.Errorf("overlay state: device %d peer %q: %w",
+				snapshot.DeviceID, snapshot.PeerID, err))
+		}
+		vip, err := netip.ParseAddr(snapshot.VirtualIP)
+		if err != nil || !vip.Is4() {
+			return fail(fmt.Errorf("overlay state: device %d virtual_ip %q", snapshot.DeviceID, snapshot.VirtualIP))
+		}
+		if err := c.pools.ReserveClient(vip); err != nil {
+			return fail(fmt.Errorf("overlay state: device %d virtual_ip %s: %w",
+				snapshot.DeviceID, vip, err))
+		}
+		reservedClients = append(reservedClients, vip.Unmap())
+		lastSeen := time.Unix(snapshot.LastSeenUnix, 0)
+		if snapshot.LastSeenUnix <= 0 {
+			lastSeen = c.now()
+		}
+		binding := &clientBinding{
+			deviceID:   snapshot.DeviceID,
+			peerID:     peerID,
+			virtualIP:  vip.Unmap(),
+			networks:   normalizeNetworks(snapshot.Networks),
+			platform:   snapshot.Platform,
+			appVersion: snapshot.AppVersion,
+			lastRelay:  snapshot.LastRelay,
+			lastSeen:   lastSeen,
+		}
+		if snapshot.LastGateway != "" {
+			gatewayPeer, err := peer.Decode(snapshot.LastGateway)
+			if err != nil {
+				return fail(fmt.Errorf("overlay state: device %d last_gateway %q: %w",
+					snapshot.DeviceID, snapshot.LastGateway, err))
+			}
+			binding.lastGateway = gatewayPeer
+		}
+		clients[snapshot.DeviceID] = binding
+	}
+
+	nextACLID := state.NextACLID
+	if nextACLID == 0 {
+		nextACLID = 1
+	}
+	seenACLIDs := make(map[uint64]struct{}, len(state.ACL))
+	acl := make([]*protocol.OverlayAclRule, 0, len(state.ACL))
+	for i, snapshot := range state.ACL {
+		rule := &protocol.OverlayAclRule{
+			Id:         snapshot.ID,
+			NetworkUid: snapshot.NetworkUID,
+			DeviceIds:  append([]uint64(nil), snapshot.DeviceIDs...),
+			SrcPrefix:  snapshot.SrcPrefix,
+			DestPrefix: snapshot.DestPrefix,
+			Protocol:   snapshot.Protocol,
+			Ports:      snapshot.Ports,
+			Action:     snapshot.Action,
+			Enabled:    snapshot.Enabled,
+			Revision:   snapshot.Revision,
+		}
+		if err := overlayacl.ValidateRule(rule); err != nil {
+			return fail(fmt.Errorf("overlay state: ACL rule %d: %w", i+1, err))
+		}
+		if rule.Id == 0 {
+			rule.Id = nextACLID
+			nextACLID++
+		} else {
+			if _, duplicate := seenACLIDs[rule.Id]; duplicate {
+				return fail(fmt.Errorf("overlay state: duplicate ACL rule id %d", rule.Id))
+			}
+			if rule.Id >= nextACLID {
+				nextACLID = rule.Id + 1
+			}
+		}
+		seenACLIDs[rule.Id] = struct{}{}
+		acl = append(acl, rule)
+	}
+
+	c.gateways = gateways
+	c.clients = clients
+	c.baseACL = acl
+	c.nextACLID = nextACLID
+	c.revision = state.Revision
+	if c.revision == 0 {
+		c.revision = 1
+	}
+	return nil
+}
+
+func unixOrZero(t time.Time) int64 {
+	if t.IsZero() {
+		return 0
+	}
+	return t.Unix()
+}
