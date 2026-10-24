@@ -50,6 +50,7 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={noop}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     expect(screen.getByText('重新登录')).toBeTruthy()
@@ -70,6 +71,7 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={noop}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     expect(screen.getByText('已退出登录，请检查系统代理')).toBeTruthy()
@@ -88,6 +90,7 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={noop}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     expect(screen.getByText('重新绑定设备')).toBeTruthy()
@@ -108,6 +111,7 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={enroll}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     const name = screen.getByDisplayValue('workstation') as HTMLInputElement
@@ -136,10 +140,47 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={noop}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     expect(screen.getByDisplayValue('workstation')).toBeTruthy()
     expect(screen.queryByDisplayValue('旧设备名')).toBeNull()
+  })
+
+  it('keeps typed credentials when the language setting changes', () => {
+    const { rerender } = render(
+      <BindPage
+        identity={null}
+        status={status}
+        settings={settings}
+        encryptionAvailable
+        loggedOut={false}
+        systemProxy={{ desired: false, phase: 'disabled' }}
+        defaultDeviceName="workstation.local"
+        onEnroll={noop}
+        onLogout={noop}
+        onLanguageChange={noop}
+      />,
+    )
+    fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'alice' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'secret' } })
+
+    rerender(
+      <BindPage
+        identity={null}
+        status={status}
+        settings={{ ...settings, language: 'en' }}
+        encryptionAvailable
+        loggedOut={false}
+        systemProxy={{ desired: false, phase: 'disabled' }}
+        defaultDeviceName="workstation.local"
+        onEnroll={noop}
+        onLogout={noop}
+        onLanguageChange={noop}
+      />,
+    )
+    expect(screen.getByDisplayValue('alice')).toBeTruthy()
+    expect(screen.getByDisplayValue('secret')).toBeTruthy()
   })
 
   it('submits the hostname-based name without switching to custom', async () => {
@@ -155,6 +196,7 @@ describe('BindPage', () => {
         defaultDeviceName="workstation.local"
         onEnroll={enroll}
         onLogout={noop}
+        onLanguageChange={noop}
       />,
     )
     fireEvent.change(screen.getByLabelText('用户名'), { target: { value: 'alice' } })

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Form, Input, Popconfirm, message } from 'antd'
+import { Alert, Button, Form, Input, Popconfirm, Select, message } from 'antd'
 import {
   ApiOutlined,
   KeyOutlined,
@@ -8,11 +8,13 @@ import {
   SafetyCertificateOutlined,
 } from '@ant-design/icons'
 import { Brand } from '../components'
+import { useI18n } from '../i18n'
 import {
   MAX_DEVICE_NAME_CHARS,
   deviceNameError,
   suggestedDeviceName,
 } from '../../../src/shared/device-name'
+import { LANGUAGES, type Language, type Translator } from '../../../src/shared/i18n'
 import type {
   AppSettings,
   EnrollInput,
@@ -31,6 +33,7 @@ interface Props {
   defaultDeviceName: string
   onEnroll: (input: EnrollInput) => Promise<void>
   onLogout: () => Promise<void>
+  onLanguageChange: (language: Language) => Promise<void>
 }
 
 interface Fields {
@@ -50,7 +53,9 @@ export default function BindPage({
   defaultDeviceName,
   onEnroll,
   onLogout,
+  onLanguageChange,
 }: Props) {
+  const { t, language } = useI18n()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
@@ -59,21 +64,31 @@ export default function BindPage({
   const suggested = suggestedDeviceName(identity?.deviceName, defaultDeviceName)
   const proxyWarning =
     systemProxy.phase === 'error' || systemProxy.phase === 'conflict'
-      ? systemProxy.message ?? (systemProxy.phase === 'conflict' ? '系统代理存在冲突' : '系统代理恢复失败')
+      ? systemProxy.message ??
+        (systemProxy.phase === 'conflict'
+          ? t('bind.proxyConflictFallback')
+          : t('bind.proxyRestoreFallback'))
       : ''
-  const title = rebind ? '重新绑定设备' : loggedOut ? '重新登录' : '绑定本机设备'
-  const subtitle = rebind
-    ? '当前凭据不可用或需要更换账号，重新绑定会生成新的设备密钥。'
+  const title = rebind
+    ? t('bind.titleRebind')
     : loggedOut
-      ? '请输入账号密码重新登录；本次登录会生成本机新的设备身份。'
-      : '密码只用于这一次绑定；随后设备以本机密钥认证。'
-  const notice = buildNotice({
-    encryptionAvailable,
-    err,
-    lastError: status.last_error,
-    loggedOut: loggedOut && !rebind,
-    proxyWarning,
-  })
+      ? t('bind.titleRelogin')
+      : t('bind.titleBind')
+  const subtitle = rebind
+    ? t('bind.subtitleRebind')
+    : loggedOut
+      ? t('bind.subtitleRelogin')
+      : t('bind.subtitleBind')
+  const notice = buildNotice(
+    {
+      encryptionAvailable,
+      err,
+      lastError: status.last_error,
+      loggedOut: loggedOut && !rebind,
+      proxyWarning,
+    },
+    t,
+  )
 
   useEffect(() => {
     form.setFieldsValue({
@@ -82,7 +97,8 @@ export default function BindPage({
       password: '',
       deviceName: suggested,
     })
-  }, [form, identity, settings, suggested])
+    // 只随身份/中心地址/默认设备名重置；切换语言不应清空已输入的用户名和密码。
+  }, [form, identity, settings.center, suggested])
 
   const toggleCustomName = () => {
     if (customName) form.setFieldValue('deviceName', suggested)
@@ -100,11 +116,19 @@ export default function BindPage({
         password: v.password,
         deviceName: v.deviceName.trim(),
       })
-      message.success('设备已绑定，代理已启动')
+      message.success(t('bind.success'))
     } catch (e) {
       setErr((e as Error).message)
     } finally {
       setBusy(false)
+    }
+  }
+
+  const changeLanguage = async (value: Language) => {
+    try {
+      await onLanguageChange(value)
+    } catch (e) {
+      message.error((e as Error).message)
     }
   }
 
@@ -129,32 +153,32 @@ export default function BindPage({
           <div className="login-brand__intro">
             <div className="eyebrow">Secure access fabric</div>
             <h1>
-              把远端网络，
+              {t('bind.brandHeadline1')}
               <br />
-              收进一束信号。
+              {t('bind.brandHeadline2')}
             </h1>
-            <p>账号只用于首次绑定，设备密钥负责之后每一次连接。</p>
+            <p>{t('bind.brandIntro')}</p>
           </div>
           <ol className="login-steps">
             <li>
               <span className="login-steps__no">01</span>
               <div className="login-steps__body">
-                <strong>账号绑定</strong>
-                <small>密码仅使用一次</small>
+                <strong>{t('bind.step1Title')}</strong>
+                <small>{t('bind.step1Hint')}</small>
               </div>
             </li>
             <li>
               <span className="login-steps__no">02</span>
               <div className="login-steps__body">
-                <strong>密钥续签</strong>
-                <small>Ed25519 设备凭据</small>
+                <strong>{t('bind.step2Title')}</strong>
+                <small>{t('bind.step2Hint')}</small>
               </div>
             </li>
             <li>
               <span className="login-steps__no">03</span>
               <div className="login-steps__body">
-                <strong>代理访问</strong>
-                <small>网络 ACL 逐条授权</small>
+                <strong>{t('bind.step3Title')}</strong>
+                <small>{t('bind.step3Hint')}</small>
               </div>
             </li>
           </ol>
@@ -169,9 +193,7 @@ export default function BindPage({
               <LockOutlined /> 127.0.0.1
             </span>
           </div>
-          <p className="login-brand__limit">
-            v1 仅支持代理感知应用；RDP、SMB、VNC、SSH 等将在 v2 通过端口转发支持。
-          </p>
+          <p className="login-brand__limit">{t('bind.brandLimit')}</p>
         </aside>
 
         <section className="login-main">
@@ -181,7 +203,17 @@ export default function BindPage({
               <h2>{title}</h2>
               <p>{subtitle}</p>
             </div>
-            <span className="login-counter">01 / 01</span>
+            <div className="login-head__tools">
+              <Select
+                className="login-language"
+                size="small"
+                value={language}
+                aria-label={t('settings.language')}
+                options={LANGUAGES.map((item) => ({ value: item.value, label: item.label }))}
+                onChange={(value) => void changeLanguage(value)}
+              />
+              <span className="login-counter">01 / 01</span>
+            </div>
           </header>
 
           {notice && (
@@ -196,27 +228,35 @@ export default function BindPage({
 
           <Form form={form} layout="vertical" requiredMark={false} size="large" className="login-form">
             <Form.Item
-              label="中心接入点"
+              label={t('bind.center')}
               name="center"
-              rules={[{ required: true, message: '请输入 tcenter multiaddr' }]}
-              extra="形如 /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3Koo…"
+              rules={[{ required: true, message: t('bind.centerRequired') }]}
+              extra={t('bind.centerExtra')}
             >
               <Input prefix={<ApiOutlined />} placeholder="/ip4/…/udp/4001/quic-v1/p2p/…" className="mono" />
             </Form.Item>
             <div className="form-row">
-              <Form.Item label="用户名" name="username" rules={[{ required: true, message: '请输入用户名' }]}>
+              <Form.Item
+                label={t('bind.username')}
+                name="username"
+                rules={[{ required: true, message: t('bind.usernameRequired') }]}
+              >
                 <Input autoComplete="username" />
               </Form.Item>
-              <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
+              <Form.Item
+                label={t('bind.password')}
+                name="password"
+                rules={[{ required: true, message: t('bind.passwordRequired') }]}
+              >
                 <Input.Password prefix={<KeyOutlined />} autoComplete="current-password" />
               </Form.Item>
             </div>
             <Form.Item
               label={
                 <span className="device-name-label">
-                  设备名
+                  {t('bind.deviceName')}
                   <Button type="link" size="small" onClick={toggleCustomName}>
-                    {customName ? '使用默认' : '自定义'}
+                    {customName ? t('bind.useDefault') : t('bind.custom')}
                   </Button>
                 </span>
               }
@@ -224,15 +264,13 @@ export default function BindPage({
               rules={[
                 {
                   validator: (_, value) => {
-                    const error = deviceNameError(String(value ?? ''))
+                    const error = deviceNameError(String(value ?? ''), language)
                     return error ? Promise.reject(new Error(error)) : Promise.resolve()
                   },
                 },
               ]}
               extra={
-                rebind
-                  ? '重新绑定会沿用当前设备名；也可以自定义。'
-                  : '默认使用本机主机名；可在绑定前自定义，绑定后不可在客户端修改。'
+                rebind ? t('bind.deviceNameExtraRebind') : t('bind.deviceNameExtra')
               }
             >
               <Input
@@ -250,30 +288,34 @@ export default function BindPage({
               disabled={!encryptionAvailable}
               onClick={() => void submit()}
             >
-              {rebind ? '重新绑定并连接' : loggedOut ? '登录并连接' : '绑定并连接'}
+              {rebind
+                ? t('bind.submitRebind')
+                : loggedOut
+                  ? t('bind.submitLogin')
+                  : t('bind.submitBind')}
             </Button>
           </Form>
 
           {rebind && (
             <div className="login-account">
-              <span className="kicker">已绑定：{identity?.deviceName}</span>
+              <span className="kicker">
+                {t('bind.boundAs', { name: identity?.deviceName ?? '' })}
+              </span>
               <Popconfirm
-                title="退出登录？"
-                description="将断开代理连接、关闭系统代理，并从本机删除当前设备密钥与凭据。"
-                okText="退出登录"
-                cancelText="取消"
+                title={t('bind.logoutTitle')}
+                description={t('bind.logoutBody')}
+                okText={t('bind.logout')}
+                cancelText={t('bind.cancel')}
                 onConfirm={() => void clear()}
               >
                 <Button size="small" danger icon={<LogoutOutlined />} loading={busy}>
-                  退出登录
+                  {t('bind.logout')}
                 </Button>
               </Popconfirm>
             </div>
           )}
 
-          <p className="login-hint">
-            绑定后设备名不可在客户端修改；设备吊销请由中心管理员在控制台操作。
-          </p>
+          <p className="login-hint">{t('bind.hint')}</p>
         </section>
       </section>
     </div>
@@ -286,18 +328,21 @@ interface Notice {
   description?: string
 }
 
-function buildNotice(input: {
-  encryptionAvailable: boolean
-  err: string
-  lastError?: string
-  loggedOut: boolean
-  proxyWarning: string
-}): Notice | null {
+function buildNotice(
+  input: {
+    encryptionAvailable: boolean
+    err: string
+    lastError?: string
+    loggedOut: boolean
+    proxyWarning: string
+  },
+  t: Translator,
+): Notice | null {
   if (!input.encryptionAvailable) {
     return {
       type: 'error',
-      message: '系统安全存储不可用',
-      description: '无法通过 safeStorage 保存设备密钥，请确认系统密钥环（Keychain / DPAPI / Secret Service）可用后重试。',
+      message: t('bind.storageMissingTitle'),
+      description: t('bind.storageMissingBody'),
     }
   }
   if (input.err) return { type: 'error', message: input.err }
@@ -306,13 +351,13 @@ function buildNotice(input: {
     return input.proxyWarning
       ? {
           type: 'warning',
-          message: '已退出登录，请检查系统代理',
-          description: `本机设备密钥与凭据已清除，但系统代理可能未恢复：${input.proxyWarning}`,
+          message: t('bind.loggedOutProxyTitle'),
+          description: t('bind.loggedOutProxyBody', { detail: input.proxyWarning }),
         }
       : {
           type: 'success',
-          message: '已退出登录',
-          description: '本机设备密钥与凭据已清除，系统代理已关闭。请重新登录。',
+          message: t('bind.loggedOutTitle'),
+          description: t('bind.loggedOutBody'),
         }
   }
   return null

@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { Alert, Button, Form, Input, Popconfirm, Select, Switch, message } from 'antd'
 import { PageHeader } from '../components'
 import { shortID } from '../format'
+import { useI18n } from '../i18n'
+import { LANGUAGES, translate, type Language } from '../../../src/shared/i18n'
+import { systemProxyStatusText } from '../../../src/shared/system-proxy'
 import type {
   AppSettings,
   EngineStatus,
@@ -22,6 +25,7 @@ interface Props {
 }
 
 interface Fields {
+  language: Language
   center: string
   socksListen: string
   httpListen: string
@@ -42,6 +46,7 @@ export default function SettingsPage({
   onSetSystemProxy,
   onUninstallSystemProxy,
 }: Props) {
+  const { t, language } = useI18n()
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [proxyBusy, setProxyBusy] = useState(false)
@@ -49,6 +54,7 @@ export default function SettingsPage({
 
   useEffect(() => {
     form.setFieldsValue({
+      language: settings.language,
       center: settings.center,
       socksListen: settings.socksListen,
       httpListen: settings.httpListen,
@@ -65,6 +71,7 @@ export default function SettingsPage({
     setErr('')
     try {
       await onSave({
+        language: v.language,
         center: v.center.trim(),
         socksListen: v.socksListen.trim(),
         httpListen: v.httpListen.trim(),
@@ -73,7 +80,7 @@ export default function SettingsPage({
         autoStart: v.autoStart,
         closeToTray: v.closeToTray,
       })
-      message.success('设置已保存')
+      message.success(translate(v.language, 'settings.saved'))
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -98,7 +105,7 @@ export default function SettingsPage({
     setErr('')
     try {
       const state = await onUninstallSystemProxy()
-      message.success(state.message || '系统代理组件已移除')
+      message.success(state.message || t('settings.removeSuccess'))
     } catch (e) {
       setErr((e as Error).message)
     } finally {
@@ -122,134 +129,163 @@ export default function SettingsPage({
     <div className="page">
       <PageHeader
         eyebrow="Preferences"
-        title="设置"
-        description="本地代理端口与首选网关变更会自动重启 engine；中心地址变更后需要退出登录并重新绑定设备。"
+        title={t('settings.title')}
+        description={t('settings.description')}
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" requiredMark={false} className="settings-form">
         <section className="panel">
+          <div className="eyebrow">Interface</div>
+          <h2>{t('settings.languageTitle')}</h2>
+          <Form.Item
+            label={t('settings.language')}
+            name="language"
+            rules={[{ required: true, message: t('settings.languageRequired') }]}
+            extra={t('settings.languageExtra')}
+          >
+            <Select
+              options={LANGUAGES.map((item) => ({
+                value: item.value,
+                label: item.label,
+              }))}
+            />
+          </Form.Item>
+        </section>
+        <section className="panel">
           <div className="eyebrow">Binding</div>
-          <h2>中心与设备</h2>
-          <Form.Item label="中心接入点" name="center" rules={[{ required: true, message: '请输入中心 multiaddr' }]}>
+          <h2>{t('settings.bindingTitle')}</h2>
+          <Form.Item
+            label={t('settings.center')}
+            name="center"
+            rules={[{ required: true, message: t('settings.centerRequired') }]}
+          >
             <Input className="mono" />
           </Form.Item>
-          <Form.Item
-            label="设备名"
-            extra="设备名在绑定时确定，客户端不可修改；如需更换，请退出登录后重新绑定。"
-          >
+          <Form.Item label={t('settings.deviceName')} extra={t('settings.deviceNameExtra')}>
             <Input className="device-name-input is-locked" value={identity.deviceName} readOnly />
           </Form.Item>
-          <p className="kicker">修改中心地址后，请退出登录并重新绑定设备。</p>
+          <p className="kicker">{t('settings.centerChangeHint')}</p>
         </section>
         <section className="panel">
           <div className="eyebrow">Proxy</div>
-          <h2>本地代理</h2>
+          <h2>{t('settings.proxyTitle')}</h2>
           <Form.Item
-            label="SOCKS5 监听地址"
+            label={t('settings.socksListen')}
             name="socksListen"
             rules={[
-              { required: true, message: '请输入监听地址' },
-              { pattern: /^(127\.0\.0\.1|\[::1\]):\d{1,5}$/, message: '必须绑定 127.0.0.1 或 [::1]' },
+              { required: true, message: t('settings.listenRequired') },
+              { pattern: /^(127\.0\.0\.1|\[::1\]):\d{1,5}$/, message: t('settings.listenPattern') },
             ]}
-            extra="默认 127.0.0.1:1080；重启 engine 后生效。"
+            extra={t('settings.socksExtra')}
           >
             <Input className="mono" />
           </Form.Item>
           <Form.Item
-            label="HTTP 监听地址"
+            label={t('settings.httpListen')}
             name="httpListen"
             rules={[
-              { required: true, message: '请输入监听地址' },
-              { pattern: /^(127\.0\.0\.1|\[::1\]):\d{1,5}$/, message: '必须绑定 127.0.0.1 或 [::1]' },
+              { required: true, message: t('settings.listenRequired') },
+              { pattern: /^(127\.0\.0\.1|\[::1\]):\d{1,5}$/, message: t('settings.listenPattern') },
             ]}
-            extra="默认 127.0.0.1:1081；支持普通 HTTP 与 CONNECT，系统代理的 HTTP/HTTPS 指向此端口。"
+            extra={t('settings.httpExtra')}
           >
             <Input className="mono" />
           </Form.Item>
-          <Form.Item label="UDP ASSOCIATE" name="udpEnabled" valuePropName="checked" extra="关闭后本地 SOCKS5 拒绝 UDP ASSOCIATE；重启 engine 生效。">
-            <Switch checkedChildren="启用" unCheckedChildren="关闭" />
+          <Form.Item
+            label={t('settings.udp')}
+            name="udpEnabled"
+            valuePropName="checked"
+            extra={t('settings.udpExtra')}
+          >
+            <Switch
+              checkedChildren={t('settings.enabled')}
+              unCheckedChildren={t('settings.disabled')}
+            />
           </Form.Item>
-          <Form.Item label="首选网关（域名目标/默认出口）" name="preferredGateway">
+          <Form.Item label={t('settings.preferredGateway')} name="preferredGateway">
             <Select
               allowClear
-              placeholder="自动选择"
+              placeholder={t('settings.autoSelect')}
               options={gateways.map((g) => ({
                 value: g.peer_id,
-                label: `${shortID(g.peer_id, 16)}${g.latency_ms ? ` · ${g.latency_ms}ms` : ''} · ${(g.egress_cidrs ?? []).join(', ') || '无出口声明'}`,
+                label: `${shortID(g.peer_id, 16)}${g.latency_ms ? ` · ${g.latency_ms}ms` : ''} · ${(g.egress_cidrs ?? []).join(', ') || t('settings.noEgress')}`,
               }))}
             />
           </Form.Item>
         </section>
         <section className="panel">
           <div className="eyebrow">System proxy</div>
-          <h2>系统代理</h2>
+          <h2>{t('settings.systemProxyTitle')}</h2>
           <div className="settings-row">
             <div>
-              <div className="settings-row__label">一键设置系统代理</div>
-              <div className="kicker">
-                HTTP/HTTPS 指向本地 HTTP 代理，SOCKS 指向本地 SOCKS5；仅 engine 在线时生效。
-              </div>
+              <div className="settings-row__label">{t('settings.oneClickProxy')}</div>
+              <div className="kicker">{t('settings.oneClickProxyHint')}</div>
             </div>
             <Switch
               checked={systemProxy.desired}
               loading={proxyTransient || proxyBusy}
               disabled={proxyToggleDisabled}
-              checkedChildren="开启"
-              unCheckedChildren="关闭"
+              checkedChildren={t('settings.on')}
+              unCheckedChildren={t('settings.off')}
               onChange={(checked) => void toggleProxy(checked)}
             />
           </div>
           <div className="settings-proxy-status">
             <span className={`status-pill is-${phaseTone(systemProxy.phase)}`}>
               <span className="status-pill__dot" />
-              {phaseLabel(systemProxy)}
+              {systemProxyStatusText(systemProxy, language)}
             </span>
             {systemProxy.message && <span className="kicker">{systemProxy.message}</span>}
-            {systemProxy.helperVersion && <span className="kicker">组件 {systemProxy.helperVersion}</span>}
+            {systemProxy.helperVersion && (
+              <span className="kicker">
+                {t('settings.componentVersion', { version: systemProxy.helperVersion })}
+              </span>
+            )}
           </div>
           {systemProxy.phase === 'conflict' && (
             <Alert
               type="warning"
               showIcon
               style={{ marginTop: 12 }}
-              message="检测到其他程序修改了代理设置"
-              description="已保留用户修改，不会覆盖。请在关闭相关软件后再次切换开关以重试恢复。"
+              message={t('settings.conflictTitle')}
+              description={t('settings.conflictBody')}
             />
           )}
           <div className="notice" style={{ marginTop: 14 }}>
-            <span>行为说明</span>
-            <p>
-              首次开启会安装常驻系统代理组件（macOS 需要一次管理员授权）。退出、断线、锁屏、休眠或更新时自动恢复原有设置；
-              重新在线后按偏好自动重开。仅影响读取系统代理的应用，curl/git、未启用系统代理的 Firefox 与 UDP 不在范围内。
-            </p>
+            <span>{t('settings.behaviorTitle')}</span>
+            <p>{t('settings.behaviorBody')}</p>
           </div>
           <div className="settings-helper-actions">
             <Popconfirm
-              title="移除系统代理组件"
-              description="会先恢复系统代理设置并停止常驻组件；下次开启时会重新安装。确定继续？"
-              okText="移除"
-              cancelText="取消"
+              title={t('settings.removeTitle')}
+              description={t('settings.removeBody')}
+              okText={t('settings.removeOk')}
+              cancelText={t('account.cancel')}
               onConfirm={() => void removeHelper()}
             >
               <Button danger size="small" disabled={!canUninstall} loading={proxyBusy}>
-                移除系统代理组件
+                {t('settings.removeHelper')}
               </Button>
             </Popconfirm>
           </div>
         </section>
         <section className="panel">
           <div className="eyebrow">Lifecycle</div>
-          <h2>启动与窗口</h2>
-          <Form.Item label="开机自启动" name="autoStart" valuePropName="checked">
-            <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+          <h2>{t('settings.lifecycleTitle')}</h2>
+          <Form.Item label={t('settings.autoStart')} name="autoStart" valuePropName="checked">
+            <Switch checkedChildren={t('settings.on')} unCheckedChildren={t('settings.off')} />
           </Form.Item>
-          <Form.Item label="关闭窗口时收起到托盘" name="closeToTray" valuePropName="checked">
-            <Switch checkedChildren="收起" unCheckedChildren="退出" />
+          <Form.Item
+            label={t('settings.closeToTray')}
+            name="closeToTray"
+            valuePropName="checked"
+          >
+            <Switch checkedChildren={t('settings.collapse')} unCheckedChildren={t('settings.quit')} />
           </Form.Item>
         </section>
         <div className="settings-actions">
           <Button type="primary" loading={busy} onClick={() => void save()}>
-            保存设置
+            {t('settings.save')}
           </Button>
           <span className="kicker">
             tporter {version} · {platform}
@@ -258,29 +294,6 @@ export default function SettingsPage({
       </Form>
     </div>
   )
-}
-
-function phaseLabel(state: SystemProxyState): string {
-  switch (state.phase) {
-    case 'active':
-      return '系统代理已开启'
-    case 'installing':
-      return '安装组件中'
-    case 'enabling':
-      return '开启中'
-    case 'restoring':
-      return '恢复中'
-    case 'pending':
-      return state.desired ? '待连接' : '已关闭'
-    case 'conflict':
-      return '存在冲突'
-    case 'error':
-      return '异常'
-    case 'unsupported':
-      return '当前平台不支持'
-    default:
-      return '已关闭'
-  }
 }
 
 function phaseTone(phase: SystemProxyState['phase']): string {

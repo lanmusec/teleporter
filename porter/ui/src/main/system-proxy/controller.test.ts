@@ -262,7 +262,7 @@ describe('system proxy controller', () => {
     await harness.controller.init()
     expect(harness.controller.getState().phase).toBe('active')
 
-    const suspended = await harness.controller.suspend('屏幕已锁定')
+    const suspended = await harness.controller.suspend('screenLocked')
     expect(suspended.phase).toBe('pending')
     expect(harness.helper.restores).toBe(1)
 
@@ -310,6 +310,19 @@ describe('system proxy controller', () => {
     expect(state.desired).toBe(true)
     expect(state.message).toContain('Web Proxy')
     expect(harness.helper.applied).toHaveLength(0)
+  })
+
+  it('re-renders the current message when the language changes', async () => {
+    const harness = makeHarness({ systemProxyEnabled: true })
+    harness.setEngine({ ...onlineStatus, http_addr: '[::1]:1081' })
+    await harness.controller.init()
+    expect(harness.controller.getState().message).toContain('IPv4')
+
+    const emitted = harness.states.length
+    harness.controller.setLanguage('en')
+    const state = harness.controller.getState()
+    expect(state.message).toContain('IPv4 loopback')
+    expect(harness.states.length).toBe(emitted + 1)
   })
 
   it('rejects non-IPv4 loopback listeners when enabling', async () => {

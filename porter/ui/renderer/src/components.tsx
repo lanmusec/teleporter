@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 import { Tag } from 'antd'
 import type { EngineState } from '../../src/shared/types'
+import type { MessageKey } from '../../src/shared/i18n'
 import { shortID } from './format'
+import { useI18n } from './i18n'
 
 export function Brand({ compact = false }: { compact?: boolean }) {
   return (
@@ -33,8 +35,9 @@ export function Brand({ compact = false }: { compact?: boolean }) {
 }
 
 export function SignalArt() {
+  const { t } = useI18n()
   return (
-    <svg className="signal-art" viewBox="0 0 520 360" role="img" aria-label="信号拓扑示意图">
+    <svg className="signal-art" viewBox="0 0 520 360" role="img" aria-label={t('components.signalAria')}>
       <defs>
         <linearGradient id="glow" x1="0" x2="1">
           <stop offset="0" stopColor="#0B6B5F" stopOpacity="0.16" />
@@ -85,17 +88,18 @@ export function PageHeader({
   )
 }
 
-const stateLabels: Record<EngineState, string> = {
-  locked: '未连接',
-  enrolling: '绑定中',
-  connecting: '连接中',
-  online: '已连接',
-  unauthorized: '需重新绑定',
-  error: '异常',
-  stopped: '已停止',
+const stateKeys: Record<EngineState, MessageKey> = {
+  locked: 'state.locked',
+  enrolling: 'state.enrolling',
+  connecting: 'state.connecting',
+  online: 'state.online',
+  unauthorized: 'state.unauthorized',
+  error: 'state.error',
+  stopped: 'state.stopped',
 }
 
 export function StatusPill({ state }: { state: EngineState }) {
+  const { t } = useI18n()
   const tone =
     state === 'online'
       ? 'ok'
@@ -107,7 +111,7 @@ export function StatusPill({ state }: { state: EngineState }) {
   return (
     <span className={`status-pill is-${tone}`}>
       <span className="status-pill__dot" />
-      {stateLabels[state] ?? state}
+      {stateKeys[state] ? t(stateKeys[state]) : state}
     </span>
   )
 }
@@ -125,13 +129,15 @@ export function CopyValue({
   label?: string
   display?: string
 }) {
+  const { t } = useI18n()
   const copy = async () => {
     await window.teleporter.copyText(value)
   }
+  const labelText = label ?? t('common.copy')
   return (
-    <button type="button" className="copy-value" onClick={() => void copy()} title="复制">
+    <button type="button" className="copy-value" onClick={() => void copy()} title={labelText}>
       <span className="mono">{display ?? (value || '—')}</span>
-      <span className="copy-value__hint">{label ?? '复制'}</span>
+      <span className="copy-value__hint">{labelText}</span>
     </button>
   )
 }

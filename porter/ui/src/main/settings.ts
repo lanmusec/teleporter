@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { DEFAULT_SETTINGS } from '../shared/defaults'
+import { normalizeLanguage } from '../shared/i18n'
 import type { AppSettings } from '../shared/types'
 
 export class SettingsStore {
@@ -9,7 +10,7 @@ export class SettingsStore {
   load(): AppSettings {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AppSettings>
-      return { ...DEFAULT_SETTINGS, ...raw }
+      return { ...DEFAULT_SETTINGS, ...raw, language: normalizeLanguage(raw.language) }
     } catch {
       return { ...DEFAULT_SETTINGS }
     }

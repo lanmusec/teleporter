@@ -1,3 +1,5 @@
+import type { Language } from './i18n'
+
 export type EngineState =
   | 'locked'
   | 'enrolling'
@@ -40,6 +42,8 @@ export interface EngineStatus {
 }
 
 export interface AppSettings {
+  /** 客户端界面语言；托盘和主进程提示同步使用。 */
+  language: Language
   center: string
   deviceName: string
   socksListen: string

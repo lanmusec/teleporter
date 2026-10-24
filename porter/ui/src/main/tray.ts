@@ -3,12 +3,31 @@ import { app, clipboard, Menu, nativeImage, Tray } from 'electron'
 import type { EngineManager } from './engine-manager'
 import type { SystemProxyController } from './system-proxy/controller'
 import { systemProxyStatusText } from '../shared/system-proxy'
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguage,
+  translate,
+  type Language,
+  type MessageKey,
+  type MessageParams,
+} from '../shared/i18n'
 import type { EngineStatus, SystemProxyState } from '../shared/types'
+
+const STATE_KEYS: Record<EngineStatus['state'], MessageKey> = {
+  locked: 'state.locked',
+  enrolling: 'state.enrolling',
+  connecting: 'state.connecting',
+  online: 'state.online',
+  unauthorized: 'state.unauthorized',
+  error: 'state.error',
+  stopped: 'state.stopped',
+}
 
 export class TrayController {
   private tray: Tray | null = null
   private status: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
   private systemProxy: SystemProxyState = { desired: false, phase: 'disabled' }
+  private language: Language = DEFAULT_LANGUAGE
 
   constructor(
     private readonly manager: EngineManager,
@@ -16,6 +35,11 @@ export class TrayController {
     private readonly showWindow: () => void,
     private readonly quit: () => void,
   ) {}
+
+  setLanguage(language: Language): void {
+    this.language = normalizeLanguage(language)
+    this.rebuild()
+  }
 
   create(): void {
     const iconName = process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'
@@ -39,12 +63,16 @@ export class TrayController {
     this.rebuild()
   }
 
+  private text(key: MessageKey, params?: MessageParams): string {
+    return translate(this.language, key, params)
+  }
+
   private rebuild(): void {
     if (!this.tray) return
     const { status, systemProxy } = this
-    const stateLabel = stateText(status.state)
+    const stateLabel = this.text(STATE_KEYS[status.state] ?? 'state.locked')
     const online = status.state === 'online'
-    const socks = status.socks_addr || '未启动'
+    const socks = status.socks_addr || this.text('tray.notStarted')
     const http = status.http_addr || ''
     this.tray.setToolTip(
       `tporter · ${stateLabel}${online ? ` · SOCKS ${socks}` : ''}${online && http ? ` · HTTP ${http}` : ''}`,
@@ -54,11 +82,15 @@ export class TrayController {
       !busy && systemProxy.phase !== 'unsupported' && (online || systemProxy.phase === 'active')
     this.tray.setContextMenu(
       Menu.buildFromTemplate([
-        { label: `状态：${stateLabel}`, enabled: false },
-        { label: `SOCKS5：${socks}`, enabled: false },
-        ...(online && http ? [{ label: `HTTP：${http}`, enabled: false }] : []),
+        { label: this.text('tray.status', { state: stateLabel }), enabled: false },
+        { label: this.text('tray.socks', { addr: socks }), enabled: false },
+        ...(online && http
+          ? [{ label: this.text('tray.http', { addr: http }), enabled: false }]
+          : []),
         {
-          label: `系统代理：${systemProxyStatusText(systemProxy)}`,
+          label: this.text('tray.systemProxy', {
+            state: systemProxyStatusText(systemProxy, this.language),
+          }),
           enabled: canToggle,
           click: () => {
             void this.proxy.setDesired(!systemProxy.desired).catch(() => undefined)
@@ -66,28 +98,28 @@ export class TrayController {
         },
         { type: 'separator' },
         {
-          label: '打开主窗口',
+          label: this.text('tray.openWindow'),
           click: () => this.showWindow(),
         },
         {
-          label: online ? '断开连接' : '连接',
+          label: online ? this.text('tray.disconnect') : this.text('tray.connect'),
           click: () => {
             void (online ? this.manager.lock() : this.manager.unlock()).catch(() => undefined)
           },
           enabled: online || this.manager.identity() !== null,
         },
         {
-          label: '复制 SOCKS5 地址',
+          label: this.text('tray.copySocks'),
           enabled: online,
           click: () => clipboard.writeText(socks),
         },
         {
-          label: '复制 HTTP 地址',
+          label: this.text('tray.copyHttp'),
           enabled: online && Boolean(http),
           click: () => clipboard.writeText(http),
         },
         { type: 'separator' },
-        { label: '退出 tporter', click: () => this.quit() },
+        { label: this.text('tray.quit'), click: () => this.quit() },
       ]),
     )
   }
@@ -95,23 +127,5 @@ export class TrayController {
   destroy(): void {
     this.tray?.destroy()
     this.tray = null
-  }
-}
-
-function stateText(state: EngineStatus['state']): string {
-  switch (state) {
-    case 'online':
-      return '已连接'
-    case 'connecting':
-    case 'enrolling':
-      return '连接中'
-    case 'unauthorized':
-      return '需要重新绑定'
-    case 'error':
-      return '异常'
-    case 'stopped':
-      return '已停止'
-    default:
-      return '未连接'
   }
 }

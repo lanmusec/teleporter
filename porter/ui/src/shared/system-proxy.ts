@@ -1,25 +1,26 @@
+import { translate, type Language } from './i18n'
 import type { SystemProxyState } from './types'
 
 /** 托盘/概览共用的系统代理状态文案。 */
-export function systemProxyStatusText(state: SystemProxyState): string {
+export function systemProxyStatusText(state: SystemProxyState, language: Language = 'zh-CN'): string {
   switch (state.phase) {
     case 'active':
-      return '已开启'
+      return translate(language, 'proxyPhase.active')
     case 'installing':
-      return '安装组件中'
+      return translate(language, 'proxyPhase.installing')
     case 'enabling':
-      return '开启中'
+      return translate(language, 'proxyPhase.enabling')
     case 'restoring':
-      return '恢复中'
+      return translate(language, 'proxyPhase.restoring')
     case 'pending':
-      return state.desired ? '待连接' : '已关闭'
+      return translate(language, state.desired ? 'proxyPhase.pending' : 'proxyPhase.disabled')
     case 'conflict':
-      return '存在冲突'
+      return translate(language, 'proxyPhase.conflict')
     case 'error':
-      return '异常'
+      return translate(language, 'proxyPhase.error')
     case 'unsupported':
-      return '不支持'
+      return translate(language, 'proxyPhase.unsupported')
     default:
-      return '已关闭'
+      return translate(language, 'proxyPhase.disabled')
   }
 }

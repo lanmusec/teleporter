@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons'
 import { CopyValue, PageHeader, StatusPill } from '../components'
 import { expiry, remainingUntil, shortID } from '../format'
+import { useI18n } from '../i18n'
 import type { EngineStatus, IdentitySummary } from '../../../src/shared/types'
 
 interface Props {
@@ -18,12 +19,13 @@ interface Props {
 }
 
 export default function DevicePage({ identity, status, onRefresh }: Props) {
+  const { t, language } = useI18n()
   const [busy, setBusy] = useState(false)
   const refresh = async () => {
     setBusy(true)
     try {
       await onRefresh()
-      message.success('凭据已刷新')
+      message.success(t('device.refreshed'))
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -41,54 +43,60 @@ export default function DevicePage({ identity, status, onRefresh }: Props) {
         .slice(0, 2)
         .map((n) => n.name || n.id)
         .join(' · ')
-    : '暂无网络授权'
+    : t('device.noNetworkAccess')
 
   return (
     <div className="page page--device">
       <PageHeader
         eyebrow="This device"
-        title="本机设备"
-        description="设备身份独立于账号；同一账号可绑定多台设备并分别吊销。"
+        title={t('device.title')}
+        description={t('device.description')}
       />
 
       <div className="device-stats">
         <section className="device-stat">
           <div className="device-stat__top">
-            <span>连接状态</span>
+            <span>{t('device.connection')}</span>
             <ApiOutlined />
           </div>
           <div className="device-stat__value device-stat__value--pill">
             <StatusPill state={status.state} />
           </div>
-          <div className="device-stat__hint mono">{status.socks_addr ?? '本地代理未启动'}</div>
+          <div className="device-stat__hint mono">{status.socks_addr ?? t('device.localProxyOff')}</div>
         </section>
         <section className="device-stat">
           <div className="device-stat__top">
-            <span>凭据余量</span>
+            <span>{t('device.credentialRemaining')}</span>
             <ClockCircleOutlined />
           </div>
-          <div className="device-stat__value">{remainingUntil(expiresAt)}</div>
-          <div className="device-stat__hint">{expiresAt ? `到期 ${expiry(expiresAt)}` : '尚未签发'}</div>
+          <div className="device-stat__value">{remainingUntil(expiresAt, Date.now(), language)}</div>
+          <div className="device-stat__hint">
+            {expiresAt
+              ? t('device.expiresAt', { time: expiry(expiresAt, language) })
+              : t('device.notIssued')}
+          </div>
         </section>
         <section className="device-stat">
           <div className="device-stat__top">
-            <span>覆盖网络</span>
+            <span>{t('device.networksCovered')}</span>
             <CloudServerOutlined />
           </div>
           <div className="device-stat__value">
             {networks.length}
-            <small>个网络</small>
+            <small>{t('device.networksUnit')}</small>
           </div>
           <div className="device-stat__hint">{networkHint}</div>
         </section>
         <section className="device-stat">
           <div className="device-stat__top">
-            <span>设备编号</span>
+            <span>{t('device.deviceNumber')}</span>
             <LaptopOutlined />
           </div>
           <div className="device-stat__value">
             {deviceId ? `#${deviceId}` : '—'}
-            <small>{userId ? `用户 #${userId}` : '用户未知'}</small>
+            <small>
+              {userId ? t('device.user', { id: userId }) : t('device.userUnknown')}
+            </small>
           </div>
           <div className="device-stat__hint">{identity.deviceName}</div>
         </section>
@@ -112,15 +120,15 @@ export default function DevicePage({ identity, status, onRefresh }: Props) {
           </div>
           <dl className="device-facts device-facts--identity">
             <div>
-              <dt>设备 ID</dt>
+              <dt>{t('device.deviceId')}</dt>
               <dd className="mono">{deviceId ?? '—'}</dd>
             </div>
             <div>
-              <dt>用户 ID</dt>
+              <dt>{t('device.userId')}</dt>
               <dd className="mono">{userId ?? '—'}</dd>
             </div>
             <div>
-              <dt>中心</dt>
+              <dt>{t('device.center')}</dt>
               <dd className="mono">{identity.center}</dd>
             </div>
           </dl>
@@ -130,26 +138,26 @@ export default function DevicePage({ identity, status, onRefresh }: Props) {
           <div className="device-card__lead">
             <div className="device-card__title">
               <div className="eyebrow">Credential</div>
-              <h2>{expiresAt ? '短期设备凭据' : '未签发'}</h2>
+              <h2>{expiresAt ? t('device.shortCredential') : t('device.notIssuedTitle')}</h2>
             </div>
             <div className="device-card__actions">
               <Button icon={<ReloadOutlined />} loading={busy} onClick={() => void refresh()}>
-                刷新凭据
+                {t('device.refreshCredential')}
               </Button>
             </div>
           </div>
           <dl className="device-facts device-facts--credential">
             <div>
-              <dt>到期时间</dt>
-              <dd>{expiry(expiresAt)}</dd>
+              <dt>{t('device.expiresAtLabel')}</dt>
+              <dd>{expiry(expiresAt, language)}</dd>
             </div>
             <div>
-              <dt>续签方式</dt>
-              <dd>设备私钥签名，密码不参与</dd>
+              <dt>{t('device.renewal')}</dt>
+              <dd>{t('device.renewalValue')}</dd>
             </div>
             <div>
-              <dt>存储</dt>
-              <dd>Electron safeStorage（Keychain / DPAPI / Secret Service）</dd>
+              <dt>{t('device.storage')}</dt>
+              <dd>{t('device.storageValue')}</dd>
             </div>
           </dl>
         </section>
@@ -160,9 +168,9 @@ export default function DevicePage({ identity, status, onRefresh }: Props) {
           <div className="device-section-head">
             <div>
               <div className="eyebrow">Networks</div>
-              <h2>凭据覆盖的网络</h2>
+              <h2>{t('device.networksTitle')}</h2>
             </div>
-            <span className="kicker">{networks.length} 个网络</span>
+            <span className="kicker">{t('device.networkCount', { count: networks.length })}</span>
           </div>
           <div className="tag-row">
             {networks.map((n) => (
@@ -176,8 +184,8 @@ export default function DevicePage({ identity, status, onRefresh }: Props) {
 
         <aside className="device-revoke">
           <div className="eyebrow">Revoke</div>
-          <h2>吊销设备</h2>
-          <p>由中心管理员在控制台执行。退出登录请在左下角账户区操作，只清理本机密钥与凭据，不会吊销中心设备。</p>
+          <h2>{t('device.revokeTitle')}</h2>
+          <p>{t('device.revokeBody')}</p>
         </aside>
       </div>
     </div>

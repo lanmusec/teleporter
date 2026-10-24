@@ -6,6 +6,7 @@ import path from 'node:path'
 import { EngineRPC, EngineRPCError } from './engine-rpc'
 import type { SecureStore, StoredIdentity } from './secure-store'
 import type { SettingsStore } from './settings'
+import { translate } from '../shared/i18n'
 import type {
   AppSettings,
   EngineEvent,
@@ -272,7 +273,7 @@ export class EngineManager {
 
   async unlock(): Promise<EngineStatus> {
     const identity = this.opts.secure.load()
-    if (!identity) throw new EngineRPCError('not_bound', '尚未绑定设备')
+    if (!identity) throw new EngineRPCError('not_bound', translate(this.settings.language, 'engine.notBound'))
     await this.start()
     const result = await this.request<UnlockResponse>(
       'unlock',

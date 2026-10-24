@@ -1,3 +1,5 @@
+import { translate, type Language } from './i18n'
+
 export const MAX_DEVICE_NAME_CHARS = 64
 export const MAX_DEVICE_NAME_BYTES = 128
 export const FALLBACK_DEVICE_NAME = 'My PC'
@@ -24,14 +26,14 @@ export function suggestedDeviceName(
   return deviceNameFromHostname(hostname)
 }
 
-export function deviceNameError(value: string): string | null {
+export function deviceNameError(value: string, language: Language = 'zh-CN'): string | null {
   const name = value.trim()
-  if (!name) return '请输入设备名'
+  if (!name) return translate(language, 'deviceName.required')
   if (Array.from(name).length > MAX_DEVICE_NAME_CHARS) {
-    return `设备名最多 ${MAX_DEVICE_NAME_CHARS} 个字符`
+    return translate(language, 'deviceName.tooManyChars', { count: MAX_DEVICE_NAME_CHARS })
   }
   if (new TextEncoder().encode(name).length > MAX_DEVICE_NAME_BYTES) {
-    return `设备名最多 ${MAX_DEVICE_NAME_BYTES} 字节`
+    return translate(language, 'deviceName.tooManyBytes', { bytes: MAX_DEVICE_NAME_BYTES })
   }
   return null
 }

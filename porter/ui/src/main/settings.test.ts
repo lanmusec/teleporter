@@ -25,4 +25,14 @@ describe('SettingsStore', () => {
     expect(loaded.autoStart).toBe(true)
     expect(fs.statSync(file).mode & 0o777).toBe(0o600)
   })
+
+  it('normalizes unsupported language values', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-settings-'))
+    const file = path.join(dir, 'settings.json')
+    const store = new SettingsStore(file)
+    fs.writeFileSync(file, JSON.stringify({ ...DEFAULT_SETTINGS, language: 'fr' }))
+    expect(store.load().language).toBe('zh-CN')
+    store.save({ ...DEFAULT_SETTINGS, language: 'zh-TW' })
+    expect(store.load().language).toBe('zh-TW')
+  })
 })

@@ -11,6 +11,12 @@ import { HelperClient } from './system-proxy/helper-client'
 import { HelperInstaller } from './system-proxy/installer'
 import { TrayController } from './tray'
 import { deviceNameFromHostname } from '../shared/device-name'
+import {
+  normalizeLanguage,
+  translate,
+  type MessageKey,
+  type MessageParams,
+} from '../shared/i18n'
 import type { AppSettings, EngineEvent, InitState, SystemProxyState } from '../shared/types'
 
 const startHidden = process.argv.includes('--hidden')
@@ -29,6 +35,10 @@ const userData = app.getPath('userData')
 const settingsStore = new SettingsStore(path.join(userData, 'settings.json'))
 const secureStore = new SecureStore(path.join(userData, 'identity.bin'))
 let settings: AppSettings = settingsStore.load()
+
+function t(key: MessageKey, params?: MessageParams): string {
+  return translate(settings.language, key, params)
+}
 
 function sendEvent(event: EngineEvent): void {
   if (win && !win.isDestroyed()) {
@@ -192,11 +202,11 @@ function registerIPC(): void {
       try {
         const state = await withTimeout(systemProxy.logout(), 8000)
         if (state.phase === 'error' || state.phase === 'conflict') {
-          engine.addAppLog('warn', `退出登录时系统代理未完全恢复：${state.message ?? state.phase}`)
+          engine.addAppLog('warn', t('main.logoutProxyWarning', { detail: state.message ?? state.phase }))
         }
       } catch (err) {
         // 超时/异常时仍继续退出；已断开 helper 的最后一道恢复由 helper lease 兜底。
-        engine.addAppLog('warn', `退出登录时恢复系统代理失败或超时：${String(err)}`)
+        engine.addAppLog('warn', t('main.logoutProxyError', { detail: String(err) }))
       }
     }
     await engine.logout()
@@ -204,10 +214,10 @@ function registerIPC(): void {
   })
 
   ipcMain.handle('engine:enroll', async (_event, input: unknown) => {
-    if (!manager) throw new Error('engine manager not ready')
+    if (!manager) throw new Error(t('main.engineNotReady'))
     const value = input as { center?: string; username?: string; password?: string; deviceName?: string }
     if (!value?.center || !value.username || !value.password || !value.deviceName) {
-      throw new Error('请填写中心地址、用户名、密码与设备名')
+      throw new Error(t('main.enrollMissing'))
     }
     const status = await manager.enroll({
       center: value.center.trim(),
@@ -230,39 +240,49 @@ function registerIPC(): void {
 
   ipcMain.handle('app:update-settings', async (_event, patch: unknown) => {
     if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
-      throw new Error('无效的设置项')
+      throw new Error(t('main.invalidSettings'))
     }
     // systemProxyEnabled 是系统代理控制器的专用字段，禁止渲染进程绕过 helper 直接写入。
     const { systemProxyEnabled: _ignored, ...allowed } = patch as Record<string, unknown>
     settings = settingsStore.load()
-    const next: AppSettings = { ...settings, ...(allowed as Partial<AppSettings>) }
+    const requested = allowed as Partial<AppSettings>
+    const next: AppSettings = {
+      ...settings,
+      ...requested,
+      language: normalizeLanguage(requested.language ?? settings.language),
+    }
     if (!validLoopbackListen(next.socksListen)) {
-      throw new Error('本地 SOCKS 地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
+      throw new Error(translate(next.language, 'main.invalidSocks'))
     }
     if (!validLoopbackListen(next.httpListen)) {
-      throw new Error('本地 HTTP 地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
+      throw new Error(translate(next.language, 'main.invalidHttp'))
     }
     const restartNeeded =
       next.socksListen !== settings.socksListen ||
       next.httpListen !== settings.httpListen ||
       next.preferredGateway !== settings.preferredGateway ||
       next.udpEnabled !== settings.udpEnabled
+    const languageChanged = next.language !== settings.language
     settings = next
     settingsStore.save(next)
+    if (languageChanged) {
+      tray?.setLanguage(next.language)
+      systemProxy?.setLanguage(next.language)
+    }
     applyAutoStart(next.autoStart)
     manager?.updateSettings(next)
     if (restartNeeded && manager) {
       try {
         await manager.restart()
       } catch (err) {
-        sendEvent({ event: 'error', data: { message: `应用设置后重启 engine 失败：${String(err)}` } })
+        sendEvent({ event: 'error', data: { message: t('main.engineRestartFailed', { detail: String(err) }) } })
       }
     }
     return settings
   })
 
   ipcMain.handle('app:set-system-proxy', async (_event, enabled: unknown): Promise<SystemProxyState> => {
-    if (typeof enabled !== 'boolean') throw new Error('系统代理开关只接受布尔值')
+    if (typeof enabled !== 'boolean') throw new Error(t('main.systemProxyBoolean'))
     return requireSystemProxy().setDesired(enabled)
   })
 
@@ -280,24 +300,24 @@ function registerIPC(): void {
 }
 
 function requireManager(): EngineManager {
-  if (!manager) throw new Error('engine manager not ready')
+  if (!manager) throw new Error(t('main.engineNotReady'))
   return manager
 }
 
 function requireSystemProxy(): SystemProxyController {
-  if (!systemProxy) throw new Error('system proxy controller not ready')
+  if (!systemProxy) throw new Error(t('main.systemProxyNotReady'))
   return systemProxy
 }
 
 function setupPowerMonitor(): void {
   powerMonitor.on('lock-screen', () => {
-    void systemProxy?.suspend('屏幕已锁定').catch(() => undefined)
+    void systemProxy?.suspend('screenLocked').catch(() => undefined)
   })
   powerMonitor.on('unlock-screen', () => {
     void systemProxy?.resume().catch(() => undefined)
   })
   powerMonitor.on('suspend', () => {
-    void systemProxy?.suspend('系统已休眠').catch(() => undefined)
+    void systemProxy?.suspend('systemSleep').catch(() => undefined)
   })
   powerMonitor.on('resume', () => {
     void systemProxy?.resume().catch(() => undefined)
@@ -313,7 +333,7 @@ async function prepareShutdown(): Promise<void> {
     try {
       await withTimeout(systemProxy.prepareForQuit(), 8000)
     } catch (err) {
-      manager?.addAppLog('warn', `退出前恢复系统代理失败或超时：${String(err)}`)
+      manager?.addAppLog('warn', t('main.quitProxyError', { detail: String(err) }))
     }
   }
   await manager?.stop()
@@ -343,7 +363,7 @@ function setupUpdater(): void {
   autoUpdater.autoDownload = true
   autoUpdater.autoInstallOnAppQuit = true
   autoUpdater.on('error', (err) => {
-    sendEvent({ event: 'error', data: { message: `自动更新失败：${err.message}` } })
+    sendEvent({ event: 'error', data: { message: t('main.autoUpdateFailed', { detail: err.message }) } })
   })
   autoUpdater.on('update-downloaded', () => {
     quitting = true
@@ -375,6 +395,7 @@ async function bootstrap(): Promise<void> {
     installer: new HelperInstaller({
       userDataDir: userData,
       appVersion: app.getVersion(),
+      getLanguage: () => settings.language,
       log: (level, message) => manager?.addAppLog(level, message),
     }),
     createHelper: () => new HelperClient(),
@@ -384,11 +405,13 @@ async function bootstrap(): Promise<void> {
       tray?.updateSystemProxy(state)
     },
     appVersion: app.getVersion(),
+    getLanguage: () => settings.language,
     log: (level, message) => manager?.addAppLog(level, message),
   })
   installCSP()
   createWindow()
   tray = new TrayController(manager, systemProxy, showWindow, () => app.quit())
+  tray.setLanguage(settings.language)
   tray.create()
   tray.update(manager.getStatus())
   tray.updateSystemProxy(systemProxy.getState())
@@ -400,12 +423,12 @@ async function bootstrap(): Promise<void> {
   try {
     await systemProxy.init()
   } catch (err) {
-    manager.addAppLog('error', `系统代理初始化失败：${String(err)}`)
+    manager.addAppLog('error', t('main.proxyInitFailed', { detail: String(err) }))
   }
   try {
     await manager.start()
   } catch (err) {
-    sendEvent({ event: 'error', data: { message: `engine 启动失败：${String(err)}` } })
+    sendEvent({ event: 'error', data: { message: t('main.engineStartFailed', { detail: String(err) }) } })
   }
 }
 

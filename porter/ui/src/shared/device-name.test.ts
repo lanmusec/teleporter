@@ -38,4 +38,10 @@ describe('device name defaults', () => {
     expect(deviceNameError('好'.repeat(43))).toContain('128 字节')
     expect(deviceNameError('a'.repeat(MAX_DEVICE_NAME_CHARS))).toBeNull()
   })
+
+  it('localizes validation messages', () => {
+    expect(deviceNameError('   ', 'en')).toBe('Enter a device name')
+    expect(deviceNameError('好'.repeat(43), 'en')).toContain('128 bytes')
+    expect(deviceNameError('  ', 'zh-TW')).toBe('請輸入裝置名稱')
+  })
 })

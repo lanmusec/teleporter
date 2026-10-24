@@ -5,6 +5,14 @@ import os from 'node:os'
 import path from 'node:path'
 import { app } from 'electron'
 import { HelperClient, HelperClientError } from './helper-client'
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguage,
+  translate,
+  type Language,
+  type MessageKey,
+  type MessageParams,
+} from '../../shared/i18n'
 
 export interface HelperInstallation {
   endpoint: string
@@ -22,6 +30,7 @@ export interface HelperInstallerLike {
 interface Options {
   userDataDir: string
   appVersion: string
+  getLanguage?: () => Language
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -44,6 +53,10 @@ export class HelperInstaller implements HelperInstallerLike {
 
   private log(level: 'info' | 'warn' | 'error', message: string): void {
     this.opts.log?.(level, message)
+  }
+
+  private text(key: MessageKey, params?: MessageParams): string {
+    return translate(normalizeLanguage(this.opts.getLanguage?.() ?? DEFAULT_LANGUAGE), key, params)
   }
 
   async connectInstalled(): Promise<HelperInstallation | null> {
@@ -159,11 +172,11 @@ export class HelperInstaller implements HelperInstallerLike {
     const existing = await this.probe()
     if (existing.installation) return existing.installation
     if (existing.error?.code === 'busy') {
-      throw new Error('另一个用户正在使用系统代理，请稍后再试')
+      throw new Error(this.text('installer.busy'))
     }
     const source = this.sourceBinary()
     if (!fs.existsSync(source)) {
-      throw new Error(`未找到系统代理组件：${source}（请先构建 tporter-helper）`)
+      throw new Error(this.text('installer.missingHelper', { source }))
     }
     this.log('info', `installing macOS system proxy helper from ${source}`)
     const command = `${shellQuote(source)} install --token-file ${shellQuote(this.tokenFile)}`
@@ -172,9 +185,9 @@ export class HelperInstaller implements HelperInstallerLike {
     if (result.code !== 0) {
       const detail = (result.stderr || result.stdout).trim()
       if (/User canceled|-128/i.test(detail)) {
-        throw new Error('已取消管理员授权，系统代理未启用')
+        throw new Error(this.text('installer.adminCancelled'))
       }
-      throw new Error(`安装系统代理组件失败：${detail || `osascript 退出码 ${result.code}`}`)
+      throw new Error(this.text('installer.installFailed', { detail: detail || `osascript exit ${result.code}` }))
     }
     return this.waitReady()
   }
@@ -190,7 +203,7 @@ export class HelperInstaller implements HelperInstallerLike {
   private async ensurePerUser(): Promise<HelperInstallation> {
     const source = this.sourceBinary()
     if (!fs.existsSync(source)) {
-      throw new Error(`未找到系统代理组件：${source}（请先构建 tporter-helper）`)
+      throw new Error(this.text('installer.missingHelper', { source }))
     }
     const dest = this.perUserBinary()
     if (!sameFileContents(source, dest)) {
@@ -326,7 +339,9 @@ export class HelperInstaller implements HelperInstallerLike {
         15000,
       )
       if (result.code !== 0) {
-        throw new Error(`注册系统代理组件自启动失败：${(result.stderr || result.stdout).trim()}`)
+        throw new Error(
+          this.text('installer.autostartFailed', { detail: (result.stderr || result.stdout).trim() }),
+        )
       }
       return
     }
@@ -359,12 +374,14 @@ export class HelperInstaller implements HelperInstallerLike {
       const probe = await this.probe()
       if (probe.installation) return probe.installation
       if (probe.error?.code === 'busy') {
-        throw new Error('另一个用户正在使用系统代理，请稍后再试')
+        throw new Error(this.text('installer.busy'))
       }
       lastError = probe.error?.message
       await sleep(200)
     }
-    throw new Error(`系统代理组件未就绪：${lastError ?? '未找到 IPC 端点'}`)
+    throw new Error(
+      this.text('installer.notReady', { detail: lastError ?? this.text('installer.noEndpoint') }),
+    )
   }
 
   async uninstall(): Promise<void> {
@@ -374,8 +391,8 @@ export class HelperInstaller implements HelperInstallerLike {
       const result = await run('/usr/bin/osascript', ['-e', script], 300000)
       if (result.code !== 0) {
         const detail = (result.stderr || result.stdout).trim()
-        if (/User canceled|-128/i.test(detail)) throw new Error('已取消管理员授权')
-        throw new Error(`移除系统代理组件失败：${detail || `osascript 退出码 ${result.code}`}`)
+        if (/User canceled|-128/i.test(detail)) throw new Error(this.text('installer.adminCancelledShort'))
+        throw new Error(this.text('installer.uninstallFailed', { detail: detail || `osascript exit ${result.code}` }))
       }
       return
     }
@@ -416,7 +433,7 @@ export class HelperInstaller implements HelperInstallerLike {
     }
 
     if (fs.existsSync(path.join(this.stateDir(), 'state.json'))) {
-      throw new Error('系统代理仍在生效或存在冲突，请先关闭系统代理后再移除组件')
+      throw new Error(this.text('installer.stillActive'))
     }
     fs.rmSync(path.join(this.stateDir(), 'endpoint.json'), { force: true })
     fs.rmSync(this.perUserBinary(), { force: true })

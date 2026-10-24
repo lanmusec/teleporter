@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { Button, Popconfirm, Spin, message } from 'antd'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Button, ConfigProvider, Popconfirm, Spin, message } from 'antd'
 import {
   ApiOutlined,
   CloudServerOutlined,
@@ -10,7 +10,14 @@ import {
   SettingOutlined,
 } from '@ant-design/icons'
 import { Brand, StatusPill } from './components'
+import { I18nProvider, useI18n } from './i18n'
+import { antdLocales, theme } from './theme'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
+import {
+  createTranslator,
+  normalizeLanguage,
+  type MessageKey,
+} from '../../src/shared/i18n'
 import type {
   AppSettings,
   EngineEvent,
@@ -30,12 +37,12 @@ import LogsPage from './pages/LogsPage'
 
 type PageKey = 'home' | 'networks' | 'device' | 'settings' | 'logs'
 
-const NAV: { key: PageKey; label: string; icon: React.ReactNode }[] = [
-  { key: 'home', label: '概览', icon: <DashboardOutlined /> },
-  { key: 'networks', label: '网络', icon: <CloudServerOutlined /> },
-  { key: 'device', label: '设备', icon: <LaptopOutlined /> },
-  { key: 'settings', label: '设置', icon: <SettingOutlined /> },
-  { key: 'logs', label: '日志', icon: <FileTextOutlined /> },
+const NAV: { key: PageKey; labelKey: MessageKey; icon: React.ReactNode }[] = [
+  { key: 'home', labelKey: 'nav.home', icon: <DashboardOutlined /> },
+  { key: 'networks', labelKey: 'nav.networks', icon: <CloudServerOutlined /> },
+  { key: 'device', labelKey: 'nav.device', icon: <LaptopOutlined /> },
+  { key: 'settings', labelKey: 'nav.settings', icon: <SettingOutlined /> },
+  { key: 'logs', labelKey: 'nav.logs', icon: <FileTextOutlined /> },
 ]
 
 const emptyStatus: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
@@ -50,24 +57,25 @@ function RailAccount({
   busy: boolean
   onLogout: () => Promise<void>
 }) {
+  const { t } = useI18n()
   return (
     <div className="rail__account">
       <div className="rail__account-head">
-        <span className="kicker">已登录设备</span>
+        <span className="kicker">{t('account.signedInDevice')}</span>
         <span className="rail__account-name" title={identity.deviceName}>
           {identity.deviceName}
         </span>
       </div>
       <Popconfirm
-        title="退出登录？"
-        description="将断开代理连接、关闭系统代理，并从本机删除设备密钥与凭据。重新登录需要再次输入账号密码。"
-        okText="退出登录"
-        cancelText="取消"
+        title={t('account.logoutTitle')}
+        description={t('account.logoutBody')}
+        okText={t('account.logout')}
+        cancelText={t('account.cancel')}
         placement="right"
         onConfirm={() => void onLogout()}
       >
         <Button type="text" size="small" danger block icon={<LogoutOutlined />} loading={busy}>
-          退出登录
+          {t('account.logout')}
         </Button>
       </Popconfirm>
     </div>
@@ -86,6 +94,18 @@ export default function App() {
   const [loading, setLoading] = useState(true)
   const [loggingOut, setLoggingOut] = useState(false)
   const [justLoggedOut, setJustLoggedOut] = useState(false)
+
+  const language = normalizeLanguage(settings.language)
+  const t = useMemo(() => createTranslator(language), [language])
+  const tRef = useRef(t)
+
+  useEffect(() => {
+    tRef.current = t
+  }, [t])
+
+  useEffect(() => {
+    document.documentElement.lang = language
+  }, [language])
 
   const applyInit = useCallback((state: InitState) => {
     setInit(state)
@@ -116,7 +136,7 @@ export default function App() {
         if (!disposed) applyInit(state)
       })
       .catch((err) => {
-        message.error(`初始化失败：${String(err)}`)
+        message.error(tRef.current('app.initFailed', { detail: String(err) }))
       })
       .finally(() => {
         if (!disposed) setLoading(false)
@@ -193,12 +213,16 @@ export default function App() {
       setJustLoggedOut(true)
       setPage('home')
       if (state.systemProxy.phase === 'error' || state.systemProxy.phase === 'conflict') {
-        message.warning(`已退出登录，但系统代理可能未恢复：${state.systemProxy.message ?? state.systemProxy.phase}`)
+        message.warning(
+          t('app.loggedOutProxyWarning', {
+            detail: state.systemProxy.message ?? state.systemProxy.phase,
+          }),
+        )
       } else {
-        message.success('已退出登录，请重新登录')
+        message.success(t('app.loggedOut'))
       }
     } catch (err) {
-      message.error(`退出登录失败：${(err as Error).message}`)
+      message.error(t('app.logoutFailed', { detail: (err as Error).message }))
     } finally {
       setLoggingOut(false)
     }
@@ -226,18 +250,17 @@ export default function App() {
     setLogs(await window.teleporter.getLogs())
   }
 
+  let content: ReactNode
   if (loading) {
-    return (
+    content = (
       <div className="boot-screen">
         <Brand />
         <Spin size="large" />
-        <span className="kicker">正在唤醒本地 engine…</span>
+        <span className="kicker">{t('app.loading')}</span>
       </div>
     )
-  }
-
-  if (!identity || status.state === 'unauthorized') {
-    return (
+  } else if (!identity || status.state === 'unauthorized') {
+    content = (
       <BindPage
         identity={identity}
         status={status}
@@ -248,73 +271,80 @@ export default function App() {
         defaultDeviceName={init?.defaultDeviceName ?? ''}
         onEnroll={enroll}
         onLogout={logout}
+        onLanguageChange={(language) => saveSettings({ language })}
       />
+    )
+  } else {
+    content = (
+      <div className="app-shell">
+        <aside className="rail">
+          <Brand />
+          <div className="rail__status">
+            <StatusPill state={status.state} />
+            <div className="mono rail__proxy">{status.socks_addr || '127.0.0.1:1080'}</div>
+            {status.state === 'online' && status.http_addr && (
+              <div className="mono rail__proxy rail__proxy--http">HTTP {status.http_addr}</div>
+            )}
+            {status.state === 'online' && <span className="kicker">{t('app.localProxies')}</span>}
+          </div>
+          <nav className="rail__nav" aria-label={t('app.navAria')}>
+            {NAV.map((item) => (
+              <button
+                type="button"
+                key={item.key}
+                className={`nav-link${page === item.key ? ' is-active' : ''}`}
+                onClick={() => setPage(item.key)}
+              >
+                <span className="nav-link__icon">{item.icon}</span>
+                <span>{t(item.labelKey)}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="rail__bottom">
+            <RailAccount identity={identity} busy={loggingOut} onLogout={logout} />
+            <div className="rail__foot">
+              <ApiOutlined />
+              <span>tporter {init?.version}</span>
+            </div>
+          </div>
+        </aside>
+        <main className="main">
+          {page === 'home' && (
+            <HomePage
+              status={status}
+              systemProxy={systemProxy}
+              traffic={traffic}
+              onConnect={unlock}
+              onDisconnect={lock}
+              onRefresh={refresh}
+            />
+          )}
+          {page === 'networks' && <NetworksPage status={status} />}
+          {page === 'device' && (
+            <DevicePage identity={identity} status={status} onRefresh={refresh} />
+          )}
+          {page === 'settings' && (
+            <SettingsPage
+              identity={identity}
+              settings={settings}
+              status={status}
+              systemProxy={systemProxy}
+              version={init?.version ?? ''}
+              platform={init?.platform ?? ''}
+              onSave={saveSettings}
+              onSetSystemProxy={setSystemProxy}
+              onUninstallSystemProxy={uninstallSystemProxy}
+            />
+          )}
+          {page === 'logs' && <LogsPage logs={logs} onReload={reloadLogs} />}
+        </main>
+      </div>
     )
   }
 
   return (
-    <div className="app-shell">
-      <aside className="rail">
-        <Brand />
-        <div className="rail__status">
-          <StatusPill state={status.state} />
-          <div className="mono rail__proxy">{status.socks_addr || '127.0.0.1:1080'}</div>
-          {status.state === 'online' && status.http_addr && (
-            <div className="mono rail__proxy rail__proxy--http">HTTP {status.http_addr}</div>
-          )}
-          {status.state === 'online' && <span className="kicker">本地 SOCKS5 / HTTP</span>}
-        </div>
-        <nav className="rail__nav" aria-label="主导航">
-          {NAV.map((item) => (
-            <button
-              type="button"
-              key={item.key}
-              className={`nav-link${page === item.key ? ' is-active' : ''}`}
-              onClick={() => setPage(item.key)}
-            >
-              <span className="nav-link__icon">{item.icon}</span>
-              <span>{item.label}</span>
-            </button>
-          ))}
-        </nav>
-        <div className="rail__bottom">
-          <RailAccount identity={identity} busy={loggingOut} onLogout={logout} />
-          <div className="rail__foot">
-            <ApiOutlined />
-            <span>tporter {init?.version}</span>
-          </div>
-        </div>
-      </aside>
-      <main className="main">
-        {page === 'home' && (
-          <HomePage
-            status={status}
-            systemProxy={systemProxy}
-            traffic={traffic}
-            onConnect={unlock}
-            onDisconnect={lock}
-            onRefresh={refresh}
-          />
-        )}
-        {page === 'networks' && <NetworksPage status={status} />}
-        {page === 'device' && (
-          <DevicePage identity={identity} status={status} onRefresh={refresh} />
-        )}
-        {page === 'settings' && (
-          <SettingsPage
-            identity={identity}
-            settings={settings}
-            status={status}
-            systemProxy={systemProxy}
-            version={init?.version ?? ''}
-            platform={init?.platform ?? ''}
-            onSave={saveSettings}
-            onSetSystemProxy={setSystemProxy}
-            onUninstallSystemProxy={uninstallSystemProxy}
-          />
-        )}
-        {page === 'logs' && <LogsPage logs={logs} onReload={reloadLogs} />}
-      </main>
-    </div>
+    <ConfigProvider locale={antdLocales[language]} theme={theme}>
+      <I18nProvider language={language}>{content}</I18nProvider>
+    </ConfigProvider>
   )
 }

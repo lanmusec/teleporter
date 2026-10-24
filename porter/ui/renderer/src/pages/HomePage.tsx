@@ -9,6 +9,7 @@ import {
 } from '@ant-design/icons'
 import { CopyValue, PageHeader, StatusPill } from '../components'
 import { bytes, expiry, shortID } from '../format'
+import { useI18n } from '../i18n'
 import { systemProxyStatusText } from '../../../src/shared/system-proxy'
 import type { EngineStatus, SystemProxyState } from '../../../src/shared/types'
 
@@ -29,6 +30,7 @@ export default function HomePage({
   onDisconnect,
   onRefresh,
 }: Props) {
+  const { t, language } = useI18n()
   const online = status.state === 'online'
   const networks = status.networks ?? []
   const gateways = status.gateways ?? []
@@ -38,26 +40,22 @@ export default function HomePage({
     <div className="page">
       <PageHeader
         eyebrow="Connection home"
-        title={online ? '信号在线。' : '等待连接。'}
-        description={
-          online
-            ? '本地应用通过 SOCKS5 或 HTTP 代理进入远端网络；数据面直连网关，必要时自动经 trelay 兜底。'
-            : '绑定后引擎会自动续签凭据并启动本地代理。'
-        }
+        title={online ? t('home.titleOnline') : t('home.titleOffline')}
+        description={online ? t('home.descOnline') : t('home.descOffline')}
         actions={
           <>
             <StatusPill state={status.state} />
             {online ? (
               <Button icon={<DisconnectOutlined />} onClick={() => void onDisconnect()}>
-                断开
+                {t('home.disconnect')}
               </Button>
             ) : (
               <Button type="primary" loading={busy} icon={<LinkOutlined />} onClick={() => void onConnect()}>
-                连接
+                {t('home.connect')}
               </Button>
             )}
             <Button icon={<ReloadOutlined />} onClick={() => void onRefresh()}>
-              刷新凭据
+              {t('home.refreshCredential')}
             </Button>
           </>
         }
@@ -65,7 +63,7 @@ export default function HomePage({
 
       {status.last_error && (
         <div className="notice notice--warn">
-          <span>最近错误</span>
+          <span>{t('home.lastError')}</span>
           <p>{status.last_error}</p>
         </div>
       )}
@@ -77,21 +75,22 @@ export default function HomePage({
             <>
               <div className="proxy-address">
                 <span className="kicker">SOCKS5</span>
-                <CopyValue value={status.socks_addr} label="复制地址" />
+                <CopyValue value={status.socks_addr} label={t('common.copyAddress')} />
               </div>
               {status.http_addr && (
                 <div className="proxy-address">
                   <span className="kicker">HTTP / CONNECT</span>
-                  <CopyValue value={status.http_addr} label="复制地址" />
+                  <CopyValue value={status.http_addr} label={t('common.copyAddress')} />
                 </div>
               )}
             </>
           ) : (
-            <div className="home-hero__empty">未启动</div>
+            <div className="home-hero__empty">{t('home.proxyNotStarted')}</div>
           )}
           <p className="kicker">
-            浏览器或系统代理填写对应地址；UDP ASSOCIATE 由设置控制。
-            {systemProxy.desired && ` 系统代理：${systemProxyStatusText(systemProxy)}。`}
+            {t('home.proxyHint')}
+            {systemProxy.desired &&
+              t('home.systemProxyNote', { status: systemProxyStatusText(systemProxy, language) })}
           </p>
         </div>
         <div className="home-hero__signal" aria-hidden="true">
@@ -106,19 +105,23 @@ export default function HomePage({
       <div className="metric-grid">
         <article className="metric-card">
           <CloudServerOutlined />
-          <div className="metric-card__label">网络</div>
+          <div className="metric-card__label">{t('home.networks')}</div>
           <div className="metric-card__value">{networks.length}</div>
           <div className="kicker">{networks.map((n) => n.name || n.id).join(' · ') || '—'}</div>
         </article>
         <article className="metric-card">
           <ApiOutlined />
-          <div className="metric-card__label">出口网关</div>
+          <div className="metric-card__label">{t('home.gateways')}</div>
           <div className="metric-card__value">{gateways.length}</div>
-          <div className="kicker">{gateways.length ? `首选 ${shortID(gateways[0].peer_id, 10)}` : '—'}</div>
+          <div className="kicker">
+            {gateways.length
+              ? t('home.preferredGateway', { id: shortID(gateways[0].peer_id, 10) })
+              : '—'}
+          </div>
         </article>
         <article className="metric-card">
           <ThunderboltOutlined />
-          <div className="metric-card__label">上行 / 下行</div>
+          <div className="metric-card__label">{t('home.traffic')}</div>
           <div className="metric-card__value metric-card__value--sm">
             {bytes(traffic.up)} <span>/</span> {bytes(traffic.down)}
           </div>
@@ -128,9 +131,11 @@ export default function HomePage({
         </article>
         <article className="metric-card">
           <div className={`credential-dot${online ? ' is-ok' : ''}`} />
-          <div className="metric-card__label">设备凭据</div>
-          <div className="metric-card__value metric-card__value--sm">{expiry(status.credential_expires_at)}</div>
-          <div className="kicker">到期前由设备密钥自动续签</div>
+          <div className="metric-card__label">{t('home.credential')}</div>
+          <div className="metric-card__value metric-card__value--sm">
+            {expiry(status.credential_expires_at, language)}
+          </div>
+          <div className="kicker">{t('home.credentialHint')}</div>
         </article>
       </div>
 
@@ -138,13 +143,11 @@ export default function HomePage({
         <div className="panel-head">
           <div>
             <div className="eyebrow">Gateway directory</div>
-            <h2>可用出口</h2>
+            <h2>{t('home.gatewayTitle')}</h2>
           </div>
         </div>
         {gateways.length === 0 ? (
-          <div className="empty-state">
-            暂无网关。请让管理员在控制台完成网关注册并配置代理 ACL。
-          </div>
+          <div className="empty-state">{t('home.gatewayEmpty')}</div>
         ) : (
           <div className="gateway-list">
             {gateways.map((g) => (
@@ -154,7 +157,10 @@ export default function HomePage({
                   <div>
                     <div className="mono">{shortID(g.peer_id, 20)}</div>
                     <span className="kicker">
-                      network #{g.network_uid} · {g.version || 'unknown'}
+                      {t('home.gatewayNetwork', {
+                        uid: g.network_uid,
+                        version: g.version || 'unknown',
+                      })}
                     </span>
                   </div>
                 </div>
@@ -166,11 +172,11 @@ export default function HomePage({
                       </Tag>
                     ))
                   ) : (
-                    <span className="kicker">无出口声明</span>
+                    <span className="kicker">{t('home.noEgress')}</span>
                   )}
                 </div>
                 <span className="kicker">
-                  {(g.relay_addrs ?? []).length ? '中继已预留' : '直连'}
+                  {(g.relay_addrs ?? []).length ? t('home.relayReserved') : t('home.direct')}
                   {g.latency_ms ? ` · ${g.latency_ms} ms` : ''}
                 </span>
               </div>
@@ -180,11 +186,8 @@ export default function HomePage({
       </section>
 
       <div className="notice">
-        <span>使用边界</span>
-        <p>
-          v1 支持 SOCKS5 与 HTTP/HTTPS（系统代理）应用。RDP、SMB、VNC、SSH 等不能设置代理的应用暂不可用；
-          本地端口转发属于 v2。
-        </p>
+        <span>{t('home.boundaryTitle')}</span>
+        <p>{t('home.boundaryBody')}</p>
       </div>
     </div>
   )

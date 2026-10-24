@@ -2,9 +2,11 @@ import { Tag } from 'antd'
 import { CloudServerOutlined, ShareAltOutlined } from '@ant-design/icons'
 import { PageHeader } from '../components'
 import { shortID } from '../format'
+import { useI18n } from '../i18n'
 import type { EngineStatus, GatewayView, NetworkView } from '../../../src/shared/types'
 
 export default function NetworksPage({ status }: { status: EngineStatus }) {
+  const { t } = useI18n()
   const networks = status.networks ?? []
   const gateways = status.gateways ?? []
   const byNetwork = new Map<number, GatewayView[]>()
@@ -18,11 +20,11 @@ export default function NetworksPage({ status }: { status: EngineStatus }) {
     <div className="page">
       <PageHeader
         eyebrow="Membership / gateways"
-        title="网络与出口"
-        description="你所在网络自动获得代理访问；网关只允许出口其声明的 CIDR，具体目标由网络 ACL 授权。"
+        title={t('networks.title')}
+        description={t('networks.description')}
       />
       {networks.length === 0 ? (
-        <div className="empty-state">当前设备没有可见网络。请联系网络 owner 将你加入。</div>
+        <div className="empty-state">{t('networks.empty')}</div>
       ) : (
         <div className="network-grid">
           {networks.map((n) => (
@@ -31,17 +33,15 @@ export default function NetworksPage({ status }: { status: EngineStatus }) {
         </div>
       )}
       <div className="notice">
-        <span>路由方式</span>
-        <p>
-          IP 目标按网关出口 CIDR 自动选择；域名目标使用设置中的首选网关。直连失败时自动尝试
-          trelay 的 Circuit Relay 地址。
-        </p>
+        <span>{t('networks.routingTitle')}</span>
+        <p>{t('networks.routingBody')}</p>
       </div>
     </div>
   )
 }
 
 function NetworkCard({ network, gateways }: { network: NetworkView; gateways: GatewayView[] }) {
+  const { t } = useI18n()
   return (
     <section className="panel network-card">
       <div className="network-card__head">
@@ -54,10 +54,12 @@ function NetworkCard({ network, gateways }: { network: NetworkView; gateways: Ga
             uid #{network.uid} · policy {network.policy_revision}
           </span>
         </div>
-        <Tag color={gateways.length ? 'green' : 'default'}>{gateways.length} 个出口</Tag>
+        <Tag color={gateways.length ? 'green' : 'default'}>
+          {t('networks.egressCount', { count: gateways.length })}
+        </Tag>
       </div>
       {gateways.length === 0 ? (
-        <div className="empty-state empty-state--compact">该网络暂无在线代理网关</div>
+        <div className="empty-state empty-state--compact">{t('networks.noneOnline')}</div>
       ) : (
         <div className="gateway-list">
           {gateways.map((g) => (
@@ -78,7 +80,9 @@ function NetworkCard({ network, gateways }: { network: NetworkView; gateways: Ga
                     {c}
                   </Tag>
                 ))}
-                {!(g.egress_cidrs ?? []).length && <span className="kicker">无出口声明</span>}
+                {!(g.egress_cidrs ?? []).length && (
+                  <span className="kicker">{t('networks.noEgress')}</span>
+                )}
               </div>
             </div>
           ))}

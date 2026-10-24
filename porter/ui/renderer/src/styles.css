@@ -12,8 +12,8 @@
   --line: #d7e3da;
   --line-soft: #e7eee8;
   --danger: #b42318;
-  --sans: 'IBM Plex Sans', 'PingFang SC', 'Microsoft YaHei', 'Noto Sans SC', sans-serif;
-  --display: 'Sora Variable', 'IBM Plex Sans', 'PingFang SC', sans-serif;
+  --sans: 'IBM Plex Sans', 'PingFang SC', 'PingFang TC', 'Microsoft YaHei', 'Microsoft JhengHei', 'Noto Sans SC', 'Noto Sans TC', sans-serif;
+  --display: 'Sora Variable', 'IBM Plex Sans', 'PingFang SC', 'PingFang TC', sans-serif;
   --mono: 'IBM Plex Mono', 'SFMono-Regular', Consolas, monospace;
   font-family: var(--sans);
   color: var(--ink);
@@ -391,6 +391,8 @@ p { line-height: 1.65; }
 }
 .login-head h2 { margin: 3px 0 5px; font-size: clamp(22px, 2.2vw, 27px); }
 .login-head p { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.login-head__tools { display: flex; flex: none; align-items: center; gap: 8px; }
+.login-language { min-width: 108px; }
 .login-counter {
   flex: none;
   padding: 4px 8px;

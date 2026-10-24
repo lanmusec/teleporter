@@ -2,14 +2,15 @@ import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Button, ConfigProvider } from 'antd'
 import { LogoutOutlined } from '@ant-design/icons'
-import zhCN from 'antd/locale/zh_CN'
 import '@fontsource-variable/sora'
-import '@fontsource/ibm-plex-sans/400.css'
-import '@fontsource/ibm-plex-sans/500.css'
-import '@fontsource/ibm-plex-sans/600.css'
-import '@fontsource/ibm-plex-mono/400.css'
-import '@fontsource/ibm-plex-mono/500.css'
+import '@fontsource/ibm-plex-sans/latin-400.css'
+import '@fontsource/ibm-plex-sans/latin-500.css'
+import '@fontsource/ibm-plex-sans/latin-600.css'
+import '@fontsource/ibm-plex-mono/latin-400.css'
+import '@fontsource/ibm-plex-mono/latin-500.css'
 import { Brand, StatusPill } from './components'
+import { I18nProvider, useI18n } from './i18n'
+import { antdLocales, theme } from './theme'
 import HomePage from './pages/HomePage'
 import NetworksPage from './pages/NetworksPage'
 import DevicePage from './pages/DevicePage'
@@ -17,8 +18,11 @@ import SettingsPage from './pages/SettingsPage'
 import LogsPage from './pages/LogsPage'
 import BindPage from './pages/BindPage'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
+import { normalizeLanguage, type MessageKey } from '../../src/shared/i18n'
 import type { EngineStatus, LogEntry, SystemProxyState, TeleporterAPI } from '../../src/shared/types'
 import './styles.css'
+
+const language = normalizeLanguage(new URLSearchParams(location.search).get('lang'))
 
 const demoStatus: EngineStatus = {
   state: 'online',
@@ -84,6 +88,7 @@ const pages = {
 type PageKey = keyof typeof pages
 
 function Preview() {
+  const { t } = useI18n()
   const params = new URLSearchParams(location.search)
   const requested = params.get('page')
   const [page, setPage] = useState<PageKey | 'bind'>(
@@ -102,13 +107,18 @@ function Preview() {
             ? { state: 'unauthorized', last_error: '凭据已失效', traffic_up: 0, traffic_down: 0 }
             : { state: 'stopped', traffic_up: 0, traffic_down: 0 }
         }
-        settings={{ ...DEFAULT_SETTINGS, center: identity.center }}
+        settings={{ ...DEFAULT_SETTINGS, language, center: identity.center }}
         encryptionAvailable
         loggedOut={bindState === 'loggedOut'}
         systemProxy={{ desired: false, phase: 'disabled' }}
         defaultDeviceName="mac-2.local"
         onEnroll={noop}
         onLogout={noop}
+        onLanguageChange={async (next) => {
+          const params = new URLSearchParams(location.search)
+          params.set('lang', next)
+          location.search = params.toString()
+        }}
       />
     )
   }
@@ -120,24 +130,24 @@ function Preview() {
           <StatusPill state={demoStatus.state} />
           <div className="mono rail__proxy">{demoStatus.socks_addr}</div>
           <div className="mono rail__proxy rail__proxy--http">{demoStatus.http_addr}</div>
-          <span className="kicker">本地 SOCKS5 / HTTP</span>
+          <span className="kicker">{t('app.localProxies')}</span>
         </div>
         <nav className="rail__nav">
           {(Object.keys(pages) as PageKey[]).map((key) => (
             <button type="button" key={key} className={`nav-link${page === key ? ' is-active' : ''}`} onClick={() => setPage(key)}>
               <span className="nav-link__icon">{key.slice(0, 1).toUpperCase()}</span>
-              <span>{labelOf(key)}</span>
+              <span>{t(NAV_KEYS[key])}</span>
             </button>
           ))}
         </nav>
         <div className="rail__bottom">
           <div className="rail__account">
             <div className="rail__account-head">
-              <span className="kicker">已登录设备</span>
+              <span className="kicker">{t('account.signedInDevice')}</span>
               <span className="rail__account-name">办公笔记本</span>
             </div>
             <Button type="text" size="small" danger block icon={<LogoutOutlined />}>
-              退出登录
+              {t('account.logout')}
             </Button>
           </div>
           <div className="rail__foot">tporter 0.4.0</div>
@@ -161,7 +171,7 @@ function Preview() {
         {page === 'settings' && (
           <SettingsPage
             identity={identity}
-            settings={{ ...DEFAULT_SETTINGS, center: identity.center, deviceName: identity.deviceName }}
+            settings={{ ...DEFAULT_SETTINGS, language, center: identity.center, deviceName: identity.deviceName }}
             status={demoStatus}
             systemProxy={demoProxy}
             version="0.4.0"
@@ -177,14 +187,20 @@ function Preview() {
   )
 }
 
-function labelOf(key: PageKey): string {
-  return { home: '概览', networks: '网络', device: '设备', settings: '设置', logs: '日志' }[key]
+const NAV_KEYS: Record<PageKey, MessageKey> = {
+  home: 'nav.home',
+  networks: 'nav.networks',
+  device: 'nav.device',
+  settings: 'nav.settings',
+  logs: 'nav.logs',
 }
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <ConfigProvider locale={zhCN} theme={{ token: { colorPrimary: '#0B6B5F', fontFamily: "'IBM Plex Sans', sans-serif", borderRadius: 10 } }}>
-      <Preview />
+    <ConfigProvider locale={antdLocales[language]} theme={theme}>
+      <I18nProvider language={language}>
+        <Preview />
+      </I18nProvider>
     </ConfigProvider>
   </StrictMode>,
 )

@@ -1,4 +1,12 @@
 import type { EngineStatus, SystemProxyPhase, SystemProxyState } from '../../shared/types'
+import {
+  DEFAULT_LANGUAGE,
+  normalizeLanguage,
+  translate,
+  type Language,
+  type MessageKey,
+  type MessageParams,
+} from '../../shared/i18n'
 import type { SettingsStore } from '../settings'
 import type { HelperClientLike, HelperHello, HelperStatus, HelperTarget } from './helper-client'
 import type { HelperInstallerLike } from './installer'
@@ -11,6 +19,7 @@ export interface SystemProxyControllerOptions {
   onState: (state: SystemProxyState) => void
   appVersion: string
   platform?: NodeJS.Platform
+  getLanguage?: () => Language
   log?: (level: 'info' | 'warn' | 'error', message: string) => void
 }
 
@@ -34,10 +43,14 @@ export class SystemProxyController {
   private shutDown = false
   private reconnectTimer: NodeJS.Timeout | null = null
   private lastEngineKey = ''
+  private language: Language = DEFAULT_LANGUAGE
+  private messageKey: MessageKey | null = null
+  private messageParams: MessageParams | undefined
 
   constructor(private readonly opts: SystemProxyControllerOptions) {
     const platform = opts.platform ?? process.platform
     this.supported = platform === 'darwin' || platform === 'win32' || platform === 'linux'
+    this.language = normalizeLanguage(opts.getLanguage?.())
     this.desired = opts.settings.load().systemProxyEnabled === true
     this.state = {
       desired: this.desired,
@@ -49,11 +62,21 @@ export class SystemProxyController {
     return { ...this.state }
   }
 
+  /** 设置语言后立即重绘当前状态文案（不触发新的代理操作）。 */
+  setLanguage(language: Language): void {
+    this.language = normalizeLanguage(language)
+    if (!this.messageKey) return
+    this.state = { ...this.state, message: this.text(this.messageKey, this.messageParams) }
+    this.emit()
+  }
+
   /** 启动时先恢复上次崩溃/退出遗留的系统代理，再开始服务。 */
   init(): Promise<SystemProxyState> {
     return this.enqueue(async () => {
       const status = this.opts.getEngineStatus()
       this.desired = this.opts.settings.load().systemProxyEnabled === true
+      this.messageKey = null
+      this.messageParams = undefined
       this.state = {
         ...this.state,
         desired: this.desired,
@@ -64,7 +87,7 @@ export class SystemProxyController {
       }
       this.emit()
       if (!this.supported) {
-        this.setPhase('unsupported', '当前平台不支持自动配置系统代理')
+        this.setPhase('unsupported', 'proxy.msg.unsupported')
         return this.snapshot()
       }
 
@@ -75,7 +98,7 @@ export class SystemProxyController {
       })
       if (!installation) {
         if (this.desired) {
-          this.setPhase('pending', '系统代理组件未运行；连接后将重新安装')
+          this.setPhase('pending', 'proxy.msg.helperNotRunning')
         } else {
           this.setPhase('disabled')
         }
@@ -88,7 +111,7 @@ export class SystemProxyController {
           this.log('warn', `恢复上次遗留的系统代理状态：${st.state}`)
           const restored = await this.requireHelper().restore()
           if (restored.state === 'conflict') {
-            this.setPhase('conflict', conflictMessage(restored))
+            this.setConflict(restored)
             if (!this.desired) this.closeHelper()
             return this.snapshot()
           }
@@ -97,7 +120,7 @@ export class SystemProxyController {
         this.closeHelper()
         this.log('warn', `连接系统代理组件失败：${messageOf(err)}`)
         if (this.desired) {
-          this.setPhase('pending', `系统代理组件不可用：${messageOf(err)}`)
+          this.setPhase('pending', 'proxy.msg.helperUnavailable', { detail: messageOf(err) })
           this.scheduleReconnect()
         } else {
           this.setPhase('disabled')
@@ -118,7 +141,7 @@ export class SystemProxyController {
   setDesired(enabled: boolean): Promise<SystemProxyState> {
     return this.enqueue(async () => {
       if (!this.supported) {
-        this.setPhase('unsupported', '当前平台不支持自动配置系统代理')
+        this.setPhase('unsupported', 'proxy.msg.unsupported')
         return this.snapshot()
       }
       if (this.desired === enabled) {
@@ -159,7 +182,7 @@ export class SystemProxyController {
   }
 
   /** 锁屏或休眠：恢复用户原有设置，但保留 desired 以便解锁后重开。 */
-  suspend(reason: string): Promise<SystemProxyState> {
+  suspend(reason: 'screenLocked' | 'systemSleep'): Promise<SystemProxyState> {
     return this.enqueue(async () => {
       if (this.suspended) return this.snapshot()
       this.suspended = true
@@ -167,7 +190,11 @@ export class SystemProxyController {
         await this.restoreLocked()
       }
       if (this.state.phase !== 'conflict') {
-        this.setPhase(this.desired ? 'pending' : 'disabled', this.desired ? `${reason}，已临时恢复系统代理` : undefined)
+        this.setPhase(
+          this.desired ? 'pending' : 'disabled',
+          this.desired ? 'proxy.msg.suspendReason' : undefined,
+          this.desired ? { reason: this.reasonText(reason) } : undefined,
+        )
       }
       return this.snapshot()
     })
@@ -238,11 +265,12 @@ export class SystemProxyController {
       try {
         await this.opts.installer.uninstall()
       } catch (err) {
-        this.setPhase('error', `移除系统代理组件失败：${messageOf(err)}`)
+        this.setPhase('error', 'proxy.msg.removeFailed', { detail: messageOf(err) })
         return this.snapshot()
       }
       this.activeTarget = null
-      this.setState({ phase: 'disabled', message: '系统代理组件已移除', helperVersion: undefined })
+      this.setPhase('disabled', 'proxy.msg.removed')
+      this.setState({ helperVersion: undefined })
       return this.snapshot()
     })
   }
@@ -254,7 +282,7 @@ export class SystemProxyController {
     this.state.socksAddr = status.socks_addr
     this.emit()
     if (!this.supported) {
-      this.setPhase('unsupported', '当前平台不支持自动配置系统代理')
+      this.setPhase('unsupported', 'proxy.msg.unsupported')
       return
     }
 
@@ -266,7 +294,10 @@ export class SystemProxyController {
         await this.restoreLocked()
       }
       if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
-        this.setPhase(this.desired ? 'pending' : 'disabled', this.desired ? '锁屏或休眠期间已临时恢复系统代理' : undefined)
+        this.setPhase(
+          this.desired ? 'pending' : 'disabled',
+          this.desired ? 'proxy.msg.suspended' : undefined,
+        )
       }
       return
     }
@@ -277,7 +308,10 @@ export class SystemProxyController {
       }
       if (this.state.phase === 'conflict') return
       if (this.state.phase === 'error' && !this.desired) return
-      this.setPhase(this.desired ? 'pending' : 'disabled', this.desired ? '连接后自动开启' : undefined)
+      this.setPhase(
+        this.desired ? 'pending' : 'disabled',
+        this.desired ? 'proxy.msg.pendingConnect' : undefined,
+      )
       return
     }
 
@@ -286,7 +320,7 @@ export class SystemProxyController {
         await this.restoreLocked()
       }
       if (this.desired) {
-        this.setPhase('error', '系统代理仅支持 127.0.0.1:<port> 的 IPv4 本地监听地址')
+        this.setPhase('error', 'proxy.msg.ipv4Only')
       } else {
         this.setPhase('disabled')
       }
@@ -318,7 +352,7 @@ export class SystemProxyController {
     if (this.shutDown) return
     let helper = this.helper
     if (!helper) {
-      this.setPhase('installing', '正在安装系统代理组件…')
+      this.setPhase('installing', 'proxy.msg.installing')
       try {
         const installation = await this.opts.installer.ensureInstalled()
         if (this.shutDown) return
@@ -331,7 +365,7 @@ export class SystemProxyController {
         this.state.desired = false
         this.closeHelper()
         this.log('error', `安装系统代理组件失败：${messageOf(err)}`)
-        this.setPhase('error', `安装系统代理组件失败：${messageOf(err)}`)
+        this.setPhase('error', 'proxy.msg.installFailed', { detail: messageOf(err) })
         return
       }
     }
@@ -341,15 +375,19 @@ export class SystemProxyController {
       const st = await helper.apply(target)
       if (st.state === 'conflict') {
         this.activeTarget = null
-        this.setPhase('conflict', conflictMessage(st))
+        this.setConflict(st)
         return
       }
       if (st.state !== 'active') {
         this.activeTarget = null
-        this.setPhase('error', st.message || `系统代理未生效（${st.state}）`)
+        st.message
+          ? this.setPhaseRaw('error', st.message)
+          : this.setPhase('error', 'proxy.msg.applyNotActive', { state: st.state })
         return
       }
       this.activeTarget = target
+      this.messageKey = null
+      this.messageParams = undefined
       this.setState({
         phase: 'active',
         desired: this.desired,
@@ -360,7 +398,7 @@ export class SystemProxyController {
       })
     } catch (err) {
       this.activeTarget = null
-      this.setPhase('error', `开启系统代理失败：${messageOf(err)}`)
+      this.setPhase('error', 'proxy.msg.enableFailed', { detail: messageOf(err) })
     }
   }
 
@@ -374,12 +412,12 @@ export class SystemProxyController {
     try {
       const st = await this.requireHelper().restore()
       if (st.state === 'conflict') {
-        this.setPhase('conflict', conflictMessage(st))
+        this.setConflict(st)
         return
       }
       this.setPhase(this.desired ? 'pending' : 'disabled')
     } catch (err) {
-      this.setPhase('error', `恢复系统代理失败：${messageOf(err)}`)
+      this.setPhase('error', 'proxy.msg.restoreFailed', { detail: messageOf(err) })
     }
   }
 
@@ -407,7 +445,7 @@ export class SystemProxyController {
   private handleHelperEvent(helper: HelperClientLike, event: string): void {
     if (this.helper !== helper || this.shutDown) return
     if (event === 'screen.lock') {
-      void this.suspend('屏幕已锁定').catch((err) => {
+      void this.suspend('screenLocked').catch((err) => {
         this.log('warn', `处理锁屏事件失败：${messageOf(err)}`)
       })
     } else if (event === 'screen.unlock') {
@@ -432,7 +470,7 @@ export class SystemProxyController {
       this.state.phase === 'enabling' ||
       this.state.phase === 'restoring'
     ) {
-      this.setPhase(this.desired ? 'pending' : 'disabled', '系统代理组件已断开，正在重连')
+      this.setPhase(this.desired ? 'pending' : 'disabled', 'proxy.msg.disconnected')
     }
     this.scheduleReconnect()
   }
@@ -456,7 +494,7 @@ export class SystemProxyController {
   }
 
   private requireHelper(): HelperClientLike {
-    if (!this.helper) throw new Error('系统代理组件未连接')
+    if (!this.helper) throw new Error(this.text('proxy.msg.notConnected'))
     return this.helper
   }
 
@@ -505,7 +543,32 @@ export class SystemProxyController {
     }
   }
 
-  private setPhase(phase: SystemProxyPhase, message?: string): void {
+  private text(key: MessageKey, params?: MessageParams): string {
+    return translate(this.language, key, params)
+  }
+
+  private reasonText(reason: 'screenLocked' | 'systemSleep'): string {
+    return this.text(reason === 'screenLocked' ? 'proxy.reason.screenLocked' : 'proxy.reason.systemSleep')
+  }
+
+  private setConflict(status: HelperStatus): void {
+    const details = status.conflicts?.join('; ') ?? ''
+    if (details) {
+      this.setPhase('conflict', 'proxy.msg.conflictDetails', { details })
+    } else {
+      this.setPhase('conflict', 'proxy.msg.conflict')
+    }
+  }
+
+  private setPhase(phase: SystemProxyPhase, key?: MessageKey, params?: MessageParams): void {
+    this.messageKey = key ?? null
+    this.messageParams = params
+    this.setState({ phase, message: key ? this.text(key, params) : undefined })
+  }
+
+  private setPhaseRaw(phase: SystemProxyPhase, message: string): void {
+    this.messageKey = null
+    this.messageParams = undefined
     this.setState({ phase, message })
   }
 
@@ -564,10 +627,6 @@ function engineKey(status: EngineStatus): string {
   return `${status.state}|${status.http_addr ?? ''}|${status.socks_addr ?? ''}`
 }
 
-function conflictMessage(status: HelperStatus): string {
-  const details = status.conflicts?.length ? `：${status.conflicts.join('；')}` : ''
-  return `检测到其他程序修改了系统代理，已保留用户设置${details}`
-}
 
 function messageOf(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
