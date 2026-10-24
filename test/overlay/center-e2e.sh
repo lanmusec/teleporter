@@ -1,0 +1,204 @@
+#!/bin/bash
+# Center-driven L3 overlay single-region E2E:
+#   overlay-center-poc -> gateway (gateway_register) -> client (join)
+#   client TUN -> relay -> gateway TUN -> DNAT/SNAT -> LAN target
+#
+# Requires root and a Linux host with iproute2, nftables, ping, curl, python3.
+# The center binary is the PoC with permissive authentication; do not expose it.
+#
+# Example:
+#   BIN=/root/tp-overlay-gateway-poc \
+#   CENTER_BIN=/root/overlay-center-poc \
+#   TARGET_REAL=192.168.31.80 GATEWAY_IP=192.168.31.90 LAN_IF=ens160 \
+#     test/overlay/center-e2e.sh
+set +e
+
+BIN=${BIN:-}
+CENTER_BIN=${CENTER_BIN:-}
+LAN_IF=${LAN_IF:-ens160}
+GATEWAY_IP=${GATEWAY_IP:-192.168.31.90}
+TARGET_REAL=${TARGET_REAL:-192.168.31.80}
+REAL_PREFIX=${REAL_PREFIX:-192.168.31.0/24}
+NETWORK=${NETWORK:-100}
+EXPECTED_VIP=${EXPECTED_VIP:-10.240.0.1}
+MTU=${MTU:-1350}
+NS=${NS:-tpclient-center}
+HOST_VETH=${HOST_VETH:-tp-gw0}
+CLIENT_VETH=${CLIENT_VETH:-tp-cl0}
+VETH_PREFIX=${VETH_PREFIX:-192.168.99}
+RELAY_PORT=${RELAY_PORT:-47011}
+CENTER_PORT=${CENTER_PORT:-14501}
+TIMEOUT=${TIMEOUT:-60}
+SPOOF_IP=${SPOOF_IP:-10.240.99.99}
+
+if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+  echo "BIN must point to the overlay-gateway-poc binary" >&2
+  exit 2
+fi
+if [ -z "$CENTER_BIN" ] || [ ! -x "$CENTER_BIN" ]; then
+  echo "CENTER_BIN must point to the overlay-center-poc binary" >&2
+  exit 2
+fi
+if [ "$(id -u)" -ne 0 ]; then
+  echo "must run as root" >&2
+  exit 2
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "python3 is required" >&2
+  exit 2
+fi
+
+TMP=$(mktemp -d /tmp/tp-overlay-center-e2e.XXXXXX)
+CENTER_STATE=$TMP/center.json
+CENTER_KEY=$TMP/center.key
+CENTER_LOG=$TMP/center.log
+GW_STATE=$TMP/gateway.json
+CLIENT_READY=$TMP/client.json
+GLOG=$TMP/gateway.log
+CLOG=$TMP/client.log
+PING=$TMP/ping.txt
+PING2=$TMP/ping2.txt
+CURL=$TMP/curl.txt
+BODY=$TMP/curl-body.txt
+DENY=$TMP/deny.txt
+SPOOF=$TMP/spoof.txt
+NFT=$TMP/nft.txt
+CENTER_PID=
+GWPID=
+CLPID=
+
+cleanup() {
+  set +e
+  [ -n "$CLPID" ] && kill "$CLPID" 2>/dev/null
+  [ -n "$GWPID" ] && kill "$GWPID" 2>/dev/null
+  [ -n "$CENTER_PID" ] && kill "$CENTER_PID" 2>/dev/null
+  sleep 0.7
+  [ -n "$CLPID" ] && kill -9 "$CLPID" 2>/dev/null
+  [ -n "$GWPID" ] && kill -9 "$GWPID" 2>/dev/null
+  [ -n "$CENTER_PID" ] && kill -9 "$CENTER_PID" 2>/dev/null
+  ip netns del "$NS" 2>/dev/null
+  ip link del "$HOST_VETH" 2>/dev/null
+  nft delete table ip tpovl 2>/dev/null
+  ip route del 10.240.0.0/16 dev tpovl0 2>/dev/null
+  ip link del tpovl0 2>/dev/null
+  sysctl -w net.ipv4.ip_forward=0 >/dev/null 2>&1
+}
+trap cleanup EXIT
+
+cleanup
+rm -f "$CENTER_STATE" "$GW_STATE" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
+rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$NFT"
+
+"$CENTER_BIN" -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
+  -identity-key "$CENTER_KEY" -state-file "$CENTER_STATE" \
+  -networks "$NETWORK" > "$CENTER_LOG" 2>&1 &
+CENTER_PID=$!
+for _ in $(seq 1 100); do [ -f "$CENTER_STATE" ] && break; sleep 0.1; done
+if [ ! -f "$CENTER_STATE" ]; then
+  echo "center did not become ready"; cat "$CENTER_LOG"; exit 1
+fi
+
+ip netns add "$NS" || { echo "ip netns add failed"; exit 1; }
+ip link add "$HOST_VETH" type veth peer name "$CLIENT_VETH" || { echo "veth add failed"; exit 1; }
+ip link set "$CLIENT_VETH" netns "$NS"
+ip addr add "$VETH_PREFIX.1/24" dev "$HOST_VETH"
+ip link set "$HOST_VETH" up
+ip netns exec "$NS" ip link set lo up
+ip netns exec "$NS" ip link set "$CLIENT_VETH" up
+ip netns exec "$NS" ip addr add "$VETH_PREFIX.2/24" dev "$CLIENT_VETH"
+ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
+
+"$BIN" -mode gateway \
+  -center-state "$CENTER_STATE" -network "$NETWORK" \
+  -real-prefix "$REAL_PREFIX" -target-real "$TARGET_REAL" \
+  -client-ip "$EXPECTED_VIP" -gateway-ip "$GATEWAY_IP" \
+  -lan-if "$LAN_IF" -tun tpovl0 -mtu "$MTU" \
+  -relay-listen "/ip4/$VETH_PREFIX.1/udp/$RELAY_PORT/quic-v1" \
+  -state-file "$GW_STATE" -timeout "${TIMEOUT}s" > "$GLOG" 2>&1 &
+GWPID=$!
+for _ in $(seq 1 150); do [ -f "$GW_STATE" ] && break; sleep 0.1; done
+if [ ! -f "$GW_STATE" ]; then
+  echo "gateway did not become ready"; cat "$GLOG"; exit 1
+fi
+
+ip netns exec "$NS" "$BIN" -mode client \
+  -center-state "$CENTER_STATE" -network "$NETWORK" \
+  -state-file "$GW_STATE" -ready-file "$CLIENT_READY" \
+  -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" > "$CLOG" 2>&1 &
+CLPID=$!
+for _ in $(seq 1 200); do [ -f "$CLIENT_READY" ] && break; sleep 0.1; done
+if [ ! -f "$CLIENT_READY" ]; then
+  echo "client did not become ready"; cat "$CLOG"; echo "== gateway =="; cat "$GLOG"; exit 1
+fi
+
+TARGET=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["target_virtual"])' "$GW_STATE")
+VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY")
+PREFIX=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["routes"][0])' "$CLIENT_READY")
+DENY_TARGET=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$PREFIX',strict=False).network_address + 81)")
+
+echo "center target=$TARGET vip=$VIP prefix=$PREFIX deny=$DENY_TARGET"
+if [ "$VIP" != "$EXPECTED_VIP" ]; then
+  echo "center assigned virtual IP $VIP, gateway expects $EXPECTED_VIP" >&2
+  exit 1
+fi
+
+ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
+PING_RC=$?
+ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
+  -o "$BODY" -w 'http_code=%{http_code} time=%{time_total}\n' \
+  "https://$TARGET/" > "$CURL" 2>&1
+CURL_RC=$?
+ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$DENY_TARGET" > "$DENY" 2>&1
+DENY_RC=$?
+ip netns exec "$NS" ip addr add "$SPOOF_IP/32" dev lo
+ip netns exec "$NS" ping -c 1 -W 2 -I "$SPOOF_IP" "$TARGET" > "$SPOOF" 2>&1
+SPOOF_RC=$?
+
+kill -USR1 "$CLPID"
+RECONNECT=0
+for _ in $(seq 1 100); do
+  if grep -q 'client stream ready #2' "$CLOG"; then RECONNECT=1; break; fi
+  sleep 0.1
+done
+ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
+PING2_RC=$?
+
+nft -a list table ip tpovl > "$NFT" 2>&1
+sleep 0.3
+
+echo "== center =="; cat "$CENTER_LOG"
+echo "== gateway =="; cat "$GLOG"
+echo "== client =="; cat "$CLOG"
+echo "== ping (rc=$PING_RC) =="; cat "$PING"
+echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; echo "== body head =="; head -5 "$BODY" 2>/dev/null
+echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
+echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
+echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== nft =="; cat "$NFT"
+
+DENY_HIT=0
+if grep 'deny-virt-dst' "$NFT" | grep -Eq 'packets [1-9]'; then DENY_HIT=1; fi
+SPOOF_HIT=0
+if grep -q 'drop spoofed source' "$GLOG"; then SPOOF_HIT=1; fi
+echo "== negative checks: deny_hit=$DENY_HIT spoof_hit=$SPOOF_HIT =="
+
+cleanup
+trap - EXIT
+echo "== final state =="
+ip netns list
+ip link show "$HOST_VETH" 2>&1
+ip link show tpovl0 2>&1
+nft list table ip tpovl 2>&1
+sysctl net.ipv4.ip_forward
+rm -rf "$TMP"
+
+FAIL=0
+[ "$PING_RC" -ne 0 ] && FAIL=1
+[ "$CURL_RC" -ne 0 ] && FAIL=1
+[ "$DENY_RC" -eq 0 ] && FAIL=1
+[ "$SPOOF_RC" -eq 0 ] && FAIL=1
+[ "$DENY_HIT" -ne 1 ] && FAIL=1
+[ "$SPOOF_HIT" -ne 1 ] && FAIL=1
+[ "$RECONNECT" -ne 1 ] && FAIL=1
+[ "$PING2_RC" -ne 0 ] && FAIL=1
+exit "$FAIL"
