@@ -12,10 +12,12 @@
 #
 # Set TRELAY_BIN to run the real trelay instead of the PoC's embedded relay.
 # The real relay registers with tcenter and the gateway reserves on it.
+# RELAY_COUNT=2 starts two real relays and verifies client failover when the
+# active relay is killed.
 #
 # Example:
 #   BIN=/root/tp-e2e-real/tp-overlay-gateway-poc \
-#   TRELAY_BIN=/root/tp-e2e-real/trelay \
+#   TRELAY_BIN=/root/tp-e2e-real/trelay RELAY_COUNT=2 \
 #   TCENTER_BIN=/root/tp-e2e-real/tcenter TP_CENTER_PASS=... \
 #   STORE_DSN=postgres://... \
 #   TARGET_REAL=192.168.31.80 GATEWAY_IP=192.168.31.90 LAN_IF=ens160 \
@@ -25,6 +27,7 @@ set +e
 BIN=${BIN:-}
 TCENTER_BIN=${TCENTER_BIN:-}
 TRELAY_BIN=${TRELAY_BIN:-}
+RELAY_COUNT=${RELAY_COUNT:-1}
 STORE_DSN=${STORE_DSN:-}
 LAN_IF=${LAN_IF:-ens160}
 GATEWAY_IP=${GATEWAY_IP:-192.168.31.90}
@@ -39,11 +42,16 @@ HOST_VETH=${HOST_VETH:-tp-gw0}
 CLIENT_VETH=${CLIENT_VETH:-tp-cl0}
 VETH_PREFIX=${VETH_PREFIX:-192.168.99}
 RELAY_PORT=${RELAY_PORT:-47011}
+RELAY2_PORT=${RELAY2_PORT:-47013}
 CENTER_PORT=${CENTER_PORT:-14501}
 HTTP_PORT=${HTTP_PORT:-18090}
 GW_P2P_PORT=${GW_P2P_PORT:-45001}
-TIMEOUT=${TIMEOUT:-60}
+TIMEOUT=${TIMEOUT:-120}
 SPOOF_IP=${SPOOF_IP:-10.240.99.99}
+RELAY_PORTS=("$RELAY_PORT")
+if [ "$RELAY_COUNT" = "2" ]; then
+  RELAY_PORTS+=("$RELAY2_PORT")
+fi
 
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
   echo "BIN must point to the overlay-gateway-poc binary" >&2
@@ -55,6 +63,14 @@ if [ -z "$TCENTER_BIN" ] || [ ! -x "$TCENTER_BIN" ]; then
 fi
 if [ -n "$TRELAY_BIN" ] && [ ! -x "$TRELAY_BIN" ]; then
   echo "TRELAY_BIN must point to an executable trelay binary" >&2
+  exit 2
+fi
+if [ "$RELAY_COUNT" != "1" ] && [ "$RELAY_COUNT" != "2" ]; then
+  echo "RELAY_COUNT must be 1 or 2" >&2
+  exit 2
+fi
+if [ "$RELAY_COUNT" != "1" ] && [ -z "$TRELAY_BIN" ]; then
+  echo "RELAY_COUNT > 1 requires TRELAY_BIN" >&2
   exit 2
 fi
 if [ -z "$TP_CENTER_PASS" ]; then
@@ -74,8 +90,6 @@ TMP=$(mktemp -d /tmp/tp-overlay-real-e2e.XXXXXX)
 CONFIG=$TMP/tcenter.yaml
 CENTER_LOG=$TMP/tcenter.log
 CENTER_STATE=$TMP/center.json
-RELAY_CONFIG=$TMP/trelay.yaml
-RELAY_LOG=$TMP/trelay.log
 RELAYS_JSON=$TMP/relays.json
 HEALTH=$TMP/health.json
 COOKIE=$TMP/cookies.txt
@@ -98,6 +112,7 @@ DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
 PORT_DENY=$TMP/port-deny.txt
 PORT_DEFAULT=$TMP/port-default.txt
+FAILOVER_PING=$TMP/failover-ping.txt
 PAUSED_PING=$TMP/paused-ping.txt
 REJOIN_PING=$TMP/rejoin-ping.txt
 RESTART_PING=$TMP/restart-ping.txt
@@ -107,23 +122,37 @@ NFT_ACL=$TMP/nft-acl.txt
 CENTER_PID=
 GWPID=
 CLPID=
-RELAY_PID=
+RELAY_PIDS=()
+RELAY_LOGS=()
+RELAY_FULLS=()
+RELAY_PEERS=()
+RELAY_ADDRS=()
 RELAY_FULL=
 RELAY_PEER=
 RELAY_READY=0
 RELAY_REGISTERED=0
 RELAY_IN_STATE=0
+RELAY_COUNT_IN_STATE=0
+CLIENT_RELAY_COUNT=0
+FAILOVER=0
+FAILOVER_PING_RC=1
+KILLED_RELAY_PORT=
+STREAMS_BEFORE=0
 
 cleanup() {
   set +e
   [ -n "$CLPID" ] && kill "$CLPID" 2>/dev/null
   [ -n "$GWPID" ] && kill "$GWPID" 2>/dev/null
-  [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null
+  for pid in "${RELAY_PIDS[@]}"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+  done
   [ -n "$CENTER_PID" ] && kill "$CENTER_PID" 2>/dev/null
   sleep 0.8
   [ -n "$CLPID" ] && kill -9 "$CLPID" 2>/dev/null
   [ -n "$GWPID" ] && kill -9 "$GWPID" 2>/dev/null
-  [ -n "$RELAY_PID" ] && kill -9 "$RELAY_PID" 2>/dev/null
+  for pid in "${RELAY_PIDS[@]}"; do
+    [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
+  done
   [ -n "$CENTER_PID" ] && kill -9 "$CENTER_PID" 2>/dev/null
   ip netns del "$NS" 2>/dev/null
   ip link del "$HOST_VETH" 2>/dev/null
@@ -137,10 +166,10 @@ trap cleanup EXIT
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$NETWORK_JSON" "$TOKEN_JSON" "$ACL_JSON" "$ACL_AFTER" "$REVOKE_JSON" \
-  "$RELAY_CONFIG" "$RELAY_LOG" "$RELAYS_JSON" \
+  "$RELAYS_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
-  "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
+  "$FAILOVER_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -227,13 +256,17 @@ ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
 
 RELAY_OPTS=(-relay-listen "/ip4/$VETH_PREFIX.1/udp/$RELAY_PORT/quic-v1")
 if [ -n "$TRELAY_BIN" ]; then
-  cat > "$RELAY_CONFIG" <<EOF
+  for i in "${!RELAY_PORTS[@]}"; do
+    port=${RELAY_PORTS[$i]}
+    relay_config=$TMP/trelay-$i.yaml
+    relay_log=$TMP/trelay-$i.log
+    cat > "$relay_config" <<EOF
 trelay:
-  listen: [/ip4/$VETH_PREFIX.1/udp/$RELAY_PORT/quic-v1]
-  identity_key: $TMP/trelay.key
+  listen: [/ip4/$VETH_PREFIX.1/udp/$port/quic-v1]
+  identity_key: $TMP/trelay-$i.key
   tcenter_endpoints: [/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID]
   register_interval: 2s
-  announce_addrs: [/ip4/$VETH_PREFIX.1/udp/$RELAY_PORT/quic-v1]
+  announce_addrs: [/ip4/$VETH_PREFIX.1/udp/$port/quic-v1]
   limits:
     max_circuits: 1024
     reservation_ttl: 1h
@@ -241,35 +274,61 @@ trelay:
   log:
     level: info
 EOF
-  "$TRELAY_BIN" -c "$RELAY_CONFIG" > "$RELAY_LOG" 2>&1 &
-  RELAY_PID=$!
-  for _ in $(seq 1 200); do
-    if grep -q 'trelay relay service ready' "$RELAY_LOG"; then RELAY_READY=1; break; fi
-    sleep 0.1
+    "$TRELAY_BIN" -c "$relay_config" > "$relay_log" 2>&1 &
+    RELAY_PIDS[$i]=$!
+    RELAY_LOGS[$i]=$relay_log
   done
-  if [ "$RELAY_READY" -ne 1 ]; then
-    echo "real trelay did not become ready"; cat "$RELAY_LOG"; exit 1
-  fi
-  for _ in $(seq 1 200); do
-    RELAYS_CODE=$(curl -sS -o "$RELAYS_JSON" -w '%{http_code}' -b "$COOKIE" \
-      -H "Origin: $ADMIN_BASE" "$ADMIN_BASE/v1/relays")
-    if [ "$RELAYS_CODE" = "200" ] && read -r RELAY_PEER RELAY_ADDR < <(python3 -c 'import json,sys
-d=json.load(open(sys.argv[1]))
-rels=d.get("relays") or []
-if not rels or not rels[0].get("addrs"):
-    sys.exit(1)
-print(rels[0]["peer_id"], rels[0]["addrs"][0])' "$RELAYS_JSON" 2>/dev/null); then
-      RELAY_REGISTERED=1
-      break
+  RELAY_READY=1
+  for i in "${!RELAY_PORTS[@]}"; do
+    relay_log=${RELAY_LOGS[$i]}
+    ready=0
+    for _ in $(seq 1 200); do
+      if grep -q 'trelay relay service ready' "$relay_log"; then ready=1; break; fi
+      sleep 0.1
+    done
+    if [ "$ready" -ne 1 ]; then
+      echo "real trelay[$i] did not become ready"; cat "$relay_log"; exit 1
     fi
-    sleep 0.1
   done
-  if [ "$RELAY_REGISTERED" -ne 1 ] || [ -z "$RELAY_PEER" ] || [ -z "$RELAY_ADDR" ]; then
-    echo "real trelay did not register with tcenter"; cat "$RELAY_LOG"; cat "$RELAYS_JSON"; exit 1
-  fi
-  RELAY_FULL="$RELAY_ADDR/p2p/$RELAY_PEER"
-  RELAY_OPTS=(-relay-addr "$RELAY_FULL")
-  echo "real trelay ready peer=$RELAY_PEER addr=$RELAY_ADDR"
+  RELAY_REGISTERED=1
+  for i in "${!RELAY_PORTS[@]}"; do
+    port=${RELAY_PORTS[$i]}
+    relay_line=
+    for _ in $(seq 1 200); do
+      RELAYS_CODE=$(curl -sS -o "$RELAYS_JSON" -w '%{http_code}' -b "$COOKIE" \
+        -H "Origin: $ADMIN_BASE" "$ADMIN_BASE/v1/relays")
+      if [ "$RELAYS_CODE" = "200" ]; then
+        relay_line=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+port=sys.argv[2]
+for r in d.get("relays") or []:
+    for a in r.get("addrs") or []:
+        if "/udp/"+port+"/" in a:
+            print(r["peer_id"], a)
+            raise SystemExit
+raise SystemExit(1)' "$RELAYS_JSON" "$port" 2>/dev/null)
+        if [ -n "$relay_line" ]; then break; fi
+      fi
+      sleep 0.1
+    done
+    if [ -z "$relay_line" ]; then
+      RELAY_REGISTERED=0
+      echo "real trelay[$i] did not register with tcenter"
+      for log in "${RELAY_LOGS[@]}"; do cat "$log"; done
+      cat "$RELAYS_JSON"
+      exit 1
+    fi
+    read -r peer addr <<< "$relay_line"
+    RELAY_PEERS[$i]=$peer
+    RELAY_ADDRS[$i]=$addr
+    RELAY_FULLS[$i]="$addr/p2p/$peer"
+    echo "real trelay[$i] ready peer=$peer addr=$addr"
+  done
+  RELAY_FULL="${RELAY_FULLS[0]}"
+  RELAY_PEER="${RELAY_PEERS[0]}"
+  RELAY_LIST=$(IFS=,; echo "${RELAY_FULLS[*]}")
+  RELAY_OPTS=(-relay-addrs "$RELAY_LIST")
+  echo "real relays ready count=${#RELAY_FULLS[@]} list=$RELAY_LIST"
 fi
 
 "$BIN" -mode gateway \
@@ -301,16 +360,23 @@ if [ ! -f "$CLIENT_READY" ]; then
 fi
 
 TARGET=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["target_virtual"])' "$GW_STATE")
-GW_RELAY=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("relay",""))' "$GW_STATE")
+GW_RELAY_COUNT=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("relays") or []))' "$GW_STATE")
+CLIENT_RELAY_COUNT=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("relay_addrs") or []))' "$CLIENT_READY")
 VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY")
 PREFIX=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["routes"][0])' "$CLIENT_READY")
 DENY_TARGET=$(python3 -c "import ipaddress;print(ipaddress.ip_network('$PREFIX',strict=False).network_address + 81)")
 DEVICE_ID=$(sed -n 's/.*client enrolled: device_id=\([0-9][0-9]*\).*/\1/p' "$CLOG" | head -1)
 NETWORK_UID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("network"))' "$GW_STATE")
-echo "center network_uid=$NETWORK_UID target=$TARGET vip=$VIP prefix=$PREFIX deny=$DENY_TARGET device_id=$DEVICE_ID"
-if [ -n "$RELAY_FULL" ] && [ "$GW_RELAY" = "$RELAY_FULL" ] && grep -q 'using external relay' "$GLOG"; then
+echo "center network_uid=$NETWORK_UID target=$TARGET vip=$VIP prefix=$PREFIX deny=$DENY_TARGET device_id=$DEVICE_ID relays=$GW_RELAY_COUNT client_relays=$CLIENT_RELAY_COUNT"
+if [ -n "$TRELAY_BIN" ] && grep -q 'using external relay' "$GLOG" && \
+  python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+rels=set(d.get("relays") or [])
+expected=sys.argv[2:]
+raise SystemExit(0 if expected and all(x in rels for x in expected) else 1)' "$GW_STATE" "${RELAY_FULLS[@]}" 2>/dev/null; then
   RELAY_IN_STATE=1
 fi
+RELAY_COUNT_IN_STATE=$GW_RELAY_COUNT
 if [ "$VIP" != "$EXPECTED_VIP" ]; then
   echo "center assigned virtual IP $VIP, expected $EXPECTED_VIP" >&2
   exit 1
@@ -405,6 +471,38 @@ ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/4443" > "$PORT_D
 PORT_DEFAULT_RC=$?
 sleep 0.2
 nft -a list table ip tpovl > "$NFT_ACL" 2>&1
+
+# Kill the relay currently carrying the client stream and verify the client
+# reconnects through the other pre-reserved relay without operator action.
+if [ "$RELAY_COUNT" -gt 1 ]; then
+  STREAMS_BEFORE=$(grep -c 'client stream ready #' "$CLOG")
+  ACTIVE_RELAY=$(grep 'client stream ready #' "$CLOG" | tail -1 | sed 's/.* via relay //')
+  ACTIVE_PORT=$(printf '%s' "$ACTIVE_RELAY" | sed -nE 's#.*/udp/([0-9]+)/.*#\1#p')
+  KILL_IDX=-1
+  for i in "${!RELAY_PORTS[@]}"; do
+    if [ "${RELAY_PORTS[$i]}" = "$ACTIVE_PORT" ]; then KILL_IDX=$i; fi
+  done
+  if [ "$KILL_IDX" -lt 0 ]; then
+    echo "active relay $ACTIVE_RELAY not found in RELAY_PORTS" >&2
+  else
+    KILLED_RELAY_PORT=${RELAY_PORTS[$KILL_IDX]}
+    kill "${RELAY_PIDS[$KILL_IDX]}" 2>/dev/null
+    wait "${RELAY_PIDS[$KILL_IDX]}" 2>/dev/null
+    for _ in $(seq 1 300); do
+      if [ "$(grep -c 'client stream ready #' "$CLOG")" -gt "$STREAMS_BEFORE" ]; then
+        NEW_RELAY=$(grep 'client stream ready #' "$CLOG" | tail -1 | sed 's/.* via relay //')
+        NEW_PORT=$(printf '%s' "$NEW_RELAY" | sed -nE 's#.*/udp/([0-9]+)/.*#\1#p')
+        if [ -n "$NEW_PORT" ] && [ "$NEW_PORT" != "$KILLED_RELAY_PORT" ]; then
+          FAILOVER=1
+          break
+        fi
+      fi
+      sleep 0.1
+    done
+    ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$FAILOVER_PING" 2>&1
+    FAILOVER_PING_RC=$?
+  fi
+fi
 
 # Real-center lease sweeper + signed re-join: pause heartbeats, wait for the
 # TTL expiry and gateway unbind, verify traffic fails, then resume and verify
@@ -523,8 +621,15 @@ sleep 0.3
 
 echo "== center =="; cat "$CENTER_LOG"
 if [ -n "$TRELAY_BIN" ]; then
-  echo "== relay (ready=$RELAY_READY registered=$RELAY_REGISTERED state=$RELAY_IN_STATE peer=$RELAY_PEER) =="
-  cat "$RELAY_LOG"
+  echo "== relays (count=$RELAY_COUNT ready=$RELAY_READY registered=$RELAY_REGISTERED state=$RELAY_IN_STATE gateway_relays=$GW_RELAY_COUNT client_relays=$CLIENT_RELAY_COUNT peer=$RELAY_PEER) =="
+  for log in "${RELAY_LOGS[@]}"; do
+    echo "-- $log"
+    cat "$log"
+  done
+fi
+if [ "$RELAY_COUNT" -gt 1 ]; then
+  echo "== relay failover (killed_port=$KILLED_RELAY_PORT streams_before=$STREAMS_BEFORE streams_after=$(grep -c 'client stream ready #' "$CLOG") ok=$FAILOVER ping_rc=$FAILOVER_PING_RC) =="
+  cat "$FAILOVER_PING" 2>/dev/null
 fi
 echo "== gateway =="; cat "$GLOG"
 echo "== client =="; cat "$CLOG"
@@ -596,6 +701,12 @@ if [ -n "$TRELAY_BIN" ]; then
   [ "$RELAY_READY" -ne 1 ] && FAIL=1
   [ "$RELAY_REGISTERED" -ne 1 ] && FAIL=1
   [ "$RELAY_IN_STATE" -ne 1 ] && FAIL=1
+  [ "$GW_RELAY_COUNT" -lt "$RELAY_COUNT" ] && FAIL=1
+  [ "$CLIENT_RELAY_COUNT" -lt "$RELAY_COUNT" ] && FAIL=1
+fi
+if [ "$RELAY_COUNT" -gt 1 ]; then
+  [ "$FAILOVER" -ne 1 ] && FAIL=1
+  [ "$FAILOVER_PING_RC" -ne 0 ] && FAIL=1
 fi
 if [ "$RESTART_CHECK" = "1" ]; then
   [ "$RESTORED" -ne 1 ] && FAIL=1

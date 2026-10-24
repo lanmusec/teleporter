@@ -35,6 +35,8 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/connmgr"
+	"github.com/libp2p/go-libp2p/core/control"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -76,7 +78,7 @@ type config struct {
 	hold          time.Duration
 	mtu           int
 	relayListen   string
-	relayAddr     string
+	relayAddrs    []string
 	stateFile     string
 	readyFile     string
 	udpReal       netip.Addr
@@ -100,12 +102,14 @@ type config struct {
 }
 
 type gatewayState struct {
-	Relay         string `json:"relay"`
-	Circuit       string `json:"circuit"`
-	Gateway       string `json:"gateway"`
-	TargetVirtual string `json:"target_virtual,omitempty"`
-	VirtualPrefix string `json:"virtual_prefix,omitempty"`
-	Network       uint64 `json:"network,omitempty"`
+	Relay         string   `json:"relay"`
+	Relays        []string `json:"relays,omitempty"`
+	Circuit       string   `json:"circuit"`
+	Circuits      []string `json:"circuits,omitempty"`
+	Gateway       string   `json:"gateway"`
+	TargetVirtual string   `json:"target_virtual,omitempty"`
+	VirtualPrefix string   `json:"virtual_prefix,omitempty"`
+	Network       uint64   `json:"network,omitempty"`
 }
 
 type clientState struct {
@@ -135,6 +139,7 @@ func main() {
 		mtu           = flag.Int("mtu", defaultMTU, "TUN MTU")
 		relayListen   = flag.String("relay-listen", "/ip4/127.0.0.1/udp/0/quic-v1", "embedded relay listen multiaddr (gateway mode requires a fixed port; ignored with -relay-addr)")
 		relayAddr     = flag.String("relay-addr", "", "gateway mode: external relay multiaddr including /p2p/<peer-id>; disables the embedded relay")
+		relayAddrs    = flag.String("relay-addrs", "", "gateway mode: comma-separated external relay multiaddrs (each with /p2p/<peer-id>); overrides the embedded relay")
 		stateFile     = flag.String("state-file", "", "gateway/client state file")
 		readyFile     = flag.String("ready-file", "", "client ready file")
 		udpReal       = flag.String("udp-real", "", "real LAN UDP echo target; enables the 10.241.2.90 UDP mapping/probe")
@@ -162,7 +167,17 @@ func main() {
 	cfg.hold = *hold
 	cfg.mtu = *mtu
 	cfg.relayListen = *relayListen
-	cfg.relayAddr = *relayAddr
+	if *relayAddr != "" {
+		cfg.relayAddrs = append(cfg.relayAddrs, *relayAddr)
+	}
+	for _, value := range strings.Split(*relayAddrs, ",") {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		cfg.relayAddrs = append(cfg.relayAddrs, value)
+	}
+	cfg.relayAddrs = dedupeStrings(cfg.relayAddrs)
 	cfg.stateFile = *stateFile
 	cfg.readyFile = *readyFile
 	cfg.centerState = *centerState
@@ -291,15 +306,17 @@ func (c config) validate() error {
 			return fmt.Errorf("gateway-listen: %w", err)
 		}
 	}
-	if c.relayAddr != "" {
+	if len(c.relayAddrs) > 0 {
 		if c.mode != "gateway" {
-			return errors.New("relay-addr is only supported for gateway mode")
+			return errors.New("relay-addr/relay-addrs are only supported for gateway mode")
 		}
-		if _, err := parseRelayAddr(c.relayAddr); err != nil {
-			return err
+		for _, relay := range c.relayAddrs {
+			if _, err := parseRelayAddr(relay); err != nil {
+				return err
+			}
 		}
 	}
-	if c.mode == "gateway" && c.relayAddr == "" {
+	if c.mode == "gateway" && len(c.relayAddrs) == 0 {
 		addr, err := ma.NewMultiaddr(c.relayListen)
 		if err != nil {
 			return fmt.Errorf("relay-listen: %w", err)
@@ -469,23 +486,41 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer gatewayNode.Close()
 
-	var relayInfo peer.AddrInfo
-	var relayFull string
-	if cfg.relayAddr != "" {
-		// External trelay: the gateway only reserves a circuit on it; the
-		// relay service itself is a separate process registered with tcenter.
-		relayInfo, err = parseRelayAddr(cfg.relayAddr)
-		if err != nil {
-			return err
+	var relayFulls []string
+	if len(cfg.relayAddrs) > 0 {
+		// External trelay instances: the gateway reserves a circuit on each;
+		// the relay services themselves are separate processes registered with
+		// tcenter. A failed relay is skipped as long as one remains usable.
+		for _, relayAddr := range cfg.relayAddrs {
+			relayInfo, err := parseRelayAddr(relayAddr)
+			if err != nil {
+				return err
+			}
+			dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			err = gatewayNode.Host.Connect(dialCtx, relayInfo)
+			cancel()
+			if err != nil {
+				fmt.Printf("external relay %s unavailable: %v\n", relayAddr, err)
+				continue
+			}
+			reserveCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			_, err = circuitclient.Reserve(reserveCtx, gatewayNode.Host, relayInfo)
+			cancel()
+			if err != nil {
+				fmt.Printf("external relay %s reserve failed: %v\n", relayAddr, err)
+				continue
+			}
+			relayFulls = append(relayFulls, relayAddr)
+			fmt.Printf("external relay %s reserved\n", relayAddr)
 		}
-		relayFull = cfg.relayAddr
-		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err = gatewayNode.Host.Connect(dialCtx, relayInfo)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("connect to relay %s: %w", relayInfo.ID, err)
+		if len(relayFulls) == 0 {
+			return errors.New("no external relay could be reserved")
 		}
-		fmt.Printf("using external relay %s\n", relayFull)
+		if len(relayFulls) == 1 {
+			fmt.Printf("using external relay %s\n", relayFulls[0])
+		} else {
+			fmt.Printf("using external relays: %s\n", strings.Join(relayFulls, ", "))
+		}
 	} else {
 		relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, false, log)
 		if err != nil {
@@ -502,14 +537,15 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 		if err != nil {
 			return fmt.Errorf("relay-listen: %w", err)
 		}
-		relayInfo = peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
-		relayFull = relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
-	}
-	if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
-		return fmt.Errorf("gateway reserve: %w", err)
+		relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
+		if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
+			return fmt.Errorf("gateway reserve: %w", err)
+		}
+		relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
+		relayFulls = []string{relayFull}
 	}
 	if cfg.enrollToken != "" {
-		networkUID, err := enrollGatewayWithCenter(ctx, cfg, gatewayNode, relayFull, log)
+		networkUID, err := enrollGatewayWithCenter(ctx, cfg, gatewayNode, relayFulls, log)
 		if err != nil {
 			return err
 		}
@@ -522,7 +558,7 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 
 	var virtualPrefix netip.Prefix
 	if cfg.centerState != "" {
-		prefixes, err := registerGatewayWithCenter(ctx, cfg, gatewayNode, relayFull)
+		prefixes, err := registerGatewayWithCenter(ctx, cfg, gatewayNode, relayFulls)
 		if err != nil {
 			return err
 		}
@@ -563,13 +599,19 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 		handleGatewayStream(stream, hub, 0, policy) // long-lived overlay stream
 	})
 
-	circuit, err := circuitAddr(relayInfo, gatewayNode.Host.ID())
-	if err != nil {
-		return err
+	circuits := make([]string, 0, len(relayFulls))
+	for _, relayFull := range relayFulls {
+		circuit, err := circuitForRelay(relayFull, gatewayNode.Host.ID())
+		if err != nil {
+			return err
+		}
+		circuits = append(circuits, circuit)
 	}
 	st := gatewayState{
-		Relay:         relayFull,
-		Circuit:       circuit,
+		Relay:         relayFulls[0],
+		Relays:        relayFulls,
+		Circuit:       circuits[0],
+		Circuits:      circuits,
 		Gateway:       gatewayNode.Host.ID().String(),
 		TargetVirtual: cfg.targetVirtual.String(),
 		Network:       cfg.network,
@@ -580,8 +622,8 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	if err := writeJSONAtomic(cfg.stateFile, st); err != nil {
 		return fmt.Errorf("write gateway state: %w", err)
 	}
-	fmt.Printf("gateway ready: relay=%s gateway=%s circuit=%s target=%s\n",
-		st.Relay, st.Gateway, st.Circuit, st.TargetVirtual)
+	fmt.Printf("gateway ready: relay=%s relays=%d gateway=%s circuit=%s target=%s\n",
+		st.Relay, len(st.Relays), st.Gateway, st.Circuit, st.TargetVirtual)
 
 	<-ctx.Done()
 	dumpNft(context.Background())
@@ -642,7 +684,8 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer os.RemoveAll(dir)
 
-	clientNode, err := newNode(dir, "client", nil, true, log)
+	gater := &relayOnlyGater{}
+	clientNode, err := newNode(dir, "client", nil, true, log, gater)
 	if err != nil {
 		return err
 	}
@@ -670,7 +713,8 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	var (
 		vip          netip.Addr
 		routes       []netip.Prefix
-		gatewayAddr  *peer.AddrInfo
+		candidates   []relayCandidate
+		gatewayID    peer.ID
 		readyState   any
 		gatewayLabel string
 		relayLabel   string
@@ -721,19 +765,13 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 		if endpoint == nil {
 			return errors.New("center returned no gateway endpoint")
 		}
-		circuit, err := circuitForEndpoint(endpoint)
+		candidates, err = relayCandidates(endpoint)
 		if err != nil {
 			return err
 		}
-		circuitMA, err := ma.NewMultiaddr(circuit)
-		if err != nil {
-			return fmt.Errorf("center circuit %q: %w", circuit, err)
-		}
-		gatewayAddr, err = peer.AddrInfoFromP2pAddr(circuitMA)
-		if err != nil {
-			return fmt.Errorf("center gateway addr: %w", err)
-		}
-		gatewayLabel = peer.ID(endpoint.GetPeerId()).String()
+		gatewayID = peer.ID(endpoint.GetPeerId())
+		gater.SetGateway(gatewayID)
+		gatewayLabel = gatewayID.String()
 		relayLabel = strings.Join(endpoint.GetRelayAddrs(), ",")
 		readyState = clientState{
 			VirtualIP:  vip.String(),
@@ -742,22 +780,22 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			Gateway:    gatewayLabel,
 			RelayAddrs: endpoint.GetRelayAddrs(),
 		}
-		fmt.Printf("client joined center: vip=%s routes=%v gateway=%s\n", vip, routeStrings, gatewayLabel)
-		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayAddr.ID, relayLabel, &heartbeatPaused, centerAuth)
+		fmt.Printf("client joined center: vip=%s routes=%v gateway=%s relays=%d\n",
+			vip, routeStrings, gatewayLabel, len(candidates))
+		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayID, relayLabel, &heartbeatPaused, centerAuth)
 		defer stopHeartbeat()
 	} else {
 		st, err := waitGatewayState(ctx, cfg.stateFile)
 		if err != nil {
 			return err
 		}
-		circuitMA, err := ma.NewMultiaddr(st.Circuit)
+		candidate, err := candidateFromCircuit(st.Circuit, st.Relay)
 		if err != nil {
-			return fmt.Errorf("parse gateway circuit %q: %w", st.Circuit, err)
+			return err
 		}
-		gatewayAddr, err = peer.AddrInfoFromP2pAddr(circuitMA)
-		if err != nil {
-			return fmt.Errorf("parse gateway addr: %w", err)
-		}
+		candidates = []relayCandidate{candidate}
+		gatewayID = candidate.gateway.ID
+		gater.SetGateway(gatewayID)
 		vip = cfg.clientIP
 		routes = []netip.Prefix{netip.MustParsePrefix(clientRoute)}
 		gatewayLabel = st.Gateway
@@ -781,6 +819,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	readyWritten := false
 	attempts := 0
 	streamNo := 0
+	candidateIdx := 0
 	backoff := 500 * time.Millisecond
 	for {
 		if ctx.Err() != nil {
@@ -788,7 +827,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			return nil
 		}
 		attempts++
-		stream, err := connectOverlayStream(ctx, clientNode, *gatewayAddr)
+		stream, used, usedIdx, err := connectFirstCandidate(ctx, clientNode, candidates, candidateIdx)
 		if err != nil {
 			fmt.Printf("client connect attempt #%d failed: %v\n", attempts, err)
 			if !sleepContext(ctx, backoff) {
@@ -797,6 +836,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			}
 			continue
 		}
+		candidateIdx = usedIdx
 		streamNo++
 		pump.setStream(stream)
 		if !readyWritten {
@@ -807,8 +847,9 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			}
 			readyWritten = true
 		}
-		fmt.Printf("client stream ready #%d: gateway %s via relay %s\n", streamNo, gatewayLabel, relayLabel)
+		fmt.Printf("client stream ready #%d: gateway %s via relay %s\n", streamNo, gatewayLabel, used.relay)
 
+		rotate := false
 		errCh := make(chan error, 1)
 		go func() { errCh <- pump.readStream(stream) }()
 		select {
@@ -824,8 +865,13 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 		case err := <-errCh:
 			fmt.Printf("client stream #%d closed: %v\n", streamNo, err)
 			pump.clearStream(stream)
+			rotate = true
 		}
 		_ = stream.Close()
+		if rotate && len(candidates) > 1 {
+			candidateIdx = (usedIdx + 1) % len(candidates)
+			fmt.Printf("client failover: next relay candidate %s\n", candidates[candidateIdx].relay)
+		}
 		pump.stats.reconnects.Add(1)
 		pump.logStats("client stats")
 		if !sleepContext(ctx, backoff) {
@@ -925,7 +971,8 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	}
 	defer os.RemoveAll(dir)
 
-	clientNode, err := newNode(dir, "client", nil, true, log)
+	gater := &relayOnlyGater{}
+	clientNode, err := newNode(dir, "client", nil, true, log, gater)
 	if err != nil {
 		return err
 	}
@@ -977,6 +1024,11 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 		readyRoutes = append(readyRoutes, prefix.Masked().String())
 		planned = append(planned, plannedRoute{prefix: prefix.Masked(), endpoint: route.GetCandidates()[0]})
 	}
+	gatewayIDs := make([]peer.ID, 0, len(planned))
+	for _, route := range planned {
+		gatewayIDs = append(gatewayIDs, peer.ID(route.endpoint.GetPeerId()))
+	}
+	gater.SetGateways(gatewayIDs)
 	stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined,
 		peer.ID(planned[0].endpoint.GetPeerId()),
 		strings.Join(planned[0].endpoint.GetRelayAddrs(), ","), nil, centerAuth)
@@ -998,20 +1050,12 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	var gatewayLabels []string
 	var firstRelay []string
 	errCh := make(chan error, len(planned))
-	for _, route := range planned {
-		circuit, err := circuitForEndpoint(route.endpoint)
+	for routeIdx, route := range planned {
+		candidates, err := relayCandidates(route.endpoint)
 		if err != nil {
 			return fmt.Errorf("route %s: %w", route.prefix, err)
 		}
-		circuitMA, err := ma.NewMultiaddr(circuit)
-		if err != nil {
-			return fmt.Errorf("route %s circuit %q: %w", route.prefix, circuit, err)
-		}
-		gatewayAddr, err := peer.AddrInfoFromP2pAddr(circuitMA)
-		if err != nil {
-			return fmt.Errorf("route %s gateway addr: %w", route.prefix, err)
-		}
-		stream, err := connectOverlayStream(ctx, clientNode, *gatewayAddr)
+		stream, used, _, err := connectFirstCandidate(ctx, clientNode, candidates, routeIdx)
 		if err != nil {
 			return fmt.Errorf("route %s: %w", route.prefix, err)
 		}
@@ -1022,7 +1066,8 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 		if firstRelay == nil {
 			firstRelay = append([]string(nil), route.endpoint.GetRelayAddrs()...)
 		}
-		fmt.Printf("multi-client route ready: %s -> gateway %s\n", route.prefix, label)
+		fmt.Printf("multi-client route ready: %s -> gateway %s via relay %s\n",
+			route.prefix, label, used.relay)
 		go func(prefix netip.Prefix, stream network.Stream) {
 			if err := pump.readStream(prefix, stream); err != nil {
 				select {
@@ -1058,6 +1103,59 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	}
 }
 
+const connectAttemptTimeout = 8 * time.Second
+
+type relayCandidate struct {
+	relay   string
+	gateway peer.AddrInfo
+}
+
+func relayCandidates(endpoint *tpproto.OverlayGatewayEndpoint) ([]relayCandidate, error) {
+	if endpoint == nil || len(endpoint.GetPeerId()) == 0 {
+		return nil, errors.New("gateway endpoint has no peer id")
+	}
+	if len(endpoint.GetRelayAddrs()) == 0 {
+		return nil, errors.New("gateway endpoint has no relay addresses")
+	}
+	gateway := peer.ID(endpoint.GetPeerId())
+	out := make([]relayCandidate, 0, len(endpoint.GetRelayAddrs()))
+	for _, relayAddr := range endpoint.GetRelayAddrs() {
+		candidate, err := candidateFromRelay(relayAddr, gateway)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, candidate)
+	}
+	return out, nil
+}
+
+func candidateFromRelay(relayAddr string, gateway peer.ID) (relayCandidate, error) {
+	relay, err := ma.NewMultiaddr(relayAddr)
+	if err != nil {
+		return relayCandidate{}, fmt.Errorf("relay addr %q: %w", relayAddr, err)
+	}
+	if _, err := relay.ValueForProtocol(ma.P_P2P); err != nil {
+		return relayCandidate{}, fmt.Errorf("relay addr %q must include /p2p/<relay-peer>", relayAddr)
+	}
+	circuit, err := circuitForRelay(relayAddr, gateway)
+	if err != nil {
+		return relayCandidate{}, err
+	}
+	return candidateFromCircuit(circuit, relayAddr)
+}
+
+func candidateFromCircuit(circuit, relayAddr string) (relayCandidate, error) {
+	circuitMA, err := ma.NewMultiaddr(circuit)
+	if err != nil {
+		return relayCandidate{}, fmt.Errorf("gateway circuit %q: %w", circuit, err)
+	}
+	gateway, err := peer.AddrInfoFromP2pAddr(circuitMA)
+	if err != nil {
+		return relayCandidate{}, fmt.Errorf("gateway circuit %q: %w", circuit, err)
+	}
+	return relayCandidate{relay: relayAddr, gateway: *gateway}, nil
+}
+
 func connectOverlayStream(ctx context.Context, node *p2p.Node, gateway peer.AddrInfo) (network.Stream, error) {
 	if err := node.Host.Connect(ctx, gateway); err != nil {
 		return nil, fmt.Errorf("connect via relay: %w", err)
@@ -1070,6 +1168,31 @@ func connectOverlayStream(ctx context.Context, node *p2p.Node, gateway peer.Addr
 		return nil, fmt.Errorf("open overlay stream: %w", err)
 	}
 	return stream, nil
+}
+
+// connectFirstCandidate tries relay candidates in order starting at start and
+// returns the stream plus the candidate index that succeeded.
+func connectFirstCandidate(ctx context.Context, node *p2p.Node, candidates []relayCandidate, start int) (network.Stream, relayCandidate, int, error) {
+	if len(candidates) == 0 {
+		return nil, relayCandidate{}, 0, errors.New("no relay candidates")
+	}
+	var lastErr error
+	for i := 0; i < len(candidates); i++ {
+		if err := ctx.Err(); err != nil {
+			return nil, relayCandidate{}, 0, err
+		}
+		idx := (start + i) % len(candidates)
+		candidate := candidates[idx]
+		attemptCtx, cancel := context.WithTimeout(ctx, connectAttemptTimeout)
+		stream, err := connectOverlayStream(attemptCtx, node, candidate.gateway)
+		cancel()
+		if err == nil {
+			return stream, candidate, idx, nil
+		}
+		fmt.Printf("client relay %s failed: %v\n", candidate.relay, err)
+		lastErr = err
+	}
+	return nil, relayCandidate{}, 0, fmt.Errorf("all %d relay candidates failed: %w", len(candidates), lastErr)
 }
 
 type clientStats struct {
@@ -1335,7 +1458,7 @@ func enrollClient(ctx context.Context, cfg config, node *p2p.Node) (*clientCente
 
 // enrollGatewayWithCenter registers this gateway's libp2p peer as a tcenter
 // Node so the overlay gateway auth accepts its gateway_register/sync calls.
-func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, relayFull string, log *slog.Logger) (uint64, error) {
+func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, relayFulls []string, log *slog.Logger) (uint64, error) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		return 0, err
@@ -1351,7 +1474,7 @@ func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, re
 	resp, err := client.Register(ctx, regclient.Params{
 		EnrollToken: cfg.enrollToken,
 		EgressCIDRs: []string{cfg.realPrefix},
-		RelayAddrs:  []string{relayFull},
+		RelayAddrs:  relayFulls,
 		Version:     "overlay-poc",
 	})
 	if err != nil {
@@ -1363,7 +1486,7 @@ func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, re
 	return resp.GetNetworkUid(), nil
 }
 
-func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode *p2p.Node, relayFull string) ([]*tpproto.OverlayPrefixMapping, error) {
+func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode *p2p.Node, relayFulls []string) ([]*tpproto.OverlayPrefixMapping, error) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		return nil, err
@@ -1373,7 +1496,7 @@ func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode *p2p
 			PeerId:             []byte(gatewayNode.Host.ID()),
 			NetworkUid:         cfg.network,
 			Region:             cfg.region,
-			RelayAddrs:         []string{relayFull},
+			RelayAddrs:         relayFulls,
 			RealPrefixes:       []string{cfg.realPrefix},
 			OverlayEnabled:     true,
 			ForwardMode:        "nat",
@@ -1594,6 +1717,22 @@ func mappingFor(prefixes []*tpproto.OverlayPrefixMapping, realPrefix netip.Prefi
 	return netip.Prefix{}, fmt.Errorf("center returned no mapping for %s", realPrefix)
 }
 
+func dedupeStrings(values []string) []string {
+	if len(values) < 2 {
+		return values
+	}
+	seen := make(map[string]struct{}, len(values))
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
 func parseNetworkList(value string) ([]uint64, error) {
 	var out []uint64
 	for _, part := range strings.Split(value, ",") {
@@ -1613,23 +1752,7 @@ func parseNetworkList(value string) ([]uint64, error) {
 	return out, nil
 }
 
-func circuitForEndpoint(endpoint *tpproto.OverlayGatewayEndpoint) (string, error) {
-	if endpoint == nil || len(endpoint.GetPeerId()) == 0 {
-		return "", errors.New("gateway endpoint has no peer id")
-	}
-	if len(endpoint.GetRelayAddrs()) == 0 {
-		return "", errors.New("gateway endpoint has no relay addresses")
-	}
-	relay, err := ma.NewMultiaddr(endpoint.GetRelayAddrs()[0])
-	if err != nil {
-		return "", fmt.Errorf("relay addr: %w", err)
-	}
-	gateway := peer.ID(endpoint.GetPeerId())
-	circuit := relay.Encapsulate(ma.StringCast("/p2p-circuit/p2p/" + gateway.String())).String()
-	return circuit, nil
-}
-
-func newNode(dir, name string, listenAddrs []string, enableRelay bool, log *slog.Logger) (*p2p.Node, error) {
+func newNode(dir, name string, listenAddrs []string, enableRelay bool, log *slog.Logger, gaters ...connmgr.ConnectionGater) (*p2p.Node, error) {
 	opts := p2p.Options{
 		IdentityKeyPath:      filepath.Join(dir, name+".key"),
 		EnableRelayTransport: enableRelay,
@@ -1638,7 +1761,61 @@ func newNode(dir, name string, listenAddrs []string, enableRelay bool, log *slog
 	if len(listenAddrs) > 0 {
 		opts.ListenAddrs = listenAddrs
 	}
+	if len(gaters) > 0 {
+		opts.ConnectionGater = gaters[0]
+	}
 	return p2p.New(opts)
+}
+
+// relayOnlyGater prevents the client from dialing its overlay gateway
+// directly, so v1 client traffic stays on the relay path even when the
+// gateway's libp2p listener happens to be reachable.
+type relayOnlyGater struct {
+	gateways atomic.Value // map[string]struct{}
+}
+
+func (g *relayOnlyGater) SetGateways(ids []peer.ID) {
+	set := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		set[id.String()] = struct{}{}
+	}
+	g.gateways.Store(set)
+}
+
+func (g *relayOnlyGater) SetGateway(id peer.ID) {
+	g.SetGateways([]peer.ID{id})
+}
+
+func (g *relayOnlyGater) isDirectGatewayAddr(id peer.ID, addr ma.Multiaddr) bool {
+	value := g.gateways.Load()
+	if value == nil {
+		return false
+	}
+	set, ok := value.(map[string]struct{})
+	if !ok {
+		return false
+	}
+	if _, ok := set[id.String()]; !ok {
+		return false
+	}
+	_, err := addr.ValueForProtocol(ma.P_CIRCUIT)
+	return err != nil
+}
+
+func (g *relayOnlyGater) InterceptPeerDial(peer.ID) bool { return true }
+
+func (g *relayOnlyGater) InterceptAddrDial(id peer.ID, addr ma.Multiaddr) bool {
+	return !g.isDirectGatewayAddr(id, addr)
+}
+
+func (g *relayOnlyGater) InterceptAccept(network.ConnMultiaddrs) bool { return true }
+
+func (g *relayOnlyGater) InterceptSecured(network.Direction, peer.ID, network.ConnMultiaddrs) bool {
+	return true
+}
+
+func (g *relayOnlyGater) InterceptUpgraded(network.Conn) (bool, control.DisconnectReason) {
+	return true, 0
 }
 
 func newRelayService(node *p2p.Node) (*relayv2.Relay, error) {
@@ -1665,6 +1842,16 @@ func parseRelayAddr(s string) (peer.AddrInfo, error) {
 		return peer.AddrInfo{}, errors.New("relay-addr has no transport address")
 	}
 	return *ai, nil
+}
+
+// circuitForRelay builds the relay-only circuit address from a full relay
+// multiaddr (including /p2p/<relay-peer>).
+func circuitForRelay(relayFull string, dest peer.ID) (string, error) {
+	relay, err := ma.NewMultiaddr(relayFull)
+	if err != nil {
+		return "", fmt.Errorf("relay addr: %w", err)
+	}
+	return relay.Encapsulate(ma.StringCast("/p2p-circuit/p2p/" + dest.String())).String(), nil
 }
 
 func circuitAddr(relay peer.AddrInfo, dest peer.ID) (string, error) {
