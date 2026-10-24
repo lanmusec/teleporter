@@ -67,6 +67,8 @@ CURL=$TMP/curl.txt
 BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
+PAUSED_PING=$TMP/paused-ping.txt
+REJOIN_PING=$TMP/rejoin-ping.txt
 REVOKED_PING=$TMP/revoked-ping.txt
 PORT_DENY=$TMP/port-deny.txt
 PORT_DEFAULT=$TMP/port-default.txt
@@ -96,7 +98,7 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CENTER_STATE" "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
-rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$REVOKED_PING" "$PORT_DENY" "$PORT_DEFAULT" "$NFT" "$NFT_ACL" "$CENTER_ACL"
+rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$PAUSED_PING" "$REJOIN_PING" "$REVOKED_PING" "$PORT_DENY" "$PORT_DEFAULT" "$NFT" "$NFT_ACL" "$CENTER_ACL"
 
 # Administrator ACL: the target is reachable only for TCP/443 and ICMP from
 # this client; TCP/22 is explicitly denied and other ports fall to the default
@@ -226,6 +228,30 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
+# Lease expiry + automatic re-join: pause heartbeats (SIGUSR2), wait for the
+# center sweeper/gateway sync to drop the binding, verify traffic fails, then
+# resume. The client gets CODE_LEASE_EXPIRED, re-joins and keeps the same VIP.
+kill -USR2 "$CLPID"
+PAUSED=0
+for _ in $(seq 1 100); do
+  if grep -q 'client heartbeat paused=true' "$CLOG"; then PAUSED=1; break; fi
+  sleep 0.1
+done
+EXPIRE_DROP=0
+wait_no_binding "$GW_BINDINGS" && EXPIRE_DROP=1
+ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" > "$PAUSED_PING" 2>&1
+PAUSED_PING_RC=$?
+kill -USR2 "$CLPID"
+REJOINED=0
+for _ in $(seq 1 150); do
+  if grep -q 'client re-joined' "$CLOG"; then REJOINED=1; break; fi
+  sleep 0.1
+done
+REBOUND=0
+wait_binding "$GW_BINDINGS" "$VIP" && REBOUND=1
+ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$REJOIN_PING" 2>&1
+REJOIN_PING_RC=$?
+
 # ACL L4 dimensions: TCP/22 has an explicit deny rule, TCP/4443 is outside the
 # port allowlist and must hit the acl-default drop. Both SYNs are expected to
 # time out; the nft counters below prove the ACL, not a closed target port.
@@ -254,6 +280,7 @@ grep -q 'gateway drop: no client binding' "$GLOG" && REVOKED_DROP=1
 
 nft -a list table ip tpovl > "$NFT" 2>&1
 sleep 0.3
+REJOIN_COUNT=$(grep -c 'client re-joined' "$CLOG")
 
 echo "== center =="; cat "$CENTER_LOG"
 echo "== gateway =="; cat "$GLOG"
@@ -263,6 +290,8 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; echo "== body head =="; head -5 "$
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC count=$REJOIN_COUNT) =="
+cat "$PAUSED_PING"; cat "$REJOIN_PING"
 echo "== ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
 grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== revoke (seen=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP ping_rc=$REVOKED_RC) =="; cat "$REVOKED_PING"
@@ -293,6 +322,13 @@ FAIL=0
 [ "$CURL_RC" -ne 0 ] && FAIL=1
 [ "$DENY_RC" -eq 0 ] && FAIL=1
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
+[ "$PAUSED" -ne 1 ] && FAIL=1
+[ "$EXPIRE_DROP" -ne 1 ] && FAIL=1
+[ "$PAUSED_PING_RC" -eq 0 ] && FAIL=1
+[ "$REJOINED" -ne 1 ] && FAIL=1
+[ "$REBOUND" -ne 1 ] && FAIL=1
+[ "$REJOIN_PING_RC" -ne 0 ] && FAIL=1
+[ "$REJOIN_COUNT" -ne 1 ] && FAIL=1
 [ "$DENY_HIT" -ne 1 ] && FAIL=1
 [ "$ACL_DENY_HIT" -ne 1 ] && FAIL=1
 [ "$ACL_DEFAULT_HIT" -ne 1 ] && FAIL=1

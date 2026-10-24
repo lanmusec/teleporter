@@ -223,6 +223,10 @@ message OverlayError {
     CODE_INVALID_REQUEST = 6;
     CODE_PROTOCOL_MISMATCH = 7;
     CODE_INTERNAL = 8;
+    // Heartbeat found no live binding (lease expired or center state reset);
+    // the client should re-join. Revoked devices fail authentication earlier
+    // with CODE_DEVICE_REVOKED and must not re-join.
+    CODE_LEASE_EXPIRED = 9;
   }
   Code code = 1;
   string message = 2;

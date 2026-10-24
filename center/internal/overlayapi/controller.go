@@ -355,7 +355,7 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 
 	binding := c.clients[identity.DeviceID]
 	if binding == nil {
-		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+		return nil, newError(protocol.OverlayError_CODE_LEASE_EXPIRED, "overlay lease expired; re-join required")
 	}
 	binding.lastSeen = c.now()
 	if gatewayID := req.GetGatewayPeerId(); len(gatewayID) > 0 {

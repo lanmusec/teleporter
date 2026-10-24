@@ -10,7 +10,7 @@ import (
 )
 
 // registerDeviceRoutes 注册 PC 客户端设备管理（仅系统管理员）。
-func registerDeviceRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
+func registerDeviceRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker, log *slog.Logger) {
 	s := a.store
 
 	mux.HandleFunc("GET /v1/devices", func(w http.ResponseWriter, r *http.Request) {
@@ -57,9 +57,18 @@ func registerDeviceRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "revoke client device", err)
 			return
 		}
+		// Best effort after the credential is revoked: drop any active overlay
+		// VIP/peer binding so gateways stop forwarding on their next sync.
+		overlayReleased := false
+		if revoker != nil {
+			overlayReleased = revoker.ReleaseDevice(id)
+		}
 		a.audit(r, "device.revoke", "device:"+strconv.FormatUint(id, 10),
-			map[string]any{"device_id": id, "revocation_epoch": epoch})
-		log.Info("client device revoked", "user", userOf(r), "device_id", id, "epoch", epoch)
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": id, "epoch": epoch})
+			map[string]any{"device_id": id, "revocation_epoch": epoch, "overlay_released": overlayReleased})
+		log.Info("client device revoked",
+			"user", userOf(r), "device_id", id, "epoch", epoch, "overlay_released", overlayReleased)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"revoked": id, "epoch": epoch, "overlay_released": overlayReleased,
+		})
 	})
 }

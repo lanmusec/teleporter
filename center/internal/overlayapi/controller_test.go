@@ -243,7 +243,7 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 		t.Fatalf("expired = %v, want [%d]", expired, identity.DeviceID)
 	}
 	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{})
-	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
 	syncResp, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte("gateway-b"),
 		NetworkUid: 100,

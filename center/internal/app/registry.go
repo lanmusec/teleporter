@@ -309,6 +309,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		},
 		PeerID:          node.Host.ID().String(),
 		EnrollEndpoints: cfg.EnrollEndpoints,
+		OverlayRevoker:  overlayController,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)

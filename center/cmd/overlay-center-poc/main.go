@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -108,12 +109,21 @@ func main() {
 	if err != nil {
 		fatal(fmt.Errorf("controller: %w", err))
 	}
+	var deviceRevoked atomic.Bool
 	server, err := overlayapi.NewServer(overlayapi.ServerOptions{
 		Host:       node.Host,
 		Controller: controller,
 		// PoC only: every client is the same test device and every gateway is
 		// trusted. The real tcenter path is wired in center/internal/app.
+		// SIGUSR1 models an admin revocation: further joins/heartbeats must be
+		// rejected rather than silently recreating the binding.
 		AuthenticateClient: func(_ context.Context, remote peer.ID, _ *protocol.DeviceAuth, _ devicecred.Action) (overlayapi.Identity, error) {
+			if deviceRevoked.Load() {
+				return overlayapi.Identity{}, &overlayapi.Error{
+					Code:    protocol.OverlayError_CODE_DEVICE_REVOKED,
+					Message: "test device revoked",
+				}
+			}
 			return overlayapi.Identity{DeviceID: *deviceID, PeerID: remote, Networks: testNetworks}, nil
 		},
 		AuthenticateGateway: func(context.Context, peer.ID, *protocol.OverlayGatewayRegisterRequest) error {
@@ -130,7 +140,7 @@ func main() {
 	if *leaseTTL > 0 {
 		go runLeaseSweeper(ctx, logger, controller, *leaseTTL, *sweep)
 	}
-	go runRevokeSignal(ctx, logger, controller, *deviceID)
+	go runRevokeSignal(ctx, logger, controller, *deviceID, &deviceRevoked)
 
 	state := centerState{PeerID: node.Host.ID().String()}
 	for _, addr := range node.Host.Addrs() {
@@ -176,7 +186,7 @@ func runLeaseSweeper(ctx context.Context, logger *slog.Logger, controller *overl
 
 // runRevokeSignal lets an operator/E2E revoke the test device without stopping
 // the center. This is test wiring; real revocation comes from the admin API.
-func runRevokeSignal(ctx context.Context, logger *slog.Logger, controller *overlayapi.Controller, deviceID uint64) {
+func runRevokeSignal(ctx context.Context, logger *slog.Logger, controller *overlayapi.Controller, deviceID uint64, revoked *atomic.Bool) {
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, syscall.SIGUSR1)
 	defer signal.Stop(signals)
@@ -185,6 +195,7 @@ func runRevokeSignal(ctx context.Context, logger *slog.Logger, controller *overl
 		case <-ctx.Done():
 			return
 		case <-signals:
+			revoked.Store(true)
 			if controller.ReleaseDevice(deviceID) {
 				logger.Info("overlay device revoked",
 					"device_id", deviceID, "revision", controller.Revision())

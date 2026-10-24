@@ -541,6 +541,25 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer clientNode.Close()
 
+	// PoC test hook: SIGUSR2 pauses/resumes heartbeats so E2E can force lease
+	// expiry without killing the data stream. Production agents never do this.
+	var heartbeatPaused atomic.Bool
+	pauseCh := make(chan os.Signal, 1)
+	signal.Notify(pauseCh, syscall.SIGUSR2)
+	defer signal.Stop(pauseCh)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-pauseCh:
+				paused := !heartbeatPaused.Load()
+				heartbeatPaused.Store(paused)
+				fmt.Printf("client heartbeat paused=%v\n", paused)
+			}
+		}
+	}()
+
 	var (
 		vip          netip.Addr
 		routes       []netip.Prefix
@@ -598,7 +617,7 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 			RelayAddrs: endpoint.GetRelayAddrs(),
 		}
 		fmt.Printf("client joined center: vip=%s routes=%v gateway=%s\n", vip, routeStrings, gatewayLabel)
-		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayAddr.ID, relayLabel)
+		stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined, gatewayAddr.ID, relayLabel, &heartbeatPaused)
 		defer stopHeartbeat()
 	} else {
 		st, err := waitGatewayState(ctx, cfg.stateFile)
@@ -816,7 +835,7 @@ func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) erro
 	}
 	stopHeartbeat := startClientHeartbeat(ctx, cfg, clientNode, joined,
 		peer.ID(planned[0].endpoint.GetPeerId()),
-		strings.Join(planned[0].endpoint.GetRelayAddrs(), ","))
+		strings.Join(planned[0].endpoint.GetRelayAddrs(), ","), nil)
 	defer stopHeartbeat()
 
 	netState, err := setupClientNetwork(ctx, cfg, vip, prefixes)
@@ -1154,12 +1173,12 @@ func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node) (*tpproto
 
 // startClientHeartbeat renews the center lease until the returned stop func is
 // called. The center revokes/expires the binding if heartbeats stop.
-func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string) func() {
+func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool) func() {
 	hbCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runClientHeartbeat(hbCtx, cfg, node, joined, gateway, relay)
+		runClientHeartbeat(hbCtx, cfg, node, joined, gateway, relay, pause)
 	}()
 	return func() {
 		cancel()
@@ -1167,7 +1186,7 @@ func startClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joine
 	}
 }
 
-func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string) {
+func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined *tpproto.OverlayJoinResponse, gateway peer.ID, relay string, pause *atomic.Bool) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		fmt.Printf("client heartbeat disabled: %v\n", err)
@@ -1177,6 +1196,14 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 	revision := joined.GetPolicyRevision()
 	logged := false
 	for {
+		if pause != nil && pause.Load() {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(interval):
+			}
+			continue
+		}
 		hbCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		resp, err := callCenter(hbCtx, node, state, &tpproto.OverlayRequest{
 			Kind: &tpproto.OverlayRequest_Heartbeat{Heartbeat: &tpproto.OverlayHeartbeatRequest{
@@ -1191,7 +1218,26 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 			fmt.Printf("client heartbeat failed: %v\n", err)
 		case resp.GetError() != nil:
 			centerErr := resp.GetError()
-			fmt.Printf("client heartbeat rejected: %s (%s)\n", centerErr.GetMessage(), centerErr.GetCode())
+			if centerErr.GetCode() == tpproto.OverlayError_CODE_LEASE_EXPIRED {
+				rejoined, err := rejoinCenter(ctx, cfg, node)
+				switch {
+				case err != nil:
+					fmt.Printf("client re-join failed: %v\n", err)
+				case !sameJoinSnapshot(joined, rejoined):
+					fmt.Println("client re-join changed VIP/routes/gateway; agent restart required")
+					return
+				default:
+					joined = rejoined
+					revision = rejoined.GetPolicyRevision()
+					if renew := rejoined.GetRenewIntervalSec(); renew > 0 {
+						interval = heartbeatInterval(renew)
+					}
+					logged = true
+					fmt.Printf("client re-joined: vip=%s revision=%d\n", rejoined.GetVirtualIp(), revision)
+				}
+			} else {
+				fmt.Printf("client heartbeat rejected: %s (%s)\n", centerErr.GetMessage(), centerErr.GetCode())
+			}
 		case resp.GetHeartbeat() == nil:
 			fmt.Println("client heartbeat: empty response")
 		default:
@@ -1211,6 +1257,12 @@ func runClientHeartbeat(ctx context.Context, cfg config, node *p2p.Node, joined 
 		case <-time.After(interval):
 		}
 	}
+}
+
+func rejoinCenter(ctx context.Context, cfg config, node *p2p.Node) (*tpproto.OverlayJoinResponse, error) {
+	joinCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return joinCenter(joinCtx, cfg, node)
 }
 
 func heartbeatInterval(seconds uint32) time.Duration {

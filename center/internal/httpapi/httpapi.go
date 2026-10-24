@@ -16,6 +16,12 @@ import (
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
+// OverlayRevoker drops the overlay binding of a revoked device so gateways stop
+// forwarding before the next lease/gateway sync.
+type OverlayRevoker interface {
+	ReleaseDevice(deviceID uint64) bool
+}
+
 // Options 是管理 API 的构造参数。
 type Options struct {
 	Store           store.Store
@@ -23,6 +29,7 @@ type Options struct {
 	Auth            AuthConfig
 	PeerID          string
 	EnrollEndpoints []string
+	OverlayRevoker  OverlayRevoker // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -80,7 +87,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerUserRoutes(mux, authState, log)
 	registerNetworkRoutes(mux, authState, log)
 	registerMemberRoutes(mux, authState, log)
-	registerDeviceRoutes(mux, authState, log)
+	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerAuditRoutes(mux, authState, log)
 
 	// —— 中继（列表登录可见；配置仅管理员）——

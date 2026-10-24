@@ -33,6 +33,10 @@ const (
 	OverlayError_CODE_INVALID_REQUEST    OverlayError_Code = 6
 	OverlayError_CODE_PROTOCOL_MISMATCH  OverlayError_Code = 7
 	OverlayError_CODE_INTERNAL           OverlayError_Code = 8
+	// Heartbeat found no live binding (lease expired or center state reset);
+	// the client should re-join. Revoked devices fail authentication earlier
+	// with CODE_DEVICE_REVOKED and must not re-join.
+	OverlayError_CODE_LEASE_EXPIRED OverlayError_Code = 9
 )
 
 // Enum value maps for OverlayError_Code.
@@ -47,6 +51,7 @@ var (
 		6: "CODE_INVALID_REQUEST",
 		7: "CODE_PROTOCOL_MISMATCH",
 		8: "CODE_INTERNAL",
+		9: "CODE_LEASE_EXPIRED",
 	}
 	OverlayError_Code_value = map[string]int32{
 		"CODE_UNSPECIFIED":        0,
@@ -58,6 +63,7 @@ var (
 		"CODE_INVALID_REQUEST":    6,
 		"CODE_PROTOCOL_MISMATCH":  7,
 		"CODE_INTERNAL":           8,
+		"CODE_LEASE_EXPIRED":      9,
 	}
 )
 
@@ -2168,10 +2174,10 @@ const file_overlay_proto_rawDesc = "" +
 	"\x06reason\x18\v \x01(\tR\x06reason\x12\x10\n" +
 	"\x03via\x18\f \x01(\tR\x03via\x12&\n" +
 	"\x0fgateway_peer_id\x18\r \x01(\fR\rgatewayPeerId\x12\x16\n" +
-	"\x06region\x18\x0e \x01(\tR\x06region\"\xd0\x02\n" +
+	"\x06region\x18\x0e \x01(\tR\x06region\"\xe8\x02\n" +
 	"\fOverlayError\x12<\n" +
 	"\x04code\x18\x01 \x01(\x0e2(.teleporter.overlay.v1.OverlayError.CodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xe7\x01\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\xff\x01\n" +
 	"\x04Code\x12\x14\n" +
 	"\x10CODE_UNSPECIFIED\x10\x00\x12\x18\n" +
 	"\x14CODE_UNAUTHENTICATED\x10\x01\x12\x1b\n" +
@@ -2181,7 +2187,8 @@ const file_overlay_proto_rawDesc = "" +
 	"\x10CODE_NO_CAPACITY\x10\x05\x12\x18\n" +
 	"\x14CODE_INVALID_REQUEST\x10\x06\x12\x1a\n" +
 	"\x16CODE_PROTOCOL_MISMATCH\x10\a\x12\x11\n" +
-	"\rCODE_INTERNAL\x10\bB/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
+	"\rCODE_INTERNAL\x10\b\x12\x16\n" +
+	"\x12CODE_LEASE_EXPIRED\x10\tB/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
 
 var (
 	file_overlay_proto_rawDescOnce sync.Once
