@@ -6,10 +6,12 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	circuitclient "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
@@ -118,6 +120,45 @@ func TestCircuitReservationQuotaAndPing(t *testing.T) {
 	if pres.RTT <= 0 {
 		t.Fatalf("rtt = %v", pres.RTT)
 	}
+}
+
+func TestWaitRelayReservation(t *testing.T) {
+	relayID := testPeerID(t)
+
+	t.Run("refresh timer", func(t *testing.T) {
+		lost, ok := waitRelayReservation(context.Background(),
+			func(peer.ID) network.Connectedness { return network.Connected },
+			relayID, 20*time.Millisecond, 5*time.Millisecond)
+		if lost || !ok {
+			t.Fatalf("waitRelayReservation = lost %v ok %v, want false true", lost, ok)
+		}
+	})
+
+	t.Run("relay disconnect", func(t *testing.T) {
+		var calls atomic.Int32
+		lost, ok := waitRelayReservation(context.Background(),
+			func(peer.ID) network.Connectedness {
+				if calls.Add(1) >= 2 {
+					return network.NotConnected
+				}
+				return network.Connected
+			},
+			relayID, time.Hour, time.Millisecond)
+		if !lost || !ok {
+			t.Fatalf("waitRelayReservation = lost %v ok %v, want true true", lost, ok)
+		}
+	})
+
+	t.Run("context canceled", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		lost, ok := waitRelayReservation(ctx,
+			func(peer.ID) network.Connectedness { return network.Connected },
+			relayID, time.Hour, time.Millisecond)
+		if lost || ok {
+			t.Fatalf("waitRelayReservation = lost %v ok %v, want false false", lost, ok)
+		}
+	})
 }
 
 func TestCircuitAddrsFormat(t *testing.T) {

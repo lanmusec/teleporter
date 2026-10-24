@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	circuitclient "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
 	ma "github.com/multiformats/go-multiaddr"
@@ -16,12 +18,19 @@ import (
 	"github.com/lanmusec/teleporter/shared/regclient"
 )
 
-const relayReserveMinRefresh = time.Minute
+const (
+	relayReserveMinRefresh = time.Minute
+	// relayReserveMaxRefresh 限制定期刷新间隔：即使连接仍在，也定期重新
+	// 预留，覆盖中继服务单独重启等未断开连接的丢预留场景。
+	relayReserveMaxRefresh = 5 * time.Minute
+	relayConnPollInterval  = 5 * time.Second
+)
 
 // runRelayManager 从中继列表选中继并维持预留，回填 relay_addrs 后触发重新注册。
 // MVP 策略：取列表第一个中继；预留失效则退避重试（暂不做动态切换）。
 func runRelayManager(ctx context.Context, node *p2p.Node, client *regclient.Client, log *slog.Logger, m *relayMetrics) {
 	backoff := 2 * time.Second
+	var lastRelayAddrs []string
 	for ctx.Err() == nil {
 		relayInfo, err := pickRelay(ctx, client)
 		if err != nil {
@@ -60,21 +69,56 @@ func runRelayManager(ctx context.Context, node *p2p.Node, client *regclient.Clie
 		}
 
 		relayAddrs := circuitAddrs(node.Host.ID(), ai)
-		client.SetRelayAddrs(relayAddrs)
-		client.ForceReRegister()
-		log.Info("relay reservation established",
-			"relay", ai.ID.String(),
-			"expires", res.Expiration.Format(time.RFC3339),
-			"relay_addrs", relayAddrs,
-		)
+		if !slices.Equal(relayAddrs, lastRelayAddrs) {
+			client.SetRelayAddrs(relayAddrs)
+			client.ForceReRegister()
+			lastRelayAddrs = relayAddrs
+			log.Info("relay reservation established",
+				"relay", ai.ID.String(),
+				"expires", res.Expiration.Format(time.RFC3339),
+				"relay_addrs", relayAddrs,
+			)
+		}
 		backoff = 2 * time.Second
 
 		refresh := time.Until(res.Expiration) / 2
 		if refresh < relayReserveMinRefresh {
 			refresh = relayReserveMinRefresh
+		} else if refresh > relayReserveMaxRefresh {
+			refresh = relayReserveMaxRefresh
 		}
-		if !sleepCtx(ctx, refresh) {
+		// 中继在预留方最后一条连接断开时立即删除预留；若只按 TTL 中途
+		// 休眠，中继重启后网关最长要等半小时才会重新预留，期间客户端
+		// 拨号全部得到 NO_RESERVATION。
+		lost, ok := waitRelayReservation(ctx, node.Host.Network().Connectedness,
+			ai.ID, refresh, relayConnPollInterval)
+		if !ok {
 			return
+		}
+		if lost {
+			log.Warn("relay connection lost, re-reserving", "relay", ai.ID.String())
+		}
+	}
+}
+
+// waitRelayReservation 等待下一次预留刷新时刻，期间轮询中继连接状态。
+// 返回 lost=true 表示连接已断开、应立即重新预留；ok=false 表示 ctx 已取消。
+func waitRelayReservation(ctx context.Context, connectedness func(peer.ID) network.Connectedness,
+	relay peer.ID, refresh, poll time.Duration) (lost, ok bool) {
+	refreshTimer := time.NewTimer(refresh)
+	defer refreshTimer.Stop()
+	ticker := time.NewTicker(poll)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return false, false
+		case <-refreshTimer.C:
+			return false, true
+		case <-ticker.C:
+			if connectedness(relay) != network.Connected {
+				return true, true
+			}
 		}
 	}
 }
