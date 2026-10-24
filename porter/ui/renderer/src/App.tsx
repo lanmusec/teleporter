@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Spin, message } from 'antd'
+import { Button, Popconfirm, Spin, message } from 'antd'
 import {
   ApiOutlined,
   CloudServerOutlined,
   DashboardOutlined,
   FileTextOutlined,
   LaptopOutlined,
+  LogoutOutlined,
   SettingOutlined,
 } from '@ant-design/icons'
 import { Brand, StatusPill } from './components'
@@ -40,6 +41,39 @@ const NAV: { key: PageKey; label: string; icon: React.ReactNode }[] = [
 const emptyStatus: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
 const emptySystemProxy: SystemProxyState = { desired: false, phase: 'disabled' }
 
+function RailAccount({
+  identity,
+  busy,
+  onLogout,
+}: {
+  identity: IdentitySummary
+  busy: boolean
+  onLogout: () => Promise<void>
+}) {
+  return (
+    <div className="rail__account">
+      <div className="rail__account-head">
+        <span className="kicker">已登录设备</span>
+        <span className="rail__account-name" title={identity.deviceName}>
+          {identity.deviceName}
+        </span>
+      </div>
+      <Popconfirm
+        title="退出登录？"
+        description="将断开代理连接、关闭系统代理，并从本机删除设备密钥与凭据。重新登录需要再次输入账号密码。"
+        okText="退出登录"
+        cancelText="取消"
+        placement="right"
+        onConfirm={() => void onLogout()}
+      >
+        <Button type="text" size="small" danger block icon={<LogoutOutlined />} loading={busy}>
+          退出登录
+        </Button>
+      </Popconfirm>
+    </div>
+  )
+}
+
 export default function App() {
   const [init, setInit] = useState<InitState | null>(null)
   const [status, setStatus] = useState<EngineStatus>(emptyStatus)
@@ -50,6 +84,8 @@ export default function App() {
   const [page, setPage] = useState<PageKey>('home')
   const [traffic, setTraffic] = useState({ up: 0, down: 0, rateUp: 0, rateDown: 0 })
   const [loading, setLoading] = useState(true)
+  const [loggingOut, setLoggingOut] = useState(false)
+  const [justLoggedOut, setJustLoggedOut] = useState(false)
 
   const applyInit = useCallback((state: InitState) => {
     setInit(state)
@@ -130,6 +166,7 @@ export default function App() {
   const enroll = async (input: EnrollInput) => {
     await window.teleporter.enroll(input)
     await refreshInit()
+    setJustLoggedOut(false)
     setPage('home')
   }
 
@@ -148,9 +185,23 @@ export default function App() {
     await refreshInit()
   }
 
-  const clearIdentity = async () => {
-    await window.teleporter.clearIdentity()
-    await refreshInit()
+  const logout = async () => {
+    setLoggingOut(true)
+    try {
+      const state = await window.teleporter.logout()
+      applyInit(state)
+      setJustLoggedOut(true)
+      setPage('home')
+      if (state.systemProxy.phase === 'error' || state.systemProxy.phase === 'conflict') {
+        message.warning(`已退出登录，但系统代理可能未恢复：${state.systemProxy.message ?? state.systemProxy.phase}`)
+      } else {
+        message.success('已退出登录，请重新登录')
+      }
+    } catch (err) {
+      message.error(`退出登录失败：${(err as Error).message}`)
+    } finally {
+      setLoggingOut(false)
+    }
   }
 
   const saveSettings = async (patch: Partial<AppSettings>) => {
@@ -192,8 +243,11 @@ export default function App() {
         status={status}
         settings={settings}
         encryptionAvailable={init?.encryptionAvailable ?? false}
+        loggedOut={justLoggedOut}
+        systemProxy={systemProxy}
+        defaultDeviceName={init?.defaultDeviceName ?? ''}
         onEnroll={enroll}
-        onClearIdentity={clearIdentity}
+        onLogout={logout}
       />
     )
   }
@@ -223,9 +277,12 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <div className="rail__foot">
-          <ApiOutlined />
-          <span>tporter {init?.version}</span>
+        <div className="rail__bottom">
+          <RailAccount identity={identity} busy={loggingOut} onLogout={logout} />
+          <div className="rail__foot">
+            <ApiOutlined />
+            <span>tporter {init?.version}</span>
+          </div>
         </div>
       </aside>
       <main className="main">
@@ -241,10 +298,11 @@ export default function App() {
         )}
         {page === 'networks' && <NetworksPage status={status} />}
         {page === 'device' && (
-          <DevicePage identity={identity} status={status} onRefresh={refresh} onClearIdentity={clearIdentity} />
+          <DevicePage identity={identity} status={status} onRefresh={refresh} onLogout={logout} />
         )}
         {page === 'settings' && (
           <SettingsPage
+            identity={identity}
             settings={settings}
             status={status}
             systemProxy={systemProxy}

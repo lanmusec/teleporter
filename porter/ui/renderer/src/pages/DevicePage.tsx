@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Button, Popconfirm, Tag, message } from 'antd'
-import { DisconnectOutlined, ReloadOutlined } from '@ant-design/icons'
+import { LogoutOutlined, ReloadOutlined } from '@ant-design/icons'
 import { CopyValue, PageHeader, StatusPill } from '../components'
 import { expiry, shortID } from '../format'
 import type { EngineStatus, IdentitySummary } from '../../../src/shared/types'
@@ -9,10 +9,10 @@ interface Props {
   identity: IdentitySummary
   status: EngineStatus
   onRefresh: () => Promise<void>
-  onClearIdentity: () => Promise<void>
+  onLogout: () => Promise<void>
 }
 
-export default function DevicePage({ identity, status, onRefresh, onClearIdentity }: Props) {
+export default function DevicePage({ identity, status, onRefresh, onLogout }: Props) {
   const [busy, setBusy] = useState(false)
   const refresh = async () => {
     setBusy(true)
@@ -28,10 +28,7 @@ export default function DevicePage({ identity, status, onRefresh, onClearIdentit
   const clear = async () => {
     setBusy(true)
     try {
-      await onClearIdentity()
-      message.success('已解除本机绑定')
-    } catch (e) {
-      message.error((e as Error).message)
+      await onLogout()
     } finally {
       setBusy(false)
     }
@@ -76,14 +73,14 @@ export default function DevicePage({ identity, status, onRefresh, onClearIdentit
               刷新凭据
             </Button>
             <Popconfirm
-              title="解除本机绑定？"
-              description="设备密钥与凭据将从本机删除；网关将拒绝该设备的新连接。"
-              okText="解除"
+              title="退出登录？"
+              description="将断开代理连接、关闭系统代理，并从本机删除设备密钥与凭据。重新登录会生成新的设备身份。"
+              okText="退出登录"
               cancelText="取消"
               onConfirm={() => void clear()}
             >
-              <Button danger icon={<DisconnectOutlined />} loading={busy}>
-                解除绑定
+              <Button danger icon={<LogoutOutlined />} loading={busy}>
+                退出登录
               </Button>
             </Popconfirm>
           </div>
@@ -104,8 +101,8 @@ export default function DevicePage({ identity, status, onRefresh, onClearIdentit
       <div className="notice notice--warn">
         <span>吊销</span>
         <p>
-          设备吊销由中心管理员在控制台执行。吊销后本机凭据立即失效，需要重新绑定（会生成新的设备密钥）。
-          本机的“解除绑定”只清除本地密钥，不会自动在中心吊销设备。
+          设备吊销由中心管理员在控制台执行。吊销后本机凭据立即失效，需要重新登录并绑定（会生成新的设备密钥）。
+          “退出登录”会断开连接、关闭系统代理并清除本机密钥与凭据，但不会自动在中心吊销设备。
         </p>
       </div>
     </div>

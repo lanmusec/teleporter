@@ -124,8 +124,42 @@ p { line-height: 1.65; }
 .nav-link.is-active { background: var(--ink); color: #f7fbf8; }
 .nav-link__icon { width: 18px; display: inline-flex; justify-content: center; font-size: 16px; }
 
-.rail__foot {
+.rail__bottom {
   margin-top: auto;
+  display: grid;
+  gap: 12px;
+}
+
+.rail__account {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+.rail__account-head {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.rail__account-name {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rail__account .ant-btn {
+  justify-content: flex-start;
+  padding-inline: 0;
+}
+
+.rail__foot {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -366,6 +400,17 @@ p { line-height: 1.65; }
 .settings-form { display: grid; gap: 16px; max-width: 760px; }
 .settings-form .panel { display: grid; gap: 2px; }
 .settings-form h2 { margin-bottom: 14px; }
+.device-name-label { display: inline-flex; align-items: center; gap: 2px; }
+.device-name-label .ant-btn { height: auto; padding: 0 2px; font-size: 12px; }
+.ant-input.device-name-input.is-locked,
+.ant-input.device-name-input.is-locked:hover,
+.ant-input.device-name-input.is-locked:focus {
+  color: var(--ink-soft);
+  -webkit-text-fill-color: var(--ink-soft);
+  background: var(--paper-deep);
+  border-color: var(--line);
+  cursor: default;
+}
 .settings-actions { display: flex; align-items: center; gap: 16px; }
 .settings-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .settings-row__label { font-weight: 600; font-size: 13.5px; margin-bottom: 3px; }
@@ -424,6 +469,7 @@ p { line-height: 1.65; }
   .nav-link { width: auto; padding: 8px 10px; }
   .nav-link span:last-child { display: none; }
   .rail__foot { display: none; }
+  .rail__bottom { display: none; }
   .main { padding: 22px 18px 40px; }
   .bind-shell { grid-template-columns: 1fr; padding: 26px 20px 46px; }
   .bind-copy { gap: 20px; }

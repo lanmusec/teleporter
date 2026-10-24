@@ -336,6 +336,21 @@ describe('system proxy controller', () => {
     await harness.controller.setDesired(false)
   })
 
+  it('restores and disconnects the helper on logout', async () => {
+    const harness = makeHarness({ systemProxyEnabled: true })
+    harness.setEngine(onlineStatus)
+    await harness.controller.init()
+    expect(harness.controller.getState().phase).toBe('active')
+
+    const state = await harness.controller.logout()
+    expect(state.phase).toBe('disabled')
+    expect(state.desired).toBe(false)
+    expect(harness.helper.restores).toBe(1)
+    expect(harness.helper.closed).toBe(true)
+    expect(harness.settings.load().systemProxyEnabled).toBe(false)
+    expect(harness.controller.getState().phase).toBe('disabled')
+  })
+
   it('restores and uninstalls the helper', async () => {
     const harness = makeHarness({ systemProxyEnabled: true })
     harness.setEngine(onlineStatus)

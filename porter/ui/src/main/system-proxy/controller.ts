@@ -197,6 +197,30 @@ export class SystemProxyController {
     })
   }
 
+  /** 退出登录：恢复系统代理并断开 helper，即使用户偏好为开也不会在重登前自动重开。 */
+  logout(): Promise<SystemProxyState> {
+    return this.enqueue(async () => {
+      this.desired = false
+      this.persistDesired(false)
+      this.state.desired = false
+      this.suspended = false
+      this.clearReconnect()
+      if (this.helper) {
+        await this.restoreLocked()
+        this.closeHelper()
+      }
+      // restoreLocked 已按失败原因设置 conflict/error；其余过渡态统一回到 disabled。
+      if (
+        this.state.phase !== 'unsupported' &&
+        this.state.phase !== 'conflict' &&
+        this.state.phase !== 'error'
+      ) {
+        this.setPhase('disabled')
+      }
+      return this.snapshot()
+    })
+  }
+
   uninstall(): Promise<SystemProxyState> {
     return this.enqueue(async () => {
       this.desired = false

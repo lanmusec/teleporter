@@ -89,6 +89,8 @@ export interface LogEntry {
 export interface InitState {
   version: string
   platform: string
+  /** 首次绑定/重新登录时预填的设备名（来自本机主机名）。 */
+  defaultDeviceName: string
   settings: AppSettings
   status: EngineStatus
   identity: IdentitySummary | null
@@ -115,7 +117,7 @@ export interface TeleporterAPI {
   unlock(): Promise<EngineStatus>
   lock(): Promise<EngineStatus>
   refresh(): Promise<EngineStatus>
-  clearIdentity(): Promise<EngineStatus>
+  logout(): Promise<InitState>
   getLogs(): Promise<LogEntry[]>
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
   setSystemProxy(enabled: boolean): Promise<SystemProxyState>

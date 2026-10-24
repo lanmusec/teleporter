@@ -1,16 +1,36 @@
 import { useEffect, useState } from 'react'
-import { Alert, Button, Form, Input, Tag, Typography, message } from 'antd'
-import { ApiOutlined, KeyOutlined, LockOutlined, SafetyCertificateOutlined } from '@ant-design/icons'
+import { Alert, Button, Form, Input, Popconfirm, Tag, Typography, message } from 'antd'
+import {
+  ApiOutlined,
+  KeyOutlined,
+  LockOutlined,
+  LogoutOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons'
 import { Brand, SignalArt } from '../components'
-import type { AppSettings, EnrollInput, IdentitySummary, EngineStatus } from '../../../src/shared/types'
+import {
+  MAX_DEVICE_NAME_CHARS,
+  deviceNameError,
+  suggestedDeviceName,
+} from '../../../src/shared/device-name'
+import type {
+  AppSettings,
+  EnrollInput,
+  IdentitySummary,
+  EngineStatus,
+  SystemProxyState,
+} from '../../../src/shared/types'
 
 interface Props {
   identity: IdentitySummary | null
   status: EngineStatus
   settings: AppSettings
   encryptionAvailable: boolean
+  loggedOut: boolean
+  systemProxy: SystemProxyState
+  defaultDeviceName: string
   onEnroll: (input: EnrollInput) => Promise<void>
-  onClearIdentity: () => Promise<void>
+  onLogout: () => Promise<void>
 }
 
 interface Fields {
@@ -20,20 +40,41 @@ interface Fields {
   deviceName: string
 }
 
-export default function BindPage({ identity, status, settings, encryptionAvailable, onEnroll, onClearIdentity }: Props) {
+export default function BindPage({
+  identity,
+  status,
+  settings,
+  encryptionAvailable,
+  loggedOut,
+  systemProxy,
+  defaultDeviceName,
+  onEnroll,
+  onLogout,
+}: Props) {
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
+  const [customName, setCustomName] = useState(false)
   const rebind = identity !== null
+  const suggested = suggestedDeviceName(identity?.deviceName, defaultDeviceName)
+  const proxyWarning =
+    systemProxy.phase === 'error' || systemProxy.phase === 'conflict'
+      ? systemProxy.message ?? (systemProxy.phase === 'conflict' ? '系统代理存在冲突' : '系统代理恢复失败')
+      : ''
 
   useEffect(() => {
     form.setFieldsValue({
       center: identity?.center ?? settings.center,
       username: '',
       password: '',
-      deviceName: identity?.deviceName ?? settings.deviceName,
+      deviceName: suggested,
     })
-  }, [form, identity, settings])
+  }, [form, identity, settings, suggested])
+
+  const toggleCustomName = () => {
+    if (customName) form.setFieldValue('deviceName', suggested)
+    setCustomName(!customName)
+  }
 
   const submit = async () => {
     const v = await form.validateFields()
@@ -44,7 +85,7 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
         center: v.center.trim(),
         username: v.username.trim(),
         password: v.password,
-        deviceName: v.deviceName.trim() || 'My PC',
+        deviceName: v.deviceName.trim(),
       })
       message.success('设备已绑定，代理已启动')
     } catch (e) {
@@ -58,10 +99,7 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
     setBusy(true)
     setErr('')
     try {
-      await onClearIdentity()
-      message.success('已解除本机绑定')
-    } catch (e) {
-      setErr((e as Error).message)
+      await onLogout()
     } finally {
       setBusy(false)
     }
@@ -99,11 +137,13 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
         <div className="bind-card__head">
           <span className="step-chip">01</span>
           <div>
-            <h2>{rebind ? '重新绑定设备' : '绑定本机设备'}</h2>
+            <h2>{rebind ? '重新绑定设备' : loggedOut ? '重新登录' : '绑定本机设备'}</h2>
             <p className="kicker">
               {rebind
                 ? '当前凭据不可用或需要更换账号。重新绑定会生成新的设备密钥。'
-                : '密码只用于这一次绑定；随后设备以本机密钥认证。'}
+                : loggedOut
+                  ? '请输入账号密码重新登录；本次登录会为本机生成新的设备身份。'
+                  : '密码只用于这一次绑定；随后设备以本机密钥认证。'}
             </p>
           </div>
         </div>
@@ -113,6 +153,19 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
             showIcon
             message="系统安全存储不可用"
             description="无法通过 safeStorage 保存设备密钥。请确认系统密钥环（Keychain / DPAPI / Secret Service）可用后重试。"
+            style={{ marginBottom: 16 }}
+          />
+        )}
+        {loggedOut && !rebind && (
+          <Alert
+            type={proxyWarning ? 'warning' : 'success'}
+            showIcon
+            message={proxyWarning ? '已退出登录，请检查系统代理' : '已退出登录'}
+            description={
+              proxyWarning
+                ? `本机设备密钥与凭据已清除，但系统代理可能未恢复：${proxyWarning}`
+                : '本机设备密钥与凭据已清除，系统代理已关闭。请重新登录，登录后会生成新的设备身份。'
+            }
             style={{ marginBottom: 16 }}
           />
         )}
@@ -137,8 +190,32 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
               <Input.Password prefix={<KeyOutlined />} autoComplete="current-password" />
             </Form.Item>
           </div>
-          <Form.Item label="设备名" name="deviceName" rules={[{ required: true, message: '请输入设备名' }]}>
-            <Input placeholder="例如：办公笔记本" maxLength={64} />
+          <Form.Item
+            label={
+              <span className="device-name-label">
+                设备名
+                <Button type="link" size="small" onClick={toggleCustomName}>
+                  {customName ? '使用默认' : '自定义'}
+                </Button>
+              </span>
+            }
+            name="deviceName"
+            rules={[
+              {
+                validator: (_, value) => {
+                  const error = deviceNameError(String(value ?? ''))
+                  return error ? Promise.reject(new Error(error)) : Promise.resolve()
+                },
+              },
+            ]}
+            extra="默认使用本机主机名；可在绑定前自定义，绑定后不可在客户端修改。"
+          >
+            <Input
+              className={`device-name-input${customName ? '' : ' is-locked'}`}
+              readOnly={!customName}
+              maxLength={MAX_DEVICE_NAME_CHARS}
+              placeholder={suggested}
+            />
           </Form.Item>
           <Button
             type="primary"
@@ -148,15 +225,23 @@ export default function BindPage({ identity, status, settings, encryptionAvailab
             disabled={!encryptionAvailable}
             onClick={() => void submit()}
           >
-            {rebind ? '重新绑定并连接' : '绑定并连接'}
+            {rebind ? '重新绑定并连接' : loggedOut ? '登录并连接' : '绑定并连接'}
           </Button>
         </Form>
         {rebind && (
           <div className="bind-card__foot">
             <Typography.Text type="secondary">已绑定设备：{identity?.deviceName}</Typography.Text>
-            <Button size="small" danger onClick={() => void clear()} loading={busy}>
-              解除本机绑定
-            </Button>
+            <Popconfirm
+              title="退出登录？"
+              description="将断开代理连接、关闭系统代理，并从本机删除当前设备密钥与凭据。"
+              okText="退出登录"
+              cancelText="取消"
+              onConfirm={() => void clear()}
+            >
+              <Button size="small" danger icon={<LogoutOutlined />} loading={busy}>
+                退出登录
+              </Button>
+            </Popconfirm>
           </div>
         )}
         <p className="kicker bind-card__note">

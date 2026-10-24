@@ -1,6 +1,7 @@
 import { StrictMode, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { ConfigProvider } from 'antd'
+import { Button, ConfigProvider } from 'antd'
+import { LogoutOutlined } from '@ant-design/icons'
 import zhCN from 'antd/locale/zh_CN'
 import '@fontsource-variable/sora'
 import '@fontsource/ibm-plex-sans/400.css'
@@ -106,7 +107,18 @@ function Preview() {
             </button>
           ))}
         </nav>
-        <div className="rail__foot">tporter 0.4.0</div>
+        <div className="rail__bottom">
+          <div className="rail__account">
+            <div className="rail__account-head">
+              <span className="kicker">已登录设备</span>
+              <span className="rail__account-name">办公笔记本</span>
+            </div>
+            <Button type="text" size="small" danger block icon={<LogoutOutlined />}>
+              退出登录
+            </Button>
+          </div>
+          <div className="rail__foot">tporter 0.4.0</div>
+        </div>
       </aside>
       <main className="main">
         {page === 'home' && (
@@ -121,10 +133,11 @@ function Preview() {
         )}
         {page === 'networks' && <NetworksPage status={demoStatus} />}
         {page === 'device' && (
-          <DevicePage identity={identity} status={demoStatus} onRefresh={noop} onClearIdentity={noop} />
+          <DevicePage identity={identity} status={demoStatus} onRefresh={noop} onLogout={noop} />
         )}
         {page === 'settings' && (
           <SettingsPage
+            identity={identity}
             settings={{ ...DEFAULT_SETTINGS, center: identity.center, deviceName: identity.deviceName }}
             status={demoStatus}
             systemProxy={demoProxy}

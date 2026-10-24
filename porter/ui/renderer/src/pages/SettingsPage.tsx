@@ -5,10 +5,12 @@ import { shortID } from '../format'
 import type {
   AppSettings,
   EngineStatus,
+  IdentitySummary,
   SystemProxyState,
 } from '../../../src/shared/types'
 
 interface Props {
+  identity: IdentitySummary
   settings: AppSettings
   status: EngineStatus
   systemProxy: SystemProxyState
@@ -21,7 +23,6 @@ interface Props {
 
 interface Fields {
   center: string
-  deviceName: string
   socksListen: string
   httpListen: string
   preferredGateway: string
@@ -31,6 +32,7 @@ interface Fields {
 }
 
 export default function SettingsPage({
+  identity,
   settings,
   status,
   systemProxy,
@@ -48,7 +50,6 @@ export default function SettingsPage({
   useEffect(() => {
     form.setFieldsValue({
       center: settings.center,
-      deviceName: settings.deviceName,
       socksListen: settings.socksListen,
       httpListen: settings.httpListen,
       preferredGateway: settings.preferredGateway,
@@ -65,7 +66,6 @@ export default function SettingsPage({
     try {
       await onSave({
         center: v.center.trim(),
-        deviceName: v.deviceName.trim() || 'My PC',
         socksListen: v.socksListen.trim(),
         httpListen: v.httpListen.trim(),
         preferredGateway: v.preferredGateway || '',
@@ -123,7 +123,7 @@ export default function SettingsPage({
       <PageHeader
         eyebrow="Preferences"
         title="设置"
-        description="本地代理端口与首选网关变更会自动重启 engine；中心地址变更后需要重新绑定设备。"
+        description="本地代理端口与首选网关变更会自动重启 engine；中心地址变更后需要退出登录并重新绑定设备。"
       />
       {err && <Alert type="error" showIcon message={err} style={{ marginBottom: 16 }} />}
       <Form form={form} layout="vertical" requiredMark={false} className="settings-form">
@@ -133,10 +133,13 @@ export default function SettingsPage({
           <Form.Item label="中心接入点" name="center" rules={[{ required: true, message: '请输入中心 multiaddr' }]}>
             <Input className="mono" />
           </Form.Item>
-          <Form.Item label="设备名" name="deviceName" rules={[{ required: true, message: '请输入设备名' }]}>
-            <Input maxLength={64} />
+          <Form.Item
+            label="设备名"
+            extra="设备名在绑定时确定，客户端不可修改；如需更换，请退出登录后重新绑定。"
+          >
+            <Input className="device-name-input is-locked" value={identity.deviceName} readOnly />
           </Form.Item>
-          <p className="kicker">修改中心地址后，请到本机设备页解除绑定并重新绑定。</p>
+          <p className="kicker">修改中心地址后，请退出登录并重新绑定设备。</p>
         </section>
         <section className="panel">
           <div className="eyebrow">Proxy</div>

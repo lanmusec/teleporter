@@ -300,15 +300,17 @@ export class EngineManager {
     return this.status
   }
 
-  async clearIdentity(): Promise<EngineStatus> {
+  async logout(): Promise<void> {
+    this.addAppLog('info', '正在退出登录…')
     try {
-      await this.lock()
-    } catch {
-      // engine may already be stopped
+      // 停止 engine 进程同时清掉其内存中的设备私钥和活动会话。
+      await this.stop()
+    } catch (err) {
+      this.addAppLog('warn', `退出登录时停止 engine 失败：${messageOf(err)}`)
     }
     this.opts.secure.clear()
-    this.setStatus({ state: 'locked', traffic_up: 0, traffic_down: 0 })
-    return this.status
+    this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
+    this.addAppLog('info', '已退出登录，本地设备身份已清除')
   }
 
   async stop(): Promise<void> {

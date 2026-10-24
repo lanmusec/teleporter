@@ -1,4 +1,5 @@
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, powerMonitor, safeStorage, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
@@ -9,6 +10,7 @@ import { SystemProxyController } from './system-proxy/controller'
 import { HelperClient } from './system-proxy/helper-client'
 import { HelperInstaller } from './system-proxy/installer'
 import { TrayController } from './tray'
+import { deviceNameFromHostname } from '../shared/device-name'
 import type { AppSettings, EngineEvent, InitState, SystemProxyState } from '../shared/types'
 
 const startHidden = process.argv.includes('--hidden')
@@ -165,20 +167,40 @@ function validLoopbackListen(value: string): boolean {
   return port >= 1 && port <= 65535
 }
 
+function buildInitState(): InitState {
+  settings = settingsStore.load()
+  const status = manager?.getStatus() ?? { state: 'stopped', traffic_up: 0, traffic_down: 0 }
+  return {
+    version: app.getVersion(),
+    platform: process.platform,
+    defaultDeviceName: deviceNameFromHostname(os.hostname()),
+    settings,
+    status,
+    identity: manager?.identity() ?? null,
+    logs: manager?.getLogs() ?? [],
+    encryptionAvailable: secureStore.available(),
+    systemProxy: systemProxy?.getState() ?? { desired: false, phase: 'disabled' },
+  }
+}
+
 function registerIPC(): void {
-  ipcMain.handle('app:init', (): InitState => {
-    settings = settingsStore.load()
-    const status = manager?.getStatus() ?? { state: 'stopped', traffic_up: 0, traffic_down: 0 }
-    return {
-      version: app.getVersion(),
-      platform: process.platform,
-      settings,
-      status,
-      identity: manager?.identity() ?? null,
-      logs: manager?.getLogs() ?? [],
-      encryptionAvailable: secureStore.available(),
-      systemProxy: systemProxy?.getState() ?? { desired: false, phase: 'disabled' },
+  ipcMain.handle('app:init', (): InitState => buildInitState())
+
+  ipcMain.handle('app:logout', async (): Promise<InitState> => {
+    const engine = requireManager()
+    if (systemProxy) {
+      try {
+        const state = await withTimeout(systemProxy.logout(), 8000)
+        if (state.phase === 'error' || state.phase === 'conflict') {
+          engine.addAppLog('warn', `退出登录时系统代理未完全恢复：${state.message ?? state.phase}`)
+        }
+      } catch (err) {
+        // 超时/异常时仍继续退出；已断开 helper 的最后一道恢复由 helper lease 兜底。
+        engine.addAppLog('warn', `退出登录时恢复系统代理失败或超时：${String(err)}`)
+      }
     }
+    await engine.logout()
+    return buildInitState()
   })
 
   ipcMain.handle('engine:enroll', async (_event, input: unknown) => {
@@ -204,7 +226,6 @@ function registerIPC(): void {
   })
   ipcMain.handle('engine:lock', async () => requireManager().lock())
   ipcMain.handle('engine:refresh', async () => requireManager().refresh())
-  ipcMain.handle('engine:clear-identity', async () => requireManager().clearIdentity())
   ipcMain.handle('app:get-logs', () => manager?.getLogs() ?? [])
 
   ipcMain.handle('app:update-settings', async (_event, patch: unknown) => {
