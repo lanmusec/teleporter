@@ -41,6 +41,9 @@ type OverlayConfig struct {
 	NetworkPool   string          `yaml:"network_pool"`
 	Reserved      []string        `yaml:"reserved"`
 	RenewInterval config.Duration `yaml:"renew_interval"`
+	// LeaseTTL 是客户端 overlay 绑定无心跳后的回收时间；sweeper 每个
+	// min(TTL/3, 10s) 运行一次。默认 3 倍 renew。
+	LeaseTTL config.Duration `yaml:"lease_ttl"`
 }
 
 type Config struct {
@@ -83,6 +86,7 @@ func DefaultConfig() *Config {
 			NetworkPool:   "10.241.0.0/16",
 			Reserved:      []string{"10.240.255.0/24"},
 			RenewInterval: config.Duration(30 * time.Second),
+			LeaseTTL:      config.Duration(90 * time.Second),
 		},
 	}
 }
@@ -146,6 +150,15 @@ func (c *Config) validateOverlay() error {
 		if _, err := netip.ParsePrefix(reserved); err != nil {
 			return fmt.Errorf("overlay.reserved[%d]: %w", i, err)
 		}
+	}
+	if c.Overlay.LeaseTTL.D() <= 0 {
+		return errors.New("overlay.lease_ttl: must be positive")
+	}
+	if c.Overlay.RenewInterval.D() <= 0 {
+		return errors.New("overlay.renew_interval: must be positive")
+	}
+	if c.Overlay.LeaseTTL.D() < c.Overlay.RenewInterval.D() {
+		return errors.New("overlay.lease_ttl: must be >= overlay.renew_interval")
 	}
 	return nil
 }
@@ -293,6 +306,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	overlaySrv.Start()
 	defer overlaySrv.Close()
+	go runOverlayLeaseSweeper(ctx, log, overlayController, cfg.Overlay.LeaseTTL.D())
 
 	log.Info("registry protocol serving", "lease_ttl", cfg.LeaseTTL.D().String())
 	log.Info("client protocol serving", "protocol", protocol.ClientID)
@@ -416,6 +430,37 @@ func overlayGatewayAuth(st store.Store) overlayapi.GatewayAuthFunc {
 			}
 		}
 		return nil
+	}
+}
+
+// runOverlayLeaseSweeper expires overlay client bindings that stopped sending
+// heartbeats. Gateways remove the VIP/peer binding on their next sync; the
+// client receives CODE_LEASE_EXPIRED and can re-join.
+func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *overlayapi.Controller, ttl time.Duration) {
+	if ttl <= 0 {
+		return
+	}
+	interval := ttl / 3
+	if interval < time.Second {
+		interval = time.Second
+	}
+	if interval > 10*time.Second {
+		interval = 10 * time.Second
+	}
+	log.Info("overlay lease sweeper running", "ttl", ttl.String(), "interval", interval.String())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			expired := controller.ExpireClients(now.Add(-ttl))
+			if len(expired) > 0 {
+				log.Info("overlay client leases expired",
+					"devices", expired, "revision", controller.Revision())
+			}
+		}
 	}
 }
 

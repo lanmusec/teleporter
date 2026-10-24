@@ -14,6 +14,8 @@ tcenter:
     network_pool: 10.241.0.0/16
     reserved: [10.240.255.0/24]
     renew_interval: 30s
+    # 客户端 overlay 绑定无心跳后的回收时间；lease_ttl >= renew_interval
+    lease_ttl: 90s
   # 网关/PC 客户端接入公网端点（控制台"安装命令"据此拼接；留空则显示占位提示）
   # enroll_endpoints: [/ip4/203.0.113.20/udp/4001/quic-v1]
   store:

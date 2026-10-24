@@ -78,6 +78,8 @@ CURL=$TMP/curl.txt
 BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
+PAUSED_PING=$TMP/paused-ping.txt
+REJOIN_PING=$TMP/rejoin-ping.txt
 REVOKED_PING=$TMP/revoked-ping.txt
 NFT=$TMP/nft.txt
 CENTER_PID=
@@ -106,7 +108,7 @@ cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$NETWORK_JSON" "$TOKEN_JSON" "$REVOKE_JSON" "$GW_STATE" "$GW_BINDINGS" \
   "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" "$CURL" "$BODY" "$DENY" \
-  "$SPOOF" "$REVOKED_PING" "$NFT"
+  "$SPOOF" "$PAUSED_PING" "$REJOIN_PING" "$REVOKED_PING" "$NFT"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -120,6 +122,7 @@ tcenter:
     network_pool: 10.241.0.0/16
     reserved: [10.240.255.0/24]
     renew_interval: 2s
+    lease_ttl: 6s
   admin_user: $ADMIN_USER
   admin_password: "$TP_CENTER_PASS"
   log:
@@ -270,6 +273,32 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
+# Real-center lease sweeper + signed re-join: pause heartbeats, wait for the
+# TTL expiry and gateway unbind, verify traffic fails, then resume and verify
+# the client re-joins with its DeviceAuth and keeps the same VIP.
+kill -USR2 "$CLPID"
+PAUSED=0
+for _ in $(seq 1 100); do
+  if grep -q 'client heartbeat paused=true' "$CLOG"; then PAUSED=1; break; fi
+  sleep 0.1
+done
+EXPIRE_DROP=0
+wait_no_binding "$GW_BINDINGS" && EXPIRE_DROP=1
+LEASE_SWEPT=0
+grep -q 'overlay client leases expired' "$CENTER_LOG" && LEASE_SWEPT=1
+ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" > "$PAUSED_PING" 2>&1
+PAUSED_PING_RC=$?
+kill -USR2 "$CLPID"
+REJOINED=0
+for _ in $(seq 1 150); do
+  if grep -q 'client re-joined' "$CLOG"; then REJOINED=1; break; fi
+  sleep 0.1
+done
+REBOUND=0
+wait_binding "$GW_BINDINGS" "$VIP" && REBOUND=1
+ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$REJOIN_PING" 2>&1
+REJOIN_PING_RC=$?
+
 # Admin revoke via the real tcenter HTTP API; the overlay binding must be
 # released immediately and the client's signed heartbeat must be rejected.
 REVOKE_CODE=$(curl -sS -o "$REVOKE_JSON" -w '%{http_code}' -b "$COOKIE" \
@@ -306,6 +335,8 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; head -5 "$BODY" 2>/dev/null
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP swept=$LEASE_SWEPT paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC) =="
+cat "$PAUSED_PING"; cat "$REJOIN_PING"
 echo "== revoke (code=$REVOKE_CODE released=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP revoked_log=$DEVICE_REVOKED_LOG heartbeat_ok=$HEARTBEAT_OK rejoin=$REJOIN_COUNT ping_rc=$REVOKED_RC) =="
 cat "$REVOKED_PING"
 echo "== nft =="; cat "$NFT"
@@ -335,11 +366,18 @@ FAIL=0
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
+[ "$PAUSED" -ne 1 ] && FAIL=1
+[ "$EXPIRE_DROP" -ne 1 ] && FAIL=1
+[ "$LEASE_SWEPT" -ne 1 ] && FAIL=1
+[ "$PAUSED_PING_RC" -eq 0 ] && FAIL=1
+[ "$REJOINED" -ne 1 ] && FAIL=1
+[ "$REBOUND" -ne 1 ] && FAIL=1
+[ "$REJOIN_PING_RC" -ne 0 ] && FAIL=1
 [ "$REVOKE_SEEN" -ne 1 ] && FAIL=1
 [ "$BINDING_DROPPED" -ne 1 ] && FAIL=1
 [ "$REVOKED_DROP" -ne 1 ] && FAIL=1
 [ "$DEVICE_REVOKED_LOG" -ne 1 ] && FAIL=1
 [ "$HEARTBEAT_OK" -ne 1 ] && FAIL=1
-[ "$REJOIN_COUNT" -ne 0 ] && FAIL=1
+[ "$REJOIN_COUNT" -ne 1 ] && FAIL=1
 [ "$REVOKED_RC" -eq 0 ] && FAIL=1
 exit "$FAIL"
