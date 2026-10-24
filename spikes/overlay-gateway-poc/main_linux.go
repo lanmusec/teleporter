@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -77,6 +78,7 @@ type config struct {
 	udpReal       netip.Addr
 	centerState   string
 	network       uint64
+	networks      []uint64
 	realPrefix    string
 	region        string
 }
@@ -120,6 +122,7 @@ func main() {
 		udpReal       = flag.String("udp-real", "", "real LAN UDP echo target; enables the 10.241.2.90 UDP mapping/probe")
 		centerState   = flag.String("center-state", "", "overlay center peer/addrs state file")
 		network       = flag.Uint64("network", 0, "network UID used for center registration/join")
+		networks      = flag.String("networks", "", "comma-separated network UIDs for multi-client join")
 		realPrefix    = flag.String("real-prefix", "", "real LAN prefix registered with the center (gateway mode)")
 		region        = flag.String("region", "poc", "gateway region reported to the center")
 	)
@@ -139,6 +142,12 @@ func main() {
 	cfg.network = *network
 	cfg.realPrefix = *realPrefix
 	cfg.region = *region
+	if *networks != "" {
+		cfg.networks, err = parseNetworkList(*networks)
+		if err != nil {
+			fatal(err)
+		}
+	}
 	if *udpReal != "" {
 		addr, err := netip.ParseAddr(*udpReal)
 		if err != nil || !addr.Is4() {
@@ -162,6 +171,8 @@ func main() {
 		err = runGateway(ctx, cfg, log)
 	case "client":
 		err = runClientAgent(ctx, cfg, log)
+	case "multi-client":
+		err = runMultiClientAgent(ctx, cfg, log)
 	}
 	if err != nil {
 		fatal(err)
@@ -170,7 +181,7 @@ func main() {
 
 func (c config) validate() error {
 	switch c.mode {
-	case "synthetic", "gateway", "client":
+	case "synthetic", "gateway", "client", "multi-client":
 	default:
 		return fmt.Errorf("unknown mode %q", c.mode)
 	}
@@ -182,12 +193,18 @@ func (c config) validate() error {
 			return errors.New("state-file is required for gateway/client mode")
 		}
 	}
-	if c.mode == "client" && c.readyFile == "" {
-		return errors.New("ready-file is required for client mode")
+	if (c.mode == "client" || c.mode == "multi-client") && c.readyFile == "" {
+		return fmt.Errorf("ready-file is required for %s mode", c.mode)
 	}
 	if c.centerState != "" {
-		if c.network == 0 {
-			return errors.New("network is required with center-state")
+		if c.mode == "gateway" && c.network == 0 {
+			return errors.New("network is required for gateway center registration")
+		}
+		if c.mode == "multi-client" && c.network == 0 && len(c.networks) == 0 {
+			return errors.New("network/networks is required for multi-client center join")
+		}
+		if c.mode == "client" && c.network == 0 {
+			return errors.New("network is required for client center join")
 		}
 		if c.mode == "gateway" {
 			realPrefix, err := netip.ParsePrefix(c.realPrefix)
@@ -657,6 +674,206 @@ func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 }
 
+type multiClientRoute struct {
+	prefix netip.Prefix
+	stream network.Stream
+}
+
+type multiClientPump struct {
+	dev    *rawTun
+	mu     sync.Mutex
+	routes []multiClientRoute
+}
+
+func (m *multiClientPump) setStream(prefix netip.Prefix, stream network.Stream) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.routes {
+		if m.routes[i].prefix == prefix {
+			m.routes[i].stream = stream
+			return
+		}
+	}
+	m.routes = append(m.routes, multiClientRoute{prefix: prefix, stream: stream})
+}
+
+func (m *multiClientPump) streamFor(dst netip.Addr) network.Stream {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, route := range m.routes {
+		if route.prefix.Contains(dst) {
+			return route.stream
+		}
+	}
+	return nil
+}
+
+func (m *multiClientPump) runTUN() error {
+	buf := make([]byte, 65535)
+	for {
+		n, err := m.dev.Read(buf)
+		if err != nil {
+			return fmt.Errorf("multi-client TUN read: %w", err)
+		}
+		pkt := buf[:n]
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue
+		}
+		dst := netip.AddrFrom4([4]byte(pkt[16:20]))
+		stream := m.streamFor(dst)
+		if stream == nil {
+			fmt.Printf("multi-client drop: no route for %s\n", dst)
+			continue
+		}
+		fmt.Printf("multi-client TUN -> relay: %dB %s\n", len(pkt), packetSummary(pkt))
+		if err := writeFrame(stream, pkt); err != nil {
+			return fmt.Errorf("multi-client stream write for %s: %w", dst, err)
+		}
+	}
+}
+
+func (m *multiClientPump) readStream(prefix netip.Prefix, stream network.Stream) error {
+	for {
+		pkt, err := readFrame(stream)
+		if err != nil {
+			return fmt.Errorf("multi-client stream %s read: %w", prefix, err)
+		}
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue
+		}
+		fmt.Printf("multi-client relay -> TUN [%s]: %dB %s\n", prefix, len(pkt), packetSummary(pkt))
+		n, err := m.dev.Write(pkt)
+		if err != nil {
+			return fmt.Errorf("multi-client TUN write: %w", err)
+		}
+		if n != len(pkt) {
+			return fmt.Errorf("multi-client short TUN write: %d/%d", n, len(pkt))
+		}
+	}
+}
+
+type plannedRoute struct {
+	prefix   netip.Prefix
+	endpoint *tpproto.OverlayGatewayEndpoint
+}
+
+func runMultiClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
+	dir, err := os.MkdirTemp("", "overlay-gateway-poc-multi-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	clientNode, err := newNode(dir, "client", nil, log)
+	if err != nil {
+		return err
+	}
+	defer clientNode.Close()
+
+	joined, err := joinCenter(ctx, cfg, clientNode)
+	if err != nil {
+		return err
+	}
+	vip, err := netip.ParseAddr(joined.GetVirtualIp())
+	if err != nil || !vip.Is4() {
+		return fmt.Errorf("center virtual_ip %q: %w", joined.GetVirtualIp(), err)
+	}
+	if len(joined.GetRoutes()) == 0 {
+		return errors.New("center returned no overlay routes")
+	}
+	var (
+		planned     []plannedRoute
+		prefixes    []netip.Prefix
+		readyRoutes []string
+	)
+	for _, route := range joined.GetRoutes() {
+		prefix, err := netip.ParsePrefix(route.GetVirtualPrefix())
+		if err != nil {
+			return fmt.Errorf("center route %q: %w", route.GetVirtualPrefix(), err)
+		}
+		if len(route.GetCandidates()) == 0 {
+			return fmt.Errorf("center route %s has no gateway candidate", prefix)
+		}
+		prefixes = append(prefixes, prefix.Masked())
+		readyRoutes = append(readyRoutes, prefix.Masked().String())
+		planned = append(planned, plannedRoute{prefix: prefix.Masked(), endpoint: route.GetCandidates()[0]})
+	}
+
+	netState, err := setupClientNetwork(ctx, cfg, vip, prefixes)
+	if err != nil {
+		return err
+	}
+	defer netState.close()
+
+	pump := &multiClientPump{dev: netState.dev}
+	var streams []network.Stream
+	defer func() {
+		for _, stream := range streams {
+			_ = stream.Close()
+		}
+	}()
+	var gatewayLabels []string
+	var firstRelay []string
+	errCh := make(chan error, len(planned))
+	for _, route := range planned {
+		circuit, err := circuitForEndpoint(route.endpoint)
+		if err != nil {
+			return fmt.Errorf("route %s: %w", route.prefix, err)
+		}
+		circuitMA, err := ma.NewMultiaddr(circuit)
+		if err != nil {
+			return fmt.Errorf("route %s circuit %q: %w", route.prefix, circuit, err)
+		}
+		gatewayAddr, err := peer.AddrInfoFromP2pAddr(circuitMA)
+		if err != nil {
+			return fmt.Errorf("route %s gateway addr: %w", route.prefix, err)
+		}
+		stream, err := connectOverlayStream(ctx, clientNode, *gatewayAddr)
+		if err != nil {
+			return fmt.Errorf("route %s: %w", route.prefix, err)
+		}
+		streams = append(streams, stream)
+		pump.setStream(route.prefix, stream)
+		label := peer.ID(route.endpoint.GetPeerId()).String()
+		gatewayLabels = append(gatewayLabels, label)
+		if firstRelay == nil {
+			firstRelay = append([]string(nil), route.endpoint.GetRelayAddrs()...)
+		}
+		fmt.Printf("multi-client route ready: %s -> gateway %s\n", route.prefix, label)
+		go func(prefix netip.Prefix, stream network.Stream) {
+			if err := pump.readStream(prefix, stream); err != nil {
+				select {
+				case errCh <- err:
+				default:
+				}
+			}
+		}(route.prefix, stream)
+	}
+	tunErr := make(chan error, 1)
+	go func() { tunErr <- pump.runTUN() }()
+
+	ready := clientState{
+		VirtualIP:  vip.String(),
+		Routes:     readyRoutes,
+		Gateway:    gatewayLabels[0],
+		RelayAddrs: firstRelay,
+	}
+	if err := writeJSONAtomic(cfg.readyFile, ready); err != nil {
+		return fmt.Errorf("write ready file: %w", err)
+	}
+	fmt.Printf("multi-client ready: vip=%s routes=%v gateways=%v\n", vip, readyRoutes, gatewayLabels)
+
+	select {
+	case <-ctx.Done():
+		fmt.Println("multi-client stopping")
+		return nil
+	case err := <-errCh:
+		return err
+	case err := <-tunErr:
+		return err
+	}
+}
+
 func connectOverlayStream(ctx context.Context, node *p2p.Node, gateway peer.AddrInfo) (network.Stream, error) {
 	if err := node.Host.Connect(ctx, gateway); err != nil {
 		return nil, fmt.Errorf("connect via relay: %w", err)
@@ -890,9 +1107,13 @@ func joinCenter(ctx context.Context, cfg config, clientNode *p2p.Node) (*tpproto
 	if err != nil {
 		return nil, err
 	}
+	networks := append([]uint64(nil), cfg.networks...)
+	if len(networks) == 0 && cfg.network != 0 {
+		networks = []uint64{cfg.network}
+	}
 	resp, err := callCenter(ctx, clientNode, state, &tpproto.OverlayRequest{
 		Kind: &tpproto.OverlayRequest_Join{Join: &tpproto.OverlayJoinRequest{
-			Networks:   []uint64{cfg.network},
+			Networks:   networks,
 			Platform:   "linux",
 			AppVersion: "overlay-poc",
 		}},
@@ -944,6 +1165,25 @@ func mappingFor(prefixes []*tpproto.OverlayPrefixMapping, realPrefix netip.Prefi
 		return virtual.Masked(), nil
 	}
 	return netip.Prefix{}, fmt.Errorf("center returned no mapping for %s", realPrefix)
+}
+
+func parseNetworkList(value string) ([]uint64, error) {
+	var out []uint64
+	for _, part := range strings.Split(value, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		network, err := strconv.ParseUint(part, 10, 64)
+		if err != nil || network == 0 {
+			return nil, fmt.Errorf("invalid network UID %q", part)
+		}
+		out = append(out, network)
+	}
+	if len(out) == 0 {
+		return nil, errors.New("network list is empty")
+	}
+	return out, nil
 }
 
 func circuitForEndpoint(endpoint *tpproto.OverlayGatewayEndpoint) (string, error) {
