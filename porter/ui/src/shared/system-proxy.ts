@@ -20,6 +20,8 @@ export function systemProxyStatusText(state: SystemProxyState, language: Languag
       return translate(language, 'proxyPhase.error')
     case 'unsupported':
       return translate(language, 'proxyPhase.unsupported')
+    case 'suppressed':
+      return translate(language, 'proxyPhase.suppressed')
     default:
       return translate(language, 'proxyPhase.disabled')
   }

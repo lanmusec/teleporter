@@ -8,7 +8,9 @@
 #
 # 版本：使用 porter/ui/package.json 的 version；发布前先更新该值。
 # 签名：设置 CSC_LINK / CSC_KEY_PASSWORD 后 electron-builder 会自动签名。
-# 已有二进制：设置 TPORTER_ENGINE_BIN / TPORTER_HELPER_BIN 可跳过对应 Go 编译。
+# 已有二进制：设置 TPORTER_ENGINE_BIN / TPORTER_HELPER_BIN / TPORTER_NETHELPER_BIN
+#           可跳过对应 Go 编译。Wintun 会由脚本下载固定版本 0.14.1 并校验 SHA256；
+#           离线时设置 TPORTER_WINTUN_ZIP 指向已校验的压缩包。
 # 网络受限：可设置 ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR；
 #           MSI 需要下载 WiX，失败时用 -NsisOnly 只打 NSIS。
 [CmdletBinding()]
@@ -73,6 +75,19 @@ if ($env:TPORTER_HELPER_BIN) {
     if ($LASTEXITCODE -ne 0) { throw 'Go helper 编译失败' }
 }
 
+if ($env:TPORTER_NETHELPER_BIN) {
+    if (-not (Test-Path $env:TPORTER_NETHELPER_BIN)) { throw "TPORTER_NETHELPER_BIN 不存在：$env:TPORTER_NETHELPER_BIN" }
+    Copy-Item $env:TPORTER_NETHELPER_BIN (Join-Path $Root 'porter\bin\tporter-net-helper.exe') -Force
+    Write-Host "-- 使用已有 TUN helper：$env:TPORTER_NETHELPER_BIN"
+} else {
+    Write-Host '-- 编译 TUN net-helper'
+    $env:CGO_ENABLED = '0'
+    $env:GOOS = 'windows'
+    $env:GOARCH = $GoArch
+    & go build -trimpath -ldflags $ldflags -o porter\bin\tporter-net-helper.exe .\porter\nethelper
+    if ($LASTEXITCODE -ne 0) { throw 'Go TUN helper 编译失败' }
+}
+
 Set-Location (Join-Path $Root 'porter\ui')
 if (-not $NoInstall) {
     Write-Host '-- 安装 Electron 依赖'
@@ -93,11 +108,15 @@ $env:VERSION = $AppVersion
 & npm run build
 if ($LASTEXITCODE -ne 0) { throw 'renderer/main 构建失败' }
 
-Write-Host '-- 准备 engine/helper extraResources'
+Write-Host '-- 准备 engine/helper/net-helper extraResources'
 & npm run stage-engine
 if ($LASTEXITCODE -ne 0) { throw 'stage-engine 失败' }
 & npm run stage-helper
 if ($LASTEXITCODE -ne 0) { throw 'stage-helper 失败' }
+& npm run fetch-wintun -- --arch $Arch
+if ($LASTEXITCODE -ne 0) { throw 'fetch-wintun 失败' }
+& npm run stage-net-helper -- --arch $Arch
+if ($LASTEXITCODE -ne 0) { throw 'stage-net-helper 失败' }
 
 $archFlag = if ($Arch -eq 'arm64') { '--arm64' } else { '--x64' }
 Write-Host "-- 打包 Windows ($Arch)"

@@ -1,4 +1,4 @@
-import { Button, Tag } from 'antd'
+import { Alert, Button, Tag } from 'antd'
 import {
   ApiOutlined,
   CloudServerOutlined,
@@ -11,10 +11,18 @@ import { CopyValue, PageHeader, StatusPill } from '../components'
 import { bytes, expiry, shortID } from '../format'
 import { useI18n } from '../i18n'
 import { systemProxyStatusText } from '../../../src/shared/system-proxy'
-import type { EngineStatus, SystemProxyState } from '../../../src/shared/types'
+import { tunPhaseText, tunPhaseTone, tunWarningText } from '../../../src/shared/tun-status'
+import type {
+  EngineStatus,
+  SystemProxyState,
+  TrafficMode,
+  TunState,
+} from '../../../src/shared/types'
 
 interface Props {
   status: EngineStatus
+  mode: TrafficMode
+  tun: TunState
   systemProxy: SystemProxyState
   traffic: { up: number; down: number; rateUp: number; rateDown: number }
   onConnect: () => Promise<void>
@@ -24,6 +32,8 @@ interface Props {
 
 export default function HomePage({
   status,
+  mode,
+  tun,
   systemProxy,
   traffic,
   onConnect,
@@ -35,13 +45,25 @@ export default function HomePage({
   const networks = status.networks ?? []
   const gateways = status.gateways ?? []
   const busy = status.state === 'connecting' || status.state === 'enrolling'
+  const tunActive = mode === 'tun' && tun.phase === 'active'
+  const showTunIssue =
+    mode === 'tun' &&
+    tun.phase !== 'active' &&
+    tun.phase !== 'disabled' &&
+    Boolean(tun.message)
 
   return (
     <div className="page">
       <PageHeader
         eyebrow="Connection home"
         title={online ? t('home.titleOnline') : t('home.titleOffline')}
-        description={online ? t('home.descOnline') : t('home.descOffline')}
+        description={
+          online && mode === 'tun'
+            ? t('home.descTunOnline')
+            : online
+              ? t('home.descOnline')
+              : t('home.descOffline')
+        }
         actions={
           <>
             <StatusPill state={status.state} />
@@ -68,6 +90,81 @@ export default function HomePage({
         </div>
       )}
 
+      <section className={`mode-strip mode-strip--${mode}`}>
+        <div className="mode-strip__copy">
+          <div className="eyebrow">{t('home.modeTitle')}</div>
+          <div className="mode-strip__title">
+            <span>{mode === 'tun' ? t('trafficMode.tun') : t('trafficMode.proxy')}</span>
+            {mode === 'tun' && (
+              <span className={`status-pill is-${tunPhaseTone(tun.phase)}`}>
+                <span className="status-pill__dot" />
+                {tunPhaseText(tun.phase, language)}
+              </span>
+            )}
+          </div>
+          <p>{mode === 'tun' ? t('home.modeDescriptionTun') : t('home.modeDescriptionProxy')}</p>
+          <span className="kicker">{t('home.modeSwitchHint')}</span>
+        </div>
+        <div className="mode-strip__facts">
+          {mode === 'tun' ? (
+            <>
+              <div className="mode-fact">
+                <span className="kicker">{t('home.gateways')}</span>
+                <span className="mode-fact__value">
+                  {t('home.tunCaptured', { count: tun.egressCidrs?.length ?? 0 })}
+                </span>
+              </div>
+              {tun.interfaceName && (
+                <div className="mode-fact">
+                  <span className="kicker">{t('settings.tunInterface')}</span>
+                  <span className="mode-fact__value mono">{tun.interfaceName}</span>
+                </div>
+              )}
+              {tun.dnsAddr && (
+                <div className="mode-fact">
+                  <span className="kicker">{t('settings.tunDns')}</span>
+                  <span className="mode-fact__value mono">{tun.dnsAddr}</span>
+                </div>
+              )}
+              {tun.fakeIpCidr && (
+                <div className="mode-fact">
+                  <span className="kicker">{t('settings.tunFakeIp')}</span>
+                  <span className="mode-fact__value mono">{tun.fakeIpCidr}</span>
+                </div>
+              )}
+              {!tunActive && <span className="kicker">{t('trafficMode.proxyPaused')}</span>}
+            </>
+          ) : (
+            <div className="mode-fact">
+              <span className="kicker">{t('settings.systemProxyTitle')}</span>
+              <span className="mode-fact__value">
+                {systemProxyStatusText(systemProxy, language)}
+              </span>
+            </div>
+          )}
+        </div>
+        {showTunIssue && (
+          <Alert
+            className="mode-strip__alert"
+            type={tun.phase === 'conflict' || tun.phase === 'error' ? 'error' : 'warning'}
+            showIcon
+            message={tun.message}
+          />
+        )}
+        {mode === 'tun' && (tun.warnings?.length ?? 0) > 0 && (
+          <div className="mode-strip__warnings">
+            <span className="kicker">{t('home.tunWarningsTitle')}</span>
+            <ul>
+              {(tun.warnings ?? []).map((warning) => (
+                <li key={`${warning.code}:${warning.detail ?? ''}`}>
+                  {tunWarningText(warning, language)}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
       <section className="home-hero">
         <div className="home-hero__proxy">
           <div className="eyebrow">Local proxies</div>
@@ -89,7 +186,8 @@ export default function HomePage({
           )}
           <p className="kicker">
             {t('home.proxyHint')}
-            {systemProxy.desired &&
+            {mode === 'proxy' &&
+              systemProxy.desired &&
               t('home.systemProxyNote', { status: systemProxyStatusText(systemProxy, language) })}
           </p>
         </div>
@@ -185,10 +283,17 @@ export default function HomePage({
         )}
       </section>
 
-      <div className="notice">
-        <span>{t('home.boundaryTitle')}</span>
-        <p>{t('home.boundaryBody')}</p>
-      </div>
+      {mode === 'tun' ? (
+        <div className="notice">
+          <span>{t('home.tunLimitsTitle')}</span>
+          <p>{t('home.tunLimitsBody')}</p>
+        </div>
+      ) : (
+        <div className="notice">
+          <span>{t('home.boundaryTitle')}</span>
+          <p>{t('home.boundaryBody')}</p>
+        </div>
+      )}
     </div>
   )
 }

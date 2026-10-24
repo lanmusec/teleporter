@@ -18,6 +18,11 @@ import {
   normalizeLanguage,
   type MessageKey,
 } from '../../src/shared/i18n'
+import {
+  DEFAULT_TRAFFIC_MODE_STATE,
+  DEFAULT_TUN_STATE,
+  normalizeTrafficMode,
+} from '../../src/shared/tun'
 import type {
   AppSettings,
   EngineEvent,
@@ -27,6 +32,9 @@ import type {
   InitState,
   LogEntry,
   SystemProxyState,
+  TrafficMode,
+  TrafficModeState,
+  TunState,
 } from '../../src/shared/types'
 import BindPage from './pages/BindPage'
 import HomePage from './pages/HomePage'
@@ -89,6 +97,8 @@ export default function App() {
   const [identity, setIdentity] = useState<IdentitySummary | null>(null)
   const [logs, setLogs] = useState<LogEntry[]>([])
   const [systemProxy, setSystemProxyState] = useState<SystemProxyState>(emptySystemProxy)
+  const [tun, setTunState] = useState<TunState>(DEFAULT_TUN_STATE)
+  const [trafficMode, setTrafficModeState] = useState<TrafficModeState>(DEFAULT_TRAFFIC_MODE_STATE)
   const [page, setPage] = useState<PageKey>('home')
   const [traffic, setTraffic] = useState({ up: 0, down: 0, rateUp: 0, rateDown: 0 })
   const [loading, setLoading] = useState(true)
@@ -114,6 +124,11 @@ export default function App() {
     setIdentity(state.identity)
     setLogs(state.logs)
     setSystemProxyState(state.systemProxy ?? emptySystemProxy)
+    setTunState(state.tun ?? DEFAULT_TUN_STATE)
+    setTrafficModeState((prev) => ({
+      ...prev,
+      mode: normalizeTrafficMode(state.settings.trafficMode),
+    }))
     setTraffic({
       up: state.status.traffic_up ?? 0,
       down: state.status.traffic_down ?? 0,
@@ -165,6 +180,21 @@ export default function App() {
         if (next?.phase) setSystemProxyState(next)
         return
       }
+      if (event.event === 'tun.changed') {
+        const next = event.data as TunState
+        if (next?.phase) setTunState(next)
+        return
+      }
+      if (event.event === 'traffic-mode.changed') {
+        const next = event.data as TrafficModeState
+        if (next?.mode) {
+          setTrafficModeState(next)
+          setSettings((prev) =>
+            prev.trafficMode === next.mode ? prev : { ...prev, trafficMode: next.mode },
+          )
+        }
+        return
+      }
       if (event.event === 'log') {
         const entry = event.data as LogEntry
         if (entry?.at) {
@@ -212,7 +242,16 @@ export default function App() {
       applyInit(state)
       setJustLoggedOut(true)
       setPage('home')
-      if (state.systemProxy.phase === 'error' || state.systemProxy.phase === 'conflict') {
+      if (
+        state.settings.trafficMode === 'tun' &&
+        (state.tun.phase === 'conflict' || state.tun.phase === 'error')
+      ) {
+        message.warning(
+          t('app.loggedOutTunWarning', {
+            detail: state.tun.message ?? state.tun.phase,
+          }),
+        )
+      } else if (state.systemProxy.phase === 'error' || state.systemProxy.phase === 'conflict') {
         message.warning(
           t('app.loggedOutProxyWarning', {
             detail: state.systemProxy.message ?? state.systemProxy.phase,
@@ -243,6 +282,26 @@ export default function App() {
   const uninstallSystemProxy = async () => {
     const next = await window.teleporter.uninstallSystemProxyHelper()
     setSystemProxyState(next)
+    return next
+  }
+
+  const switchTrafficMode = async (mode: TrafficMode) => {
+    setTrafficModeState((prev) => ({ ...prev, switching: true }))
+    try {
+      const next = await window.teleporter.setTrafficMode(mode)
+      setTrafficModeState(next)
+      setSettings((prev) => ({ ...prev, trafficMode: next.mode }))
+      await refreshInit()
+      return next
+    } finally {
+      setTrafficModeState((prev) => ({ ...prev, switching: false }))
+    }
+  }
+
+  const uninstallTunHelper = async () => {
+    const next = await window.teleporter.uninstallTunHelper()
+    setTunState(next)
+    await refreshInit()
     return next
   }
 
@@ -312,6 +371,8 @@ export default function App() {
           {page === 'home' && (
             <HomePage
               status={status}
+              mode={trafficMode.mode}
+              tun={tun}
               systemProxy={systemProxy}
               traffic={traffic}
               onConnect={unlock}
@@ -328,10 +389,16 @@ export default function App() {
               identity={identity}
               settings={settings}
               status={status}
+              mode={trafficMode.mode}
+              switching={trafficMode.switching}
+              modeMessage={trafficMode.message}
+              tun={tun}
               systemProxy={systemProxy}
               version={init?.version ?? ''}
               platform={init?.platform ?? ''}
               onSave={saveSettings}
+              onSetTrafficMode={switchTrafficMode}
+              onUninstallTunHelper={uninstallTunHelper}
               onSetSystemProxy={setSystemProxy}
               onUninstallSystemProxy={uninstallSystemProxy}
             />

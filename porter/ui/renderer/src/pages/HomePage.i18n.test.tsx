@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
 import { I18nProvider } from '../i18n'
 import HomePage from './HomePage'
+import { DEFAULT_TUN_STATE } from '../../../src/shared/tun'
 import type { EngineStatus } from '../../../src/shared/types'
 
 const status: EngineStatus = {
@@ -20,6 +21,8 @@ const status: EngineStatus = {
 }
 
 describe('HomePage localization', () => {
+  afterEach(cleanup)
+
   beforeEach(() => {
     Object.defineProperty(window, 'matchMedia', {
       writable: true,
@@ -47,6 +50,8 @@ describe('HomePage localization', () => {
       <I18nProvider language="en">
         <HomePage
           status={status}
+          mode="proxy"
+          tun={DEFAULT_TUN_STATE}
           systemProxy={{ desired: true, phase: 'active' }}
           traffic={{ up: 1024, down: 2048, rateUp: 100, rateDown: 200 }}
           onConnect={noop}
@@ -59,5 +64,36 @@ describe('HomePage localization', () => {
     expect(screen.getByText('Networks')).toBeTruthy()
     expect(screen.getByText(/System proxy: On/)).toBeTruthy()
     expect(screen.getByText('Disconnect')).toBeTruthy()
+    expect(screen.getByText('Proxy mode')).toBeTruthy()
+  })
+
+  it('renders the TUN mode boundaries in English', () => {
+    const noop = async () => undefined
+    render(
+      <I18nProvider language="en">
+        <HomePage
+          status={status}
+          mode="tun"
+          tun={{
+            desired: true,
+            phase: 'pending',
+            reason: 'engineOffline',
+            message: 'The engine is offline; TUN capture will start after it connects',
+            egressCidrs: [],
+          }}
+          systemProxy={{ desired: false, phase: 'suppressed' }}
+          traffic={{ up: 0, down: 0, rateUp: 0, rateDown: 0 }}
+          onConnect={noop}
+          onDisconnect={noop}
+          onRefresh={noop}
+        />
+      </I18nProvider>,
+    )
+    expect(screen.getByText('TUN mode')).toBeTruthy()
+    expect(screen.getByText('Waiting')).toBeTruthy()
+    expect(screen.getByText(/TUN boundaries/)).toBeTruthy()
+    expect(
+      screen.getByText('The engine is offline; TUN capture will start after it connects'),
+    ).toBeTruthy()
   })
 })

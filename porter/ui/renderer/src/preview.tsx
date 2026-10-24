@@ -19,10 +19,21 @@ import LogsPage from './pages/LogsPage'
 import BindPage from './pages/BindPage'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
 import { normalizeLanguage, type MessageKey } from '../../src/shared/i18n'
-import type { EngineStatus, LogEntry, SystemProxyState, TeleporterAPI } from '../../src/shared/types'
+import { DEFAULT_TUN_STATE } from '../../src/shared/tun'
+import type {
+  EngineStatus,
+  LogEntry,
+  SystemProxyState,
+  TeleporterAPI,
+  TrafficMode,
+  TrafficModeState,
+  TunState,
+} from '../../src/shared/types'
 import './styles.css'
 
 const language = normalizeLanguage(new URLSearchParams(location.search).get('lang'))
+const demoMode: TrafficMode =
+  new URLSearchParams(location.search).get('mode') === 'tun' ? 'tun' : 'proxy'
 
 const demoStatus: EngineStatus = {
   state: 'online',
@@ -65,6 +76,22 @@ const demoProxy: SystemProxyState = {
   socksAddr: demoStatus.socks_addr,
 }
 
+const demoTun: TunState =
+  demoMode === 'tun'
+    ? {
+        desired: true,
+        phase: 'active',
+        helperVersion: '0.4.0',
+        interfaceName: 'utun9',
+        socksAddr: demoStatus.socks_addr,
+        egressCidrs: ['10.10.0.0/16', '10.20.0.0/16'],
+        fakeIpCidr: '198.18.0.0/16',
+        dnsAddr: '198.18.0.2:53',
+        warnings: [{ code: 'udpSingleGateway' }],
+      }
+    : DEFAULT_TUN_STATE
+const demoModeState: TrafficModeState = { mode: demoMode, switching: false }
+
 const demoLogs: LogEntry[] = [
   { at: Date.now() - 22000, source: 'engine', level: 'info', message: 'teleporter engine starting version=0.4.0' },
   { at: Date.now() - 21000, source: 'engine', level: 'info', message: 'proxy protocol serving protocol=/teleporter/proxy/1.0.0' },
@@ -97,6 +124,8 @@ function Preview() {
   const identity = { center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenter', deviceName: '办公笔记本' }
   const noop = async () => undefined
   const noopProxy = async () => demoProxy
+  const noopMode = async () => demoModeState
+  const noopTun = async () => demoTun
   const bindState = params.get('state')
   if (page === 'bind') {
     return (
@@ -157,6 +186,8 @@ function Preview() {
         {page === 'home' && (
           <HomePage
             status={demoStatus}
+            mode={demoModeState.mode}
+            tun={demoTun}
             systemProxy={demoProxy}
             traffic={{ up: demoStatus.traffic_up, down: demoStatus.traffic_down, rateUp: 42_100, rateDown: 380_000 }}
             onConnect={noop}
@@ -171,12 +202,23 @@ function Preview() {
         {page === 'settings' && (
           <SettingsPage
             identity={identity}
-            settings={{ ...DEFAULT_SETTINGS, language, center: identity.center, deviceName: identity.deviceName }}
+            settings={{
+              ...DEFAULT_SETTINGS,
+              language,
+              center: identity.center,
+              deviceName: identity.deviceName,
+              trafficMode: demoModeState.mode,
+            }}
             status={demoStatus}
+            mode={demoModeState.mode}
+            switching={false}
+            tun={demoTun}
             systemProxy={demoProxy}
             version="0.4.0"
             platform="linux"
             onSave={noop}
+            onSetTrafficMode={noopMode}
+            onUninstallTunHelper={noopTun}
             onSetSystemProxy={noopProxy}
             onUninstallSystemProxy={noopProxy}
           />

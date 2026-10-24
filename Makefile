@@ -1,11 +1,13 @@
 MODULE    := github.com/lanmusec/teleporter
 TARGETS   := tcenter=center trelay=relay tgateway=gateway
-CLIENT_ENGINE     := porter/bin/tporter-engine
-CLIENT_ENGINE_PKG := ./porter/engine
-CLIENT_HELPER      := porter/bin/tporter-helper
-CLIENT_HELPER_PKG  := ./porter/helper
-HELPER_PLATFORMS  := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
-PLATFORMS := linux/amd64 linux/arm64
+CLIENT_ENGINE       := porter/bin/tporter-engine
+CLIENT_ENGINE_PKG   := ./porter/engine
+CLIENT_HELPER       := porter/bin/tporter-helper
+CLIENT_HELPER_PKG   := ./porter/helper
+CLIENT_NETHELPER    := porter/bin/tporter-net-helper
+CLIENT_NETHELPER_PKG := ./porter/nethelper
+HELPER_PLATFORMS    := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
+PLATFORMS           := linux/amd64 linux/arm64
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
@@ -23,6 +25,7 @@ build:
 	done
 	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_ENGINE) $(CLIENT_ENGINE_PKG)
 	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_HELPER) $(CLIENT_HELPER_PKG)
+	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_NETHELPER) $(CLIENT_NETHELPER_PKG)
 
 build-all:
 	@mkdir -p bin porter/bin
@@ -36,6 +39,7 @@ build-all:
 	@for plat in $(HELPER_PLATFORMS); do \
 		os=$${plat%/*}; arch=$${plat#*/}; ext=; [ "$$os" = windows ] && ext=.exe; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-helper-$$os-$$arch$$ext $(CLIENT_HELPER_PKG) || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-net-helper-$$os-$$arch$$ext $(CLIENT_NETHELPER_PKG) || exit 1; \
 	done
 
 vet:

@@ -376,3 +376,65 @@ describe('system proxy controller', () => {
     expect(harness.settings.load().systemProxyEnabled).toBe(false)
   })
 })
+
+describe('system proxy suppression for TUN mode', () => {
+  it('restores the active proxy and never re-applies while suppressed', async () => {
+    const harness = makeHarness({ systemProxyEnabled: true })
+    harness.setEngine(onlineStatus)
+    await harness.controller.init()
+    expect(harness.controller.getState().phase).toBe('active')
+
+    const suppressed = await harness.controller.setSuppressed(true)
+    expect(suppressed.phase).toBe('suppressed')
+    expect(suppressed.desired).toBe(true)
+    expect(harness.helper.restores).toBe(1)
+    expect(harness.helper.closed).toBe(true)
+
+    const next = { ...onlineStatus, traffic_up: 7 }
+    harness.setEngine(next)
+    await harness.controller.syncEngine(next)
+    expect(harness.controller.getState().phase).toBe('suppressed')
+    expect(harness.helper.applied).toHaveLength(1)
+    expect(harness.settings.load().systemProxyEnabled).toBe(true)
+
+    const resumed = await harness.controller.setSuppressed(false)
+    expect(resumed.phase).toBe('active')
+    expect(harness.helper.applied).toHaveLength(2)
+    expect(harness.settings.load().systemProxyEnabled).toBe(true)
+  })
+
+  it('restores leftover proxy state on startup without enabling it again', async () => {
+    const harness = makeHarness({ systemProxyEnabled: true })
+    harness.helper.statusState = {
+      version: 'test-helper',
+      protocol_version: '1',
+      platform: 'darwin',
+      state: 'active',
+      target: { http_addr: '127.0.0.1:1081', socks_addr: '127.0.0.1:1080' },
+    }
+    await harness.controller.setSuppressed(true)
+    const state = await harness.controller.init()
+    expect(harness.helper.restores).toBe(1)
+    expect(harness.helper.applied).toHaveLength(0)
+    expect(harness.installer.ensureCalls).toBe(0)
+    expect(state.phase).toBe('suppressed')
+    expect(state.desired).toBe(true)
+  })
+
+  it('updates the preference while suppressed but applies it only after unsuppressing', async () => {
+    const harness = makeHarness()
+    harness.setEngine(onlineStatus)
+    await harness.controller.setSuppressed(true)
+
+    const state = await harness.controller.setDesired(true)
+    expect(state.phase).toBe('suppressed')
+    expect(state.desired).toBe(true)
+    expect(harness.settings.load().systemProxyEnabled).toBe(true)
+    expect(harness.helper.applied).toHaveLength(0)
+    expect(harness.installer.ensureCalls).toBe(0)
+
+    const resumed = await harness.controller.setSuppressed(false)
+    expect(resumed.phase).toBe('active')
+    expect(harness.helper.applied).toHaveLength(1)
+  })
+})

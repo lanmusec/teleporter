@@ -40,6 +40,7 @@ export class SystemProxyController {
   private unsubscribeEvent: (() => void) | null = null
   private activeTarget: HelperTarget | null = null
   private suspended = false
+  private suppressed = false
   private shutDown = false
   private reconnectTimer: NodeJS.Timeout | null = null
   private lastEngineKey = ''
@@ -97,7 +98,9 @@ export class SystemProxyController {
         return null
       })
       if (!installation) {
-        if (this.desired) {
+        if (this.suppressed) {
+          this.setPhase('suppressed', 'proxy.msg.suppressed')
+        } else if (this.desired) {
           this.setPhase('pending', 'proxy.msg.helperNotRunning')
         } else {
           this.setPhase('disabled')
@@ -119,11 +122,21 @@ export class SystemProxyController {
       } catch (err) {
         this.closeHelper()
         this.log('warn', `连接系统代理组件失败：${messageOf(err)}`)
-        if (this.desired) {
+        if (this.suppressed) {
+          this.setPhase('suppressed', 'proxy.msg.suppressed')
+        } else if (this.desired) {
           this.setPhase('pending', 'proxy.msg.helperUnavailable', { detail: messageOf(err) })
           this.scheduleReconnect()
         } else {
           this.setPhase('disabled')
+        }
+        return this.snapshot()
+      }
+      if (this.suppressed) {
+        // TUN 模式：恢复遗留设置后释放会话，不因 engine 上线而重新开启代理。
+        if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
+          this.setPhase('suppressed', 'proxy.msg.suppressed')
+          this.closeHelper()
         }
         return this.snapshot()
       }
@@ -142,6 +155,16 @@ export class SystemProxyController {
     return this.enqueue(async () => {
       if (!this.supported) {
         this.setPhase('unsupported', 'proxy.msg.unsupported')
+        return this.snapshot()
+      }
+      if (this.suppressed) {
+        // 仅供内部/测试调用；IPC 在 TUN 模式下会先拒绝。偏好可以更新但不应用。
+        if (this.desired !== enabled) {
+          this.desired = enabled
+          this.persistDesired(enabled)
+          this.state.desired = enabled
+        }
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
         return this.snapshot()
       }
       if (this.desired === enabled) {
@@ -184,6 +207,11 @@ export class SystemProxyController {
   /** 锁屏或休眠：恢复用户原有设置，但保留 desired 以便解锁后重开。 */
   suspend(reason: 'screenLocked' | 'systemSleep'): Promise<SystemProxyState> {
     return this.enqueue(async () => {
+      if (this.suppressed) {
+        this.suspended = true
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
+        return this.snapshot()
+      }
       if (this.suspended) return this.snapshot()
       this.suspended = true
       if (this.helper && (this.state.phase === 'active' || this.state.phase === 'enabling')) {
@@ -204,6 +232,47 @@ export class SystemProxyController {
     return this.enqueue(async () => {
       if (!this.suspended) return this.snapshot()
       this.suspended = false
+      if (this.suppressed) {
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
+        return this.snapshot()
+      }
+      await this.syncEngineLocked(this.opts.getEngineStatus())
+      return this.snapshot()
+    })
+  }
+
+  /**
+   * TUN 模式抑制系统代理：恢复当前代理设置且不再随 engine 上线自动开启，
+   * 但保留 systemProxyEnabled 偏好。解除抑制后按偏好重新应用。
+   */
+  setSuppressed(suppressed: boolean): Promise<SystemProxyState> {
+    return this.enqueue(async () => {
+      if (this.shutDown) return this.snapshot()
+      if (this.suppressed === suppressed) {
+        if (suppressed) {
+          if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
+            this.setPhase('suppressed', 'proxy.msg.suppressed')
+          }
+        } else {
+          await this.syncEngineLocked(this.opts.getEngineStatus())
+        }
+        return this.snapshot()
+      }
+      this.suppressed = suppressed
+      this.clearReconnect()
+      if (suppressed) {
+        if (this.helper) await this.restoreLocked()
+        if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
+          this.setPhase('suppressed', 'proxy.msg.suppressed')
+        }
+        if (this.state.phase === 'suppressed' || this.state.phase === 'disabled') {
+          this.closeHelper()
+        }
+        return this.snapshot()
+      }
+      if (this.state.phase === 'suppressed') {
+        this.setPhase(this.desired ? 'pending' : 'disabled')
+      }
       await this.syncEngineLocked(this.opts.getEngineStatus())
       return this.snapshot()
     })
@@ -242,7 +311,7 @@ export class SystemProxyController {
         this.state.phase !== 'conflict' &&
         this.state.phase !== 'error'
       ) {
-        this.setPhase('disabled')
+        this.setPhase(this.suppressed ? 'suppressed' : 'disabled', this.suppressed ? 'proxy.msg.suppressed' : undefined)
       }
       return this.snapshot()
     })
@@ -269,7 +338,11 @@ export class SystemProxyController {
         return this.snapshot()
       }
       this.activeTarget = null
-      this.setPhase('disabled', 'proxy.msg.removed')
+      if (this.suppressed) {
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
+      } else {
+        this.setPhase('disabled', 'proxy.msg.removed')
+      }
       this.setState({ helperVersion: undefined })
       return this.snapshot()
     })
@@ -283,6 +356,17 @@ export class SystemProxyController {
     this.emit()
     if (!this.supported) {
       this.setPhase('unsupported', 'proxy.msg.unsupported')
+      return
+    }
+
+    if (this.suppressed) {
+      if (this.helper && (this.state.phase === 'active' || this.state.phase === 'enabling')) {
+        await this.restoreLocked()
+      }
+      if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
+      }
+      if (this.state.phase === 'suppressed' && this.helper) this.closeHelper()
       return
     }
 
@@ -349,7 +433,7 @@ export class SystemProxyController {
   }
 
   private async applyLocked(target: HelperTarget): Promise<void> {
-    if (this.shutDown) return
+    if (this.shutDown || this.suppressed) return
     let helper = this.helper
     if (!helper) {
       this.setPhase('installing', 'proxy.msg.installing')
@@ -465,7 +549,11 @@ export class SystemProxyController {
     this.unsubscribeEvent?.()
     this.unsubscribeEvent = null
     this.log('warn', '系统代理组件连接已断开')
-    if (
+    if (this.suppressed) {
+      if (this.state.phase !== 'conflict' && this.state.phase !== 'error') {
+        this.setPhase('suppressed', 'proxy.msg.suppressed')
+      }
+    } else if (
       this.state.phase === 'active' ||
       this.state.phase === 'enabling' ||
       this.state.phase === 'restoring'
@@ -499,7 +587,7 @@ export class SystemProxyController {
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectTimer || this.shutDown || !this.desired || !this.supported) return
+    if (this.reconnectTimer || this.shutDown || this.suppressed || !this.desired || !this.supported) return
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       void this.enqueue(async () => {

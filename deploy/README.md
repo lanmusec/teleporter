@@ -1,7 +1,9 @@
 # teleporter 部署说明
 
 产品形态：私有单租户。「tcenter 控制面 + tgateway LAN 出口 + PC 客户端（Electron +
-Go sidecar）」；v1 使用 **SOCKS5 与本地 HTTP 代理**，不创建 TUN、不分配虚拟地址、不配置路由。
+Go sidecar）」；默认使用 **SOCKS5 与本地 HTTP 代理**。客户端可选本地 TUN 捕获
+（仅网关 egress 段，数据仍走本地代理 → engine → 网关）；网关侧不创建 TUN、
+不分配虚拟地址、不配置路由。
 
 ```
 PC 客户端 ──libp2p──> tcenter（设备注册/续签/发现 + ACL/撤销）
@@ -111,13 +113,16 @@ PC 客户端是独立安装包（Electron + Go engine），不放在控制面离
    - HTTP：`127.0.0.1:1081`，支持普通 HTTP 与 HTTPS CONNECT。
    - 设置页可一键开启系统代理（macOS 全部启用服务、Windows WinINet、Linux GNOME），
      HTTP/HTTPS 指向 HTTP 端口，SOCKS 指向 SOCKS 端口；也可以手动填写上述地址。
+   - 设置页“接入模式”可选 TUN（默认代理）。TUN 仅捕获网关声明的出口网段，
+     需要首次显式授权安装特权组件；系统代理与 TUN 互斥。详见
+     [`docs/tun-mode.md`](../docs/tun-mode.md)。
 4. 网络与出口、实时流量、凭据到期时间、日志均在客户端内可见。
 5. 关闭窗口默认收起到托盘；退出应用会停止 engine 并关闭本地代理并恢复原系统代理设置。
 
-**v1 限制**：仅支持能使用 SOCKS5/HTTP/系统代理的应用。系统代理只覆盖
+**代理模式限制**：仅支持能使用 SOCKS5/HTTP/系统代理的应用。系统代理只覆盖
 macOS 网络服务、Windows WinINet 和 GNOME；不读取这些设置的应用（curl/git、
 WinHTTP、KDE、未启用系统代理的 Firefox 等）需要手动配置。RDP、SMB、VNC、SSH 等
-非代理感知应用暂不可用；本地端口转发/透明代理/TUN 属于 v2。详见
+非代理感知应用可使用 TUN 模式；本地端口转发与透明代理仍属于后续范围。详见
 [`docs/system-proxy.md`](../docs/system-proxy.md)。
 
 ## 控制台

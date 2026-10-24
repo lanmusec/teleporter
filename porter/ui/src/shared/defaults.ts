@@ -12,4 +12,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   autoStart: false,
   closeToTray: true,
   systemProxyEnabled: false,
+  trafficMode: 'proxy',
+  tunDnsFallback: true,
+  tunDnsSuffixes: [],
 }

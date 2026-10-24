@@ -25,6 +25,9 @@ extraResources:
   - from: resources/helper
     to: helper
     filter: ["**/*"]
+  - from: resources/net-helper
+    to: net-helper
+    filter: ["**/*"]
 npmRebuild: false
 linux:
   target:
@@ -43,6 +46,11 @@ win:
     - msi
   icon: assets/icon.ico
   executableName: tporter
+  # extraResources 中的 .exe（engine/helper/net-helper）随应用签名；
+  # wintun.dll 保持 WireGuard LLC 的官方签名，不重签。
+  signExts:
+    - .exe
+    - "!.dll"
 nsis:
   oneClick: false
   perMachine: false
@@ -61,3 +69,4 @@ mac:
   binaries:
     - Contents/Resources/engine/tporter-engine
     - Contents/Resources/helper/tporter-helper
+    - Contents/Resources/net-helper/tporter-net-helper

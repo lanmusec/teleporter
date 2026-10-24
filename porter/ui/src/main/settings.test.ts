@@ -35,4 +35,23 @@ describe('SettingsStore', () => {
     store.save({ ...DEFAULT_SETTINGS, language: 'zh-TW' })
     expect(store.load().language).toBe('zh-TW')
   })
+
+  it('normalizes traffic mode and TUN DNS settings', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tp-settings-'))
+    const file = path.join(dir, 'settings.json')
+    const store = new SettingsStore(file)
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        ...DEFAULT_SETTINGS,
+        trafficMode: 'invalid',
+        tunDnsFallback: 'yes',
+        tunDnsSuffixes: ['.Corp.LAN.', 'corp.lan', 'bad..suffix'],
+      }),
+    )
+    const loaded = store.load()
+    expect(loaded.trafficMode).toBe('proxy')
+    expect(loaded.tunDnsFallback).toBe(true)
+    expect(loaded.tunDnsSuffixes).toEqual(['corp.lan'])
+  })
 })

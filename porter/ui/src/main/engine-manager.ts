@@ -224,7 +224,9 @@ export class EngineManager {
       )
       this.opts.secure.updateCredential(result.credential)
       if (this.settings.center !== identity.center) {
-        this.settings = { ...this.settings, center: identity.center }
+        // 重新加载，避免用构造时的缓存覆盖 controller 写入的 trafficMode 等字段。
+        const current = this.opts.settings.load()
+        this.settings = { ...current, center: identity.center }
         this.opts.settings.save(this.settings)
       }
       this.setStatus(result.status)
@@ -261,8 +263,10 @@ export class EngineManager {
       peerId: result.status.peer_id,
     }
     this.opts.secure.save(identity)
+    // 同上：只覆盖 EngineManager 负责的字段，保留接入模式等独立控制器的值。
+    const current = this.opts.settings.load()
     this.settings = {
-      ...this.settings,
+      ...current,
       center: input.center,
       deviceName: input.deviceName,
     }

@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { DEFAULT_SETTINGS } from '../shared/defaults'
 import { normalizeLanguage } from '../shared/i18n'
+import { normalizeTrafficMode, normalizeTunDnsSuffixes } from '../shared/tun'
 import type { AppSettings } from '../shared/types'
 
 export class SettingsStore {
@@ -10,7 +11,13 @@ export class SettingsStore {
   load(): AppSettings {
     try {
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8')) as Partial<AppSettings>
-      return { ...DEFAULT_SETTINGS, ...raw, language: normalizeLanguage(raw.language) }
+      const merged = { ...DEFAULT_SETTINGS, ...raw, language: normalizeLanguage(raw.language) }
+      return {
+        ...merged,
+        trafficMode: normalizeTrafficMode(merged.trafficMode),
+        tunDnsFallback: typeof merged.tunDnsFallback === 'boolean' ? merged.tunDnsFallback : DEFAULT_SETTINGS.tunDnsFallback,
+        tunDnsSuffixes: normalizeTunDnsSuffixes(merged.tunDnsSuffixes),
+      }
     } catch {
       return { ...DEFAULT_SETTINGS }
     }

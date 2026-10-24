@@ -1,8 +1,10 @@
 import path from 'node:path'
 import { app, clipboard, Menu, nativeImage, Tray } from 'electron'
 import type { EngineManager } from './engine-manager'
-import type { SystemProxyController } from './system-proxy/controller'
+import type { TrafficModeController } from './traffic-mode/controller'
 import { systemProxyStatusText } from '../shared/system-proxy'
+import { DEFAULT_TRAFFIC_MODE_STATE, DEFAULT_TUN_STATE } from '../shared/tun'
+import { tunPhaseText, tunStatusText } from '../shared/tun-status'
 import {
   DEFAULT_LANGUAGE,
   normalizeLanguage,
@@ -11,7 +13,7 @@ import {
   type MessageKey,
   type MessageParams,
 } from '../shared/i18n'
-import type { EngineStatus, SystemProxyState } from '../shared/types'
+import type { EngineStatus, SystemProxyState, TrafficModeState, TunState } from '../shared/types'
 
 const STATE_KEYS: Record<EngineStatus['state'], MessageKey> = {
   locked: 'state.locked',
@@ -27,11 +29,13 @@ export class TrayController {
   private tray: Tray | null = null
   private status: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
   private systemProxy: SystemProxyState = { desired: false, phase: 'disabled' }
+  private tun: TunState = DEFAULT_TUN_STATE
+  private trafficMode: TrafficModeState = DEFAULT_TRAFFIC_MODE_STATE
   private language: Language = DEFAULT_LANGUAGE
 
   constructor(
     private readonly manager: EngineManager,
-    private readonly proxy: SystemProxyController,
+    private readonly modeController: TrafficModeController,
     private readonly showWindow: () => void,
     private readonly quit: () => void,
   ) {}
@@ -63,39 +67,62 @@ export class TrayController {
     this.rebuild()
   }
 
+  updateTun(state: TunState): void {
+    this.tun = state
+    this.rebuild()
+  }
+
+  updateTrafficMode(state: TrafficModeState): void {
+    this.trafficMode = state
+    this.rebuild()
+  }
+
   private text(key: MessageKey, params?: MessageParams): string {
     return translate(this.language, key, params)
   }
 
   private rebuild(): void {
     if (!this.tray) return
-    const { status, systemProxy } = this
+    const { status, systemProxy, tun, trafficMode } = this
     const stateLabel = this.text(STATE_KEYS[status.state] ?? 'state.locked')
     const online = status.state === 'online'
     const socks = status.socks_addr || this.text('tray.notStarted')
     const http = status.http_addr || ''
+    const tunMode = trafficMode.mode === 'tun'
+    const modeLabel = this.text(tunMode ? 'trafficMode.tun' : 'trafficMode.proxy')
     this.tray.setToolTip(
-      `tporter · ${stateLabel}${online ? ` · SOCKS ${socks}` : ''}${online && http ? ` · HTTP ${http}` : ''}`,
+      `tporter · ${stateLabel} · ${modeLabel}${tunMode ? ` · ${tunPhaseText(tun.phase, this.language)}` : ''}${online ? ` · SOCKS ${socks}` : ''}${online && http ? ` · HTTP ${http}` : ''}`,
     )
     const busy = systemProxy.phase === 'installing' || systemProxy.phase === 'enabling' || systemProxy.phase === 'restoring'
     const canToggle =
-      !busy && systemProxy.phase !== 'unsupported' && (online || systemProxy.phase === 'active')
+      !busy &&
+      !trafficMode.switching &&
+      systemProxy.phase !== 'unsupported' &&
+      (online || systemProxy.phase === 'active')
     this.tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: this.text('tray.status', { state: stateLabel }), enabled: false },
+        { label: this.text('tray.mode', { mode: modeLabel }), enabled: false },
+        ...(tunMode
+          ? [{ label: this.text('tray.tunStatus', { state: tunStatusText(tun, this.language) }), enabled: false }]
+          : []),
         { label: this.text('tray.socks', { addr: socks }), enabled: false },
         ...(online && http
           ? [{ label: this.text('tray.http', { addr: http }), enabled: false }]
           : []),
-        {
-          label: this.text('tray.systemProxy', {
-            state: systemProxyStatusText(systemProxy, this.language),
-          }),
-          enabled: canToggle,
-          click: () => {
-            void this.proxy.setDesired(!systemProxy.desired).catch(() => undefined)
-          },
-        },
+        ...(tunMode
+          ? []
+          : [
+              {
+                label: this.text('tray.systemProxy', {
+                  state: systemProxyStatusText(systemProxy, this.language),
+                }),
+                enabled: canToggle,
+                click: () => {
+                  void this.modeController.setSystemProxy(!systemProxy.desired).catch(() => undefined)
+                },
+              },
+            ]),
         { type: 'separator' },
         {
           label: this.text('tray.openWindow'),

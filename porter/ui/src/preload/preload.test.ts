@@ -29,7 +29,7 @@ describe('preload bridge', () => {
     expect(mocks.expose).toHaveBeenCalledTimes(1)
     const [name, api] = mocks.expose.mock.calls[0] as [string, Record<string, unknown>]
     expect(name).toBe('teleporter')
-    for (const method of ['init', 'enroll', 'unlock', 'lock', 'refresh', 'logout', 'getLogs', 'updateSettings', 'quit', 'copyText', 'onEvent']) {
+    for (const method of ['init', 'enroll', 'unlock', 'lock', 'refresh', 'logout', 'getLogs', 'updateSettings', 'setTrafficMode', 'uninstallTunHelper', 'quit', 'copyText', 'onEvent']) {
       expect(typeof api[method]).toBe('function')
     }
     mocks.invoke.mockResolvedValue({ state: 'locked' })

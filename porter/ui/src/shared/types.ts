@@ -1,4 +1,7 @@
 import type { Language } from './i18n'
+import type { TrafficMode, TrafficModeState, TunState } from './tun'
+
+export type { TrafficMode, TrafficModeState, TunPhase, TunReason, TunState, TunWarning } from './tun'
 
 export type EngineState =
   | 'locked'
@@ -54,6 +57,12 @@ export interface AppSettings {
   closeToTray: boolean
   /** 用户对系统代理的意图；只能通过 app:set-system-proxy 写入。 */
   systemProxyEnabled: boolean
+  /** 设备接入模式；默认代理，只能通过 app:set-traffic-mode 写入。 */
+  trafficMode: TrafficMode
+  /** 本地 DNS 无法解析时是否交给网关解析。 */
+  tunDnsFallback: boolean
+  /** 强制由网关解析的内网后缀，已规范化为小写且不含前导点。 */
+  tunDnsSuffixes: string[]
 }
 
 export type SystemProxyPhase =
@@ -66,6 +75,7 @@ export type SystemProxyPhase =
   | 'restoring'
   | 'error'
   | 'conflict'
+  | 'suppressed'
 
 export interface SystemProxyState {
   desired: boolean
@@ -101,6 +111,7 @@ export interface InitState {
   logs: LogEntry[]
   encryptionAvailable: boolean
   systemProxy: SystemProxyState
+  tun: TunState
 }
 
 export interface EnrollInput {
@@ -124,6 +135,8 @@ export interface TeleporterAPI {
   logout(): Promise<InitState>
   getLogs(): Promise<LogEntry[]>
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  setTrafficMode(mode: TrafficMode): Promise<TrafficModeState>
+  uninstallTunHelper(): Promise<TunState>
   setSystemProxy(enabled: boolean): Promise<SystemProxyState>
   uninstallSystemProxyHelper(): Promise<SystemProxyState>
   quit(): Promise<void>
