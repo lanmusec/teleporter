@@ -14,6 +14,11 @@ import (
 
 func newTestController(t *testing.T, clientPool string) *Controller {
 	t.Helper()
+	return newTestControllerWithACL(t, clientPool, nil)
+}
+
+func newTestControllerWithACL(t *testing.T, clientPool string, acl []*protocol.OverlayAclRule) *Controller {
+	t.Helper()
 	pools, err := overlay.NewPools(
 		netip.MustParsePrefix("10.240.0.0/12"),
 		netip.MustParsePrefix(clientPool),
@@ -23,7 +28,7 @@ func newTestController(t *testing.T, clientPool string) *Controller {
 	if err != nil {
 		t.Fatalf("NewPools: %v", err)
 	}
-	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second})
+	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second, ACL: acl})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -427,4 +432,82 @@ func TestGatewayAllowedTargetACL(t *testing.T) {
 	req.AllowedRealTargets = []string{"10.0.0.1"}
 	_, oerr = controller.RegisterGateway(peer.ID("gateway-c"), req)
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+}
+
+func TestGatewayAdminACLReplacesTargetAllowlist(t *testing.T) {
+	controller := newTestControllerWithACL(t, "10.240.0.0/16", []*protocol.OverlayAclRule{
+		{
+			NetworkUid: 100, SrcPrefix: "10.240.0.1/32", DestPrefix: "10.241.0.80/32",
+			Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true,
+		},
+		{
+			NetworkUid: 100, SrcPrefix: "10.240.0.1/32", DestPrefix: "10.241.0.80/32",
+			Protocol: "tcp", Ports: "22", Action: "deny", Enabled: true,
+		},
+	})
+	gateway := peer.ID("gateway-b")
+	req := &protocol.OverlayGatewayRegisterRequest{
+		PeerId:             []byte(gateway),
+		NetworkUid:         100,
+		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:       []string{"192.168.31.0/24"},
+		OverlayEnabled:     true,
+		AllowedRealTargets: []string{"192.168.31.80", "192.168.31.81"},
+	}
+	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
+		t.Fatalf("RegisterGateway: %v", oerr)
+	}
+	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(gateway),
+		NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync: %v", oerr)
+	}
+	var auto80, allow443, deny22, auto81 bool
+	for _, rule := range syncResp.Acl {
+		switch {
+		case rule.GetDestPrefix() == "10.241.0.80/32" && rule.GetProtocol() == "any" && rule.GetAction() == "allow":
+			auto80 = true
+		case rule.GetDestPrefix() == "10.241.0.80/32" && rule.GetProtocol() == "tcp" &&
+			rule.GetPorts() == "443" && rule.GetAction() == "allow":
+			allow443 = true
+		case rule.GetDestPrefix() == "10.241.0.80/32" && rule.GetProtocol() == "tcp" &&
+			rule.GetPorts() == "22" && rule.GetAction() == "deny":
+			deny22 = true
+		case rule.GetDestPrefix() == "10.241.0.81/32" && rule.GetProtocol() == "any" &&
+			rule.GetAction() == "allow":
+			auto81 = true
+		}
+	}
+	if auto80 {
+		t.Fatalf("admin-governed destination still has an any/any allow: %+v", syncResp.Acl)
+	}
+	if !allow443 || !deny22 {
+		t.Fatalf("admin ACL rules missing: %+v", syncResp.Acl)
+	}
+	if !auto81 {
+		t.Fatalf("unadministered destination lost its default allow: %+v", syncResp.Acl)
+	}
+}
+
+func TestBaseACLValidation(t *testing.T) {
+	pools, err := overlay.NewPools(
+		netip.MustParsePrefix("10.240.0.0/12"),
+		netip.MustParsePrefix("10.240.0.0/16"),
+		netip.MustParsePrefix("10.241.0.0/16"),
+		[]netip.Prefix{netip.MustParsePrefix("10.240.255.0/24")},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = New(Options{
+		Pools: pools,
+		ACL: []*protocol.OverlayAclRule{
+			{DestPrefix: "10.241.0.80/32", Protocol: "icmp", Ports: "8", Action: "allow", Enabled: true},
+		},
+	})
+	if err == nil {
+		t.Fatal("invalid base ACL was accepted")
+	}
 }

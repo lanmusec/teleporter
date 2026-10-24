@@ -22,6 +22,7 @@ import (
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	protocol "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/overlayacl"
 )
 
 // Identity is the authenticated subject of an overlay control request.
@@ -123,10 +124,15 @@ func New(opts Options) (*Controller, error) {
 		maxAudit = 4096
 	}
 	acl := make([]*protocol.OverlayAclRule, 0, len(opts.ACL))
-	for _, rule := range opts.ACL {
-		if rule != nil {
-			acl = append(acl, proto.Clone(rule).(*protocol.OverlayAclRule))
+	for i, rule := range opts.ACL {
+		if rule == nil {
+			continue
 		}
+		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
+		if err := overlayacl.ValidateRule(clone); err != nil {
+			return nil, fmt.Errorf("overlayapi: ACL rule %d: %w", i+1, err)
+		}
+		acl = append(acl, clone)
 	}
 	return &Controller{
 		pools:     opts.Pools,
@@ -480,6 +486,12 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			if err != nil {
 				continue
 			}
+			// Administrative rules for this destination replace the gateway's
+			// default any/any allow. The gateway then enforces an allowlist:
+			// traffic that matches no admin rule is dropped.
+			if c.adminACLGovernsLocked(req.GetNetworkUid(), mapped) {
+				break
+			}
 			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
 				NetworkUid: req.GetNetworkUid(),
 				DestPrefix: mapped.String() + "/32",
@@ -501,6 +513,29 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		resp.Acl = append(resp.Acl, clone)
 	}
 	return resp, nil
+}
+
+// adminACLGovernsLocked reports whether an enabled administrator rule targets
+// a destination on this network. Device-scoped rules also govern the target:
+// the gateway applies them as a complete allowlist, so traffic from other
+// devices falls through to the default drop.
+func (c *Controller) adminACLGovernsLocked(networkUID uint64, dest netip.Addr) bool {
+	for _, rule := range c.baseACL {
+		if !rule.GetEnabled() {
+			continue
+		}
+		if uid := rule.GetNetworkUid(); uid != 0 && uid != networkUID {
+			continue
+		}
+		prefix, err := overlayacl.ParseIPv4Prefix(rule.GetDestPrefix(), "dest_prefix")
+		if err != nil {
+			continue // New rejects malformed enabled rules; stay resilient here.
+		}
+		if prefix.Contains(dest) {
+			return true
+		}
+	}
+	return false
 }
 
 func parseAllowedTargets(raw []string, reals []netip.Prefix) ([]netip.Addr, error) {

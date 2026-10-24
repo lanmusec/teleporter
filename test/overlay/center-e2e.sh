@@ -30,6 +30,9 @@ RELAY_PORT=${RELAY_PORT:-47011}
 CENTER_PORT=${CENTER_PORT:-14501}
 TIMEOUT=${TIMEOUT:-60}
 SPOOF_IP=${SPOOF_IP:-10.240.99.99}
+ADMIN_ACL=${ADMIN_ACL:-1}
+ADMIN_SRC=${ADMIN_SRC:-$EXPECTED_VIP/32}
+ADMIN_DST=${ADMIN_DST:-10.241.0.80/32}
 
 if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
   echo "BIN must point to the overlay-gateway-poc binary" >&2
@@ -52,6 +55,7 @@ TMP=$(mktemp -d /tmp/tp-overlay-center-e2e.XXXXXX)
 CENTER_STATE=$TMP/center.json
 CENTER_KEY=$TMP/center.key
 CENTER_LOG=$TMP/center.log
+CENTER_ACL=$TMP/center-acl.json
 GW_STATE=$TMP/gateway.json
 GW_BINDINGS=$TMP/gateway-bindings.json
 CLIENT_READY=$TMP/client.json
@@ -64,7 +68,10 @@ BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
 REVOKED_PING=$TMP/revoked-ping.txt
+PORT_DENY=$TMP/port-deny.txt
+PORT_DEFAULT=$TMP/port-default.txt
 NFT=$TMP/nft.txt
+NFT_ACL=$TMP/nft-acl.txt
 CENTER_PID=
 GWPID=
 CLPID=
@@ -89,13 +96,33 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CENTER_STATE" "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$CENTER_LOG" "$GLOG" "$CLOG"
-rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$REVOKED_PING" "$NFT"
+rm -f "$PING" "$PING2" "$CURL" "$BODY" "$DENY" "$SPOOF" "$REVOKED_PING" "$PORT_DENY" "$PORT_DEFAULT" "$NFT" "$NFT_ACL" "$CENTER_ACL"
+
+# Administrator ACL: the target is reachable only for TCP/443 and ICMP from
+# this client; TCP/22 is explicitly denied and other ports fall to the default
+# drop. The center suppresses its any/any target allow for this destination.
+CENTER_ACL_FLAG=()
+if [ "$ADMIN_ACL" = "1" ]; then
+  cat > "$CENTER_ACL" <<EOF
+[
+  {"network_uid": $NETWORK, "src_prefix": "$ADMIN_SRC", "dest_prefix": "$ADMIN_DST",
+   "protocol": "tcp", "ports": "443", "action": "allow", "enabled": true},
+  {"network_uid": $NETWORK, "src_prefix": "$ADMIN_SRC", "dest_prefix": "$ADMIN_DST",
+   "protocol": "icmp", "action": "allow", "enabled": true},
+  {"network_uid": $NETWORK, "src_prefix": "$ADMIN_SRC", "dest_prefix": "$ADMIN_DST",
+   "protocol": "tcp", "ports": "22", "action": "deny", "enabled": true}
+]
+EOF
+  CENTER_ACL_FLAG=(-acl-file "$CENTER_ACL")
+fi
+echo "admin_acl=$ADMIN_ACL src=$ADMIN_SRC dst=$ADMIN_DST"
 
 # Short lease so the E2E proves that client heartbeats keep the binding alive
 # and that revocation removes it on the next gateway sync.
 "$CENTER_BIN" -listen "/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1" \
   -identity-key "$CENTER_KEY" -state-file "$CENTER_STATE" \
-  -networks "$NETWORK" -renew 2s -lease-ttl 6s -sweep-interval 1s > "$CENTER_LOG" 2>&1 &
+  -networks "$NETWORK" "${CENTER_ACL_FLAG[@]}" \
+  -renew 2s -lease-ttl 6s -sweep-interval 1s > "$CENTER_LOG" 2>&1 &
 CENTER_PID=$!
 for _ in $(seq 1 100); do [ -f "$CENTER_STATE" ] && break; sleep 0.1; done
 if [ ! -f "$CENTER_STATE" ]; then
@@ -199,6 +226,16 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
+# ACL L4 dimensions: TCP/22 has an explicit deny rule, TCP/4443 is outside the
+# port allowlist and must hit the acl-default drop. Both SYNs are expected to
+# time out; the nft counters below prove the ACL, not a closed target port.
+ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/22" > "$PORT_DENY" 2>&1
+PORT_DENY_RC=$?
+ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/4443" > "$PORT_DEFAULT" 2>&1
+PORT_DEFAULT_RC=$?
+sleep 0.2
+nft -a list table ip tpovl > "$NFT_ACL" 2>&1
+
 # Revoke the test device while the client is still running. The client keeps
 # heartbeating, but the center must reject it and the gateway must drop the
 # binding on the next sync.
@@ -226,14 +263,20 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; echo "== body head =="; head -5 "$
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
+echo "== ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
+grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== revoke (seen=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP ping_rc=$REVOKED_RC) =="; cat "$REVOKED_PING"
 echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0
 if grep 'deny-virt-dst' "$NFT" | grep -Eq 'packets [1-9]'; then DENY_HIT=1; fi
+ACL_DENY_HIT=0
+if grep 'acl-deny' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DENY_HIT=1; fi
+ACL_DEFAULT_HIT=0
+if grep 'acl-default' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DEFAULT_HIT=1; fi
 SPOOF_HIT=0
 if grep -q 'drop spoofed source' "$GLOG"; then SPOOF_HIT=1; fi
-echo "== negative checks: deny_hit=$DENY_HIT spoof_hit=$SPOOF_HIT =="
+echo "== negative checks: deny_hit=$DENY_HIT acl_deny=$ACL_DENY_HIT acl_default=$ACL_DEFAULT_HIT spoof_hit=$SPOOF_HIT =="
 
 cleanup
 trap - EXIT
@@ -251,6 +294,8 @@ FAIL=0
 [ "$DENY_RC" -eq 0 ] && FAIL=1
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
 [ "$DENY_HIT" -ne 1 ] && FAIL=1
+[ "$ACL_DENY_HIT" -ne 1 ] && FAIL=1
+[ "$ACL_DEFAULT_HIT" -ne 1 ] && FAIL=1
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
