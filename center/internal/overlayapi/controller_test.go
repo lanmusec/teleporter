@@ -441,6 +441,152 @@ func TestSnapshotRestoresACL(t *testing.T) {
 	}
 }
 
+func TestRemoveNetworkBindingsAndNetwork(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gatewayB := peer.ID("gateway-b")
+	gatewayC := peer.ID("gateway-c")
+	gatewayD := peer.ID("gateway-d")
+	registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
+	registerGateway(t, controller, 101, gatewayC, "192.168.32.0/24")
+	identity := Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100, 101}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	vip := join.VirtualIp
+
+	affected, revision := controller.RemoveNetworkBindings(100, []uint64{7})
+	if len(affected) != 1 || affected[0] != 7 || revision != controller.Revision() {
+		t.Fatalf("RemoveNetworkBindings = %v rev=%d", affected, revision)
+	}
+	if got, _, ok := controller.ClientBinding(7); !ok || got.String() != vip {
+		t.Fatalf("binding lost after one-network removal: %s %v", got, ok)
+	}
+	syncB, _ := controller.GatewaySync(gatewayB, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayB), NetworkUid: 100,
+	})
+	syncC, _ := controller.GatewaySync(gatewayC, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayC), NetworkUid: 101,
+	})
+	if len(syncB.Clients) != 0 || len(syncC.Clients) != 1 {
+		t.Fatalf("gateway clients after removal: B=%+v C=%+v", syncB.Clients, syncC.Clients)
+	}
+	revisionBefore := controller.Revision()
+	if affected, revision := controller.RemoveNetworkBindings(100, []uint64{7}); len(affected) != 0 ||
+		revision != revisionBefore {
+		t.Fatalf("idempotent removal = %v rev=%d", affected, revision)
+	}
+
+	// Removing the last network releases the VIP.
+	controller.RemoveNetworkBindings(101, []uint64{7})
+	if _, _, ok := controller.ClientBinding(7); ok {
+		t.Fatal("binding survived last-network removal")
+	}
+	newJoin, oerr := controller.Join(Identity{DeviceID: 8, PeerID: peer.ID("device-8"), Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("new join: %v", oerr)
+	}
+	if newJoin.VirtualIp != vip {
+		t.Fatalf("released VIP %s not reused, got %s", vip, newJoin.VirtualIp)
+	}
+	controller.RemoveNetworkBindings(100, []uint64{8})
+
+	// Removing a network frees the gateway segment and drops its clients.
+	oldSegment := ""
+	syncB, _ = controller.GatewaySync(gatewayB, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayB), NetworkUid: 100,
+	})
+	if len(syncB.Prefixes) != 1 {
+		t.Fatalf("prefixes before network removal: %+v", syncB.Prefixes)
+	}
+	oldSegment = syncB.Prefixes[0].GetVirtualPrefix()
+	clients, gatewayRemoved, revision := controller.RemoveNetwork(100)
+	if clients != 0 || !gatewayRemoved || revision != controller.Revision() {
+		t.Fatalf("RemoveNetwork = clients=%d gateway=%v rev=%d", clients, gatewayRemoved, revision)
+	}
+	if _, oerr := controller.GatewaySync(gatewayB, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayB), NetworkUid: 100,
+	}); oerr == nil {
+		t.Fatal("removed gateway still accepted sync")
+	}
+	// The freed segment can be allocated to a replacement gateway.
+	replacement := registerGateway(t, controller, 102, gatewayD, "192.168.31.0/24")
+	if replacement.Prefixes[0].GetVirtualPrefix() != oldSegment {
+		t.Fatalf("freed segment %s not reused, got %s", oldSegment, replacement.Prefixes[0].GetVirtualPrefix())
+	}
+}
+
+func TestRemoveGatewayKeepsClients(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gateway := peer.ID("gateway-b")
+	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
+	identity := Identity{DeviceID: 9, PeerID: peer.ID("device-9"), Networks: []uint64{100}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	if controller.RemoveGateway(100, "other-peer") {
+		t.Fatal("RemoveGateway accepted the wrong peer")
+	}
+	if !controller.RemoveGateway(100, gateway.String()) {
+		t.Fatal("RemoveGateway did not remove the registered gateway")
+	}
+	if _, _, ok := controller.ClientBinding(9); !ok {
+		t.Fatal("gateway removal dropped the client binding")
+	}
+	if _, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gateway), NetworkUid: 100,
+	}); oerr == nil {
+		t.Fatal("removed gateway still accepted sync")
+	}
+	replacement := peer.ID("gateway-new")
+	resp := registerGateway(t, controller, 100, replacement, "192.168.31.0/24")
+	if len(resp.Prefixes) != 1 {
+		t.Fatalf("replacement prefixes = %+v", resp.Prefixes)
+	}
+	syncResp, oerr := controller.GatewaySync(replacement, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(replacement), NetworkUid: 100,
+	})
+	if oerr != nil || len(syncResp.Clients) != 1 || syncResp.Clients[0].GetVirtualIp() != join.VirtualIp {
+		t.Fatalf("replacement gateway clients = %+v, %v", syncResp, oerr)
+	}
+}
+
+func TestHeartbeatDropsRevokedMembership(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gatewayB := peer.ID("gateway-b")
+	gatewayC := peer.ID("gateway-c")
+	registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
+	registerGateway(t, controller, 101, gatewayC, "192.168.32.0/24")
+	identity := Identity{DeviceID: 12, PeerID: peer.ID("device-12"), Networks: []uint64{100, 101}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	reduced := Identity{DeviceID: 12, PeerID: identity.PeerID, Networks: []uint64{100}}
+	if _, oerr := controller.Heartbeat(reduced, &protocol.OverlayHeartbeatRequest{}); oerr != nil {
+		t.Fatalf("Heartbeat: %v", oerr)
+	}
+	syncC, _ := controller.GatewaySync(gatewayC, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayC), NetworkUid: 101,
+	})
+	if len(syncC.Clients) != 0 {
+		t.Fatalf("revoked network still synced: %+v", syncC.Clients)
+	}
+	none := Identity{DeviceID: 12, PeerID: identity.PeerID}
+	_, oerr = controller.Heartbeat(none, &protocol.OverlayHeartbeatRequest{})
+	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
+	if _, _, ok := controller.ClientBinding(12); ok {
+		t.Fatal("binding survived empty membership")
+	}
+	newJoin, oerr := controller.Join(Identity{DeviceID: 13, PeerID: peer.ID("device-13"), Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil || newJoin.VirtualIp != join.VirtualIp {
+		t.Fatalf("released VIP not reused: %+v, %v", newJoin, oerr)
+	}
+}
+
 func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	first := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")

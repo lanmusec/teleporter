@@ -117,7 +117,7 @@ func (a *authState) networkViewFor(ctx context.Context, net store.Network, acces
 	}
 }
 
-func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
+func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayMembership, log *slog.Logger) {
 	s := a.store
 
 	mux.HandleFunc("GET /v1/networks", func(w http.ResponseWriter, r *http.Request) {
@@ -262,10 +262,27 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "delete network", err)
 			return
 		}
+		overlayClients := 0
+		overlayGateway := false
+		var overlayRevision uint64
+		if membership != nil {
+			overlayClients, overlayGateway, overlayRevision = membership.RemoveNetwork(net.UID)
+		}
 		a.audit(r, "network.delete", "network:"+net.ID,
-			map[string]any{"network_uid": net.UID})
-		log.Info("network deleted", "user", userOf(r), "id", net.ID, "network_uid", net.UID)
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": net.ID})
+			map[string]any{
+				"network_uid": net.UID, "overlay_clients": overlayClients,
+				"overlay_gateway": overlayGateway, "overlay_revision": overlayRevision,
+			})
+		log.Info("network deleted",
+			"user", userOf(r), "id", net.ID, "network_uid", net.UID,
+			"overlay_clients", overlayClients, "overlay_gateway", overlayGateway,
+			"overlay_revision", overlayRevision)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted":          net.ID,
+			"overlay_clients":  overlayClients,
+			"overlay_gateway":  overlayGateway,
+			"overlay_revision": overlayRevision,
+		})
 	})
 
 	// —— 网络维度视图（读：member；写：owner/admin）——
@@ -426,10 +443,22 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "delete node config", err)
 			return
 		}
+		overlayGateway := false
+		if membership != nil {
+			overlayGateway = membership.RemoveGateway(net.UID, peerID)
+		}
 		a.audit(r, "node.revoke", "peer:"+peerID,
-			map[string]any{"network": net.ID, "network_uid": net.UID, "node": inNode, "known_peer": inKnown})
-		log.Info("peer revoked", "user", userOf(r), "network", net.ID, "network_uid", net.UID, "peer", peerID, "node", inNode, "known", inKnown)
-		writeJSON(w, http.StatusOK, map[string]any{"revoked": peerID})
+			map[string]any{
+				"network": net.ID, "network_uid": net.UID, "node": inNode,
+				"known_peer": inKnown, "overlay_gateway": overlayGateway,
+			})
+		log.Info("peer revoked",
+			"user", userOf(r), "network", net.ID, "network_uid", net.UID,
+			"peer", peerID, "node", inNode, "known", inKnown,
+			"overlay_gateway", overlayGateway)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"revoked": peerID, "overlay_gateway": overlayGateway,
+		})
 	})
 
 	// 待上线节点：known_peers 有、节点记录无（已入网但未注册/租约已过期）。

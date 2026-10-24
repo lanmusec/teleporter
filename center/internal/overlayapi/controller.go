@@ -378,6 +378,20 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 		binding.peerID = identity.PeerID
 		c.revision++
 	}
+	// The authenticator supplies the current network membership; drop networks
+	// the device can no longer use (e.g. member removed) even if the management
+	// linkage missed it.
+	networks := intersectNetworks(binding.networks, identity.Networks)
+	if !slices.Equal(binding.networks, networks) {
+		binding.networks = networks
+		c.revision++
+		if len(networks) == 0 {
+			_ = c.pools.ReleaseClient(binding.virtualIP)
+			delete(c.clients, identity.DeviceID)
+			return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
+				"device has no authorized overlay networks")
+		}
+	}
 	binding.lastSeen = c.now()
 	if gatewayID := req.GetGatewayPeerId(); len(gatewayID) > 0 {
 		binding.lastGateway = peer.ID(gatewayID)
@@ -436,6 +450,107 @@ func (c *Controller) ReleaseDevice(deviceID uint64) bool {
 	}
 	_ = c.pools.ReleaseClient(binding.virtualIP)
 	delete(c.clients, deviceID)
+	c.revision++
+	return true
+}
+
+// RemoveNetworkBindings removes networkUID from the given devices' overlay
+// bindings. A device with no remaining networks loses its VIP. It returns the
+// affected device IDs and the new revision.
+func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64) ([]uint64, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if networkUID == 0 || len(deviceIDs) == 0 {
+		return nil, c.revision
+	}
+	targets := make(map[uint64]struct{}, len(deviceIDs))
+	for _, deviceID := range deviceIDs {
+		if deviceID != 0 {
+			targets[deviceID] = struct{}{}
+		}
+	}
+	var affected []uint64
+	for deviceID := range targets {
+		binding := c.clients[deviceID]
+		if binding == nil || !slices.Contains(binding.networks, networkUID) {
+			continue
+		}
+		next := make([]uint64, 0, len(binding.networks))
+		for _, network := range binding.networks {
+			if network != networkUID {
+				next = append(next, network)
+			}
+		}
+		binding.networks = next
+		if len(next) == 0 {
+			_ = c.pools.ReleaseClient(binding.virtualIP)
+			delete(c.clients, deviceID)
+		}
+		affected = append(affected, deviceID)
+	}
+	if len(affected) > 0 {
+		c.revision++
+	}
+	sort.Slice(affected, func(i, j int) bool { return affected[i] < affected[j] })
+	return affected, c.revision
+}
+
+// RemoveNetwork drops a network's gateway mapping (freeing its virtual
+// segments) and removes the network from every client binding. Clients left
+// without any network lose their VIP. Returns affected client count, whether a
+// gateway was removed, and the revision.
+func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if networkUID == 0 {
+		return 0, false, c.revision
+	}
+	gatewayRemoved := false
+	if gw := c.gateways[networkUID]; gw != nil {
+		for _, virtual := range gw.prefixes {
+			_ = c.pools.ReleaseNetworkSegment(virtual)
+		}
+		delete(c.gateways, networkUID)
+		gatewayRemoved = true
+	}
+	affected := 0
+	for deviceID, binding := range c.clients {
+		if !slices.Contains(binding.networks, networkUID) {
+			continue
+		}
+		next := make([]uint64, 0, len(binding.networks))
+		for _, network := range binding.networks {
+			if network != networkUID {
+				next = append(next, network)
+			}
+		}
+		binding.networks = next
+		affected++
+		if len(next) == 0 {
+			_ = c.pools.ReleaseClient(binding.virtualIP)
+			delete(c.clients, deviceID)
+		}
+	}
+	if gatewayRemoved || affected > 0 {
+		c.revision++
+	}
+	return affected, gatewayRemoved, c.revision
+}
+
+// RemoveGateway removes the overlay gateway registered for networkUID when its
+// peer matches, releasing its virtual segments. Clients stay bound but lose
+// routes until a replacement gateway registers.
+func (c *Controller) RemoveGateway(networkUID uint64, peerID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	gw := c.gateways[networkUID]
+	if gw == nil || gw.peerID.String() != peerID {
+		return false
+	}
+	for _, virtual := range gw.prefixes {
+		_ = c.pools.ReleaseNetworkSegment(virtual)
+	}
+	delete(c.gateways, networkUID)
 	c.revision++
 	return true
 }

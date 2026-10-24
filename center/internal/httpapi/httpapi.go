@@ -30,15 +30,24 @@ type OverlayACLManager interface {
 	Revision() uint64
 }
 
+// OverlayMembership drops overlay state when network membership or a gateway
+// Node changes. All methods are best effort from the HTTP layer's perspective.
+type OverlayMembership interface {
+	RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64) ([]uint64, uint64)
+	RemoveNetwork(networkUID uint64) (int, bool, uint64)
+	RemoveGateway(networkUID uint64, peerID string) bool
+}
+
 // Options 是管理 API 的构造参数。
 type Options struct {
-	Store           store.Store
-	Log             *slog.Logger
-	Auth            AuthConfig
-	PeerID          string
-	EnrollEndpoints []string
-	OverlayRevoker  OverlayRevoker    // optional
-	OverlayACL      OverlayACLManager // optional
+	Store             store.Store
+	Log               *slog.Logger
+	Auth              AuthConfig
+	PeerID            string
+	EnrollEndpoints   []string
+	OverlayRevoker    OverlayRevoker    // optional
+	OverlayACL        OverlayACLManager // optional
+	OverlayMembership OverlayMembership // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -94,8 +103,8 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("PUT /v1/auth/password", authState.handleChangePassword)
 
 	registerUserRoutes(mux, authState, log)
-	registerNetworkRoutes(mux, authState, log)
-	registerMemberRoutes(mux, authState, log)
+	registerNetworkRoutes(mux, authState, opts.OverlayMembership, log)
+	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerOverlayACLRoutes(mux, authState, opts.OverlayACL, log)
 	registerAuditRoutes(mux, authState, log)

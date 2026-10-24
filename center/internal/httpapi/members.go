@@ -13,7 +13,7 @@ import (
 
 // registerMemberRoutes 注册网络只读成员管理：读取对所有可见者开放，写操作
 // 仅 owner/admin。
-func registerMemberRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
+func registerMemberRoutes(mux *http.ServeMux, a *authState, membership OverlayMembership, log *slog.Logger) {
 	s := a.store
 
 	mux.HandleFunc("GET /v1/networks/{network}/members", func(w http.ResponseWriter, r *http.Request) {
@@ -117,9 +117,36 @@ func registerMemberRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			storeErr(w, log, "remove network member", err)
 			return
 		}
+		overlayReleased := 0
+		var overlayRevision uint64
+		if membership != nil {
+			devices, err := s.ListClientDevices(r.Context())
+			if err != nil {
+				log.Warn("list devices for overlay release", "user_id", userID, "err", err)
+			} else {
+				deviceIDs := make([]uint64, 0)
+				for _, device := range devices {
+					if device.UserID == userID {
+						deviceIDs = append(deviceIDs, device.ID)
+					}
+				}
+				var affected []uint64
+				affected, overlayRevision = membership.RemoveNetworkBindings(net.UID, deviceIDs)
+				overlayReleased = len(affected)
+			}
+		}
 		a.audit(r, "member.remove", auditTargetUser(userID),
-			map[string]any{"network": net.ID, "network_uid": net.UID, "username": username})
-		log.Info("network member removed", "actor", si.User.Username, "network", net.ID, "user_id", userID)
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": userID})
+			map[string]any{
+				"network": net.ID, "network_uid": net.UID, "username": username,
+				"overlay_released": overlayReleased, "overlay_revision": overlayRevision,
+			})
+		log.Info("network member removed",
+			"actor", si.User.Username, "network", net.ID, "user_id", userID,
+			"overlay_released", overlayReleased, "overlay_revision", overlayRevision)
+		writeJSON(w, http.StatusOK, map[string]any{
+			"deleted":          userID,
+			"overlay_released": overlayReleased,
+			"overlay_revision": overlayRevision,
+		})
 	})
 }

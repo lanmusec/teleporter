@@ -331,10 +331,11 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 			SessionBackend: cfg.sessionBackend(),
 			Redis:          cfg.Redis,
 		},
-		PeerID:          node.Host.ID().String(),
-		EnrollEndpoints: cfg.EnrollEndpoints,
-		OverlayRevoker:  overlayController,
-		OverlayACL:      overlayController,
+		PeerID:            node.Host.ID().String(),
+		EnrollEndpoints:   cfg.EnrollEndpoints,
+		OverlayRevoker:    overlayController,
+		OverlayACL:        overlayController,
+		OverlayMembership: overlayController,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)
@@ -413,6 +414,12 @@ func overlayClientAuth(clientSrv *clientapi.Server, st store.Store) overlayapi.C
 		for _, network := range networks {
 			if slices.Contains(cred.GetNetworks(), network.UID) {
 				ids = append(ids, network.UID)
+			}
+		}
+		if len(ids) == 0 {
+			return overlayapi.Identity{}, &overlayapi.Error{
+				Code:    protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
+				Message: "device has no overlay network membership",
 			}
 		}
 		return overlayapi.Identity{DeviceID: device.ID, PeerID: remote, Networks: ids}, nil
