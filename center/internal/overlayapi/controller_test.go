@@ -20,6 +20,11 @@ func newTestController(t *testing.T, clientPool string) *Controller {
 
 func newTestControllerWithACL(t *testing.T, clientPool string, acl []*protocol.OverlayAclRule) *Controller {
 	t.Helper()
+	return newTestControllerWithClock(t, clientPool, acl, nil)
+}
+
+func newTestControllerWithClock(t *testing.T, clientPool string, acl []*protocol.OverlayAclRule, now func() time.Time) *Controller {
+	t.Helper()
 	pools, err := overlay.NewPools(
 		netip.MustParsePrefix("10.240.0.0/12"),
 		netip.MustParsePrefix(clientPool),
@@ -29,7 +34,7 @@ func newTestControllerWithACL(t *testing.T, clientPool string, acl []*protocol.O
 	if err != nil {
 		t.Fatalf("NewPools: %v", err)
 	}
-	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second, ACL: acl})
+	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second, ACL: acl, Now: now})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -403,6 +408,7 @@ func TestSnapshotRestoresACL(t *testing.T) {
 	saved, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
 		DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
 		Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true, Priority: 15,
+		NotBefore: 1, NotAfter: 4102444800,
 	}})
 	if err != nil {
 		t.Fatalf("ReplaceNetworkACL: %v", err)
@@ -418,6 +424,7 @@ func TestSnapshotRestoresACL(t *testing.T) {
 	list := restored.ListNetworkACL(100)
 	if len(list) != 1 || list[0].GetId() != saved[0].GetId() ||
 		list[0].GetPriority() != 15 ||
+		list[0].GetNotBefore() != 1 || list[0].GetNotAfter() != 4102444800 ||
 		!hasRule(list, "10.241.0.80/32", "tcp", "443", "allow") {
 		t.Fatalf("restored ACL = %+v", list)
 	}
@@ -619,6 +626,90 @@ func TestWaitForRevision(t *testing.T) {
 	current := controller.Revision()
 	if got := controller.WaitForRevision(ctx, current); got != current {
 		t.Fatalf("timeout wait = %d, want %d", got, current)
+	}
+}
+
+func TestACLTimeWindows(t *testing.T) {
+	now := time.Unix(1000, 0)
+	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
+	gateway := peer.ID("gateway-b")
+	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+	if _, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{
+		{
+			DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "443",
+			Action: "allow", Enabled: true, NotBefore: 1000, NotAfter: 1010,
+		},
+		{
+			DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "22",
+			Action: "deny", Enabled: true, NotBefore: 1020, NotAfter: 1030,
+		},
+	}); err != nil {
+		t.Fatalf("ReplaceNetworkACL: %v", err)
+	}
+
+	syncAt := func(unix int64) []*protocol.OverlayAclRule {
+		now = time.Unix(unix, 0)
+		resp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+			PeerId: []byte(gateway), NetworkUid: 100,
+		})
+		if oerr != nil {
+			t.Fatalf("GatewaySync at %d: %v", unix, oerr)
+		}
+		return resp.Acl
+	}
+
+	if rules := syncAt(1000); len(rules) != 1 || !hasRule(rules, "10.241.0.80/32", "tcp", "443", "allow") {
+		t.Fatalf("ACL at 1000 = %+v, want only active 443 allow", rules)
+	}
+	if rules := syncAt(1010); len(rules) != 0 {
+		t.Fatalf("ACL at 1010 = %+v, want no active rules", rules)
+	}
+	if rules := syncAt(1020); len(rules) != 1 || !hasRule(rules, "10.241.0.80/32", "tcp", "22", "deny") {
+		t.Fatalf("ACL at 1020 = %+v, want only active 22 deny", rules)
+	}
+	if rules := syncAt(1030); len(rules) != 0 {
+		t.Fatalf("ACL at 1030 = %+v, want no active rules", rules)
+	}
+
+	now = time.Unix(1000, 0)
+	if next, ok := controller.nextACLTransitionLocked(now); !ok || next.Unix() != 1010 {
+		t.Fatalf("next transition at 1000 = %v, %v, want 1010", next, ok)
+	}
+	now = time.Unix(1010, 0)
+	if next, ok := controller.nextACLTransitionLocked(now); !ok || next.Unix() != 1020 {
+		t.Fatalf("next transition at 1010 = %v, %v, want 1020", next, ok)
+	}
+	now = time.Unix(1030, 0)
+	if next, ok := controller.nextACLTransitionLocked(now); ok {
+		t.Fatalf("unexpected transition after expiry: %v", next)
+	}
+}
+
+func TestWaitForRevisionWakesOnACLTransition(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	now := time.Now()
+	notAfter := now.Add(1100 * time.Millisecond).Unix()
+	if _, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
+		DestPrefix: "10.241.0.80/32",
+		Action:     "allow",
+		Enabled:    true,
+		NotBefore:  now.Unix(),
+		NotAfter:   notAfter,
+	}}); err != nil {
+		t.Fatalf("ReplaceNetworkACL: %v", err)
+	}
+	since := controller.Revision()
+	done := make(chan uint64, 1)
+	go func() {
+		done <- controller.WaitForRevision(context.Background(), since)
+	}()
+	select {
+	case revision := <-done:
+		if revision <= since {
+			t.Fatalf("transition wait revision = %d, want > %d", revision, since)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("WaitForRevision did not wake on ACL time boundary")
 	}
 }
 

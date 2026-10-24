@@ -47,7 +47,7 @@ RELAY_HEALTH_INTERVAL=${RELAY_HEALTH_INTERVAL:-500ms}
 CENTER_PORT=${CENTER_PORT:-14501}
 HTTP_PORT=${HTTP_PORT:-18090}
 GW_P2P_PORT=${GW_P2P_PORT:-45001}
-TIMEOUT=${TIMEOUT:-120}
+TIMEOUT=${TIMEOUT:-180}
 SPOOF_IP=${SPOOF_IP:-10.240.99.99}
 RELAY_PORTS=("$RELAY_PORT")
 if [ "$RELAY_COUNT" = "2" ]; then
@@ -98,6 +98,10 @@ LOGIN=$TMP/login.json
 NETWORK_JSON=$TMP/network.json
 TOKEN_JSON=$TMP/token.json
 ACL_JSON=$TMP/overlay-acl.json
+WINDOW_JSON=$TMP/overlay-acl-window.json
+WINDOW_RESTORE_JSON=$TMP/overlay-acl-window-restore.json
+WINDOW_DENY=$TMP/window-deny.txt
+WINDOW_ALLOW=$TMP/window-allow.txt
 ACL_AFTER=$TMP/overlay-acl-after.json
 REVOKE_JSON=$TMP/revoke.json
 GW_STATE=$TMP/gateway.json
@@ -148,6 +152,13 @@ RELAY_REMOVED_STATE=0
 RELAY_READDED=0
 RELAY_READDED_STATE=0
 RELAY_READD_PING_RC=1
+WINDOW_PUT_CODE=0
+WINDOW_ACTIVATED=0
+WINDOW_DENY_RC=0
+WINDOW_EXPIRED=0
+WINDOW_ALLOW_RC=1
+WINDOW_RESTORE_CODE=0
+WINDOW_RESTORED=0
 
 cleanup() {
   set +e
@@ -176,7 +187,7 @@ trap cleanup EXIT
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$NETWORK_JSON" "$TOKEN_JSON" "$ACL_JSON" "$ACL_AFTER" "$REVOKE_JSON" \
-  "$RELAYS_JSON" \
+  "$WINDOW_JSON" "$WINDOW_RESTORE_JSON" "$WINDOW_DENY" "$WINDOW_ALLOW" "$RELAYS_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
   "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
@@ -564,6 +575,54 @@ sys.exit(0 if len(d.get("relays") or []) == 2 else 1)' "$GW_STATE" 2>/dev/null; 
   fi
 fi
 
+# Scheduled ACL: add a temporary high-priority deny for TCP/443 inside a
+# future time window. The gateway must ignore it before not_before, block
+# traffic while active, and restore access after not_after.
+WINDOW_START=$(($(date +%s) + 4))
+WINDOW_END=$((WINDOW_START + 6))
+WINDOW_BODY=$(python3 -c 'import json,sys
+vip,target,before,after=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
+print(json.dumps({"rules":[
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow","priority":20},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow","priority":20},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny","priority":10},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"deny","priority":30,"not_before":before,"not_after":after}
+]}))' "$VIP" "$TARGET" "$WINDOW_START" "$WINDOW_END")
+WINDOW_PUT_CODE=$(curl -sS -o "$WINDOW_JSON" -w '%{http_code}' -b "$COOKIE" \
+  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+  -X PUT -d "$WINDOW_BODY" "$ACL_URL")
+WINDOW_RULES=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("rules",[])))' "$WINDOW_JSON" 2>/dev/null)
+DENY_LOGS_BEFORE=$(grep -c 'gateway ACL: 2 allow rules, 2 deny rules' "$GLOG")
+THREE_LOGS_BEFORE=$(grep -c 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG")
+for _ in $(seq 1 200); do
+  if [ "$(grep -c 'gateway ACL: 2 allow rules, 2 deny rules' "$GLOG")" -gt "$DENY_LOGS_BEFORE" ]; then
+    WINDOW_ACTIVATED=1
+    break
+  fi
+  sleep 0.1
+done
+ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 5 \
+  -o /dev/null -w 'window_deny=%{http_code}\n' "https://$TARGET/" > "$WINDOW_DENY" 2>&1
+WINDOW_DENY_RC=$?
+for _ in $(seq 1 200); do
+  if [ "$(grep -c 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG")" -gt "$THREE_LOGS_BEFORE" ]; then
+    WINDOW_EXPIRED=1
+    break
+  fi
+  sleep 0.1
+done
+ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
+  -o /dev/null -w 'window_allow=%{http_code}\n' "https://$TARGET/" > "$WINDOW_ALLOW" 2>&1
+WINDOW_ALLOW_RC=$?
+WINDOW_RESTORE_CODE=$(curl -sS -o "$WINDOW_RESTORE_JSON" -w '%{http_code}' -b "$COOKIE" \
+  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+  -X PUT -d "$ACL_BODY" "$ACL_URL")
+if [ "$WINDOW_RESTORE_CODE" = "200" ] && python3 -c 'import json,sys;sys.exit(0 if len(json.load(open(sys.argv[1])).get("rules",[]))==3 else 1)' "$WINDOW_RESTORE_JSON" 2>/dev/null; then
+  WINDOW_RESTORED=1
+fi
+echo "== ACL time window (put=$WINDOW_PUT_CODE/$WINDOW_RULES activated=$WINDOW_ACTIVATED deny_rc=$WINDOW_DENY_RC expired=$WINDOW_EXPIRED allow_rc=$WINDOW_ALLOW_RC restore=$WINDOW_RESTORE_CODE/$WINDOW_RESTORED) =="
+cat "$WINDOW_DENY" "$WINDOW_ALLOW" 2>/dev/null
+
 # Real-center lease sweeper + signed re-join: pause heartbeats, wait for the
 # TTL expiry and gateway unbind, verify traffic fails, then resume and verify
 # the client re-joins with its DeviceAuth and keeps the same VIP.
@@ -777,6 +836,14 @@ if [ "$RELAY_COUNT" -gt 1 ]; then
   [ "$RELAY_READDED_STATE" -ne 1 ] && FAIL=1
   [ "$RELAY_READD_PING_RC" -ne 0 ] && FAIL=1
 fi
+[ "$WINDOW_PUT_CODE" != "200" ] && FAIL=1
+[ "$WINDOW_RULES" != "4" ] && FAIL=1
+[ "$WINDOW_ACTIVATED" -ne 1 ] && FAIL=1
+[ "$WINDOW_DENY_RC" -eq 0 ] && FAIL=1
+[ "$WINDOW_EXPIRED" -ne 1 ] && FAIL=1
+[ "$WINDOW_ALLOW_RC" -ne 0 ] && FAIL=1
+[ "$WINDOW_RESTORE_CODE" != "200" ] && FAIL=1
+[ "$WINDOW_RESTORED" -ne 1 ] && FAIL=1
 if [ "$RESTART_CHECK" = "1" ]; then
   [ "$RESTORED" -ne 1 ] && FAIL=1
   [ "$ACL_RESTORED" -ne 1 ] && FAIL=1

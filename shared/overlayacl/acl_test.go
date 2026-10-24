@@ -44,6 +44,9 @@ func TestValidateRule(t *testing.T) {
 		{DestPrefix: "10.241.0.80/32", Protocol: "icmp", Action: "deny", Enabled: true},
 		{DestPrefix: "10.241.0.0/24", SrcPrefix: "10.240.0.0/16", Action: "accept", Enabled: true},
 		{DestPrefix: "10.241.0.80/32", Protocol: "tcp", Action: "allow", Enabled: false},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotBefore: 100, NotAfter: 200},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotAfter: 200},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotBefore: 100},
 	}
 	for i, rule := range valid {
 		if err := ValidateRule(rule); err != nil {
@@ -59,6 +62,10 @@ func TestValidateRule(t *testing.T) {
 		{DestPrefix: "10.241.0.80/32", Action: "reject", Enabled: true},
 		{DestPrefix: "10.241.0.80/32", Protocol: "icmp", Ports: "8", Action: "allow", Enabled: true},
 		{DestPrefix: "10.241.0.80/32", SrcPrefix: "example.com", Action: "allow", Enabled: true},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotBefore: -1},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotAfter: -1},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotBefore: 200, NotAfter: 200},
+		{DestPrefix: "10.241.0.80/32", Action: "allow", Enabled: true, NotBefore: 200, NotAfter: 100},
 	}
 	for i, rule := range invalid {
 		if err := ValidateRule(rule); err == nil {

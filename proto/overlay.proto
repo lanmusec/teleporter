@@ -183,6 +183,9 @@ message OverlayAclRule {
   uint64 revision = 10;
   // 数值越大越先匹配；同优先级 deny 先于 allow。默认 0。
   uint32 priority = 11;
+  // Unix 秒；0 表示不限制。规则仅在 now >= not_before 且 now < not_after 时生效。
+  int64 not_before = 12;
+  int64 not_after = 13;
 }
 
 message OverlayPosture {

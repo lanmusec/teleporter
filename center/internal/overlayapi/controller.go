@@ -575,22 +575,60 @@ func (c *Controller) notifyRevisionLocked() {
 // WaitForRevision blocks until the overlay revision is greater than since or
 // ctx expires. Gateways use it for near-real-time sync without fixed polling.
 func (c *Controller) WaitForRevision(ctx context.Context, since uint64) uint64 {
-	c.mu.Lock()
-	if c.revision > since {
-		revision := c.revision
+	for {
+		c.mu.Lock()
+		if c.revision > since {
+			revision := c.revision
+			c.mu.Unlock()
+			return revision
+		}
+		now := c.now()
+		next, hasTransition := c.nextACLTransitionLocked(now)
+		if c.revisionCh == nil {
+			c.revisionCh = make(chan struct{})
+		}
+		changed := c.revisionCh
+		var timer *time.Timer
+		var transition <-chan time.Time
+		if hasTransition {
+			delay := next.Sub(now)
+			if delay <= 0 {
+				// The time-window boundary is due. Bump the revision so the
+				// caller immediately fetches the effective ACL snapshot.
+				c.bumpRevisionLocked()
+				revision := c.revision
+				c.mu.Unlock()
+				return revision
+			}
+			timer = time.NewTimer(delay)
+			transition = timer.C
+		}
 		c.mu.Unlock()
-		return revision
+
+		select {
+		case <-ctx.Done():
+			if timer != nil {
+				timer.Stop()
+			}
+			return c.Revision()
+		case <-changed:
+			if timer != nil {
+				timer.Stop()
+			}
+			// Loop to re-check the revision and the next boundary.
+		case <-transition:
+			c.mu.Lock()
+			if c.revision > since {
+				revision := c.revision
+				c.mu.Unlock()
+				return revision
+			}
+			c.bumpRevisionLocked()
+			revision := c.revision
+			c.mu.Unlock()
+			return revision
+		}
 	}
-	if c.revisionCh == nil {
-		c.revisionCh = make(chan struct{})
-	}
-	changed := c.revisionCh
-	c.mu.Unlock()
-	select {
-	case <-ctx.Done():
-	case <-changed:
-	}
-	return c.Revision()
 }
 
 // Revision returns the current overlay policy revision.
@@ -717,6 +755,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			VirtualPrefix: gw.prefixes[real].String(),
 		})
 	}
+	now := c.now()
 	for _, real := range gw.allowedTargets {
 		for _, realPrefix := range sortedReals(gw.prefixes) {
 			if !realPrefix.Contains(real) {
@@ -745,6 +784,9 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		}
 	}
 	for _, rule := range c.baseACL {
+		if !aclRuleActive(rule, now) {
+			continue
+		}
 		if uid := rule.GetNetworkUid(); uid != 0 && uid != req.GetNetworkUid() {
 			continue
 		}
@@ -753,6 +795,44 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		resp.Acl = append(resp.Acl, clone)
 	}
 	return resp, nil
+}
+
+// aclRuleActive reports whether an enabled ACL rule is inside its optional
+// time window. A zero boundary is unbounded; not_after is exclusive.
+func aclRuleActive(rule *protocol.OverlayAclRule, now time.Time) bool {
+	if rule == nil || !rule.GetEnabled() {
+		return false
+	}
+	unix := now.Unix()
+	if before := rule.GetNotBefore(); before > 0 && unix < before {
+		return false
+	}
+	if after := rule.GetNotAfter(); after > 0 && unix >= after {
+		return false
+	}
+	return true
+}
+
+// nextACLTransitionLocked returns the nearest future time-window boundary of
+// any enabled administrator rule.
+func (c *Controller) nextACLTransitionLocked(now time.Time) (time.Time, bool) {
+	unix := now.Unix()
+	var next time.Time
+	for _, rule := range c.baseACL {
+		if rule == nil || !rule.GetEnabled() {
+			continue
+		}
+		for _, boundary := range []int64{rule.GetNotBefore(), rule.GetNotAfter()} {
+			if boundary <= unix {
+				continue
+			}
+			at := time.Unix(boundary, 0)
+			if next.IsZero() || at.Before(next) {
+				next = at
+			}
+		}
+	}
+	return next, !next.IsZero()
 }
 
 // adminACLGovernsLocked reports whether an enabled administrator rule targets
@@ -884,8 +964,12 @@ func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoi
 
 func (c *Controller) aclLocked(binding *clientBinding) []*protocol.OverlayAclRule {
 	if len(c.baseACL) > 0 {
+		now := c.now()
 		out := make([]*protocol.OverlayAclRule, 0, len(c.baseACL))
 		for _, rule := range c.baseACL {
+			if !aclRuleActive(rule, now) {
+				continue
+			}
 			networkUID := rule.GetNetworkUid()
 			if networkUID != 0 && !slices.Contains(binding.networks, networkUID) {
 				continue

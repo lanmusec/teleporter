@@ -114,6 +114,12 @@ func ValidateRule(rule *protocol.OverlayAclRule) error {
 	if rule == nil {
 		return errors.New("nil rule")
 	}
+	if rule.GetNotBefore() < 0 || rule.GetNotAfter() < 0 {
+		return errors.New("not_before/not_after must be non-negative Unix seconds")
+	}
+	if before, after := rule.GetNotBefore(), rule.GetNotAfter(); before > 0 && after > 0 && after <= before {
+		return errors.New("not_after must be greater than not_before")
+	}
 	if !rule.GetEnabled() {
 		return nil
 	}

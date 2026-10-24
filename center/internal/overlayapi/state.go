@@ -44,6 +44,8 @@ type ACLState struct {
 	Enabled    bool     `json:"enabled"`
 	Revision   uint64   `json:"revision,omitempty"`
 	Priority   uint32   `json:"priority,omitempty"`
+	NotBefore  int64    `json:"not_before,omitempty"`
+	NotAfter   int64    `json:"not_after,omitempty"`
 }
 
 type GatewayState struct {
@@ -153,6 +155,8 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 			Enabled:    rule.GetEnabled(),
 			Revision:   rule.GetRevision(),
 			Priority:   rule.GetPriority(),
+			NotBefore:  rule.GetNotBefore(),
+			NotAfter:   rule.GetNotAfter(),
 		})
 	}
 	state.NextACLID = c.nextACLID
@@ -341,6 +345,8 @@ func (c *Controller) Restore(data []byte) error {
 			Enabled:    snapshot.Enabled,
 			Revision:   snapshot.Revision,
 			Priority:   snapshot.Priority,
+			NotBefore:  snapshot.NotBefore,
+			NotAfter:   snapshot.NotAfter,
 		}
 		if err := overlayacl.ValidateRule(rule); err != nil {
 			return fail(fmt.Errorf("overlay state: ACL rule %d: %w", i+1, err))

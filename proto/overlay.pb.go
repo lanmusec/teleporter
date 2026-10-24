@@ -1574,7 +1574,10 @@ type OverlayAclRule struct {
 	Enabled    bool     `protobuf:"varint,9,opt,name=enabled,proto3" json:"enabled,omitempty"`
 	Revision   uint64   `protobuf:"varint,10,opt,name=revision,proto3" json:"revision,omitempty"`
 	// 数值越大越先匹配；同优先级 deny 先于 allow。默认 0。
-	Priority      uint32 `protobuf:"varint,11,opt,name=priority,proto3" json:"priority,omitempty"`
+	Priority uint32 `protobuf:"varint,11,opt,name=priority,proto3" json:"priority,omitempty"`
+	// Unix 秒；0 表示不限制。规则仅在 now >= not_before 且 now < not_after 时生效。
+	NotBefore     int64 `protobuf:"varint,12,opt,name=not_before,json=notBefore,proto3" json:"not_before,omitempty"`
+	NotAfter      int64 `protobuf:"varint,13,opt,name=not_after,json=notAfter,proto3" json:"not_after,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1682,6 +1685,20 @@ func (x *OverlayAclRule) GetRevision() uint64 {
 func (x *OverlayAclRule) GetPriority() uint32 {
 	if x != nil {
 		return x.Priority
+	}
+	return 0
+}
+
+func (x *OverlayAclRule) GetNotBefore() int64 {
+	if x != nil {
+		return x.NotBefore
+	}
+	return 0
+}
+
+func (x *OverlayAclRule) GetNotAfter() int64 {
+	if x != nil {
+		return x.NotAfter
 	}
 	return 0
 }
@@ -2144,7 +2161,7 @@ const file_overlay_proto_rawDesc = "" +
 	"\n" +
 	"latency_ms\x18\x06 \x01(\rR\tlatencyMs\x12'\n" +
 	"\x0foverlay_enabled\x18\a \x01(\bR\x0eoverlayEnabled\x12!\n" +
-	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xbc\x02\n" +
+	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xf8\x02\n" +
 	"\x0eOverlayAclRule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
@@ -2161,7 +2178,10 @@ const file_overlay_proto_rawDesc = "" +
 	"\aenabled\x18\t \x01(\bR\aenabled\x12\x1a\n" +
 	"\brevision\x18\n" +
 	" \x01(\x04R\brevision\x12\x1a\n" +
-	"\bpriority\x18\v \x01(\rR\bpriority\"\xc2\x01\n" +
+	"\bpriority\x18\v \x01(\rR\bpriority\x12\x1d\n" +
+	"\n" +
+	"not_before\x18\f \x01(\x03R\tnotBefore\x12\x1b\n" +
+	"\tnot_after\x18\r \x01(\x03R\bnotAfter\"\xc2\x01\n" +
 	"\x0eOverlayPosture\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x1d\n" +
 	"\n" +
