@@ -28,6 +28,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1094,13 +1095,14 @@ func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode, rel
 	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
 	resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
 		Kind: &tpproto.OverlayRequest_GatewayRegister{GatewayRegister: &tpproto.OverlayGatewayRegisterRequest{
-			PeerId:         []byte(gatewayNode.Host.ID()),
-			NetworkUid:     cfg.network,
-			Region:         cfg.region,
-			RelayAddrs:     []string{relayFull},
-			RealPrefixes:   []string{cfg.realPrefix},
-			OverlayEnabled: true,
-			ForwardMode:    "nat",
+			PeerId:             []byte(gatewayNode.Host.ID()),
+			NetworkUid:         cfg.network,
+			Region:             cfg.region,
+			RelayAddrs:         []string{relayFull},
+			RealPrefixes:       []string{cfg.realPrefix},
+			OverlayEnabled:     true,
+			ForwardMode:        "nat",
+			AllowedRealTargets: []string{cfg.targetReal.String()},
 		}},
 	})
 	if err != nil {
@@ -1359,8 +1361,15 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
 		extraDNAT = fmt.Sprintf("    ip daddr %s counter dnat to %s\n", udpVirtual, cfg.udpReal)
 	}
 
+	aclTarget := fmt.Sprintf("{ %s }", allowedVirtual)
+	setDef := ""
+	if cfg.centerState != "" {
+		setDef = "  set allowed_dst {\n    type ipv4_addr\n    flags interval\n  }\n"
+		aclTarget = "@allowed_dst"
+	}
+
 	script := fmt.Sprintf(`table ip %s {
-  chain prerouting {
+%s  chain prerouting {
     type nat hook prerouting priority dstnat; policy accept;
     counter comment "prerouting-total"
     ip saddr %s counter comment "client-src-in"
@@ -1388,15 +1397,15 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
   chain acl {
     type filter hook prerouting priority raw; policy accept;
     iifname "%s" ip saddr != %s counter drop comment "deny-spoofed-src"
-    iifname "%s" ip daddr != { %s } counter drop comment "deny-virt-dst"
+    iifname "%s" ip daddr != %s counter drop comment "deny-virt-dst"
   }
 }
-`, nftTable,
+`, nftTable, setDef,
 		clientPool, cfg.targetVirtual, cfg.targetVirtual, cfg.targetReal, extraDNAT,
 		clientPool, cfg.targetVirtual,
 		clientPool, clientPool, cfg.lanIface, cfg.gatewayIP,
 		ifName, cfg.lanIface, cfg.lanIface, ifName,
-		ifName, clientPool, ifName, allowedVirtual)
+		ifName, clientPool, ifName, aclTarget)
 	if err := runNft(ctx, script); err != nil {
 		return nil, err
 	}
@@ -1533,6 +1542,48 @@ func (h *packetHub) readTUN() {
 	}
 }
 
+func updateGatewayACL(ctx context.Context, cfg config, rules []*tpproto.OverlayAclRule) error {
+	if cfg.centerState == "" {
+		return nil
+	}
+	set := make(map[netip.Prefix]struct{}, len(rules))
+	for _, rule := range rules {
+		if rule == nil || !rule.GetEnabled() || !strings.EqualFold(rule.GetAction(), "allow") {
+			continue
+		}
+		protocolName := strings.ToLower(strings.TrimSpace(rule.GetProtocol()))
+		if protocolName != "" && protocolName != "any" && protocolName != "all" {
+			continue
+		}
+		ports := strings.TrimSpace(rule.GetPorts())
+		if ports != "" && ports != "any" && ports != "*" {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(rule.GetDestPrefix())
+		if err != nil || !prefix.Addr().Is4() {
+			continue
+		}
+		set[prefix.Masked()] = struct{}{}
+	}
+	elems := make([]string, 0, len(set))
+	for prefix := range set {
+		elems = append(elems, prefix.String())
+	}
+	sort.Strings(elems)
+	script := fmt.Sprintf("flush set ip %s allowed_dst\n", nftTable)
+	if len(elems) > 0 {
+		script += fmt.Sprintf("add element ip %s allowed_dst { %s }\n", nftTable, strings.Join(elems, ", "))
+	}
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nft ACL update: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	fmt.Printf("gateway ACL: %d allowed destinations %v\n", len(elems), elems)
+	return nil
+}
+
 type clientPolicy interface {
 	allowed(remote peer.ID) (netip.Addr, bool)
 }
@@ -1617,6 +1668,9 @@ func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, poli
 			fmt.Printf("gateway sync error: %s (%s)\n", centerErr.Message, centerErr.Code)
 		} else if syncResp := resp.GetGatewaySync(); syncResp != nil {
 			count := policy.replace(syncResp.Clients)
+			if err := updateGatewayACL(ctx, cfg, syncResp.Acl); err != nil {
+				fmt.Printf("gateway sync: update ACL: %v\n", err)
+			}
 			if cfg.bindingsFile != "" {
 				snapshot := gatewayBindingsState{PolicyRevision: syncResp.PolicyRevision, Network: cfg.network}
 				for _, binding := range syncResp.Clients {

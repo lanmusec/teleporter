@@ -949,9 +949,12 @@ type OverlayGatewayRegisterRequest struct {
 	RealPrefixes   []string `protobuf:"bytes,6,rep,name=real_prefixes,json=realPrefixes,proto3" json:"real_prefixes,omitempty"`
 	OverlayEnabled bool     `protobuf:"varint,7,opt,name=overlay_enabled,json=overlayEnabled,proto3" json:"overlay_enabled,omitempty"`
 	// v1 固定 nat。
-	ForwardMode   string `protobuf:"bytes,8,opt,name=forward_mode,json=forwardMode,proto3" json:"forward_mode,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	ForwardMode string `protobuf:"bytes,8,opt,name=forward_mode,json=forwardMode,proto3" json:"forward_mode,omitempty"`
+	// 网关允许转发的真实目标（必须落在 real_prefixes 内）。中心会映射成
+	// 虚拟目标并通过 gateway_sync 的 ACL 返回，网关据此生成 nft allowlist。
+	AllowedRealTargets []string `protobuf:"bytes,9,rep,name=allowed_real_targets,json=allowedRealTargets,proto3" json:"allowed_real_targets,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *OverlayGatewayRegisterRequest) Reset() {
@@ -1038,6 +1041,13 @@ func (x *OverlayGatewayRegisterRequest) GetForwardMode() string {
 		return x.ForwardMode
 	}
 	return ""
+}
+
+func (x *OverlayGatewayRegisterRequest) GetAllowedRealTargets() []string {
+	if x != nil {
+		return x.AllowedRealTargets
+	}
+	return nil
 }
 
 type OverlayGatewayRegisterResponse struct {
@@ -1225,7 +1235,7 @@ type OverlayGatewaySyncResponse struct {
 	PolicyRevision uint64                 `protobuf:"varint,1,opt,name=policy_revision,json=policyRevision,proto3" json:"policy_revision,omitempty"`
 	// 本网络当前在线的客户端 VIP↔peer 绑定；网关用于按流校验源地址。
 	Clients []*OverlayClientBinding `protobuf:"bytes,2,rep,name=clients,proto3" json:"clients,omitempty"`
-	// ACL 和前缀是全量快照；P0 网关仍以本地 NAT 目标白名单为准。
+	// ACL 和前缀是全量快照；网关据此生成目标 allowlist（P0 仅地址维度）。
 	Acl              []*OverlayAclRule       `protobuf:"bytes,3,rep,name=acl,proto3" json:"acl,omitempty"`
 	Prefixes         []*OverlayPrefixMapping `protobuf:"bytes,4,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
 	RenewIntervalSec uint32                  `protobuf:"varint,5,opt,name=renew_interval_sec,json=renewIntervalSec,proto3" json:"renew_interval_sec,omitempty"`
@@ -2051,7 +2061,7 @@ const file_overlay_proto_rawDesc = "" +
 	"\x04auth\x18\x01 \x01(\v2 .teleporter.client.v1.DeviceAuthR\x04auth\x12@\n" +
 	"\x06events\x18\x02 \x03(\v2(.teleporter.overlay.v1.OverlayAuditEventR\x06events\"2\n" +
 	"\x14OverlayAuditResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\rR\baccepted\"\x99\x02\n" +
+	"\baccepted\x18\x01 \x01(\rR\baccepted\"\xcb\x02\n" +
 	"\x1dOverlayGatewayRegisterRequest\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
@@ -2062,7 +2072,8 @@ const file_overlay_proto_rawDesc = "" +
 	"relayAddrs\x12#\n" +
 	"\rreal_prefixes\x18\x06 \x03(\tR\frealPrefixes\x12'\n" +
 	"\x0foverlay_enabled\x18\a \x01(\bR\x0eoverlayEnabled\x12!\n" +
-	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xe1\x01\n" +
+	"\fforward_mode\x18\b \x01(\tR\vforwardMode\x120\n" +
+	"\x14allowed_real_targets\x18\t \x03(\tR\x12allowedRealTargets\"\xe1\x01\n" +
 	"\x1eOverlayGatewayRegisterResponse\x12\x1f\n" +
 	"\vnetwork_uid\x18\x01 \x01(\x04R\n" +
 	"networkUid\x12G\n" +

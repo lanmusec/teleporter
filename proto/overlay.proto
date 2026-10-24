@@ -108,6 +108,9 @@ message OverlayGatewayRegisterRequest {
   bool overlay_enabled = 7;
   // v1 固定 nat。
   string forward_mode = 8;
+  // 网关允许转发的真实目标（必须落在 real_prefixes 内）。中心会映射成
+  // 虚拟目标并通过 gateway_sync 的 ACL 返回，网关据此生成 nft allowlist。
+  repeated string allowed_real_targets = 9;
 }
 
 message OverlayGatewayRegisterResponse {
@@ -132,7 +135,7 @@ message OverlayGatewaySyncResponse {
   uint64 policy_revision = 1;
   // 本网络当前在线的客户端 VIP↔peer 绑定；网关用于按流校验源地址。
   repeated OverlayClientBinding clients = 2;
-  // ACL 和前缀是全量快照；P0 网关仍以本地 NAT 目标白名单为准。
+  // ACL 和前缀是全量快照；网关据此生成目标 allowlist（P0 仅地址维度）。
   repeated OverlayAclRule acl = 3;
   repeated OverlayPrefixMapping prefixes = 4;
   uint32 renew_interval_sec = 5;

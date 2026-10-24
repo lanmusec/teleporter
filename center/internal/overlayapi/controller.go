@@ -70,6 +70,7 @@ type gateway struct {
 	overlayEnabled bool
 	forwardMode    string
 	prefixes       map[netip.Prefix]netip.Prefix
+	allowedTargets []netip.Addr
 	lastSeen       time.Time
 }
 
@@ -171,6 +172,10 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	if len(reals) == 0 {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "at least one real prefix is required")
 	}
+	allowedTargets, err := parseAllowedTargets(req.GetAllowedRealTargets(), reals)
+	if err != nil {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
+	}
 	forward := req.GetForwardMode()
 	if forward == "" {
 		forward = "nat"
@@ -228,6 +233,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	if gw.region != req.GetRegion() ||
 		!slices.Equal(gw.addrs, req.GetAddrs()) ||
 		!slices.Equal(gw.relayAddrs, req.GetRelayAddrs()) ||
+		!slices.Equal(gw.allowedTargets, allowedTargets) ||
 		gw.overlayEnabled != true ||
 		gw.forwardMode != forward {
 		changed = true
@@ -238,6 +244,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	gw.overlayEnabled = true
 	gw.forwardMode = forward
 	gw.prefixes = pending
+	gw.allowedTargets = allowedTargets
 	gw.lastSeen = now
 	c.gateways[req.GetNetworkUid()] = gw
 
@@ -464,6 +471,27 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			VirtualPrefix: gw.prefixes[real].String(),
 		})
 	}
+	for _, real := range gw.allowedTargets {
+		for _, realPrefix := range sortedReals(gw.prefixes) {
+			if !realPrefix.Contains(real) {
+				continue
+			}
+			mapped, err := overlay.MapAddr(real, realPrefix, gw.prefixes[realPrefix])
+			if err != nil {
+				continue
+			}
+			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
+				NetworkUid: req.GetNetworkUid(),
+				DestPrefix: mapped.String() + "/32",
+				Protocol:   "any",
+				Ports:      "any",
+				Action:     "allow",
+				Enabled:    true,
+				Revision:   c.revision,
+			})
+			break
+		}
+	}
 	for _, rule := range c.baseACL {
 		if uid := rule.GetNetworkUid(); uid != 0 && uid != req.GetNetworkUid() {
 			continue
@@ -473,6 +501,38 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		resp.Acl = append(resp.Acl, clone)
 	}
 	return resp, nil
+}
+
+func parseAllowedTargets(raw []string, reals []netip.Prefix) ([]netip.Addr, error) {
+	seen := make(map[netip.Addr]struct{}, len(raw))
+	out := make([]netip.Addr, 0, len(raw))
+	for _, value := range raw {
+		target, err := netip.ParseAddr(value)
+		if err != nil {
+			return nil, fmt.Errorf("allowed_real_target %q: %w", value, err)
+		}
+		target = target.Unmap()
+		if !target.Is4() {
+			return nil, fmt.Errorf("allowed_real_target %q is not IPv4", value)
+		}
+		inside := false
+		for _, prefix := range reals {
+			if prefix.Contains(target) {
+				inside = true
+				break
+			}
+		}
+		if !inside {
+			return nil, fmt.Errorf("allowed_real_target %q is outside the registered real prefixes", value)
+		}
+		if _, ok := seen[target]; ok {
+			continue
+		}
+		seen[target] = struct{}{}
+		out = append(out, target)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Compare(out[j]) < 0 })
+	return out, nil
 }
 
 // ExpireClients releases bindings whose lastSeen is before the cutoff and

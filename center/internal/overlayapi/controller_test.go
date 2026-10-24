@@ -332,3 +332,42 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 		t.Fatalf("ACL revision %d != policy revision %d", join.Acl[0].Revision, join.PolicyRevision)
 	}
 }
+
+func TestGatewayAllowedTargetACL(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	gateway := peer.ID("gateway-b")
+	req := &protocol.OverlayGatewayRegisterRequest{
+		PeerId:             []byte(gateway),
+		NetworkUid:         100,
+		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:       []string{"192.168.31.0/24"},
+		OverlayEnabled:     true,
+		AllowedRealTargets: []string{"192.168.31.80"},
+	}
+	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
+		t.Fatalf("RegisterGateway: %v", oerr)
+	}
+	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(gateway),
+		NetworkUid: 100,
+	})
+	if oerr != nil {
+		t.Fatalf("GatewaySync: %v", oerr)
+	}
+	found := false
+	for _, rule := range syncResp.Acl {
+		if rule.GetDestPrefix() == "10.241.0.80/32" && rule.GetAction() == "allow" && rule.GetEnabled() {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("allowed target ACL missing: %+v", syncResp.Acl)
+	}
+
+	req.PeerId = []byte("gateway-c")
+	req.NetworkUid = 101
+	req.AllowedRealTargets = []string{"10.0.0.1"}
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-c"), req)
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+}
