@@ -2,13 +2,21 @@ appId: io.lanmusec.teleporter
 productName: tporter
 artifactName: tporter-${version}-${os}-${arch}.${ext}
 asar: true
+compression: maximum
+electronLanguages:
+  - en
+  - zh_CN
+  - zh_TW
 directories:
   output: ../dist
   buildResources: assets
+# 渲染层依赖已由 Vite 打包进 dist/renderer；这里只打主进程产物和运行期托盘图标。
 files:
   - dist-electron/**/*
   - dist/renderer/**/*
-  - assets/**/*
+  - assets/tray.png
+  - assets/trayTemplate.png
+  - assets/trayTemplate@2x.png
   - package.json
 extraResources:
   - from: resources/engine
