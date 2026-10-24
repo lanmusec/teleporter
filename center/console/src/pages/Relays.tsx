@@ -199,11 +199,42 @@ export default function Relays() {
           <Form.Item label={t('relays.maxReservationsLabel')} name="max_reservations" rules={[{ required: true }]}>
             <InputNumber min={1} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item label={t('relays.circuitDuration')} name="circuit_duration_sec" rules={[{ required: true }]}>
-            <InputNumber min={1} style={{ width: '100%' }} />
+          <Form.Item
+            label={t('relays.circuitDuration')}
+            name="circuit_duration_sec"
+            extra={t('relays.circuitHint')}
+            rules={[
+              { required: true },
+              {
+                validator: (_, value: number | undefined) => {
+                  const bytes = form.getFieldValue('circuit_data_bytes') as number | undefined
+                  if (value == null || bytes == null || (value === 0) === (bytes === 0)) {
+                    return Promise.resolve()
+                  }
+                  return Promise.reject(new Error(t('relays.circuitPairInvalid')))
+                },
+              },
+            ]}
+          >
+            <InputNumber min={0} precision={0} style={{ width: '100%' }} />
           </Form.Item>
-          <Form.Item label={t('relays.circuitBytes')} name="circuit_data_bytes" rules={[{ required: true }]}>
-            <InputNumber min={1} style={{ width: '100%' }} />
+          <Form.Item
+            label={t('relays.circuitBytes')}
+            name="circuit_data_bytes"
+            rules={[
+              { required: true },
+              {
+                validator: (_, value: number | undefined) => {
+                  const duration = form.getFieldValue('circuit_duration_sec') as number | undefined
+                  if (value == null || duration == null || (value === 0) === (duration === 0)) {
+                    return Promise.resolve()
+                  }
+                  return Promise.reject(new Error(t('relays.circuitPairInvalid')))
+                },
+              },
+            ]}
+          >
+            <InputNumber min={0} precision={0} style={{ width: '100%' }} />
           </Form.Item>
         </Form>
         </Drawer>

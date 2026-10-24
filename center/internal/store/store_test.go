@@ -587,7 +587,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 
 	rc, err := s.GetRelayConfig(ctx)
-	if err != nil || rc.MaxReservations != 4096 || rc.Region != "default" {
+	if err != nil || rc.MaxReservations != 4096 || rc.Region != "default" ||
+		rc.CircuitDurationSec != 0 || rc.CircuitDataBytes != 0 {
 		t.Fatalf("GetRelayConfig default = %+v, %v", rc, err)
 	}
 	if err := s.UpdateRelayConfig(ctx, RelayConfig{Region: "sh-1", MaxReservations: 8, CircuitDurationSec: 60, CircuitDataBytes: 1 << 20}); err != nil {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
@@ -163,6 +164,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		"max_reservations", rc.MaxReservations,
 		"circuit_duration_sec", rc.CircuitDurationSec,
 		"circuit_data_bytes", rc.CircuitDataBytes,
+		"circuit_unlimited", rc.CircuitDurationSec == 0 && rc.CircuitDataBytes == 0,
 	)
 
 	relaySvc, err := newRelayService(node.Host, rc, cfg.Limits)
@@ -209,16 +211,38 @@ func newRelayService(h host.Host, rc *protocol.NodeConfig, lim LimitsConfig) (*r
 	if rc.MaxReservations == 0 {
 		return nil, errors.New("center relay config invalid: max_reservations is 0")
 	}
+	limit, err := circuitLimit(rc.CircuitDurationSec, rc.CircuitDataBytes)
+	if err != nil {
+		return nil, fmt.Errorf("center relay config invalid: %w", err)
+	}
 	res := relayv2.DefaultResources()
 	res.MaxReservations = int(rc.MaxReservations)
 	res.MaxCircuits = lim.MaxCircuits
 	res.ReservationTTL = lim.ReservationTTL.D()
 	res.BufferSize = lim.BufferSize
-	res.Limit = &relayv2.RelayLimit{
-		Duration: time.Duration(rc.CircuitDurationSec) * time.Second,
-		Data:     int64(rc.CircuitDataBytes),
-	}
+	res.Limit = limit
 	return relayv2.New(h, relayv2.WithResources(res))
+}
+
+// circuitLimit 把中心配置转换为 libp2p 的单电路限额；0/0 表示不限制。
+// 注意 libp2p 用 Limit == nil 表示不限制：若传入非 nil 的 RelayLimit，
+// 即使字段为 0 也会立即设置 deadline 并把可转发数据量限制为 0，因此
+// 不能在此处用 0 值结构体表达"不限制"。时长与流量也无法单独关闭，
+// 所以非 0/0 时必须两项同时为正。
+func circuitLimit(durationSec uint32, dataBytes uint64) (*relayv2.RelayLimit, error) {
+	if durationSec == 0 && dataBytes == 0 {
+		return nil, nil
+	}
+	if durationSec == 0 || dataBytes == 0 {
+		return nil, errors.New("circuit_duration_sec and circuit_data_bytes must both be 0 (unlimited) or both positive")
+	}
+	if dataBytes > math.MaxInt64 {
+		return nil, errors.New("circuit_data_bytes is too large")
+	}
+	return &relayv2.RelayLimit{
+		Duration: time.Duration(durationSec) * time.Second,
+		Data:     int64(dataBytes),
+	}, nil
 }
 
 // registerLoop 周期向注册中心登记（登记即续期；失败退避重试），

@@ -44,11 +44,13 @@ type NodeConfig struct {
 	ProxyUDPEnabled     bool     `json:"proxy_udp_enabled"`
 	Region              string   `json:"region"`
 	MaxReservations     uint32   `json:"max_reservations"`
-	CircuitDurationSec  uint32   `json:"circuit_duration_sec"`
-	CircuitDataBytes    uint64   `json:"circuit_data_bytes"`
+	// 中继单电路限额：0 表示不限制，且 duration 与 data 必须同时为 0 或同时为正。
+	CircuitDurationSec uint32 `json:"circuit_duration_sec"`
+	CircuitDataBytes   uint64 `json:"circuit_data_bytes"`
 }
 
 // SystemDefaultConfig 是系统默认业务配置（建网种子与中继种子同源）。
+// 中继限额默认关闭（0/0），避免长连接与大流量经中继兜底时被周期性重置。
 func SystemDefaultConfig() NodeConfig {
 	return NodeConfig{
 		RenewIntervalSec:    20,
@@ -56,8 +58,8 @@ func SystemDefaultConfig() NodeConfig {
 		ProxyIdleTimeoutSec: 300,
 		ProxyUDPEnabled:     true,
 		MaxReservations:     4096,
-		CircuitDurationSec:  120,
-		CircuitDataBytes:    128 << 20,
+		CircuitDurationSec:  0,
+		CircuitDataBytes:    0,
 	}
 }
 
@@ -87,8 +89,8 @@ func SystemDefaultRelayConfig() RelayConfig {
 	return RelayConfig{
 		Region:             "default",
 		MaxReservations:    4096,
-		CircuitDurationSec: 120,
-		CircuitDataBytes:   128 << 20,
+		CircuitDurationSec: 0,
+		CircuitDataBytes:   0,
 	}
 }
 

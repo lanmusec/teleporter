@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"time"
 
@@ -313,11 +314,24 @@ func validateRelayConfig(rc store.RelayConfig) error {
 	if rc.MaxReservations == 0 {
 		return errors.New("max_reservations: must be positive")
 	}
-	if rc.CircuitDurationSec == 0 {
-		return errors.New("circuit_duration_sec: must be positive")
+	if err := validateCircuitLimit(rc.CircuitDurationSec, rc.CircuitDataBytes); err != nil {
+		return err
 	}
-	if rc.CircuitDataBytes == 0 {
-		return errors.New("circuit_data_bytes: must be positive")
+	return nil
+}
+
+// validateCircuitLimit 校验单电路限额。0 表示不限制；libp2p 的 RelayLimit
+// 无法表达"只限时长或只限流量"（任一字段为 0 都会使电路立即失效），因此
+// 两项必须同时为 0 或同时为正。
+func validateCircuitLimit(durationSec uint32, dataBytes uint64) error {
+	if durationSec == 0 && dataBytes == 0 {
+		return nil
+	}
+	if durationSec == 0 || dataBytes == 0 {
+		return errors.New("circuit_duration_sec and circuit_data_bytes: must both be 0 (unlimited) or both positive")
+	}
+	if dataBytes > math.MaxInt64 {
+		return errors.New("circuit_data_bytes: too large")
 	}
 	return nil
 }

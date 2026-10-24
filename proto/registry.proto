@@ -79,6 +79,7 @@ message NodeConfig {
   // 中继参数（对网关无意义；中继经 register_relay 响应获取）
   string region = 8;
   uint32 max_reservations = 9;
+  // 单电路限额：0/0 表示不限制；两项必须同时为 0 或同时为正。
   uint32 circuit_duration_sec = 10;
   uint64 circuit_data_bytes = 11;
   // 代理模式：中心权威的出口 CIDR。

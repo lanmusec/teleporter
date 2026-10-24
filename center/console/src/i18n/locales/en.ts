@@ -444,6 +444,8 @@ const en = {
     maxReservationsLabel: 'Max reservations (max_reservations)',
     circuitDuration: 'Max circuit duration (seconds)',
     circuitBytes: 'Max circuit data (bytes/direction)',
+    circuitHint: '0 = unlimited; duration and data must both be 0 or both greater than 0.',
+    circuitPairInvalid: 'Duration and data limits must both be 0 (unlimited) or both greater than 0',
   },
   users: {
     title: 'Users',

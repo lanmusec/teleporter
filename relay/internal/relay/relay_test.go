@@ -1,12 +1,76 @@
 package relay
 
 import (
+	"math"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/libp2p/go-libp2p"
 	ma "github.com/multiformats/go-multiaddr"
+
+	proto "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/config"
 )
+
+// circuitLimit 必须用 nil 表示不限制：libp2p 对非 nil 的零值 Limit 会立即
+// 设置 deadline 并限制转发 0 字节，效果与"不限制"相反。
+func TestCircuitLimit(t *testing.T) {
+	limit, err := circuitLimit(0, 0)
+	if err != nil || limit != nil {
+		t.Fatalf("circuitLimit(0, 0) = %+v, %v; want nil, nil", limit, err)
+	}
+
+	limit, err = circuitLimit(120, 1<<20)
+	if err != nil {
+		t.Fatalf("circuitLimit(120, 1MiB): %v", err)
+	}
+	if limit == nil || limit.Duration != 120*time.Second || limit.Data != 1<<20 {
+		t.Fatalf("circuitLimit(120, 1MiB) = %+v, want duration=120s data=1MiB", limit)
+	}
+
+	for _, tc := range []struct {
+		duration uint32
+		data     uint64
+	}{
+		{0, 1},
+		{1, 0},
+	} {
+		if limit, err := circuitLimit(tc.duration, tc.data); err == nil || limit != nil {
+			t.Fatalf("circuitLimit(%d, %d) = %+v, %v; want error", tc.duration, tc.data, limit, err)
+		}
+	}
+	if _, err := circuitLimit(1, math.MaxInt64+1); err == nil {
+		t.Fatal("circuitLimit accepted data larger than int64")
+	}
+}
+
+func TestNewRelayServiceCircuitLimits(t *testing.T) {
+	h, err := libp2p.New(libp2p.NoListenAddrs)
+	if err != nil {
+		t.Fatalf("create host: %v", err)
+	}
+	t.Cleanup(func() { _ = h.Close() })
+	lim := LimitsConfig{
+		MaxCircuits:    16,
+		ReservationTTL: config.Duration(time.Hour),
+		BufferSize:     2048,
+	}
+
+	svc, err := newRelayService(h, &proto.NodeConfig{MaxReservations: 8}, lim)
+	if err != nil {
+		t.Fatalf("newRelayService(0/0): %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("close relay service: %v", err)
+	}
+
+	if _, err := newRelayService(h,
+		&proto.NodeConfig{MaxReservations: 8, CircuitDataBytes: 1}, lim); err == nil {
+		t.Fatal("newRelayService accepted a single circuit limit")
+	}
+}
 
 func baseConfig() *Config {
 	cfg := DefaultConfig()

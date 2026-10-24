@@ -12,7 +12,8 @@ trelay:
   #   - /ip4/203.0.113.10/udp/4001/quic-v1
   #   - /dns4/relay.example.com/udp/4001/quic-v1
   # region 与配额（max_reservations、电路限额）由中心配置下发（控制台
-  # PUT /v1/relays/config），本地仅保留资源类参数：
+  # PUT /v1/relays/config），本地仅保留资源类参数。单电路限额默认 0/0
+  # （不限制），如启用则时长与数据上限须同时为正。
   limits:
     max_circuits: 16
     reservation_ttl: 1h

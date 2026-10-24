@@ -414,6 +414,8 @@ const zhCN = {
     maxReservationsLabel: '最大预留数（max_reservations）',
     circuitDuration: '单电路时长上限（秒）',
     circuitBytes: '单电路数据上限（字节/方向）',
+    circuitHint: '0 = 不限制；时长与数据需同时为 0 或同时大于 0。',
+    circuitPairInvalid: '时长与数据上限必须同时为 0（不限制）或同时大于 0',
   },
   users: {
     title: '用户',

@@ -516,6 +516,15 @@ func TestRelayConfigAndListing(t *testing.T) {
 	if code != http.StatusOK || got["region"] != "test" || got["max_reservations"] != float64(7) {
 		t.Fatalf("get relay config = %d %v", code, body)
 	}
+	// 0/0 表示单电路不限制；只关闭其中一项是非法组合。
+	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config",
+		`{"region":"test","max_reservations":7,"circuit_duration_sec":0,"circuit_data_bytes":0}`); code != http.StatusOK {
+		t.Fatalf("unlimited relay config = %d %v", code, body)
+	}
+	if code, _ := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config",
+		`{"region":"test","max_reservations":7,"circuit_duration_sec":0,"circuit_data_bytes":1048576}`); code != http.StatusBadRequest {
+		t.Fatalf("mixed relay circuit limits = %d, want 400", code)
+	}
 	if code, _ := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config", `{"region":""}`); code != http.StatusBadRequest {
 		t.Fatalf("invalid relay config = %d", code)
 	}

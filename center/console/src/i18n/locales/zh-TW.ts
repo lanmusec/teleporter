@@ -414,6 +414,8 @@ const zhTW = {
     maxReservationsLabel: '最大預留數（max_reservations）',
     circuitDuration: '單一電路時長上限（秒）',
     circuitBytes: '單一電路資料上限（位元組/方向）',
+    circuitHint: '0 = 不限制；時長與資料需同時為 0 或同時大於 0。',
+    circuitPairInvalid: '時長與資料上限必須同時為 0（不限制）或同時大於 0',
   },
   users: {
     title: '使用者',

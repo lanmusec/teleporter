@@ -596,11 +596,8 @@ func validateNodeConfig(c store.NodeConfig) error {
 	if c.MaxReservations == 0 {
 		return errors.New("max_reservations: must be positive")
 	}
-	if c.CircuitDurationSec == 0 {
-		return errors.New("circuit_duration_sec: must be positive")
-	}
-	if c.CircuitDataBytes == 0 {
-		return errors.New("circuit_data_bytes: must be positive")
+	if err := validateCircuitLimit(c.CircuitDurationSec, c.CircuitDataBytes); err != nil {
+		return err
 	}
 	return validateCIDRs("egress_cidrs", c.EgressCIDRs)
 }
@@ -627,11 +624,15 @@ func validateNodeConfigOverride(ov store.NodeConfigOverride) error {
 	if ov.MaxReservations != nil && *ov.MaxReservations == 0 {
 		return errors.New("max_reservations: must be positive")
 	}
-	if ov.CircuitDurationSec != nil && *ov.CircuitDurationSec == 0 {
-		return errors.New("circuit_duration_sec: must be positive")
+	// 单项覆盖会与网络默认值的另一半组合；为避免出现 0/非0 的非法组合，
+	// 两项必须同时提供（同时为 0 表示覆盖为不限制）。
+	if (ov.CircuitDurationSec == nil) != (ov.CircuitDataBytes == nil) {
+		return errors.New("circuit_duration_sec and circuit_data_bytes: must be overridden together")
 	}
-	if ov.CircuitDataBytes != nil && *ov.CircuitDataBytes == 0 {
-		return errors.New("circuit_data_bytes: must be positive")
+	if ov.CircuitDurationSec != nil {
+		if err := validateCircuitLimit(*ov.CircuitDurationSec, *ov.CircuitDataBytes); err != nil {
+			return err
+		}
 	}
 	return nil
 }
