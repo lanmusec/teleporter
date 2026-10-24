@@ -76,6 +76,7 @@ type config struct {
 	hold          time.Duration
 	mtu           int
 	relayListen   string
+	relayAddr     string
 	stateFile     string
 	readyFile     string
 	udpReal       netip.Addr
@@ -132,7 +133,8 @@ func main() {
 		timeout       = flag.Duration("timeout", 20*time.Second, "overall timeout / process lifetime")
 		hold          = flag.Duration("hold", 0, "synthetic: keep TUN/NAT state after a failed client")
 		mtu           = flag.Int("mtu", defaultMTU, "TUN MTU")
-		relayListen   = flag.String("relay-listen", "/ip4/127.0.0.1/udp/0/quic-v1", "relay listen multiaddr (gateway mode requires a fixed port)")
+		relayListen   = flag.String("relay-listen", "/ip4/127.0.0.1/udp/0/quic-v1", "embedded relay listen multiaddr (gateway mode requires a fixed port; ignored with -relay-addr)")
+		relayAddr     = flag.String("relay-addr", "", "gateway mode: external relay multiaddr including /p2p/<peer-id>; disables the embedded relay")
 		stateFile     = flag.String("state-file", "", "gateway/client state file")
 		readyFile     = flag.String("ready-file", "", "client ready file")
 		udpReal       = flag.String("udp-real", "", "real LAN UDP echo target; enables the 10.241.2.90 UDP mapping/probe")
@@ -160,6 +162,7 @@ func main() {
 	cfg.hold = *hold
 	cfg.mtu = *mtu
 	cfg.relayListen = *relayListen
+	cfg.relayAddr = *relayAddr
 	cfg.stateFile = *stateFile
 	cfg.readyFile = *readyFile
 	cfg.centerState = *centerState
@@ -288,7 +291,15 @@ func (c config) validate() error {
 			return fmt.Errorf("gateway-listen: %w", err)
 		}
 	}
-	if c.mode == "gateway" {
+	if c.relayAddr != "" {
+		if c.mode != "gateway" {
+			return errors.New("relay-addr is only supported for gateway mode")
+		}
+		if _, err := parseRelayAddr(c.relayAddr); err != nil {
+			return err
+		}
+	}
+	if c.mode == "gateway" && c.relayAddr == "" {
 		addr, err := ma.NewMultiaddr(c.relayListen)
 		if err != nil {
 			return fmt.Errorf("relay-listen: %w", err)
@@ -298,7 +309,7 @@ func (c config) validate() error {
 			return fmt.Errorf("relay-listen must be a UDP multiaddr: %w", err)
 		}
 		if port == "0" {
-			return errors.New("relay-listen must use a fixed UDP port in gateway mode")
+			return errors.New("relay-listen must use a fixed UDP port in gateway mode (or set relay-addr)")
 		}
 	}
 	return nil
@@ -448,24 +459,6 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 	}
 	defer os.RemoveAll(dir)
 
-	relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, false, log)
-	if err != nil {
-		return err
-	}
-	defer relayNode.Close()
-	relaySvc, err := newRelayService(relayNode)
-	if err != nil {
-		return err
-	}
-	defer relaySvc.Close()
-
-	relayTransport, err := ma.NewMultiaddr(cfg.relayListen)
-	if err != nil {
-		return fmt.Errorf("relay-listen: %w", err)
-	}
-	relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
-	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
-
 	var gatewayListen []string
 	if cfg.gatewayListen != "" {
 		gatewayListen = []string{cfg.gatewayListen}
@@ -475,6 +468,43 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 		return err
 	}
 	defer gatewayNode.Close()
+
+	var relayInfo peer.AddrInfo
+	var relayFull string
+	if cfg.relayAddr != "" {
+		// External trelay: the gateway only reserves a circuit on it; the
+		// relay service itself is a separate process registered with tcenter.
+		relayInfo, err = parseRelayAddr(cfg.relayAddr)
+		if err != nil {
+			return err
+		}
+		relayFull = cfg.relayAddr
+		dialCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		err = gatewayNode.Host.Connect(dialCtx, relayInfo)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("connect to relay %s: %w", relayInfo.ID, err)
+		}
+		fmt.Printf("using external relay %s\n", relayFull)
+	} else {
+		relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, false, log)
+		if err != nil {
+			return err
+		}
+		defer relayNode.Close()
+		relaySvc, err := newRelayService(relayNode)
+		if err != nil {
+			return err
+		}
+		defer relaySvc.Close()
+
+		relayTransport, err := ma.NewMultiaddr(cfg.relayListen)
+		if err != nil {
+			return fmt.Errorf("relay-listen: %w", err)
+		}
+		relayInfo = peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
+		relayFull = relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
+	}
 	if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
 		return fmt.Errorf("gateway reserve: %w", err)
 	}
@@ -492,7 +522,7 @@ func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
 
 	var virtualPrefix netip.Prefix
 	if cfg.centerState != "" {
-		prefixes, err := registerGatewayWithCenter(ctx, cfg, gatewayNode, relayNode)
+		prefixes, err := registerGatewayWithCenter(ctx, cfg, gatewayNode, relayFull)
 		if err != nil {
 			return err
 		}
@@ -1333,16 +1363,11 @@ func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, re
 	return resp.GetNetworkUid(), nil
 }
 
-func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode, relayNode *p2p.Node) ([]*tpproto.OverlayPrefixMapping, error) {
+func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode *p2p.Node, relayFull string) ([]*tpproto.OverlayPrefixMapping, error) {
 	state, err := readCenterState(cfg.centerState)
 	if err != nil {
 		return nil, err
 	}
-	relayTransport, err := ma.NewMultiaddr(cfg.relayListen)
-	if err != nil {
-		return nil, fmt.Errorf("relay-listen: %w", err)
-	}
-	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
 	resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
 		Kind: &tpproto.OverlayRequest_GatewayRegister{GatewayRegister: &tpproto.OverlayGatewayRegisterRequest{
 			PeerId:             []byte(gatewayNode.Host.ID()),
@@ -1623,6 +1648,23 @@ func newRelayService(node *p2p.Node) (*relayv2.Relay, error) {
 	res.ReservationTTL = time.Hour
 	res.Limit = nil // overlay traffic is long-lived; do not use fallback limits.
 	return relayv2.New(node.Host, relayv2.WithResources(res))
+}
+
+// parseRelayAddr parses an external relay address that must include the relay
+// peer ID, e.g. /ip4/192.168.99.1/udp/47011/quic-v1/p2p/12D3Koo...
+func parseRelayAddr(s string) (peer.AddrInfo, error) {
+	addr, err := ma.NewMultiaddr(s)
+	if err != nil {
+		return peer.AddrInfo{}, fmt.Errorf("relay-addr: %w", err)
+	}
+	ai, err := peer.AddrInfoFromP2pAddr(addr)
+	if err != nil {
+		return peer.AddrInfo{}, fmt.Errorf("relay-addr must include /p2p/<peer-id>: %w", err)
+	}
+	if len(ai.Addrs) == 0 {
+		return peer.AddrInfo{}, errors.New("relay-addr has no transport address")
+	}
+	return *ai, nil
 }
 
 func circuitAddr(relay peer.AddrInfo, dest peer.ID) (string, error) {
