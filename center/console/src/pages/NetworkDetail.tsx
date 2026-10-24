@@ -6,12 +6,10 @@ import { api, enc } from '../api'
 import { canWriteNetwork } from '../auth-utils'
 import AccessTag from '../components/AccessTag'
 import PageHeader from '../components/PageHeader'
-import AddRuleModal from '../components/AddRuleModal'
 import EnrollCommandModal from '../components/EnrollCommandModal'
-import NetworkConfigForm from '../components/NetworkConfigForm'
 import NetworkMembers from '../components/NetworkMembers'
-import NodeConfigDrawer from '../components/NodeConfigDrawer'
-import type { GwNode, KnownPeer, Network, NetworkAccess, ProxyRule } from '../types'
+import OverlayACL from '../components/OverlayACL'
+import type { GwNode, KnownPeer, Network, NetworkAccess } from '../types'
 import { relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
@@ -23,25 +21,6 @@ function TagList({ arr }: { arr?: string[] | null }) {
           {a}
         </Tag>
       ))}
-    </>
-  )
-}
-
-function ConfigRevisionCell({ n }: { n: GwNode }) {
-  const { t } = useTranslation()
-  const applied = n.applied_config_revision ?? 0
-  const current = n.config_revision ?? 0
-  let tag
-  if (n.restart_pending) tag = <Tag color="orange">{t('common.pendingRestart')}</Tag>
-  else if (applied === 0) tag = <Tag>{t('common.notReported')}</Tag>
-  else if (applied < current) tag = <Tag color="gold">{t('common.pendingApply')}</Tag>
-  else tag = <Tag color="green">{t('common.latest')}</Tag>
-  return (
-    <>
-      <span className="kicker">
-        {applied === 0 ? '—' : applied}/{current}
-      </span>{' '}
-      {tag}
     </>
   )
 }
@@ -60,26 +39,21 @@ export default function NetworkDetail() {
   const writable = canWriteNetwork(network)
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
-  const [rules, setRules] = useState<ProxyRule[]>([])
   const [pending, setPending] = useState<KnownPeer[]>([])
   const [err, setErr] = useState('')
-  const [addOpen, setAddOpen] = useState(false)
   const [enrollOpen, setEnrollOpen] = useState(false)
-  const [drawerNode, setDrawerNode] = useState<GwNode | null>(null)
   const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [detail, nd, ac, pd] = await Promise.all([
+      const [detail, nd, pd] = await Promise.all([
         api<{ network: Network; access: NetworkAccess }>(`/v1/networks/${enc(id)}`),
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
-        api<{ rules: ProxyRule[] }>(`/v1/networks/${enc(id)}/proxy-acl`),
         api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
       ])
       setNetwork({ ...detail.network, access: detail.access ?? detail.network.access })
       setNodes(nd.nodes ?? [])
-      setRules(ac.rules ?? [])
       setPending(pd.pending ?? [])
       setErr('')
     } catch (e) {
@@ -93,21 +67,10 @@ export default function NetworkDetail() {
     void load()
   }, [load])
 
-  const delRule = async (rid: number) => {
-    try {
-      await api(`/v1/networks/${enc(id)}/proxy-acl/${rid}`, { method: 'DELETE' })
-      message.success(t('acl.deleted', { id: rid }))
-      void load()
-    } catch (e) {
-      message.error((e as Error).message)
-    }
-  }
-
   const revoke = async (peerID: string) => {
     try {
       await api(`/v1/networks/${enc(id)}/nodes/${enc(peerID)}/revoke`, { method: 'POST' })
       message.success(t('networkDetail.nodes.revoked'))
-      if (drawerNode?.peer_id === peerID) setDrawerNode(null)
       void load()
     } catch (e) {
       message.error((e as Error).message)
@@ -159,17 +122,6 @@ export default function NetworkDetail() {
             ),
           },
           {
-            title: t('networkDetail.nodes.egress'),
-            dataIndex: 'egress_cidrs',
-            render: (v: string[] | null) => <TagList arr={v} />,
-          },
-          {
-            title: t('networkDetail.nodes.proxy'),
-            dataIndex: 'proxy_enabled',
-            render: (v: boolean) =>
-              v ? <Tag color="green">SOCKS5</Tag> : <Tag>{t('networkDetail.nodes.proxyOff')}</Tag>,
-          },
-          {
             title: t('networkDetail.nodes.addrs'),
             dataIndex: 'addrs',
             render: (v: string[] | null) => <TagList arr={v} />,
@@ -179,11 +131,6 @@ export default function NetworkDetail() {
             dataIndex: 'relay_addrs',
             render: (v: string[] | null) =>
               v && v.length ? <Tag>{t('networkDetail.nodes.relayReserved')}</Tag> : <span className="kicker">{t('common.none')}</span>,
-          },
-          {
-            title: t('networkDetail.nodes.configRevision'),
-            key: 'cfg',
-            render: (_, r) => <ConfigRevisionCell n={r} />,
           },
           {
             title: t('networkDetail.nodes.versionHeartbeat'),
@@ -202,9 +149,6 @@ export default function NetworkDetail() {
                   align: 'right' as const,
                   render: (_: unknown, r: GwNode) => (
                     <>
-                      <Button type="link" size="small" onClick={() => setDrawerNode(r)}>
-                        {t('common.config')}
-                      </Button>
                       <Popconfirm
                         title={t('networkDetail.nodes.revokeConfirm', { peer: shortId(r.peer_id, 12) })}
                         okText={t('common.revoke')}
@@ -225,76 +169,7 @@ export default function NetworkDetail() {
     </>
   )
 
-  const aclTable = (
-    <>
-      <Table<ProxyRule>
-        scroll={{ x: 760 }}
-        rowKey="id"
-        size="small"
-        pagination={false}
-        loading={loading}
-        dataSource={rules}
-        locale={{
-          emptyText: (
-            <div className="kicker">
-              {t('acl.emptyPrefix')}
-              <b>{t('acl.emptyStrong')}</b>
-              {t('acl.emptySuffix')}
-            </div>
-          ),
-        }}
-        columns={[
-          { title: t('acl.columns.id'), dataIndex: 'id', render: (v: number) => <span className="mono">{v}</span> },
-          {
-            title: t('acl.columns.destCidr'),
-            dataIndex: 'dest_cidr',
-            render: (v: string) => <Tag className="mono">{v}</Tag>,
-          },
-          { title: t('acl.columns.protocol'), dataIndex: 'protocol' },
-          {
-            title: t('acl.columns.ports'),
-            dataIndex: 'ports',
-            render: (v: string) => (v ? <span className="mono">{v}</span> : <span className="kicker">{t('common.any')}</span>),
-          },
-          {
-            title: t('acl.columns.status'),
-            dataIndex: 'enabled',
-            render: (v: boolean) =>
-              v ? <Tag color="green">{t('acl.enabled')}</Tag> : <Tag>{t('acl.disabled')}</Tag>,
-          },
-          ...(writable
-            ? [
-                {
-                  title: '',
-                  key: 'ops',
-                  align: 'right' as const,
-                  render: (_: unknown, r: ProxyRule) => (
-                    <Popconfirm
-                      title={t('acl.deleteConfirm', { id: r.id })}
-                      okText={t('common.delete')}
-                      cancelText={t('common.cancel')}
-                      onConfirm={() => void delRule(r.id)}
-                    >
-                      <Button type="link" size="small" danger>
-                        {t('common.delete')}
-                      </Button>
-                    </Popconfirm>
-                  ),
-                },
-              ]
-            : []),
-        ]}
-      />
-      {writable && (
-        <div style={{ display: 'flex', gap: 8, paddingTop: 12, alignItems: 'center' }}>
-          <Button type="primary" onClick={() => setAddOpen(true)}>
-            {t('acl.add')}
-          </Button>
-          <span className="kicker">{t('acl.hint')}</span>
-        </div>
-      )}
-    </>
-  )
+  const aclTable = <OverlayACL network={id} writable={writable} />
 
   const pendingTable = (
     <>
@@ -388,11 +263,6 @@ export default function NetworkDetail() {
             { key: 'acl', label: t('networkDetail.tabs.acl'), children: aclTable },
             { key: 'pending', label: t('networkDetail.tabs.pending'), children: pendingTable },
             {
-              key: 'config',
-              label: t('networkDetail.tabs.config'),
-              children: <NetworkConfigForm network={id} readOnly={!writable} />,
-            },
-            {
               key: 'members',
               label: t('networkDetail.tabs.members'),
               children: (
@@ -415,24 +285,11 @@ export default function NetworkDetail() {
 
       {writable && (
         <>
-          <AddRuleModal
-            network={id}
-            open={addOpen}
-            onClose={() => setAddOpen(false)}
-            onDone={() => void load()}
-          />
           <EnrollCommandModal
             open={enrollOpen}
             network={id}
             onClose={() => setEnrollOpen(false)}
             onCreated={() => void load()}
-          />
-          <NodeConfigDrawer
-            network={id}
-            node={drawerNode}
-            open={drawerNode !== null}
-            onClose={() => setDrawerNode(null)}
-            onSaved={() => void load()}
           />
         </>
       )}

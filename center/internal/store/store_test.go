@@ -1,17 +1,28 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
+
+// compactJSON 用于比较 overlay 快照：Postgres JSONB 会规范化为带空格的文本，
+// 内存实现保留原始字节；两者语义一致即可。
+func compactJSON(t *testing.T, raw []byte) string {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := json.Compact(&buf, raw); err != nil {
+		t.Fatalf("compact JSON %q: %v", raw, err)
+	}
+	return buf.String()
+}
 
 // mustCreateUser 创建用户并返回 ID（角色为空时 store 默认 user）。
 func mustCreateUser(t *testing.T, s Store, username, role string) uint64 {
@@ -55,13 +66,13 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	overlayState[0] = 'x'
 	revision, loaded, err := s.LoadOverlayState(ctx)
-	if err != nil || revision != 7 || string(loaded) != `{"version":1}` {
+	if err != nil || revision != 7 || compactJSON(t, loaded) != `{"version":1}` {
 		t.Fatalf("LoadOverlayState = %d %s %v", revision, loaded, err)
 	}
 	if err := s.SaveOverlayState(ctx, 8, []byte(`{"version":1,"revision":8}`)); err != nil {
 		t.Fatalf("upsert overlay state: %v", err)
 	}
-	if revision, loaded, err = s.LoadOverlayState(ctx); err != nil || revision != 8 || string(loaded) != `{"version":1,"revision":8}` {
+	if revision, loaded, err = s.LoadOverlayState(ctx); err != nil || revision != 8 || compactJSON(t, loaded) != `{"version":1,"revision":8}` {
 		t.Fatalf("updated overlay state = %d %s %v", revision, loaded, err)
 	}
 
@@ -182,9 +193,6 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || netA.UID == 0 || netA.Name != "厂区A" || netA.OwnerUserID != aliceID || !netA.CreatedAt.Equal(now) {
 		t.Fatalf("GetNetworkByID = %+v, %v", netA, err)
 	}
-	if netA.DefaultConfig.RenewIntervalSec != 20 || netA.DefaultConfig.ProxyMaxStreams == 0 || netA.ConfigRevision != 0 {
-		t.Fatalf("建网应种子系统默认配置: %+v", netA)
-	}
 	if got, err := s.GetNetworkByUID(ctx, netA.UID); err != nil || got.UID != netA.UID || got.ID != "net-a" {
 		t.Fatalf("GetNetworkByUID = %+v, %v", got, err)
 	}
@@ -257,16 +265,13 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("AddNetworkMember(re-add): %v", err)
 	}
 
-	// —— 节点 / 代理能力 ——
+	// —— 节点 ——
 	n := Node{
-		PeerID:        "peerA",
-		NetworkUID:    netA.UID,
-		Addrs:         []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
-		EgressCIDRs:   []string{"192.168.1.0/24"},
-		ProxyEnabled:  true,
-		ProxyProtocol: "test-proxy",
-		Version:       "test",
-		LastSeen:      now,
+		PeerID:     "peerA",
+		NetworkUID: netA.UID,
+		Addrs:      []string{"/ip4/127.0.0.1/udp/14001/quic-v1"},
+		Version:    "test",
+		LastSeen:   now,
 	}
 	rev1, err := s.PutNode(ctx, n)
 	if err != nil {
@@ -279,31 +284,29 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil {
 		t.Fatalf("GetNode: %v", err)
 	}
-	if got.Version != "test" || got.NetworkUID != netA.UID || len(got.Addrs) != 1 ||
-		len(got.EgressCIDRs) != 1 || got.EgressCIDRs[0] != "192.168.1.0/24" ||
-		!got.ProxyEnabled || got.ProxyProtocol != "test-proxy" {
+	if got.Version != "test" || got.NetworkUID != netA.UID || len(got.Addrs) != 1 {
 		t.Fatalf("GetNode roundtrip mismatch: %+v", got)
 	}
 	if !got.LastSeen.Equal(now) {
 		t.Fatalf("LastSeen = %v, want %v", got.LastSeen, now)
 	}
 	later := now.Add(time.Minute)
-	if err := s.TouchNode(ctx, "peerA", later, 7, true); err != nil {
-		t.Fatalf("TouchNode: %v", err)
+	if err := s.TouchNodeSeen(ctx, "peerA", later); err != nil {
+		t.Fatalf("TouchNodeSeen: %v", err)
 	}
 	rev2, err := s.Revision(ctx)
 	if err != nil {
 		t.Fatalf("Revision: %v", err)
 	}
 	if rev2 != rev1 {
-		t.Fatalf("TouchNode must not bump revision: %d -> %d", rev1, rev2)
+		t.Fatalf("TouchNodeSeen must not bump revision: %d -> %d", rev1, rev2)
 	}
 	got, _ = s.GetNode(ctx, "peerA")
-	if !got.LastSeen.Equal(later) || got.AppliedConfigRevision != 7 || !got.RestartPending {
-		t.Fatalf("TouchNode 应用状态 = %+v", got)
+	if !got.LastSeen.Equal(later) {
+		t.Fatalf("TouchNodeSeen last seen = %+v", got)
 	}
-	if err := s.TouchNode(ctx, "ghost", later, 0, false); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("TouchNode(absent) err = %v, want ErrNotFound", err)
+	if err := s.TouchNodeSeen(ctx, "ghost", later); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("TouchNodeSeen(absent) err = %v, want ErrNotFound", err)
 	}
 	n.Addrs = append(n.Addrs, "/ip4/203.0.113.7/udp/14001/quic-v1")
 	rev3, err := s.PutNode(ctx, n)
@@ -316,12 +319,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if nodes, err := s.ListNodes(ctx); err != nil || len(nodes) != 1 || len(nodes[0].Addrs) != 2 {
 		t.Fatalf("ListNodes = %+v, %v", nodes, err)
 	}
-	// 不同网络可以声明相同出口 CIDR（代理出口不参与全局唯一性）。
-	if _, err := s.PutNode(ctx, Node{
-		PeerID: "peerB", NetworkUID: netB.UID, LastSeen: now,
-		EgressCIDRs: []string{"192.168.1.0/24"}, ProxyEnabled: true, ProxyProtocol: "test-proxy",
-	}); err != nil {
-		t.Fatalf("PutNode(same egress in other network): %v", err)
+	if _, err := s.PutNode(ctx, Node{PeerID: "peerB", NetworkUID: netB.UID, LastSeen: now}); err != nil {
+		t.Fatalf("PutNode(other network): %v", err)
 	}
 	if nodes, err := s.ListNodes(ctx); err != nil || len(nodes) != 2 {
 		t.Fatalf("ListNodes = %+v, %v", nodes, err)
@@ -385,53 +384,6 @@ func testStoreBehavior(t *testing.T, s Store) {
 	expiredRelays, err = s.ExpireRelays(ctx, later.Add(time.Minute))
 	if err != nil || len(expiredRelays) != 1 || expiredRelays[0] != "relayB" {
 		t.Fatalf("ExpireRelays(all) = %v, %v", expiredRelays, err)
-	}
-
-	// —— 目标型代理 ACL ——
-	revBeforeACL, _ := s.Revision(ctx)
-	r1, revACL, err := s.PutProxyACL(ctx, proxyacl.Rule{
-		NetworkUID: netA.UID, DestCIDR: "192.168.2.10/24", Protocol: proxyacl.ProtocolTCP,
-		Ports: "80,443", Enabled: true,
-	})
-	if err != nil || r1.ID == 0 {
-		t.Fatalf("PutProxyACL(insert) = %+v, %v", r1, err)
-	}
-	if r1.DestCIDR != "192.168.2.0/24" {
-		t.Fatalf("dest CIDR not normalized: %q", r1.DestCIDR)
-	}
-	if revACL != revBeforeACL+1 {
-		t.Fatalf("revision after PutProxyACL = %d, want %d", revACL, revBeforeACL+1)
-	}
-	r2, _, err := s.PutProxyACL(ctx, proxyacl.Rule{
-		NetworkUID: netB.UID, DestCIDR: "10.0.0.0/8", Protocol: proxyacl.ProtocolUDP, Enabled: true,
-	})
-	if err != nil || r2.ID == r1.ID {
-		t.Fatalf("PutProxyACL(second) = %+v, %v", r2, err)
-	}
-	r1.Protocol = proxyacl.ProtocolUDP
-	r1.Ports = "53"
-	r1.Enabled = false
-	updated, _, err := s.PutProxyACL(ctx, r1)
-	if err != nil || updated.Protocol != proxyacl.ProtocolUDP || updated.Enabled {
-		t.Fatalf("PutProxyACL(update) = %+v, %v", updated, err)
-	}
-	if _, _, err := s.PutProxyACL(ctx, proxyacl.Rule{ID: 9999, DestCIDR: "10.0.0.0/8", Protocol: proxyacl.ProtocolTCP}); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("PutProxyACL(update missing) err = %v, want ErrNotFound", err)
-	}
-	rules, err := s.ListProxyACL(ctx)
-	if err != nil || len(rules) != 2 {
-		t.Fatalf("ListProxyACL = %+v, %v", rules, err)
-	}
-	if rules[0].Protocol != proxyacl.ProtocolUDP || rules[0].Ports != "53" || rules[0].NetworkUID != netA.UID || rules[0].Enabled {
-		t.Fatalf("updated rule mismatch: %+v", rules[0])
-	}
-	revBeforeDel, _ := s.Revision(ctx)
-	revDel, err := s.DeleteProxyACL(ctx, r2.ID)
-	if err != nil || revDel != revBeforeDel+1 {
-		t.Fatalf("DeleteProxyACL = %d, %v", revDel, err)
-	}
-	if _, err := s.DeleteProxyACL(ctx, r2.ID); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DeleteProxyACL(missing) err = %v, want ErrNotFound", err)
 	}
 
 	// —— 客户端设备 ——
@@ -558,52 +510,6 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteNode(again) err = %v, want ErrNotFound", err)
 	}
 
-	// —— 网络默认配置 / 节点覆盖 / 中继配置 ——
-	if _, err := s.UpdateNetworkConfig(ctx, 9999, SystemDefaultConfig()); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("UpdateNetworkConfig(ghost) err = %v, want ErrNotFound", err)
-	}
-	cfg := SystemDefaultConfig()
-	cfg.RenewIntervalSec = 7
-	cfg.EgressCIDRs = []string{"10.9.0.0/16"}
-	revCfg, err := s.UpdateNetworkConfig(ctx, netA.UID, cfg)
-	if err != nil || revCfg != 1 {
-		t.Fatalf("UpdateNetworkConfig = %d, %v", revCfg, err)
-	}
-	revCfg2, err := s.UpdateNetworkConfig(ctx, netA.UID, cfg)
-	if err != nil || revCfg2 != 2 {
-		t.Fatalf("UpdateNetworkConfig#2 = %d, %v", revCfg2, err)
-	}
-	gotNet, err := s.GetNetworkByUID(ctx, netA.UID)
-	if err != nil || gotNet.DefaultConfig.RenewIntervalSec != 7 || gotNet.ConfigRevision != 2 || len(gotNet.DefaultConfig.EgressCIDRs) != 1 {
-		t.Fatalf("GetNetwork cfg = %+v, %v", gotNet, err)
-	}
-	if _, _, err := s.GetNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetNodeConfig(absent) err = %v, want ErrNotFound", err)
-	}
-	irt := uint32(33)
-	ov := NodeConfigOverride{EgressCIDRs: []string{"172.16.0.0/24"}, RenewIntervalSec: &irt}
-	revN, err := s.PutNodeConfig(ctx, "peer-cfg", netA.UID, ov)
-	if err != nil || revN != 1 {
-		t.Fatalf("PutNodeConfig = %d, %v", revN, err)
-	}
-	revN2, err := s.PutNodeConfig(ctx, "peer-cfg", netA.UID, ov)
-	if err != nil || revN2 != 2 {
-		t.Fatalf("PutNodeConfig#2 = %d, %v", revN2, err)
-	}
-	gotOv, gotRev, err := s.GetNodeConfig(ctx, "peer-cfg")
-	if err != nil || gotRev != 2 || gotOv.RenewIntervalSec == nil || *gotOv.RenewIntervalSec != 33 || len(gotOv.EgressCIDRs) != 1 {
-		t.Fatalf("GetNodeConfig = %+v %d, %v", gotOv, gotRev, err)
-	}
-	if err := s.DeleteNodeConfig(ctx, "peer-cfg"); err != nil {
-		t.Fatalf("DeleteNodeConfig: %v", err)
-	}
-	if _, _, err := s.GetNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetNodeConfig(after delete) err = %v, want ErrNotFound", err)
-	}
-	if err := s.DeleteNodeConfig(ctx, "peer-cfg"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DeleteNodeConfig(again) err = %v, want ErrNotFound", err)
-	}
-
 	rc, err := s.GetRelayConfig(ctx)
 	if err != nil || rc.MaxReservations != 4096 || rc.Region != "default" ||
 		rc.CircuitDurationSec != 0 || rc.CircuitDataBytes != 0 {
@@ -617,15 +523,12 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("GetRelayConfig = %+v, %v", rc, err)
 	}
 
-	// —— 删除网络级联：节点/令牌/known_peers/节点配置/ACL/成员随网络删除 ——
+	// —— 删除网络级联：节点/令牌/known_peers/成员随网络删除 ——
 	netGC := mustCreateNetwork(t, s, "net-gc", aliceID)
 	if err := s.AddNetworkMember(ctx, netGC.UID, bobID, aliceID); err != nil {
 		t.Fatalf("AddNetworkMember(gc): %v", err)
 	}
-	if _, err := s.PutNode(ctx, Node{
-		PeerID: "peer-cascade", NetworkUID: netGC.UID, LastSeen: now,
-		EgressCIDRs: []string{"192.168.9.0/24"},
-	}); err != nil {
+	if _, err := s.PutNode(ctx, Node{PeerID: "peer-cascade", NetworkUID: netGC.UID, LastSeen: now}); err != nil {
 		t.Fatalf("PutNode(cascade): %v", err)
 	}
 	hashD := sha256.Sum256([]byte("tp-enr-cascade"))
@@ -634,12 +537,6 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peer-cascade", NetworkUID: netGC.UID, FirstEnrolledAt: now}); err != nil {
 		t.Fatalf("PutKnownPeer(cascade): %v", err)
-	}
-	if _, err := s.PutNodeConfig(ctx, "peer-cascade", netGC.UID, NodeConfigOverride{}); err != nil {
-		t.Fatalf("PutNodeConfig(cascade): %v", err)
-	}
-	if _, _, err := s.PutProxyACL(ctx, proxyacl.Rule{NetworkUID: netGC.UID, DestCIDR: "10.0.0.0/8", Protocol: proxyacl.ProtocolTCP, Enabled: true}); err != nil {
-		t.Fatalf("PutProxyACL(cascade): %v", err)
 	}
 	revBeforeNetDel, _ := s.Revision(ctx)
 	if err := s.DeleteNetwork(ctx, netGC.UID); err != nil {
@@ -657,14 +554,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.GetKnownPeer(ctx, "peer-cascade"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("known peer after network delete: %v", err)
 	}
-	if _, _, err := s.GetNodeConfig(ctx, "peer-cascade"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("node config after network delete: %v", err)
-	}
 	if toks, _ := s.ListTokens(ctx); len(toks) != 1 || toks[0].ID != "tok-2" {
 		t.Fatalf("tokens after network delete = %+v", toks)
-	}
-	if rules, _ := s.ListProxyACL(ctx); len(rules) != 1 || rules[0].NetworkUID != netA.UID {
-		t.Fatalf("proxy acl after network delete = %+v", rules)
 	}
 	if _, err := s.GetNetworkMember(ctx, netGC.UID, bobID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("member after network delete: %v", err)

@@ -1,7 +1,7 @@
 // Package devicecred 签发和验证 PC 设备凭据。
 //
 // 凭据由中心 Ed25519 身份签名，绑定 device_id/user_id/peer_id/网络集合，
-// 短期有效。设备私钥另行对 refresh/discover/proxy 转录签名，证明凭据持有者
+// 短期有效。设备私钥另行对 refresh/discover/overlay 转录签名，证明凭据持有者
 // 就是凭据中的 libp2p peer。
 package devicecred
 
@@ -33,7 +33,6 @@ type Action string
 const (
 	ActionRefresh  Action = "refresh"
 	ActionDiscover Action = "discover"
-	ActionProxy    Action = "proxy"
 
 	// Overlay 控制流的动作按方法区分，避免 join/sync/heartbeat/audit
 	// 之间重放。

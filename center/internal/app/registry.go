@@ -309,7 +309,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Controller:          overlayController,
 		AuthenticateClient:  overlayClientAuth(clientSrv, st),
 		AuthenticateGateway: overlayGatewayAuth(st),
-		Logger:              log,
+		GatewaySeen: func(ctx context.Context, peerID peer.ID) error {
+			return st.TouchNodeSeen(ctx, peerID.String(), time.Now())
+		},
+		Logger: log,
 	})
 	if err != nil {
 		return fmt.Errorf("overlay api: %w", err)

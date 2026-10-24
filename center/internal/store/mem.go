@@ -5,8 +5,6 @@ import (
 	"sort"
 	"sync"
 	"time"
-
-	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 // Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 存在性、
@@ -18,8 +16,6 @@ type Mem struct {
 	nextNetworkUID uint64
 	nodes          map[string]Node
 	relays         map[string]Relay
-	proxyACL       []proxyacl.Rule
-	nextACL        uint64
 	devices        map[uint64]ClientDevice
 	nextDevice     uint64
 	deviceEpoch    uint64
@@ -32,8 +28,7 @@ type Mem struct {
 	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
 	known    map[string]KnownPeer
 
-	nodeConfigs map[string]memNodeConfig // peerID → 节点覆盖
-	relayConfig *RelayConfig             // nil = 无行/系统默认
+	relayConfig *RelayConfig // nil = 无行/系统默认
 
 	users          map[uint64]User
 	nextUser       uint64
@@ -68,24 +63,16 @@ type memToken struct {
 	hash string
 }
 
-type memNodeConfig struct {
-	override   NodeConfigOverride
-	networkUID uint64
-	revision   uint64
-}
-
 func NewMem() *Mem {
 	return &Mem{
 		networks:       make(map[uint64]Network),
 		nodes:          make(map[string]Node),
 		relays:         make(map[string]Relay),
-		nextACL:        1,
 		devices:        make(map[uint64]ClientDevice),
 		nextDevice:     1,
 		tokens:         make(map[string]*memToken),
 		tokenIdx:       make(map[string]*memToken),
 		known:          make(map[string]KnownPeer),
-		nodeConfigs:    make(map[string]memNodeConfig),
 		users:          make(map[uint64]User),
 		networkMembers: make(map[uint64]map[uint64]NetworkMember),
 	}
@@ -115,9 +102,6 @@ func (m *Mem) insertNetworkLocked(n Network) error {
 	n.UID = m.nextNetworkUID
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
-	}
-	if n.DefaultConfig.RenewIntervalSec == 0 {
-		n.DefaultConfig = SystemDefaultConfig()
 	}
 	m.networks[n.UID] = n
 	return nil
@@ -182,7 +166,7 @@ func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	return nil
 }
 
-// deleteNetworkLocked 删除网络及其节点/令牌/known_peers/节点配置/ACL/成员
+// deleteNetworkLocked 删除网络及其节点/令牌/known_peers/成员
 // （调用方持写锁）。
 func (m *Mem) deleteNetworkLocked(uid uint64) {
 	delete(m.networks, uid)
@@ -202,35 +186,8 @@ func (m *Mem) deleteNetworkLocked(uid uint64) {
 			delete(m.known, id)
 		}
 	}
-	for id, c := range m.nodeConfigs {
-		if c.networkUID == uid {
-			delete(m.nodeConfigs, id)
-		}
-	}
-	kept := m.proxyACL[:0]
-	for _, r := range m.proxyACL {
-		if r.NetworkUID != uid {
-			kept = append(kept, r)
-		}
-	}
-	m.proxyACL = kept
 	delete(m.networkMembers, uid)
 	m.revision++
-}
-
-func (m *Mem) UpdateNetworkConfig(_ context.Context, networkUID uint64, cfg NodeConfig) (uint64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	n, ok := m.networks[networkUID]
-	if !ok {
-		return 0, ErrNotFound
-	}
-	cfg.EgressCIDRs = append([]string(nil), cfg.EgressCIDRs...)
-	n.DefaultConfig = cfg
-	n.ConfigRevision++
-	m.networks[networkUID] = n
-	m.revision++ // 配置变更走既有 revision 同步通道
-	return n.ConfigRevision, nil
 }
 
 // —— 网络只读成员 ——
@@ -324,7 +281,7 @@ func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
 	return m.revision, nil
 }
 
-func (m *Mem) TouchNode(_ context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error {
+func (m *Mem) TouchNodeSeen(_ context.Context, peerID string, lastSeen time.Time) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	n, ok := m.nodes[peerID]
@@ -332,8 +289,6 @@ func (m *Mem) TouchNode(_ context.Context, peerID string, lastSeen time.Time, ap
 		return ErrNotFound
 	}
 	n.LastSeen = lastSeen
-	n.AppliedConfigRevision = appliedConfigRev
-	n.RestartPending = restartPending
 	m.nodes[peerID] = n
 	return nil
 }
@@ -426,52 +381,6 @@ func (m *Mem) ListRelays(_ context.Context) ([]Relay, error) {
 		out = append(out, r)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].PeerID < out[j].PeerID })
-	return out, nil
-}
-
-func (m *Mem) PutProxyACL(_ context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error) {
-	rule.Normalize()
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if rule.ID == 0 {
-		rule.ID = m.nextACL
-		m.nextACL++
-		m.proxyACL = append(m.proxyACL, rule)
-	} else {
-		found := false
-		for i := range m.proxyACL {
-			if m.proxyACL[i].ID == rule.ID {
-				m.proxyACL[i] = rule
-				found = true
-				break
-			}
-		}
-		if !found {
-			return proxyacl.Rule{}, 0, ErrNotFound
-		}
-	}
-	m.revision++
-	return rule, m.revision, nil
-}
-
-func (m *Mem) DeleteProxyACL(_ context.Context, id uint64) (uint64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	for i := range m.proxyACL {
-		if m.proxyACL[i].ID == id {
-			m.proxyACL = append(m.proxyACL[:i], m.proxyACL[i+1:]...)
-			m.revision++
-			return m.revision, nil
-		}
-	}
-	return 0, ErrNotFound
-}
-
-func (m *Mem) ListProxyACL(_ context.Context) ([]proxyacl.Rule, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := append([]proxyacl.Rule(nil), m.proxyACL...)
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
 }
 
@@ -593,7 +502,6 @@ func cloneDevice(d ClientDevice) ClientDevice {
 func cloneNode(n Node) Node {
 	n.Addrs = append([]string(nil), n.Addrs...)
 	n.RelayAddrs = append([]string(nil), n.RelayAddrs...)
-	n.EgressCIDRs = append([]string(nil), n.EgressCIDRs...)
 	return n
 }
 
@@ -720,37 +628,6 @@ func (m *Mem) ListKnownPeers(_ context.Context) ([]KnownPeer, error) {
 	return out, nil
 }
 
-// —— 节点配置 ——
-
-func (m *Mem) GetNodeConfig(_ context.Context, peerID string) (NodeConfigOverride, uint64, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	c, ok := m.nodeConfigs[peerID]
-	if !ok {
-		return NodeConfigOverride{}, 0, ErrNotFound
-	}
-	return cloneOverride(c.override), c.revision, nil
-}
-
-func (m *Mem) PutNodeConfig(_ context.Context, peerID string, networkUID uint64, override NodeConfigOverride) (uint64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	rev := m.nodeConfigs[peerID].revision + 1
-	m.nodeConfigs[peerID] = memNodeConfig{override: cloneOverride(override), networkUID: networkUID, revision: rev}
-	m.revision++ // 配置变更走既有 revision 同步通道
-	return rev, nil
-}
-
-func (m *Mem) DeleteNodeConfig(_ context.Context, peerID string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, ok := m.nodeConfigs[peerID]; !ok {
-		return ErrNotFound
-	}
-	delete(m.nodeConfigs, peerID)
-	return nil
-}
-
 // —— 中继配置 ——
 
 func (m *Mem) GetRelayConfig(_ context.Context) (RelayConfig, error) {
@@ -768,17 +645,6 @@ func (m *Mem) UpdateRelayConfig(_ context.Context, cfg RelayConfig) error {
 	c := cfg
 	m.relayConfig = &c
 	return nil
-}
-
-// cloneOverride 复制覆盖结构（切片与字符串指针深拷贝；数值指针不可变共享）。
-func cloneOverride(o NodeConfigOverride) NodeConfigOverride {
-	out := o
-	out.EgressCIDRs = append([]string(nil), o.EgressCIDRs...)
-	if o.Region != nil {
-		r := *o.Region
-		out.Region = &r
-	}
-	return out
 }
 
 // —— 用户 ——

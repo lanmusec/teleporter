@@ -184,7 +184,7 @@ func TestAuthRoundTrip(t *testing.T) {
 func TestSignAuthPeerMismatch(t *testing.T) {
 	cred, _, _, _ := issueTestCred(t)
 	otherPriv, _, _ := newIdentity(t)
-	if _, err := SignAuth(otherPriv, cred, ActionProxy, "gateway", testNow.Unix()); !errors.Is(err, ErrPeerMismatch) {
+	if _, err := SignAuth(otherPriv, cred, ActionRefresh, "gateway", testNow.Unix()); !errors.Is(err, ErrPeerMismatch) {
 		t.Fatalf("sign with other key = %v, want ErrPeerMismatch", err)
 	}
 }
@@ -192,14 +192,14 @@ func TestSignAuthPeerMismatch(t *testing.T) {
 func TestVerifyAuthRejectsTampering(t *testing.T) {
 	cred, devicePriv, centerPub, _ := issueTestCred(t)
 	ts := testNow.Unix()
-	sig, err := SignAuth(devicePriv, cred, ActionProxy, "gateway", ts)
+	sig, err := SignAuth(devicePriv, cred, ActionRefresh, "gateway", ts)
 	if err != nil {
 		t.Fatal(err)
 	}
 
 	tampered := proto.Clone(cred).(*protocol.DeviceCredential)
 	tampered.PolicyRevision++
-	if err := VerifyAuth(centerPub, tampered, ActionProxy, "gateway", ts, sig, testNow); !errors.Is(err, ErrSignature) {
+	if err := VerifyAuth(centerPub, tampered, ActionRefresh, "gateway", ts, sig, testNow); !errors.Is(err, ErrSignature) {
 		t.Fatalf("tampered = %v, want ErrSignature", err)
 	}
 
@@ -208,7 +208,7 @@ func TestVerifyAuthRejectsTampering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := VerifyAuth(centerPub, cred, ActionProxy, "gateway", ts, badSig, testNow); !errors.Is(err, ErrSignature) {
+	if err := VerifyAuth(centerPub, cred, ActionRefresh, "gateway", ts, badSig, testNow); !errors.Is(err, ErrSignature) {
 		t.Fatalf("bad proof = %v, want ErrSignature", err)
 	}
 }

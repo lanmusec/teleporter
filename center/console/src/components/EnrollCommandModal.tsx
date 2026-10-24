@@ -80,8 +80,6 @@ export default function EnrollCommandModal({ open, onClose, network, onCreated }
   const peerID = health?.peer_id ?? ''
   const commandReady = Boolean(endpoint && peerID)
   const registry = commandReady ? `${endpoint}/p2p/${peerID}` : ''
-  const cmdToken = commandReady && plaintext ? `sudo ./install.sh --registry ${registry} --token ${plaintext}` : ''
-  const cmdStdin = commandReady ? `sudo ./install.sh --registry ${registry} --token-stdin` : ''
 
   const copy = (text: string) => {
     if (!text) return
@@ -183,48 +181,27 @@ export default function EnrollCommandModal({ open, onClose, network, onCreated }
           )}
 
           <div className="kicker" style={{ marginBottom: 4 }}>
-            {t('enroll.commandA')}
+            {t('enroll.registryLabel')}
           </div>
           <Row gutter={8} style={{ marginBottom: 12 }}>
             <Col flex="auto">
               <Input
                 readOnly
                 disabled={!commandReady}
-                value={cmdToken}
+                value={registry}
                 className="mono"
                 placeholder={t('enroll.missingEndpoints')}
                 onFocus={(e) => e.target.select()}
               />
             </Col>
             <Col>
-              <Button icon={<CopyOutlined />} disabled={!commandReady} onClick={() => copy(cmdToken)}>
+              <Button icon={<CopyOutlined />} disabled={!commandReady} onClick={() => copy(registry)}>
                 {t('enroll.copy')}
               </Button>
             </Col>
           </Row>
+          <Alert type="info" showIcon message={t('enroll.noGatewayPackage')} />
 
-          <div className="kicker" style={{ marginBottom: 4 }}>
-            {t('enroll.commandB')}
-          </div>
-          <Row gutter={8} style={{ marginBottom: 12 }}>
-            <Col flex="auto">
-              <Input
-                readOnly
-                disabled={!commandReady}
-                value={cmdStdin}
-                className="mono"
-                placeholder={t('enroll.missingEndpoints')}
-                onFocus={(e) => e.target.select()}
-              />
-            </Col>
-            <Col>
-              <Button icon={<CopyOutlined />} disabled={!commandReady} onClick={() => copy(cmdStdin)}>
-                {t('enroll.copy')}
-              </Button>
-            </Col>
-          </Row>
-
-          <Alert type="info" showIcon message={t('enroll.commandWarning')} />
         </>
       ) : (
         <>

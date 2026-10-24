@@ -4,10 +4,5 @@ deploy/data
 deploy/certs
 center/console/node_modules
 center/console/dist
-porter/ui/node_modules
-porter/ui/dist
-porter/ui/dist-electron
-porter/bin
-porter/dist
-porter/ui/release
-porter/ui/resources
+.DS_Store
+overlay-gateway-poc

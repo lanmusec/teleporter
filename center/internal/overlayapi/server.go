@@ -29,18 +29,22 @@ type ServerOptions struct {
 	Controller          *Controller
 	AuthenticateClient  ClientAuthFunc
 	AuthenticateGateway GatewayAuthFunc
-	Logger              *slog.Logger
-	Timeout             time.Duration
+	// GatewaySeen is an optional liveness callback invoked after a successful
+	// gateway register/sync. It keeps the registry Node from expiring.
+	GatewaySeen func(ctx context.Context, peerID peer.ID) error
+	Logger      *slog.Logger
+	Timeout     time.Duration
 }
 
 // Server speaks /teleporter/overlay/1.0.0: one request/response per stream.
 type Server struct {
-	host       host.Host
-	controller *Controller
-	authClient ClientAuthFunc
-	authGW     GatewayAuthFunc
-	log        *slog.Logger
-	timeout    time.Duration
+	host        host.Host
+	controller  *Controller
+	authClient  ClientAuthFunc
+	authGW      GatewayAuthFunc
+	gatewaySeen func(ctx context.Context, peerID peer.ID) error
+	log         *slog.Logger
+	timeout     time.Duration
 }
 
 func NewServer(opts ServerOptions) (*Server, error) {
@@ -65,12 +69,13 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		logger = slog.Default()
 	}
 	return &Server{
-		host:       opts.Host,
-		controller: opts.Controller,
-		authClient: opts.AuthenticateClient,
-		authGW:     opts.AuthenticateGateway,
-		log:        logger,
-		timeout:    timeout,
+		host:        opts.Host,
+		controller:  opts.Controller,
+		authClient:  opts.AuthenticateClient,
+		authGW:      opts.AuthenticateGateway,
+		gatewaySeen: opts.GatewaySeen,
+		log:         logger,
+		timeout:     timeout,
 	}, nil
 }
 
@@ -161,6 +166,7 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 			"network", kind.GatewayRegister.GetNetworkUid(),
 			"relay_addrs", len(kind.GatewayRegister.GetRelayAddrs()),
 			"real_prefixes", kind.GatewayRegister.GetRealPrefixes())
+		s.touchGateway(ctx, remote)
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_GatewayRegister{GatewayRegister: resp}}
 
 	case *protocol.OverlayRequest_GatewaySync:
@@ -181,10 +187,20 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 		if cErr != nil {
 			return errorFailure(cErr)
 		}
+		s.touchGateway(ctx, remote)
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_GatewaySync{GatewaySync: resp}}
 
 	default:
 		return errorFailure(newError(protocol.OverlayError_CODE_INVALID_REQUEST, "unsupported overlay request"))
+	}
+}
+
+func (s *Server) touchGateway(ctx context.Context, remote peer.ID) {
+	if s.gatewaySeen == nil {
+		return
+	}
+	if err := s.gatewaySeen(ctx, remote); err != nil {
+		s.log.Warn("overlay gateway keepalive failed", "peer", remote.String(), "err", err)
 	}
 }
 

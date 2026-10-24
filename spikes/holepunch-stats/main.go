@@ -1,7 +1,8 @@
 // Command holepunch-stats 统计 DCUtR 打洞的直连成功率与耗时。
 //
 // 回环环境下无 NAT 阻隔，打洞会立即成功，输出的是功能基线（验证信令链路）。
-// 真实 NAT 条件的直连率数据请在 netns 环境运行 test/netns/holepunch-acceptance.sh。
+// 真实 NAT 条件的直连率数据需在 netns 环境运行；对应脚本只存在于归档 ref
+// `proxy-stack-05dfd46` 的 test/netns/holepunch-acceptance.sh。
 //
 // 用法：go run ./spikes/holepunch-stats -n 10
 package main

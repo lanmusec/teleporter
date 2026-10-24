@@ -64,19 +64,6 @@ func newEnv(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gatewayPeer := mustPeer(t)
-	if _, err := st.PutNode(ctx, store.Node{
-		PeerID:        gatewayPeer.String(),
-		NetworkUID:    network.UID,
-		Addrs:         []string{"/ip4/192.168.1.10/tcp/4001"},
-		EgressCIDRs:   []string{"192.168.1.0/24"},
-		ProxyEnabled:  true,
-		ProxyProtocol: protocol.ProxyID,
-		Version:       "test",
-		LastSeen:      time.Now(),
-	}); err != nil {
-		t.Fatal(err)
-	}
 
 	devicePriv, _, err := crypto.GenerateEd25519Key(rand.Reader)
 	if err != nil {
@@ -163,9 +150,6 @@ func TestEnrollRefreshDiscover(t *testing.T) {
 	if len(enrolled.Networks) != 1 || enrolled.Networks[0].Uid != e.network.UID {
 		t.Fatalf("networks = %+v", enrolled.Networks)
 	}
-	if len(enrolled.Gateways) != 1 || len(enrolled.Gateways[0].EgressCidrs) != 1 {
-		t.Fatalf("gateways = %+v", enrolled.Gateways)
-	}
 	if len(enrolled.CenterPublicKey) == 0 || enrolled.RenewIntervalSec == 0 {
 		t.Fatalf("enrollment metadata = %+v", enrolled)
 	}
@@ -190,7 +174,7 @@ func TestEnrollRefreshDiscover(t *testing.T) {
 	if err := discover.GetError(); err != nil {
 		t.Fatalf("discover error: %v", err)
 	}
-	if len(discover.GetDiscover().Networks) != 1 || len(discover.GetDiscover().Gateways) != 1 {
+	if len(discover.GetDiscover().Networks) != 1 {
 		t.Fatalf("discover = %+v", discover.GetDiscover())
 	}
 }

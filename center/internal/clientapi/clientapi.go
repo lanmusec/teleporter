@@ -207,7 +207,7 @@ func (s *Server) handleEnroll(ctx context.Context, remote peer.ID, req *protocol
 	_ = s.limiter.ResetFailures(ctx, "ip:"+remote.String(), userFailureKey(user.ID))
 	_ = s.store.TouchUserLogin(ctx, user.ID, now)
 
-	nets, gateways, networkUIDs, policyRev, err := s.directory(ctx, user.ID)
+	nets, networkUIDs, policyRev, err := s.directory(ctx, user.ID)
 	if err != nil {
 		s.log.Error("build client directory", "user_id", user.ID, "err", err)
 		return errResp(protocol.ClientError_CODE_INTERNAL, "store failure")
@@ -225,7 +225,6 @@ func (s *Server) handleEnroll(ctx context.Context, remote peer.ID, req *protocol
 	return &protocol.ClientResponse{Kind: &protocol.ClientResponse_Enroll{Enroll: &protocol.EnrollResponse{
 		Credential:       cred,
 		Networks:         nets,
-		Gateways:         gateways,
 		CenterPublicKey:  s.centerPubB,
 		RenewIntervalSec: uint32(s.renewEvery / time.Second),
 	}}}
@@ -238,7 +237,7 @@ func (s *Server) handleRefresh(ctx context.Context, remote peer.ID, req *protoco
 	}
 	now := time.Now()
 
-	nets, gateways, networkUIDs, policyRev, err := s.directory(ctx, user.ID)
+	nets, networkUIDs, policyRev, err := s.directory(ctx, user.ID)
 	if err != nil {
 		s.log.Error("build client directory", "user_id", user.ID, "err", err)
 		return errResp(protocol.ClientError_CODE_INTERNAL, "store failure")
@@ -257,7 +256,6 @@ func (s *Server) handleRefresh(ctx context.Context, remote peer.ID, req *protoco
 	return &protocol.ClientResponse{Kind: &protocol.ClientResponse_Refresh{Refresh: &protocol.RefreshResponse{
 		Credential:       next,
 		Networks:         nets,
-		Gateways:         gateways,
 		RenewIntervalSec: uint32(s.renewEvery / time.Second),
 	}}}
 }
@@ -267,7 +265,7 @@ func (s *Server) handleDiscover(ctx context.Context, remote peer.ID, req *protoc
 	if resp != nil {
 		return resp
 	}
-	nets, gateways, _, _, err := s.directory(ctx, user.ID)
+	nets, _, _, err := s.directory(ctx, user.ID)
 	if err != nil {
 		s.log.Error("build client directory", "user_id", user.ID, "err", err)
 		return errResp(protocol.ClientError_CODE_INTERNAL, "store failure")
@@ -275,7 +273,6 @@ func (s *Server) handleDiscover(ctx context.Context, remote peer.ID, req *protoc
 	_ = s.store.TouchClientDevice(ctx, device.ID, time.Now())
 	return &protocol.ClientResponse{Kind: &protocol.ClientResponse_Discover{Discover: &protocol.DiscoverResponse{
 		Networks: nets,
-		Gateways: gateways,
 	}}}
 }
 
@@ -341,18 +338,14 @@ func (s *Server) authenticate(ctx context.Context, remote peer.ID, auth *protoco
 	return user, cred, device, nil
 }
 
-func (s *Server) directory(ctx context.Context, userID uint64) ([]*protocol.NetworkInfo, []*protocol.GatewayInfo, []uint64, uint64, error) {
+func (s *Server) directory(ctx context.Context, userID uint64) ([]*protocol.NetworkInfo, []uint64, uint64, error) {
 	nets, err := s.store.ListNetworksForUser(ctx, userID)
 	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("list networks: %w", err)
-	}
-	nodes, err := s.store.ListNodes(ctx)
-	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("list nodes: %w", err)
+		return nil, nil, 0, fmt.Errorf("list networks: %w", err)
 	}
 	policyRev, err := s.store.Revision(ctx)
 	if err != nil {
-		return nil, nil, nil, 0, fmt.Errorf("read revision: %w", err)
+		return nil, nil, 0, fmt.Errorf("read revision: %w", err)
 	}
 	visible := make(map[uint64]bool, len(nets))
 	infos := make([]*protocol.NetworkInfo, 0, len(nets))
@@ -367,26 +360,7 @@ func (s *Server) directory(ctx context.Context, userID uint64) ([]*protocol.Netw
 			PolicyRevision: policyRev,
 		})
 	}
-	var gateways []*protocol.GatewayInfo
-	for _, n := range nodes {
-		if !visible[n.NetworkUID] || !n.ProxyEnabled {
-			continue
-		}
-		pid, err := peer.Decode(n.PeerID)
-		if err != nil {
-			continue
-		}
-		gateways = append(gateways, &protocol.GatewayInfo{
-			NetworkUid:   n.NetworkUID,
-			PeerId:       []byte(pid),
-			Addrs:        n.Addrs,
-			RelayAddrs:   n.RelayAddrs,
-			EgressCidrs:  n.EgressCIDRs,
-			Version:      n.Version,
-			ProxyEnabled: n.ProxyEnabled,
-		})
-	}
-	return infos, gateways, uids, policyRev, nil
+	return infos, uids, policyRev, nil
 }
 
 func (s *Server) recordFailure(ctx context.Context, ipKey string, userID uint64) {

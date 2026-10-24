@@ -1559,13 +1559,12 @@ func enrollGatewayWithCenter(ctx context.Context, cfg config, node *p2p.Node, re
 	for _, addr := range state.Addrs {
 		endpoints = append(endpoints, addr+"/p2p/"+state.PeerID)
 	}
-	client, err := regclient.New(node.Host, endpoints, 30*time.Second, log)
+	client, err := regclient.New(node.Host, endpoints, log)
 	if err != nil {
 		return 0, fmt.Errorf("registry client: %w", err)
 	}
 	resp, err := client.Register(ctx, regclient.Params{
 		EnrollToken: cfg.enrollToken,
-		EgressCIDRs: []string{cfg.realPrefix},
 		RelayAddrs:  relayFulls,
 		Version:     "overlay-poc",
 	})

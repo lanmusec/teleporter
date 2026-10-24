@@ -34,7 +34,6 @@ const ERROR_KEYS: Record<string, string> = {
   cannot_demote_last_admin: 'errors.lastAdmin',
   network_exists: 'errors.networkExists',
   token_exists: 'errors.tokenExists',
-  rule_not_found: 'errors.ruleNotFound',
   peer_not_found: 'errors.peerNotFound',
   peer_not_found_in_network: 'errors.peerNotFound',
   owner_remove: 'errors.ownerRemove',

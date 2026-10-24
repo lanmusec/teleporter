@@ -31,34 +31,17 @@ jobs:
         with:
           node-version: 24
           cache: npm
-          cache-dependency-path: |
-            center/console/package-lock.json
-            porter/ui/package-lock.json
+          cache-dependency-path: center/console/package-lock.json
       - name: Console test/build
         working-directory: center/console
         run: npm ci && npm test && npm run build
-      - name: UI IPC test/build
-        working-directory: porter/ui
-        run: npm ci && npm test && npm run typecheck && npm run build
       - name: Vet
         run: make vet
       - name: Layout boundaries
         run: make check-layout
       - name: Test
         run: make test
-      - name: Build linux/amd64 + linux/arm64
+      - name: Build tcenter/trelay
         run: make build-all
-
-  proxy:
-    runs-on: ubuntu-latest
-    needs: build
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
-        with:
-          go-version-file: go.mod
-          cache: true
-      - name: Build binaries
-        run: make build
-      - name: Proxy acceptance (no TUN)
-        run: ./test/proxy-acceptance.sh
+      - name: Build overlay PoC
+        run: make overlay-poc

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -49,6 +50,103 @@ func TestPostgresStore(t *testing.T) {
 
 	resetPostgresStore(t, p)
 	testStoreBehavior(t, p)
+}
+
+// TestPostgresProxyEraNodesCompatible 保证 overlay-only store 能直接连接代理
+// 时代的 schema：旧列保留但不参与读写，旧行可读、可续期、可被通用 Node 覆盖。
+func TestPostgresProxyEraNodesCompatible(t *testing.T) {
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, pgDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	resetPostgresStore(t, p)
+	ownerID, err := p.CreateUser(ctx, User{Username: "legacy-node-owner"})
+	if err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	if err := p.CreateNetwork(ctx, Network{ID: "legacy-node-net", Name: "Legacy", OwnerUserID: ownerID}); err != nil {
+		t.Fatalf("CreateNetwork: %v", err)
+	}
+	net, err := p.GetNetworkByID(ctx, "legacy-node-net")
+	if err != nil {
+		t.Fatalf("GetNetworkByID: %v", err)
+	}
+
+	legacySeen := time.Now().UTC().Add(-time.Minute).Truncate(time.Microsecond)
+	addrs, _ := json.Marshal([]string{"/ip4/192.168.31.90/udp/45001/quic-v1"})
+	relayAddrs, _ := json.Marshal([]string{"/ip4/192.168.31.90/udp/47011/quic-v1"})
+	egress, _ := json.Marshal([]string{"192.168.31.0/24"})
+	if _, err := p.db.ExecContext(ctx, `
+		INSERT INTO teleporter_nodes
+			(peer_id, network_uid, addrs, relay_addrs, egress_cidrs,
+			 proxy_enabled, proxy_protocol, version, last_seen)
+		VALUES ($1, $2, $3, $4, $5, TRUE, 'socks5', 'proxy-1.0', $6)`,
+		"peer-legacy", net.UID, addrs, relayAddrs, egress, legacySeen); err != nil {
+		t.Fatalf("insert proxy-era node: %v", err)
+	}
+
+	node, err := p.GetNode(ctx, "peer-legacy")
+	if err != nil {
+		t.Fatalf("GetNode(proxy-era row): %v", err)
+	}
+	if node.NetworkUID != net.UID || len(node.Addrs) != 1 || len(node.RelayAddrs) != 1 ||
+		node.Version != "proxy-1.0" || !node.LastSeen.Equal(legacySeen) {
+		t.Fatalf("proxy-era node read = %+v", node)
+	}
+	nodes, err := p.ListNodes(ctx)
+	if err != nil || len(nodes) != 1 || nodes[0].PeerID != "peer-legacy" {
+		t.Fatalf("ListNodes(proxy-era row) = %+v, %v", nodes, err)
+	}
+
+	touched := time.Now().UTC().Truncate(time.Microsecond)
+	if err := p.TouchNodeSeen(ctx, "peer-legacy", touched); err != nil {
+		t.Fatalf("TouchNodeSeen: %v", err)
+	}
+	if node, err = p.GetNode(ctx, "peer-legacy"); err != nil || !node.LastSeen.Equal(touched) {
+		t.Fatalf("node after touch = %+v, %v", node, err)
+	}
+
+	// Only generic columns are written on upsert; dormant proxy columns keep
+	// their proxy-era values so a future migration can still inspect them.
+	upserted := Node{
+		PeerID:     "peer-legacy",
+		NetworkUID: net.UID,
+		Addrs:      []string{"/ip4/127.0.0.1/udp/45001/quic-v1"},
+		RelayAddrs: []string{"/ip4/127.0.0.1/udp/47011/quic-v1"},
+		Version:    "overlay-poc",
+		LastSeen:   time.Now().UTC().Truncate(time.Microsecond),
+	}
+	if _, err := p.PutNode(ctx, upserted); err != nil {
+		t.Fatalf("PutNode over proxy-era row: %v", err)
+	}
+	var proxyEnabled bool
+	var proxyProtocol, egressFirst string
+	if err := p.db.QueryRowContext(ctx, `
+		SELECT proxy_enabled, proxy_protocol, egress_cidrs->>0
+		FROM teleporter_nodes WHERE peer_id = 'peer-legacy'`).
+		Scan(&proxyEnabled, &proxyProtocol, &egressFirst); err != nil {
+		t.Fatalf("query dormant proxy columns: %v", err)
+	}
+	if !proxyEnabled || proxyProtocol != "socks5" || egressFirst != "192.168.31.0/24" {
+		t.Fatalf("dormant proxy columns changed: enabled=%v protocol=%q egress=%q",
+			proxyEnabled, proxyProtocol, egressFirst)
+	}
+
+	if _, err := p.PutNode(ctx, Node{
+		PeerID:     "peer-overlay",
+		NetworkUID: net.UID,
+		Version:    "overlay-poc",
+		LastSeen:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("PutNode(new overlay node): %v", err)
+	}
+	nodes, err = p.ListNodes(ctx)
+	if err != nil || len(nodes) != 2 {
+		t.Fatalf("ListNodes after overlay write = %+v, %v", nodes, err)
+	}
 }
 
 // TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。

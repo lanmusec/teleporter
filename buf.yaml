@@ -6,7 +6,7 @@ lint:
     - STANDARD
   except:
     - PACKAGE_DIRECTORY_MATCH
-    # 单目录多协议包（registry/client/proxy 各自独立演进）。
+    # 单目录多协议包（registry/client/overlay 各自独立演进）。
     - DIRECTORY_SAME_PACKAGE
 breaking:
   use:

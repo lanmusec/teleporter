@@ -1,7 +1,7 @@
+.DS_Store
 /bin/
 deploy/data/
 /dist/
-/porter/bin/
-/porter/dist/
 TESTENV.md
 deploy/certs/
+/overlay-gateway-poc

@@ -44,6 +44,7 @@ VETH_PREFIX=${VETH_PREFIX:-192.168.99}
 RELAY_PORT=${RELAY_PORT:-47011}
 RELAY2_PORT=${RELAY2_PORT:-47013}
 RELAY_HEALTH_INTERVAL=${RELAY_HEALTH_INTERVAL:-500ms}
+REGISTRY_TTL=${REGISTRY_TTL:-60}
 CENTER_PORT=${CENTER_PORT:-14501}
 HTTP_PORT=${HTTP_PORT:-18090}
 GW_P2P_PORT=${GW_P2P_PORT:-45001}
@@ -78,6 +79,10 @@ if [ -z "$TP_CENTER_PASS" ]; then
   echo "TP_CENTER_PASS must be set (admin password; test only)" >&2
   exit 2
 fi
+if ! [[ "$REGISTRY_TTL" =~ ^[0-9]+$ ]] || [ "$REGISTRY_TTL" -le 0 ]; then
+  echo "REGISTRY_TTL must be a positive integer number of seconds" >&2
+  exit 2
+fi
 if [ "$(id -u)" -ne 0 ]; then
   echo "must run as root" >&2
   exit 2
@@ -92,6 +97,7 @@ CONFIG=$TMP/tcenter.yaml
 CENTER_LOG=$TMP/tcenter.log
 CENTER_STATE=$TMP/center.json
 RELAYS_JSON=$TMP/relays.json
+NODES_JSON=$TMP/nodes.json
 HEALTH=$TMP/health.json
 COOKIE=$TMP/cookies.txt
 LOGIN=$TMP/login.json
@@ -152,6 +158,9 @@ RELAY_REMOVED_STATE=0
 RELAY_READDED=0
 RELAY_READDED_STATE=0
 RELAY_READD_PING_RC=1
+GW_READY_EPOCH=0
+GW_PEER=
+NODE_KEEPALIVE=0
 WINDOW_PUT_CODE=0
 WINDOW_ACTIVATED=0
 WINDOW_DENY_RC=0
@@ -187,7 +196,7 @@ trap cleanup EXIT
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$NETWORK_JSON" "$TOKEN_JSON" "$ACL_JSON" "$ACL_AFTER" "$REVOKE_JSON" \
-  "$WINDOW_JSON" "$WINDOW_RESTORE_JSON" "$WINDOW_DENY" "$WINDOW_ALLOW" "$RELAYS_JSON" \
+  "$WINDOW_JSON" "$WINDOW_RESTORE_JSON" "$WINDOW_DENY" "$WINDOW_ALLOW" "$RELAYS_JSON" "$NODES_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
   "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
@@ -197,7 +206,7 @@ tcenter:
   listen: [/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1]
   identity_key: $TMP/tcenter.key
   http_listen: 127.0.0.1:$HTTP_PORT
-  lease_ttl: 60s
+  lease_ttl: ${REGISTRY_TTL}s
   overlay:
     pool: 10.240.0.0/12
     client_pool: 10.240.0.0/16
@@ -367,6 +376,11 @@ GWPID=$!
 for _ in $(seq 1 200); do [ -f "$GW_STATE" ] && break; sleep 0.1; done
 if [ ! -f "$GW_STATE" ]; then
   echo "gateway did not become ready"; cat "$GLOG"; echo "== center =="; cat "$CENTER_LOG"; exit 1
+fi
+GW_READY_EPOCH=$(date +%s)
+GW_PEER=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["gateway"])' "$GW_STATE")
+if [ -z "$GW_PEER" ]; then
+  echo "gateway state has no peer id"; cat "$GW_STATE"; exit 1
 fi
 
 ip netns exec "$NS" "$BIN" -mode client \
@@ -735,6 +749,29 @@ HEARTBEAT_OK=0
 grep -q 'client heartbeat ok' "$CLOG" && HEARTBEAT_OK=1
 REJOIN_COUNT=$(grep -c 'client re-joined' "$CLOG")
 
+# Registry Node liveness: the gateway registers its Node once and then only
+# calls gateway_sync. Those syncs must keep last_seen fresh, otherwise the
+# registry sweeper removes the Node after lease_ttl even though the gateway is
+# healthy. Wait for the TTL to elapse, then verify the Node is still listed and
+# was never swept.
+NODE_AGE=$(( $(date +%s) - GW_READY_EPOCH ))
+NODE_WAIT=$(( REGISTRY_TTL + 5 - NODE_AGE ))
+if [ "$NODE_WAIT" -gt 0 ]; then sleep "$NODE_WAIT"; fi
+NODES_CODE=$(curl -sS -o "$NODES_JSON" -w '%{http_code}' -b "$COOKIE" \
+  -H "Origin: $ADMIN_BASE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/nodes")
+if [ "$NODES_CODE" = "200" ] && python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+sys.exit(0 if any(n.get("peer_id") == sys.argv[2] for n in d.get("nodes") or []) else 1)' \
+  "$NODES_JSON" "$GW_PEER" 2>/dev/null; then
+  NODE_KEEPALIVE=1
+fi
+GW_NODE_EXPIRED=0
+grep 'nodes expired' "$CENTER_LOG" | grep -q "$GW_PEER" && GW_NODE_EXPIRED=1
+if [ "$NODE_KEEPALIVE" -ne 1 ] || [ "$GW_NODE_EXPIRED" -ne 0 ]; then
+  echo "gateway registry Node did not survive lease_ttl=${REGISTRY_TTL}s: code=$NODES_CODE listed=$NODE_KEEPALIVE expired_log=$GW_NODE_EXPIRED peer=$GW_PEER"
+  cat "$NODES_JSON"; grep 'nodes expired' "$CENTER_LOG"; exit 1
+fi
+
 nft -a list table ip tpovl > "$NFT" 2>&1
 sleep 0.3
 
@@ -768,6 +805,7 @@ echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED acl_restored=$ACL_RE
 cat "$RESTART_PING" 2>/dev/null
 echo "== revoke (code=$REVOKE_CODE released=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP revoked_log=$DEVICE_REVOKED_LOG heartbeat_ok=$HEARTBEAT_OK rejoin=$REJOIN_COUNT ping_rc=$REVOKED_RC) =="
 cat "$REVOKED_PING"
+echo "== registry node keepalive (ttl=${REGISTRY_TTL}s listed=$NODE_KEEPALIVE peer=$GW_PEER) =="
 echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0

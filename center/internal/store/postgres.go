@@ -14,8 +14,6 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
-
-	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 //go:embed migrations/*.sql
@@ -106,20 +104,12 @@ const adminInvariantLockKey int64 = 0x6f6c61646d696e // "oladmin"
 
 // —— 网络 ——
 
-const networkColumns = `uid, id, name, owner_user_id, created_at, default_config, config_revision`
+const networkColumns = `uid, id, name, owner_user_id, created_at`
 
 func scanNetwork(row scanner) (Network, error) {
-	var (
-		n      Network
-		cfgRaw []byte
-	)
-	if err := row.Scan(&n.UID, &n.ID, &n.Name, &n.OwnerUserID, &n.CreatedAt, &cfgRaw, &n.ConfigRevision); err != nil {
+	var n Network
+	if err := row.Scan(&n.UID, &n.ID, &n.Name, &n.OwnerUserID, &n.CreatedAt); err != nil {
 		return Network{}, err
-	}
-	if len(cfgRaw) > 0 {
-		if err := json.Unmarshal(cfgRaw, &n.DefaultConfig); err != nil {
-			return Network{}, fmt.Errorf("decode default_config: %w", err)
-		}
 	}
 	return n, nil
 }
@@ -128,15 +118,8 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 	if n.OwnerUserID == 0 || n.ID == "" {
 		return ErrInvalidArgument
 	}
-	if n.DefaultConfig.RenewIntervalSec == 0 {
-		n.DefaultConfig = SystemDefaultConfig()
-	}
 	if n.CreatedAt.IsZero() {
 		n.CreatedAt = time.Now()
-	}
-	cfgJSON, err := json.Marshal(n.DefaultConfig)
-	if err != nil {
-		return err
 	}
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -154,10 +137,10 @@ func (p *Postgres) CreateNetwork(ctx context.Context, n Network) error {
 		return err
 	}
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO teleporter_networks (id, name, owner_user_id, created_at, default_config, config_revision)
-		VALUES ($1, $2, $3, $4, $5, $6)
+		INSERT INTO teleporter_networks (id, name, owner_user_id, created_at)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (id) DO NOTHING`,
-		n.ID, n.Name, n.OwnerUserID, n.CreatedAt, cfgJSON, n.ConfigRevision)
+		n.ID, n.Name, n.OwnerUserID, n.CreatedAt)
 	if err != nil {
 		return fmt.Errorf("create network: %w", err)
 	}
@@ -255,36 +238,6 @@ func (p *Postgres) DeleteNetwork(ctx context.Context, uid uint64) error {
 		return fmt.Errorf("bump revision: %w", err)
 	}
 	return tx.Commit()
-}
-
-func (p *Postgres) UpdateNetworkConfig(ctx context.Context, networkUID uint64, cfg NodeConfig) (uint64, error) {
-	cfgJSON, err := json.Marshal(cfg)
-	if err != nil {
-		return 0, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	var rev uint64
-	err = tx.QueryRowContext(ctx, `
-		UPDATE teleporter_networks SET default_config = $2, config_revision = config_revision + 1
-		WHERE uid = $1 RETURNING config_revision`, networkUID, cfgJSON).Scan(&rev)
-	if errors.Is(err, sql.ErrNoRows) {
-		return 0, ErrNotFound
-	}
-	if err != nil {
-		return 0, fmt.Errorf("update network config: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
-		return 0, fmt.Errorf("bump revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return rev, nil
 }
 
 // —— 网络只读成员 ——
@@ -431,10 +384,6 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	egress, err := json.Marshal(n.EgressCIDRs)
-	if err != nil {
-		return 0, err
-	}
 
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -443,23 +392,15 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	defer tx.Rollback()
 
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO teleporter_nodes
-			(peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
-			 version, last_seen, applied_config_revision, restart_pending)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		INSERT INTO teleporter_nodes (peer_id, network_uid, addrs, relay_addrs, version, last_seen)
+		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (peer_id) DO UPDATE SET
 			network_uid = EXCLUDED.network_uid,
 			addrs = EXCLUDED.addrs,
 			relay_addrs = EXCLUDED.relay_addrs,
-			egress_cidrs = EXCLUDED.egress_cidrs,
-			proxy_enabled = EXCLUDED.proxy_enabled,
-			proxy_protocol = EXCLUDED.proxy_protocol,
 			version = EXCLUDED.version,
-			last_seen = EXCLUDED.last_seen,
-			applied_config_revision = EXCLUDED.applied_config_revision,
-			restart_pending = EXCLUDED.restart_pending`,
-		n.PeerID, n.NetworkUID, addrs, relayAddrs, egress, n.ProxyEnabled, n.ProxyProtocol,
-		n.Version, n.LastSeen, n.AppliedConfigRevision, n.RestartPending)
+			last_seen = EXCLUDED.last_seen`,
+		n.PeerID, n.NetworkUID, addrs, relayAddrs, n.Version, n.LastSeen)
 	if err != nil {
 		return 0, fmt.Errorf("upsert node: %w", err)
 	}
@@ -475,12 +416,12 @@ func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	return rev, nil
 }
 
-func (p *Postgres) TouchNode(ctx context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error {
+func (p *Postgres) TouchNodeSeen(ctx context.Context, peerID string, lastSeen time.Time) error {
 	res, err := p.db.ExecContext(ctx,
-		`UPDATE teleporter_nodes SET last_seen = $2, applied_config_revision = $3, restart_pending = $4 WHERE peer_id = $1`,
-		peerID, lastSeen, appliedConfigRev, restartPending)
+		`UPDATE teleporter_nodes SET last_seen = $2 WHERE peer_id = $1`,
+		peerID, lastSeen)
 	if err != nil {
-		return fmt.Errorf("touch node: %w", err)
+		return fmt.Errorf("touch node seen: %w", err)
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
@@ -535,23 +476,21 @@ func (p *Postgres) ExpireNodes(ctx context.Context, before time.Time) ([]string,
 
 func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 	row := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
-		       version, last_seen, applied_config_revision, restart_pending
+		SELECT peer_id, network_uid, addrs, relay_addrs, version, last_seen
 		FROM teleporter_nodes WHERE peer_id = $1`, peerID)
 
 	var (
-		n                Node
-		addrs, relay, eg []byte
+		n            Node
+		addrs, relay []byte
 	)
-	err := row.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &eg, &n.ProxyEnabled, &n.ProxyProtocol,
-		&n.Version, &n.LastSeen, &n.AppliedConfigRevision, &n.RestartPending)
+	err := row.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &n.Version, &n.LastSeen)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Node{}, ErrNotFound
 	}
 	if err != nil {
 		return Node{}, err
 	}
-	if err := decodeNodeJSON(&n, addrs, relay, eg); err != nil {
+	if err := decodeNodeJSON(&n, addrs, relay); err != nil {
 		return Node{}, err
 	}
 	return n, nil
@@ -559,8 +498,7 @@ func (p *Postgres) GetNode(ctx context.Context, peerID string) (Node, error) {
 
 func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, network_uid, addrs, relay_addrs, egress_cidrs, proxy_enabled, proxy_protocol,
-		       version, last_seen, applied_config_revision, restart_pending
+		SELECT peer_id, network_uid, addrs, relay_addrs, version, last_seen
 		FROM teleporter_nodes ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
@@ -570,14 +508,13 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	var out []Node
 	for rows.Next() {
 		var (
-			n                Node
-			addrs, relay, eg []byte
+			n            Node
+			addrs, relay []byte
 		)
-		if err := rows.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &eg, &n.ProxyEnabled, &n.ProxyProtocol,
-			&n.Version, &n.LastSeen, &n.AppliedConfigRevision, &n.RestartPending); err != nil {
+		if err := rows.Scan(&n.PeerID, &n.NetworkUID, &addrs, &relay, &n.Version, &n.LastSeen); err != nil {
 			return nil, err
 		}
-		if err := decodeNodeJSON(&n, addrs, relay, eg); err != nil {
+		if err := decodeNodeJSON(&n, addrs, relay); err != nil {
 			return nil, err
 		}
 		out = append(out, n)
@@ -585,15 +522,12 @@ func (p *Postgres) ListNodes(ctx context.Context) ([]Node, error) {
 	return out, rows.Err()
 }
 
-func decodeNodeJSON(n *Node, addrs, relayAddrs, egress []byte) error {
+func decodeNodeJSON(n *Node, addrs, relayAddrs []byte) error {
 	if err := json.Unmarshal(addrs, &n.Addrs); err != nil {
 		return fmt.Errorf("decode addrs: %w", err)
 	}
 	if err := json.Unmarshal(relayAddrs, &n.RelayAddrs); err != nil {
 		return fmt.Errorf("decode relay_addrs: %w", err)
-	}
-	if err := json.Unmarshal(egress, &n.EgressCIDRs); err != nil {
-		return fmt.Errorf("decode egress_cidrs: %w", err)
 	}
 	return nil
 }
@@ -703,101 +637,6 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 }
 
 // —— 目标型代理 ACL ——
-
-func (p *Postgres) PutProxyACL(ctx context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error) {
-	rule.Normalize()
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return proxyacl.Rule{}, 0, err
-	}
-	defer tx.Rollback()
-
-	if rule.ID == 0 {
-		err = tx.QueryRowContext(ctx, `
-			INSERT INTO teleporter_proxy_acl (network_uid, dest_cidr, protocol, ports, enabled)
-			VALUES ($1, $2, $3, $4, $5) RETURNING id`,
-			rule.NetworkUID, rule.DestCIDR, rule.Protocol, rule.Ports, rule.Enabled).Scan(&rule.ID)
-		if err != nil {
-			return proxyacl.Rule{}, 0, fmt.Errorf("insert proxy acl: %w", err)
-		}
-	} else {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE teleporter_proxy_acl
-			SET network_uid = $2, dest_cidr = $3, protocol = $4, ports = $5, enabled = $6
-			WHERE id = $1`,
-			rule.ID, rule.NetworkUID, rule.DestCIDR, rule.Protocol, rule.Ports, rule.Enabled)
-		if err != nil {
-			return proxyacl.Rule{}, 0, fmt.Errorf("update proxy acl: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return proxyacl.Rule{}, 0, err
-		}
-		if n == 0 {
-			return proxyacl.Rule{}, 0, ErrNotFound
-		}
-	}
-
-	var rev uint64
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
-		return proxyacl.Rule{}, 0, fmt.Errorf("bump revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return proxyacl.Rule{}, 0, err
-	}
-	return rule, rev, nil
-}
-
-func (p *Postgres) DeleteProxyACL(ctx context.Context, id uint64) (uint64, error) {
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	res, err := tx.ExecContext(ctx, `DELETE FROM teleporter_proxy_acl WHERE id = $1`, id)
-	if err != nil {
-		return 0, fmt.Errorf("delete proxy acl: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	if n == 0 {
-		return 0, ErrNotFound
-	}
-
-	var rev uint64
-	if err := tx.QueryRowContext(ctx,
-		`UPDATE teleporter_meta SET revision = revision + 1 RETURNING revision`).Scan(&rev); err != nil {
-		return 0, fmt.Errorf("bump revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return rev, nil
-}
-
-func (p *Postgres) ListProxyACL(ctx context.Context) ([]proxyacl.Rule, error) {
-	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, network_uid, dest_cidr::text, protocol, ports, enabled
-		FROM teleporter_proxy_acl ORDER BY id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []proxyacl.Rule
-	for rows.Next() {
-		var r proxyacl.Rule
-		if err := rows.Scan(&r.ID, &r.NetworkUID, &r.DestCIDR, &r.Protocol, &r.Ports, &r.Enabled); err != nil {
-			return nil, err
-		}
-		out = append(out, r)
-	}
-	return out, rows.Err()
-}
 
 // —— PC 客户端设备 ——
 
@@ -1190,76 +1029,6 @@ func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 		out = append(out, k)
 	}
 	return out, rows.Err()
-}
-
-// —— 节点配置 ——
-
-func (p *Postgres) GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error) {
-	var (
-		cfgRaw []byte
-		rev    uint64
-	)
-	err := p.db.QueryRowContext(ctx,
-		`SELECT config, config_revision FROM teleporter_node_config WHERE peer_id = $1`, peerID).
-		Scan(&cfgRaw, &rev)
-	if errors.Is(err, sql.ErrNoRows) {
-		return NodeConfigOverride{}, 0, ErrNotFound
-	}
-	if err != nil {
-		return NodeConfigOverride{}, 0, err
-	}
-	var ov NodeConfigOverride
-	if err := json.Unmarshal(cfgRaw, &ov); err != nil {
-		return NodeConfigOverride{}, 0, fmt.Errorf("decode node config: %w", err)
-	}
-	return ov, rev, nil
-}
-
-func (p *Postgres) PutNodeConfig(ctx context.Context, peerID string, networkUID uint64, override NodeConfigOverride) (uint64, error) {
-	cfgJSON, err := json.Marshal(override)
-	if err != nil {
-		return 0, err
-	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-
-	var rev uint64
-	err = tx.QueryRowContext(ctx, `
-		INSERT INTO teleporter_node_config (peer_id, network_uid, config, config_revision)
-		VALUES ($1, $2, $3, 1)
-		ON CONFLICT (peer_id) DO UPDATE SET
-			network_uid = EXCLUDED.network_uid,
-			config = EXCLUDED.config,
-			config_revision = teleporter_node_config.config_revision + 1
-		RETURNING config_revision`, peerID, networkUID, cfgJSON).Scan(&rev)
-	if err != nil {
-		return 0, fmt.Errorf("put node config: %w", err)
-	}
-	if _, err := tx.ExecContext(ctx, `UPDATE teleporter_meta SET revision = revision + 1`); err != nil {
-		return 0, fmt.Errorf("bump revision: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return rev, nil
-}
-
-func (p *Postgres) DeleteNodeConfig(ctx context.Context, peerID string) error {
-	res, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_node_config WHERE peer_id = $1`, peerID)
-	if err != nil {
-		return fmt.Errorf("delete node config: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n == 0 {
-		return ErrNotFound
-	}
-	return nil
 }
 
 // —— 中继配置（全局）——

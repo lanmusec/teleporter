@@ -7,7 +7,7 @@ import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import PageHeader from '../components/PageHeader'
 import SignalTopology from '../components/SignalTopology'
-import type { GwNode, Healthz, Network, ProxyRule, Relay } from '../types'
+import type { GwNode, Healthz, Network, OverlayRule, Relay } from '../types'
 import { fmtTime, isOnline } from '../utils'
 
 function ownerText(n: Network): string {
@@ -69,7 +69,7 @@ export default function Overview() {
         list.map(async (n) => {
           const [nd, ac, pd] = await Promise.all([
             api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
-            api<{ rules: ProxyRule[] }>(`/v1/networks/${enc(n.id)}/proxy-acl`),
+            api<{ rules: OverlayRule[] }>(`/v1/networks/${enc(n.id)}/overlay-acl`),
             api<{ pending: { peer_id: string }[] }>(`/v1/networks/${enc(n.id)}/pending`),
           ])
           return {
@@ -95,9 +95,8 @@ export default function Overview() {
   }, [load])
 
   const online = nodes.filter((n) => isOnline(n.last_seen)).length
-  const restartPending = nodes.filter((n) => n.restart_pending).length
   const onlineRelays = relays.filter((r) => isOnline(r.last_seen)).length
-  // 网关 --registry 与 PC 客户端“中心接入点”均使用 enroll 端点 + /p2p/<peer-id>。
+  // overlay 网关/客户端统一使用 enroll 端点 + /p2p/<peer-id> 作为中心接入点。
   const peerID = health?.peer_id ?? ''
   const accessAddrs = peerID
     ? (health?.enroll_endpoints ?? []).map((ep) => `${ep.replace(/\/+$/, '')}/p2p/${peerID}`)
@@ -173,12 +172,6 @@ export default function Overview() {
             value={pendingCount}
             note={t('overview.pendingNote')}
             warn={pendingCount > 0}
-          />
-          <Metric
-            label={t('overview.restartLabel')}
-            value={restartPending}
-            note={t('overview.restartNote')}
-            warn={restartPending > 0}
           />
           <Metric
             label={t('overview.aclLabel')}

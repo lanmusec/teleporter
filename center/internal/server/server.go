@@ -6,12 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
-	"sort"
-	"strings"
 	"time"
 
-	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -48,7 +44,6 @@ type Server struct {
 	store      store.Store
 	ttl        time.Duration
 	sweepEvery time.Duration
-	centerPub  []byte
 	log        *slog.Logger
 	metrics    *rpcMetrics
 }
@@ -60,13 +55,8 @@ func New(opts Options) (*Server, error) {
 	if opts.TTL <= 0 {
 		return nil, errors.New("server: ttl must be positive")
 	}
-	pub, err := opts.Host.ID().ExtractPublicKey()
-	if err != nil {
-		return nil, fmt.Errorf("server: center identity must embed its public key (Ed25519): %w", err)
-	}
-	centerPub, err := crypto.MarshalPublicKey(pub)
-	if err != nil {
-		return nil, fmt.Errorf("server: marshal center public key: %w", err)
+	if _, err := opts.Host.ID().ExtractPublicKey(); err != nil {
+		return nil, fmt.Errorf("server: center identity must embed its public key: %w", err)
 	}
 	every := opts.SweepEvery
 	if every <= 0 {
@@ -77,7 +67,6 @@ func New(opts Options) (*Server, error) {
 		store:      opts.Store,
 		ttl:        opts.TTL,
 		sweepEvery: every,
-		centerPub:  centerPub,
 		log:        opts.Log,
 	}
 	if opts.Metrics != nil {
@@ -167,18 +156,10 @@ func requestMethod(req *protocol.Request) string {
 	switch req.Kind.(type) {
 	case *protocol.Request_Register:
 		return "register"
-	case *protocol.Request_Renew:
-		return "renew"
-	case *protocol.Request_LookupPeer:
-		return "lookup_peer"
 	case *protocol.Request_RegisterRelay:
 		return "register_relay"
 	case *protocol.Request_ListRelays:
 		return "list_relays"
-	case *protocol.Request_Sync:
-		return "sync"
-	case *protocol.Request_ReportProxyAudit:
-		return "report_proxy_audit"
 	default:
 		return "unknown"
 	}
@@ -188,18 +169,10 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Req
 	switch k := req.Kind.(type) {
 	case *protocol.Request_Register:
 		return s.handleRegister(ctx, remote, k.Register)
-	case *protocol.Request_Renew:
-		return s.handleRenew(ctx, remote, k.Renew)
-	case *protocol.Request_LookupPeer:
-		return s.handleLookup(ctx, remote, k.LookupPeer)
 	case *protocol.Request_RegisterRelay:
 		return s.handleRegisterRelay(ctx, remote, k.RegisterRelay)
 	case *protocol.Request_ListRelays:
 		return s.handleListRelays(ctx, remote, k.ListRelays)
-	case *protocol.Request_Sync:
-		return s.handleSync(ctx, remote, k.Sync)
-	case *protocol.Request_ReportProxyAudit:
-		return s.handleReportProxyAudit(ctx, remote, k.ReportProxyAudit)
 	default:
 		return errResp("bad_request", "unknown request kind")
 	}
@@ -215,15 +188,6 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	if peer.ID(req.PeerId) != remote {
 		return errResp("peer_mismatch", "peer_id must match the connection identity")
 	}
-	if !req.ProxyEnabled {
-		return errResp("proxy_required", "gateway must enable proxy mode")
-	}
-	if req.ProxyProtocol != protocol.ProxyID {
-		return errResp("proxy_protocol", fmt.Sprintf("unsupported proxy protocol %q (want %s)", req.ProxyProtocol, protocol.ProxyID))
-	}
-	if len(req.EgressCidrs) == 0 {
-		return errResp("bad_request", "egress_cidrs is required")
-	}
 	if len(req.Addrs) == 0 {
 		return errResp("bad_request", "addrs is required")
 	}
@@ -232,12 +196,6 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 			return errResp("bad_request", fmt.Sprintf("invalid addr %q: %v", a, err))
 		}
 	}
-
-	declared, err := normalizeCIDRs(req.EgressCidrs)
-	if err != nil {
-		return errResp("bad_request", err.Error())
-	}
-
 	networkUID, enrErr := s.resolveEnrollment(ctx, remote, req.EnrollToken)
 	if enrErr != nil {
 		return enrErr
@@ -250,143 +208,29 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 		s.log.Error("load network", "network_uid", networkUID, "err", err)
 		return errResp("internal", "store failure")
 	}
-
-	existing, err := s.store.GetNode(ctx, remote.String())
-	hasExisting := err == nil
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		s.log.Error("load node", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-
-	// 出口网段以中心为准，三级权威：节点覆盖 > 中心既有记录 > 首次声明值。
-	egress := declared
-	override, _, ovErr := s.store.GetNodeConfig(ctx, remote.String())
-	hasOverride := ovErr == nil
-	if ovErr != nil && !errors.Is(ovErr, store.ErrNotFound) {
-		s.log.Error("load node config", "peer", remote.String(), "err", ovErr)
-		return errResp("internal", "store failure")
-	}
-	if hasOverride && len(override.EgressCIDRs) > 0 {
-		egress, err = normalizeCIDRs(override.EgressCIDRs)
-		if err != nil {
-			s.log.Error("node config egress_cidrs invalid", "peer", remote.String(), "err", err)
-			return errResp("internal", "store failure")
-		}
-		if !equalStrings(declared, egress) {
-			s.log.Info("egress_cidrs overridden by node config",
-				"peer", remote.String(), "declared", declared, "center", egress)
-		}
-	} else if hasExisting {
-		if !equalStrings(declared, existing.EgressCIDRs) {
-			s.log.Warn("egress_cidrs drift: keeping center value",
-				"peer", remote.String(), "declared", declared, "center", existing.EgressCIDRs)
-		}
-		egress = append([]string(nil), existing.EgressCIDRs...)
-	}
-
-	rec := store.Node{
-		PeerID:        remote.String(),
-		NetworkUID:    networkUID,
-		Addrs:         req.Addrs,
-		RelayAddrs:    req.RelayAddrs,
-		EgressCIDRs:   egress,
-		ProxyEnabled:  true,
-		ProxyProtocol: req.ProxyProtocol,
-		Version:       req.Version,
-		LastSeen:      time.Now(),
-	}
-	if hasExisting {
-		// 保留节点上报的应用状态（续约时维护，重注册不重置）
-		rec.AppliedConfigRevision = existing.AppliedConfigRevision
-		rec.RestartPending = existing.RestartPending
-	}
-	rev, err := s.store.PutNode(ctx, rec)
+	rev, err := s.store.PutNode(ctx, store.Node{
+		PeerID:     remote.String(),
+		NetworkUID: networkUID,
+		Addrs:      req.Addrs,
+		RelayAddrs: req.RelayAddrs,
+		Version:    req.Version,
+		LastSeen:   time.Now(),
+	})
 	if err != nil {
 		s.log.Error("put node", "peer", remote.String(), "err", err)
 		return errResp("internal", "store failure")
 	}
-
-	resp := &protocol.RegisterResp{
-		Revision:        rev,
-		Network:         network.ID,
-		NetworkUid:      networkUID,
-		CenterPublicKey: s.centerPub,
-		ProxyEnabled:    true,
-	}
-
-	aclRules, err := s.proxyACLFor(ctx, networkUID)
-	if err != nil {
-		s.log.Error("build proxy acl view", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.ProxyAcl = aclRules
-	revocations, err := s.deviceRevocations(ctx)
-	if err != nil {
-		s.log.Error("build device revocations", "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.DeviceRevocations = revocations
-
-	cfgP, err := s.effectiveNodeConfig(ctx, rec)
-	if err != nil {
-		s.log.Error("build effective config", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.Config = cfgP
-
 	s.log.Info("node registered",
 		"peer", remote.String(),
 		"network", network.ID,
 		"network_uid", networkUID,
-		"egress_cidrs", egress,
-		"proxy_protocol", req.ProxyProtocol,
-		"config_revision", cfgP.ConfigRevision,
 		"revision", rev,
 	)
-	return &protocol.Response{Kind: &protocol.Response_Register{Register: resp}}
-}
-
-// effectiveNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（完整下发）。
-// 出口网段三级权威：节点覆盖 > 节点记录 > 空。config_revision = 网络默认
-// revision + 节点覆盖 revision（任一变更即递增，供"是否落后"指示与热更判定）。
-func (s *Server) effectiveNodeConfig(ctx context.Context, node store.Node) (*protocol.NodeConfig, error) {
-	net, err := s.store.GetNetworkByUID(ctx, node.NetworkUID)
-	if err != nil {
-		return nil, fmt.Errorf("load network %d: %w", node.NetworkUID, err)
-	}
-	ov, ovRev, err := s.store.GetNodeConfig(ctx, node.PeerID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, fmt.Errorf("load node config %s: %w", node.PeerID, err)
-	}
-	merged := store.MergeNodeConfig(net.DefaultConfig, ov, node.EgressCIDRs)
-	return nodeConfigToProto(merged, net.ID, net.ConfigRevision+ovRev), nil
-}
-
-func nodeConfigToProto(c store.NodeConfig, network string, revision uint64) *protocol.NodeConfig {
-	return &protocol.NodeConfig{
-		ConfigRevision:   revision,
-		Network:          network,
-		EgressCidrs:      c.EgressCIDRs,
-		RenewIntervalSec: c.RenewIntervalSec,
-		Proxy: &protocol.ProxyConfig{
-			MaxStreams:     c.ProxyMaxStreams,
-			IdleTimeoutSec: c.ProxyIdleTimeoutSec,
-			UdpEnabled:     c.ProxyUDPEnabled,
-		},
-		Region:             c.Region,
-		MaxReservations:    c.MaxReservations,
-		CircuitDurationSec: c.CircuitDurationSec,
-		CircuitDataBytes:   c.CircuitDataBytes,
-	}
-}
-
-func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {
-	return &protocol.NodeConfig{
-		Region:             rc.Region,
-		MaxReservations:    rc.MaxReservations,
-		CircuitDurationSec: rc.CircuitDurationSec,
-		CircuitDataBytes:   rc.CircuitDataBytes,
-	}
+	return &protocol.Response{Kind: &protocol.Response_Register{Register: &protocol.RegisterResp{
+		Revision:   rev,
+		Network:    network.ID,
+		NetworkUid: networkUID,
+	}}}
 }
 
 // resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭 enroll token
@@ -440,58 +284,22 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	return consumed.NetworkUID, nil
 }
 
-func (s *Server) handleRenew(ctx context.Context, remote peer.ID, req *protocol.RenewReq) *protocol.Response {
-	if peer.ID(req.PeerId) != remote {
-		return errResp("peer_mismatch", "peer_id must match the connection identity")
+func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {
+	return &protocol.NodeConfig{
+		Region:             rc.Region,
+		MaxReservations:    rc.MaxReservations,
+		CircuitDurationSec: rc.CircuitDurationSec,
+		CircuitDataBytes:   rc.CircuitDataBytes,
 	}
-	if err := s.store.TouchNode(ctx, remote.String(), time.Now(), req.ConfigRevision, req.RestartPending); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return errResp("not_registered", "renew received before registration")
-		}
-		s.log.Error("touch node", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	rev, err := s.store.Revision(ctx)
-	if err != nil {
-		s.log.Error("read revision", "err", err)
-		return errResp("internal", "store failure")
-	}
-	s.log.Debug("node renewed", "peer", remote.String(), "revision", rev)
-	return &protocol.Response{Kind: &protocol.Response_Renew{Renew: &protocol.RenewResp{Revision: rev}}}
 }
 
-func (s *Server) handleLookup(ctx context.Context, remote peer.ID, req *protocol.LookupPeerReq) *protocol.Response {
-	requester, err := s.store.GetNode(ctx, remote.String())
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("not_registered", "lookup before registration")
-	}
+// peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。
+func peerIDBytes(s string) []byte {
+	pid, err := peer.Decode(s)
 	if err != nil {
-		s.log.Error("load requester", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
+		return nil
 	}
-
-	target := peer.ID(req.PeerId)
-	node, err := s.store.GetNode(ctx, target.String())
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("not_found", "peer not registered")
-	}
-	if err != nil {
-		s.log.Error("lookup node", "target", target.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	if node.NetworkUID != requester.NetworkUID {
-		// 单租户单网络隔离：跨网络与不存在同一响应，不泄露存在性。
-		return errResp("not_found", "peer not registered")
-	}
-
-	resp := &protocol.LookupPeerResp{
-		PeerId:      peerIDBytes(node.PeerID),
-		Addrs:       node.Addrs,
-		RelayAddrs:  node.RelayAddrs,
-		EgressCidrs: node.EgressCIDRs,
-	}
-	s.log.Debug("peer looked up", "from", remote.String(), "target", target.String())
-	return &protocol.Response{Kind: &protocol.Response_LookupPeer{LookupPeer: resp}}
+	return []byte(pid)
 }
 
 func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *protocol.RegisterRelayReq) *protocol.Response {
@@ -567,237 +375,4 @@ func (s *Server) handleListRelays(ctx context.Context, remote peer.ID, _ *protoc
 	}
 	s.log.Debug("relays listed", "from", remote.String(), "count", len(relays))
 	return &protocol.Response{Kind: &protocol.Response_ListRelays{ListRelays: resp}}
-}
-
-// handleSync 返回最新代理 ACL、配置与设备撤销全量快照（revision 变化即全量，
-// 接口形态已为增量预留 since_revision）。
-func (s *Server) handleSync(ctx context.Context, remote peer.ID, _ *protocol.SyncReq) *protocol.Response {
-	requester, err := s.store.GetNode(ctx, remote.String())
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("not_registered", "sync before registration")
-	}
-	if err != nil {
-		s.log.Error("load requester", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	networkUID := requester.NetworkUID
-	network, err := s.store.GetNetworkByUID(ctx, networkUID)
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("network_not_found", fmt.Sprintf("network %d does not exist", networkUID))
-	}
-	if err != nil {
-		s.log.Error("load network", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-
-	rev, err := s.store.Revision(ctx)
-	if err != nil {
-		s.log.Error("read revision", "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp := &protocol.SyncResp{
-		Revision:        rev,
-		Network:         network.ID,
-		NetworkUid:      networkUID,
-		CenterPublicKey: s.centerPub,
-	}
-	cfgP, err := s.effectiveNodeConfig(ctx, requester)
-	if err != nil {
-		s.log.Error("build effective config", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.Config = cfgP
-
-	aclRules, err := s.proxyACLFor(ctx, networkUID)
-	if err != nil {
-		s.log.Error("build proxy acl view", "network_uid", networkUID, "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.ProxyAcl = aclRules
-	revocations, err := s.deviceRevocations(ctx)
-	if err != nil {
-		s.log.Error("build device revocations", "err", err)
-		return errResp("internal", "store failure")
-	}
-	resp.DeviceRevocations = revocations
-
-	s.log.Debug("sync served",
-		"from", remote.String(),
-		"network", network.ID,
-		"network_uid", networkUID,
-		"revision", rev,
-		"proxy_acl", len(aclRules),
-		"device_epoch", revocations.Epoch,
-	)
-	return &protocol.Response{Kind: &protocol.Response_Sync{Sync: resp}}
-}
-
-// proxyACLFor 返回本网络的目标型代理规则。
-func (s *Server) proxyACLFor(ctx context.Context, networkUID uint64) ([]*protocol.ProxyAclRule, error) {
-	rules, err := s.store.ListProxyACL(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list proxy acl: %w", err)
-	}
-	out := make([]*protocol.ProxyAclRule, 0, len(rules))
-	for _, r := range rules {
-		if r.NetworkUID != networkUID {
-			continue
-		}
-		out = append(out, &protocol.ProxyAclRule{
-			Id:         r.ID,
-			NetworkUid: r.NetworkUID,
-			DestCidr:   r.DestCIDR,
-			Protocol:   r.Protocol,
-			Ports:      r.Ports,
-			Enabled:    r.Enabled,
-		})
-	}
-	return out, nil
-}
-
-func (s *Server) deviceRevocations(ctx context.Context) (*protocol.DeviceRevocations, error) {
-	epoch, err := s.store.RevocationEpoch(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("revocation epoch: %w", err)
-	}
-	ids, err := s.store.ListRevokedDeviceIDs(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("list revoked devices: %w", err)
-	}
-	return &protocol.DeviceRevocations{Epoch: epoch, DeviceIds: ids}, nil
-}
-
-// normalizeCIDRs 解析并规范化出口 CIDR，拒绝重复项。
-func normalizeCIDRs(list []string) ([]string, error) {
-	out := make([]string, 0, len(list))
-	seen := make(map[string]bool, len(list))
-	for _, sstr := range list {
-		_, n, err := net.ParseCIDR(strings.TrimSpace(sstr))
-		if err != nil {
-			return nil, fmt.Errorf("invalid egress CIDR %q", sstr)
-		}
-		norm := n.String()
-		if seen[norm] {
-			return nil, fmt.Errorf("duplicate egress CIDR %q", norm)
-		}
-		seen[norm] = true
-		out = append(out, norm)
-	}
-	return out, nil
-}
-
-// equalStrings 无序比较（声明漂移判定不关心声明顺序）。
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	as := append([]string(nil), a...)
-	bs := append([]string(nil), b...)
-	sort.Strings(as)
-	sort.Strings(bs)
-	for i := range as {
-		if as[i] != bs[i] {
-			return false
-		}
-	}
-	return true
-}
-
-// peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。
-func peerIDBytes(s string) []byte {
-	pid, err := peer.Decode(s)
-	if err != nil {
-		return nil
-	}
-	return []byte(pid)
-}
-
-// handleReportProxyAudit 接收网关代理连接审计并写入中心全局审计链。
-// 仅已注册网关可上报；事件网络必须与网关归属一致。
-func (s *Server) handleReportProxyAudit(ctx context.Context, remote peer.ID, req *protocol.ReportProxyAuditReq) *protocol.Response {
-	const maxEvents = 100
-	node, err := s.store.GetNode(ctx, remote.String())
-	if errors.Is(err, store.ErrNotFound) {
-		return errResp("not_registered", "audit before registration")
-	}
-	if err != nil {
-		s.log.Error("load audit reporter", "peer", remote.String(), "err", err)
-		return errResp("internal", "store failure")
-	}
-	events := req.GetEvents()
-	if len(events) > maxEvents {
-		return errResp("bad_request", "too many audit events")
-	}
-	users := make(map[uint64]store.User)
-	now := time.Now()
-	accepted := 0
-	for _, ev := range events {
-		if err := validateProxyAuditEvent(ev, node.NetworkUID); err != nil {
-			return errResp("bad_request", err.Error())
-		}
-		actor := ""
-		var roles []string
-		if ev.UserId > 0 {
-			u, ok := users[ev.UserId]
-			if !ok {
-				if loaded, uerr := s.store.GetUserByID(ctx, ev.UserId); uerr == nil {
-					u = loaded
-					users[ev.UserId] = u
-					ok = true
-				}
-			}
-			if ok {
-				actor = u.Username
-				roles = []string{u.Role}
-			}
-		}
-		audit := store.AuditEvent{
-			At:          now,
-			ActorUserID: ev.UserId,
-			Actor:       actor,
-			Roles:       roles,
-			Method:      "libp2p",
-			Action:      ev.Action,
-			Target:      ev.Target,
-			IP:          remote.String(),
-			Detail: map[string]any{
-				"device_id":    ev.DeviceId,
-				"network_uid":  ev.NetworkUid,
-				"protocol":     ev.Protocol,
-				"bytes_up":     ev.BytesUp,
-				"bytes_down":   ev.BytesDown,
-				"duration_ms":  ev.DurationMs,
-				"result":       ev.Result,
-				"reason":       ev.Reason,
-				"via":          ev.Via,
-				"gateway_peer": remote.String(),
-			},
-		}
-		if err := s.store.AppendAuditOutbox(ctx, audit); err != nil {
-			s.log.Error("append proxy audit", "action", ev.Action, "err", err)
-			return errResp("internal", "store failure")
-		}
-		accepted++
-	}
-	return &protocol.Response{Kind: &protocol.Response_ReportProxyAudit{
-		ReportProxyAudit: &protocol.ReportProxyAuditResp{Accepted: uint32(accepted)},
-	}}
-}
-
-func validateProxyAuditEvent(ev *protocol.ProxyAuditEvent, networkUID uint64) error {
-	if ev == nil {
-		return errors.New("nil audit event")
-	}
-	switch ev.Action {
-	case "proxy.connect", "proxy.deny", "proxy.close":
-	default:
-		return fmt.Errorf("invalid audit action %q", ev.Action)
-	}
-	if ev.NetworkUid != networkUID {
-		return errors.New("audit network does not match gateway network")
-	}
-	if len(ev.Target) > 1024 || len(ev.Reason) > 1024 || len(ev.Protocol) > 16 || len(ev.Result) > 32 || len(ev.Via) > 16 {
-		return errors.New("audit field too long")
-	}
-	return nil
 }

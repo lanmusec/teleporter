@@ -6,30 +6,27 @@ option go_package = "github.com/lanmusec/teleporter/proto;protocol";
 
 // 一个流处理一次请求/响应，变长整数长度前缀（go-msgio）封帧。
 // 协议 ID：/teleporter/registry/1.0.0
+//
+// 网关/中继通用注册协议。旧代理模式的 renew/lookup/sync/audit 和代理配置
+// 字段已移除；overlay 网关通过独立 /teleporter/overlay/1.0.0 下发策略。
 
 message Request {
   oneof kind {
     RegisterReq register = 1;
-    RenewReq renew = 2;
-    LookupPeerReq lookup_peer = 3;
     RegisterRelayReq register_relay = 4;
     ListRelaysReq list_relays = 5;
-    SyncReq sync = 6;
-    ReportProxyAuditReq report_proxy_audit = 7;
   }
+  reserved 2, 3, 6, 7;
 }
 
 message Response {
   oneof kind {
     RegisterResp register = 1;
-    RenewResp renew = 2;
-    LookupPeerResp lookup_peer = 3;
     RegisterRelayResp register_relay = 4;
     ListRelaysResp list_relays = 5;
-    SyncResp sync = 6;
-    ReportProxyAuditResp report_proxy_audit = 7;
     RpcError error = 15;
   }
+  reserved 2, 3, 6, 7;
 }
 
 message RpcError {
@@ -41,137 +38,32 @@ message RegisterReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
   repeated string relay_addrs = 3;
-  reserved 4; // 原 reachable_subnets；代理模式使用 egress_cidrs
+  reserved 4, 6, 8, 9, 10;
   string version = 5;
-  // 旧的自报组网字段已移除（归属由 enroll_token / known_peers 决定）。
-  reserved 6;
   // 首次入网令牌（tp-enr-...）；重注册/重启免 token（中心凭 known_peers 识别）。
   string enroll_token = 7;
-  // 代理模式：网关可出口的 CIDR。
-  repeated string egress_cidrs = 8;
-  bool proxy_enabled = 9;
-  // 代理协议名，如 /teleporter/proxy/1.0.0。
-  string proxy_protocol = 10;
 }
 
 message RegisterResp {
-  reserved 1, 3, 4;
+  reserved 1, 3, 4, 6, 7, 8, 9, 10;
   uint64 revision = 2;
   string network = 5;
-  // 中心下发的完整业务配置（网络默认 ⊕ 节点覆盖）；网关直接采用，本地无业务兜底。
-  NodeConfig config = 6;
-  // libp2p 公钥（marshaled），用于验证设备凭据的中心签名。
-  bytes center_public_key = 7;
-  bool proxy_enabled = 8;
-  repeated ProxyAclRule proxy_acl = 9;
-  DeviceRevocations device_revocations = 10;
   // 网关所属网络 UID（客户端凭据 networks[] 使用 UID）。
   uint64 network_uid = 11;
 }
 
-// NodeConfig 是中心下发的节点/中继业务配置（始终为合成后的完整值）。
-// config_revision 单调递增（网络默认与节点覆盖任一变更即变化），供"是否落后"指示。
+// NodeConfig 是中继业务配置；overlay 网关的 real_prefixes/ACL 走 overlay 协议，
+// 不再复用代理出口/代理资源字段。
 message NodeConfig {
-  reserved 3, 5, 6, 7;
-  uint64 config_revision = 1; // 变更递增
+  reserved 3, 5, 6, 7, 12, 13;
+  uint64 config_revision = 1;
   string network = 2;
   uint32 renew_interval_sec = 4;
-  // 中继参数（对网关无意义；中继经 register_relay 响应获取）
   string region = 8;
   uint32 max_reservations = 9;
   // 单电路限额：0/0 表示不限制；两项必须同时为 0 或同时为正。
   uint32 circuit_duration_sec = 10;
   uint64 circuit_data_bytes = 11;
-  // 代理模式：中心权威的出口 CIDR。
-  repeated string egress_cidrs = 12;
-  ProxyConfig proxy = 13;
-}
-
-// ProxyConfig 是代理模式的资源与能力参数（中心下发给网关）。
-message ProxyConfig {
-  uint32 max_streams = 1;
-  uint32 idle_timeout_sec = 2;
-  bool udp_enabled = 3;
-}
-
-message SyncReq {
-  uint64 since_revision = 1;
-}
-
-message SyncResp {
-  reserved 2, 3;
-  uint64 revision = 1;
-  string network = 4;
-  // 运行期热更：代理 ACL/配置/设备撤销共用既有 revision 同步通道。
-  NodeConfig config = 5;
-  bytes center_public_key = 6;
-  repeated ProxyAclRule proxy_acl = 7;
-  DeviceRevocations device_revocations = 8;
-  uint64 network_uid = 9;
-}
-
-// ProxyAclRule 是代理模式的目标型规则（默认拒绝）：目标 CIDR + tcp/udp + 端口。
-message ProxyAclRule {
-  uint64 id = 1;
-  uint64 network_uid = 2;
-  string dest_cidr = 3;
-  string protocol = 4; // tcp | udp
-  string ports = 5;    // "443"、"8000-9000,53"，空 = 任意端口
-  bool enabled = 6;
-}
-
-// DeviceRevocations 是设备撤销快照：epoch 单调递增，设备列表为当前全部已撤销设备。
-message DeviceRevocations {
-  uint64 epoch = 1;
-  repeated uint64 device_ids = 2;
-}
-
-// ProxyAuditEvent 由网关上报道中心的代理连接审计。
-message ProxyAuditEvent {
-  string action = 1;      // proxy.connect | proxy.deny | proxy.close
-  uint64 user_id = 2;
-  uint64 device_id = 3;
-  uint64 network_uid = 4;
-  string protocol = 5;    // tcp | udp | auth
-  string target = 6;
-  uint64 bytes_up = 7;
-  uint64 bytes_down = 8;
-  uint64 duration_ms = 9;
-  string result = 10;     // allowed | denied | closed
-  string reason = 11;
-  string via = 12;        // direct | relay
-}
-
-message ReportProxyAuditReq {
-  repeated ProxyAuditEvent events = 1;
-}
-
-message ReportProxyAuditResp {
-  uint32 accepted = 1;
-}
-
-message RenewReq {
-  bytes peer_id = 1;
-  reserved 2;
-  // 节点已应用的配置版本与"待重启"标记（控制台落后指示/待重启标记）。
-  uint64 config_revision = 3;
-  bool restart_pending = 4;
-}
-
-message RenewResp {
-  uint64 revision = 1;
-}
-
-message LookupPeerReq {
-  bytes peer_id = 1;
-}
-
-message LookupPeerResp {
-  reserved 4, 5;
-  bytes peer_id = 1;
-  repeated string addrs = 2;
-  repeated string relay_addrs = 3;
-  repeated string egress_cidrs = 6;
 }
 
 message Relay {
@@ -184,13 +76,11 @@ message Relay {
 message RegisterRelayReq {
   bytes peer_id = 1;
   repeated string addrs = 2;
-  // 职责收敛为上报可达地址：region 与配额由中心配置下发（不再自报）。
   reserved 3, 4;
 }
 
 message RegisterRelayResp {
   uint64 revision = 1;
-  // 中继业务配置（region / 预留与电路配额），中心权威。
   NodeConfig config = 2;
 }
 

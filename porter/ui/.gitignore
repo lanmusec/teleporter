@@ -1,8 +1,0 @@
-node_modules
-dist
-dist-electron
-# 旧版产物目录：新输出在 porter/dist
-release
-resources/engine
-resources/helper
-resources/net-helper

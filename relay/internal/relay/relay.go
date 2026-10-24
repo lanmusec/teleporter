@@ -151,7 +151,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 
 	// 中继配置中心权威且不可自举：先向 tcenter 登记（仅上报地址）拿到配置，
 	// 再按配置构造 relay 服务。中心不可达则启动失败（不静默走本地值）。
-	client, err := regclient.New(node.Host, cfg.TcenterEndpoints, cfg.RegisterInterval.D(), log)
+	client, err := regclient.New(node.Host, cfg.TcenterEndpoints, log)
 	if err != nil {
 		return err
 	}

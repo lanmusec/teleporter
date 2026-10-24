@@ -4,23 +4,17 @@ import (
 	"context"
 	"errors"
 	"time"
-
-	"github.com/lanmusec/teleporter/shared/proxyacl"
 )
 
 // Network 是组网：单租户部署下的资源隔离单元，网关单归属，网络之间不可
 // 发现/不可路由。UID 是内部唯一标识（所有内部引用一律用 UID）；ID（slug）
 // 全局唯一，用于 URL/API 寻址。OwnerUserID 是创建者（网络 owner）。
-// DefaultConfig 是网络默认业务配置（建网时种子化为系统默认），对网内所有
-// 未被节点覆盖的项生效；ConfigRevision 随默认配置变更递增。
 type Network struct {
-	UID            uint64     `json:"-"` // 内部标识，不出现在 API 响应
-	ID             string     `json:"id"`
-	Name           string     `json:"name"`
-	OwnerUserID    uint64     `json:"owner_user_id"`
-	CreatedAt      time.Time  `json:"created_at"`
-	DefaultConfig  NodeConfig `json:"default_config"`
-	ConfigRevision uint64     `json:"config_revision"`
+	UID         uint64    `json:"-"` // 内部标识，不出现在 API 响应
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	OwnerUserID uint64    `json:"owner_user_id"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 // NetworkMember 是网络的只读成员：可查看网络资源，不能写。Role 由
@@ -32,49 +26,6 @@ type NetworkMember struct {
 	AddedAt    time.Time `json:"added_at"`
 	// Username 是读取时的反规范化字段（列表展示用），不参与写入。
 	Username string `json:"username,omitempty"`
-}
-
-// NodeConfig 是中心下发的完整业务配置（网络默认配置与节点生效配置共用此形状）。
-// 字段与注册协议 NodeConfig 对齐；中继字段对网关无意义（反之亦然）。
-type NodeConfig struct {
-	EgressCIDRs         []string `json:"egress_cidrs"`
-	RenewIntervalSec    uint32   `json:"renew_interval_sec"`
-	ProxyMaxStreams     uint32   `json:"proxy_max_streams"`
-	ProxyIdleTimeoutSec uint32   `json:"proxy_idle_timeout_sec"`
-	ProxyUDPEnabled     bool     `json:"proxy_udp_enabled"`
-	Region              string   `json:"region"`
-	MaxReservations     uint32   `json:"max_reservations"`
-	// 中继单电路限额：0 表示不限制，且 duration 与 data 必须同时为 0 或同时为正。
-	CircuitDurationSec uint32 `json:"circuit_duration_sec"`
-	CircuitDataBytes   uint64 `json:"circuit_data_bytes"`
-}
-
-// SystemDefaultConfig 是系统默认业务配置（建网种子与中继种子同源）。
-// 中继限额默认关闭（0/0），避免长连接与大流量经中继兜底时被周期性重置。
-func SystemDefaultConfig() NodeConfig {
-	return NodeConfig{
-		RenewIntervalSec:    20,
-		ProxyMaxStreams:     256,
-		ProxyIdleTimeoutSec: 300,
-		ProxyUDPEnabled:     true,
-		MaxReservations:     4096,
-		CircuitDurationSec:  0,
-		CircuitDataBytes:    0,
-	}
-}
-
-// NodeConfigOverride 是节点级覆盖：nil 指针 = 未覆盖（沿用网络默认/节点记录），
-// 支持"只改某一项"。EgressCIDRs 非空时覆盖节点声明的出口网段。
-type NodeConfigOverride struct {
-	EgressCIDRs         []string `json:"egress_cidrs,omitempty"`
-	RenewIntervalSec    *uint32  `json:"renew_interval_sec,omitempty"`
-	ProxyMaxStreams     *uint32  `json:"proxy_max_streams,omitempty"`
-	ProxyIdleTimeoutSec *uint32  `json:"proxy_idle_timeout_sec,omitempty"`
-	ProxyUDPEnabled     *bool    `json:"proxy_udp_enabled,omitempty"`
-	Region              *string  `json:"region,omitempty"`
-	MaxReservations     *uint32  `json:"max_reservations,omitempty"`
-	CircuitDurationSec  *uint32  `json:"circuit_duration_sec,omitempty"`
-	CircuitDataBytes    *uint64  `json:"circuit_data_bytes,omitempty"`
 }
 
 // RelayConfig 是中继业务配置（中心权威；中继不再自报 region/配额）。
@@ -94,59 +45,13 @@ func SystemDefaultRelayConfig() RelayConfig {
 	}
 }
 
-// MergeNodeConfig 合成节点生效配置：网络默认配置 ⊕ 节点覆盖（nil = 未覆盖）。
-// 出口网段来源：节点覆盖 > 节点记录（recordEgress）> 空。
-func MergeNodeConfig(base NodeConfig, ov NodeConfigOverride, recordEgress []string) NodeConfig {
-	out := base
-	if ov.RenewIntervalSec != nil {
-		out.RenewIntervalSec = *ov.RenewIntervalSec
-	}
-	if ov.ProxyMaxStreams != nil {
-		out.ProxyMaxStreams = *ov.ProxyMaxStreams
-	}
-	if ov.ProxyIdleTimeoutSec != nil {
-		out.ProxyIdleTimeoutSec = *ov.ProxyIdleTimeoutSec
-	}
-	if ov.ProxyUDPEnabled != nil {
-		out.ProxyUDPEnabled = *ov.ProxyUDPEnabled
-	}
-	if ov.Region != nil {
-		out.Region = *ov.Region
-	}
-	if ov.MaxReservations != nil {
-		out.MaxReservations = *ov.MaxReservations
-	}
-	if ov.CircuitDurationSec != nil {
-		out.CircuitDurationSec = *ov.CircuitDurationSec
-	}
-	if ov.CircuitDataBytes != nil {
-		out.CircuitDataBytes = *ov.CircuitDataBytes
-	}
-	egress := recordEgress
-	if len(ov.EgressCIDRs) > 0 {
-		egress = ov.EgressCIDRs
-	}
-	if egress == nil {
-		egress = []string{}
-	}
-	out.EgressCIDRs = append([]string(nil), egress...)
-	return out
-}
-
 type Node struct {
-	PeerID        string    `json:"peer_id"`
-	NetworkUID    uint64    `json:"network_uid"`
-	Addrs         []string  `json:"addrs"`
-	RelayAddrs    []string  `json:"relay_addrs"`
-	EgressCIDRs   []string  `json:"egress_cidrs"`
-	ProxyEnabled  bool      `json:"proxy_enabled"`
-	ProxyProtocol string    `json:"proxy_protocol"`
-	Version       string    `json:"version"`
-	LastSeen      time.Time `json:"last_seen"`
-	// AppliedConfigRevision 是节点最新上报的已应用配置版本（0 = 未报告）；
-	// RestartPending 表示节点存在须重启才能生效的配置变更（控制台标记）。
-	AppliedConfigRevision uint64 `json:"applied_config_revision"`
-	RestartPending        bool   `json:"restart_pending"`
+	PeerID     string    `json:"peer_id"`
+	NetworkUID uint64    `json:"network_uid"`
+	Addrs      []string  `json:"addrs"`
+	RelayAddrs []string  `json:"relay_addrs"`
+	Version    string    `json:"version"`
+	LastSeen   time.Time `json:"last_seen"`
 }
 
 // Relay 是中继节点的登记记录。
@@ -179,7 +84,7 @@ type KnownPeer struct {
 }
 
 // ClientDevice 是 PC 客户端设备（账号密码首次绑定后，以设备密钥续签）。
-// status=revoked 后网关拒绝该设备的新代理连接；撤销 epoch 随网关 Sync 下发。
+// status=revoked 后中心拒绝该设备的 overlay 认证；撤销 epoch 随认证快照下发。
 const (
 	ClientDeviceActive  = "active"
 	ClientDeviceRevoked = "revoked"
@@ -331,8 +236,7 @@ func clampAuditLimit(limit int) int {
 type Store interface {
 	// —— 网络 ——
 	// CreateNetwork 创建组网：OwnerUserID 必填且用户须存在；ID 全局唯一，
-	// 重复返回 ErrExists。DefaultConfig 为零值时种子化为 SystemDefaultConfig；
-	// UID 由存储分配。
+	// 重复返回 ErrExists；UID 由存储分配。
 	CreateNetwork(ctx context.Context, n Network) error
 	GetNetworkByUID(ctx context.Context, uid uint64) (Network, error)
 	// GetNetworkByID 按全局唯一 slug 定位网络。
@@ -342,11 +246,8 @@ type Store interface {
 	ListNetworksForUser(ctx context.Context, userID uint64) ([]Network, error)
 	// ListNetworks 返回全部网络（启动校验/管理 API 用）。
 	ListNetworks(ctx context.Context) ([]Network, error)
-	// DeleteNetwork 按 UID 删除组网；级联删除 nodes/proxy_acl/known_peers/
-	// node_config/tokens/network_members 并递增 revision。
+	// DeleteNetwork 按 UID 删除组网并级联清理关联记录，递增 revision。
 	DeleteNetwork(ctx context.Context, uid uint64) error
-	// UpdateNetworkConfig 替换网络默认业务配置并递增 config_revision，返回新 revision。
-	UpdateNetworkConfig(ctx context.Context, networkUID uint64, cfg NodeConfig) (uint64, error)
 
 	// —— 网络只读成员 ——
 
@@ -360,13 +261,6 @@ type Store interface {
 	// RemoveNetworkMember 移除成员；不存在 → ErrNotFound。
 	RemoveNetworkMember(ctx context.Context, networkUID, userID uint64) error
 
-	// GetNodeConfig 读取节点覆盖与其 revision；无覆盖返回 ErrNotFound。
-	GetNodeConfig(ctx context.Context, peerID string) (NodeConfigOverride, uint64, error)
-	// PutNodeConfig 写入/替换节点覆盖并递增该节点 config_revision，返回新 revision。
-	PutNodeConfig(ctx context.Context, peerID string, networkUID uint64, override NodeConfigOverride) (uint64, error)
-	// DeleteNodeConfig 删除节点覆盖（吊销时随删）；不存在返回 ErrNotFound。
-	DeleteNodeConfig(ctx context.Context, peerID string) error
-
 	// GetRelayConfig 返回中心中继业务配置（未设置时回退系统默认）。
 	GetRelayConfig(ctx context.Context) (RelayConfig, error)
 	// UpdateRelayConfig 写入管理员配置。
@@ -374,8 +268,9 @@ type Store interface {
 
 	// PutNode 写入/替换节点记录并递增 revision，返回新 revision。
 	PutNode(ctx context.Context, n Node) (uint64, error)
-	// TouchNode 更新 LastSeen 与节点上报的应用状态（续约），不递增 revision。
-	TouchNode(ctx context.Context, peerID string, lastSeen time.Time, appliedConfigRev uint64, restartPending bool) error
+	// TouchNodeSeen updates only LastSeen for an already-enrolled node. The
+	// overlay protocol uses it as a liveness keepalive.
+	TouchNodeSeen(ctx context.Context, peerID string, lastSeen time.Time) error
 	// ExpireNodes 摘除 LastSeen 早于 before 的节点，返回被摘除的 PeerID（升序）；有删除时递增 revision。
 	ExpireNodes(ctx context.Context, before time.Time) ([]string, error)
 	GetNode(ctx context.Context, peerID string) (Node, error)
@@ -415,16 +310,6 @@ type Store interface {
 	// DeleteKnownPeer 吊销绑定（再入网须新 token）；不存在 → ErrNotFound。
 	DeleteKnownPeer(ctx context.Context, peerID string) error
 	ListKnownPeers(ctx context.Context) ([]KnownPeer, error)
-
-	// —— 目标型代理 ACL ——
-
-	// PutProxyACL 新增（ID=0，分配 ID）或替换（ID>0）规则，递增 revision，
-	// 返回持久化后的规则与新 revision。
-	PutProxyACL(ctx context.Context, rule proxyacl.Rule) (proxyacl.Rule, uint64, error)
-	// DeleteProxyACL 删除规则并递增 revision；不存在返回 ErrNotFound。
-	DeleteProxyACL(ctx context.Context, id uint64) (uint64, error)
-	// ListProxyACL 返回全部网络的目标型规则（调用方按 network_uid 过滤）。
-	ListProxyACL(ctx context.Context) ([]proxyacl.Rule, error)
 
 	// —— PC 客户端设备 ——
 

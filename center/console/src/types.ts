@@ -23,24 +23,25 @@ export interface GwNode {
   network_uid?: number
   addrs: string[] | null
   relay_addrs: string[] | null
-  egress_cidrs: string[] | null
-  proxy_enabled: boolean
-  proxy_protocol: string
   version: string
   last_seen: string
-  config_revision: number
-  applied_config_revision: number
-  restart_pending: boolean
 }
 
-// 目标型代理 ACL：NetworkUID 由后端填充，控制台只编辑目标字段。
-export interface ProxyRule {
-  id: number
+// Overlay ACL rule. IDs/revisions are assigned by the center on PUT.
+export interface OverlayRule {
+  id?: number
+  revision?: number
   network_uid?: number
-  dest_cidr: string
-  protocol: 'tcp' | 'udp'
-  ports: string
+  device_ids?: number[]
+  src_prefix?: string
+  dest_prefix: string
+  protocol?: string
+  ports?: string
+  action: 'allow' | 'deny'
   enabled: boolean
+  priority?: number
+  not_before?: number
+  not_after?: number
 }
 
 export interface Relay {
@@ -77,30 +78,6 @@ export interface KnownPeer {
   peer_id: string
   network: string
   first_enrolled_at: string
-}
-
-export interface NodeConfig {
-  egress_cidrs: string[] | null
-  renew_interval_sec: number
-  proxy_max_streams: number
-  proxy_idle_timeout_sec: number
-  proxy_udp_enabled: boolean
-  region: string
-  max_reservations: number
-  circuit_duration_sec: number
-  circuit_data_bytes: number
-}
-
-export interface NodeConfigOverride {
-  egress_cidrs?: string[]
-  renew_interval_sec?: number
-  proxy_max_streams?: number
-  proxy_idle_timeout_sec?: number
-  proxy_udp_enabled?: boolean
-  region?: string
-  max_reservations?: number
-  circuit_duration_sec?: number
-  circuit_data_bytes?: number
 }
 
 // PC 客户端设备（GET /v1/devices，admin）。

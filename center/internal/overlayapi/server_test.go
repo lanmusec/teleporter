@@ -5,6 +5,7 @@ import (
 	"io"
 	"log/slog"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -38,6 +39,7 @@ func TestServerOverlayStream(t *testing.T) {
 	defer clientNode.Close()
 
 	controller := newTestController(t, "10.240.0.0/16")
+	var gatewaySeen atomic.Int32
 	server, err := NewServer(ServerOptions{
 		Host:       serverNode.Host,
 		Controller: controller,
@@ -48,6 +50,13 @@ func TestServerOverlayStream(t *testing.T) {
 			return Identity{DeviceID: 42, PeerID: remote, Networks: []uint64{100}}, nil
 		},
 		AuthenticateGateway: func(_ context.Context, _ peer.ID, _ *protocol.OverlayGatewayRegisterRequest) error {
+			return nil
+		},
+		GatewaySeen: func(_ context.Context, peerID peer.ID) error {
+			if peerID != clientNode.Host.ID() {
+				t.Errorf("GatewaySeen peer = %s, want %s", peerID, clientNode.Host.ID())
+			}
+			gatewaySeen.Add(1)
 			return nil
 		},
 		Logger: logger,
@@ -101,6 +110,22 @@ func TestServerOverlayStream(t *testing.T) {
 	registered := gatewayResp.GetGatewayRegister()
 	if registered == nil || len(registered.Prefixes) != 1 {
 		t.Fatalf("unexpected gateway register response: %+v", gatewayResp)
+	}
+	if got := gatewaySeen.Load(); got != 1 {
+		t.Fatalf("GatewaySeen after register = %d, want 1", got)
+	}
+
+	gatewaySyncResp := call(&protocol.OverlayRequest{Kind: &protocol.OverlayRequest_GatewaySync{
+		GatewaySync: &protocol.OverlayGatewaySyncRequest{
+			PeerId:     []byte(clientNode.Host.ID()),
+			NetworkUid: 100,
+		},
+	}})
+	if gatewaySyncResp.GetError() != nil {
+		t.Fatalf("gateway sync error: %v", gatewaySyncResp.GetError())
+	}
+	if got := gatewaySeen.Load(); got != 2 {
+		t.Fatalf("GatewaySeen after sync = %d, want 2", got)
 	}
 
 	joinResp := call(&protocol.OverlayRequest{Kind: &protocol.OverlayRequest_Join{
