@@ -256,11 +256,11 @@ func (t *Tunnel) readLoop() {
 	defer t.pumps.Done()
 	bufs := make([][]byte, readBatchSize)
 	for i := range bufs {
-		bufs[i] = make([]byte, readBufferSize)
+		bufs[i] = make([]byte, tunPacketOffset+readBufferSize)
 	}
 	sizes := make([]int, readBatchSize)
 	for {
-		n, err := t.dev.Read(bufs, sizes, 0)
+		n, err := t.dev.Read(bufs, sizes, tunPacketOffset)
 		if err != nil {
 			if !t.closed.Load() {
 				t.report(fmt.Errorf("read TUN: %w", err))
@@ -268,10 +268,10 @@ func (t *Tunnel) readLoop() {
 			return
 		}
 		for i := 0; i < n; i++ {
-			if sizes[i] <= 0 || sizes[i] > len(bufs[i]) {
+			if sizes[i] <= 0 || sizes[i] > len(bufs[i])-tunPacketOffset {
 				continue
 			}
-			pkt := bufs[i][:sizes[i]]
+			pkt := bufs[i][tunPacketOffset : tunPacketOffset+sizes[i]]
 			if len(pkt) < header.IPv4MinimumSize || pkt[0]>>4 != 4 {
 				continue
 			}
@@ -285,6 +285,7 @@ func (t *Tunnel) readLoop() {
 
 func (t *Tunnel) writeLoop() {
 	defer t.pumps.Done()
+	buf := make([]byte, tunPacketOffset+model.MTU)
 	for {
 		pkt := t.link.ReadContext(t.ctx)
 		if pkt == nil {
@@ -295,7 +296,12 @@ func (t *Tunnel) writeLoop() {
 		}
 		view := pkt.ToView()
 		data := view.AsSlice()
-		n, err := t.dev.Write([][]byte{data}, 0)
+		if need := tunPacketOffset + len(data); need > len(buf) {
+			buf = make([]byte, need)
+		}
+		out := buf[:tunPacketOffset+len(data)]
+		copy(out[tunPacketOffset:], data)
+		n, err := t.dev.Write([][]byte{out}, tunPacketOffset)
 		view.Release()
 		pkt.DecRef()
 		if err != nil {

@@ -47,6 +47,10 @@ func newMemDevice() *memDevice {
 }
 
 func (d *memDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
+	// Mirror wireguard/tun on Darwin, which needs room for its 4-byte header.
+	if offset < tunPacketOffset {
+		return 0, fmt.Errorf("read offset %d below %d", offset, tunPacketOffset)
+	}
 	select {
 	case <-d.closed:
 		return 0, net.ErrClosed
@@ -58,6 +62,9 @@ func (d *memDevice) Read(bufs [][]byte, sizes []int, offset int) (int, error) {
 }
 
 func (d *memDevice) Write(bufs [][]byte, offset int) (int, error) {
+	if offset < tunPacketOffset {
+		return 0, fmt.Errorf("write offset %d below %d", offset, tunPacketOffset)
+	}
 	for _, buf := range bufs {
 		pkt := append([]byte(nil), buf[offset:]...)
 		select {

@@ -16,6 +16,10 @@ import (
 )
 
 const (
+	// tunPacketOffset keeps room for the 4-byte address-family header that
+	// wireguard/tun prepends on Darwin/BSD. The same offset is valid on
+	// Linux and Windows, so both TUN pumps can stay platform-agnostic.
+	tunPacketOffset  = 4
 	readBatchSize    = 8
 	readBufferSize   = 2048
 	maxTCPFlows      = 4096

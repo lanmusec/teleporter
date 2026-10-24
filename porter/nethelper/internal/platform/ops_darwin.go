@@ -103,6 +103,32 @@ func (d *darwinOps) configureDevice(ctx context.Context, iface string) error {
 		"netmask", "255.255.0.0", "up"); err != nil {
 		return fmt.Errorf("configure TUN interface %s: %w", iface, err)
 	}
+	// utun 是点对点接口：上面的 ifconfig 只为本地地址生成 /32 主机路由，
+	// 不会生成 198.18.0.0/16 的网段路由。缺了它，DNS/fake-IP 地址不可达
+	// （查询会走默认网关超时），这里显式补上。
+	if err := d.ensureFakePoolRoute(ctx, iface); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (d *darwinOps) ensureFakePoolRoute(ctx context.Context, iface string) error {
+	existing, err := d.existingRoutes(ctx)
+	if err != nil {
+		return fmt.Errorf("read routing table: %w", err)
+	}
+	for _, route := range existing {
+		if route.Prefix.Masked() != model.FakePool {
+			continue
+		}
+		if route.Iface == iface {
+			return nil
+		}
+		return errRouteConflict(fmt.Sprintf("fake-IP 网段 %s 已被接口 %s 接管", model.FakePool, route.Iface))
+	}
+	if _, err := d.runner.Run(ctx, darwinRoute, "-n", "add", "-net", model.FakePool.String(), "-interface", iface); err != nil {
+		return fmt.Errorf("add fake-IP route %s: %w", model.FakePool, err)
+	}
 	return nil
 }
 
