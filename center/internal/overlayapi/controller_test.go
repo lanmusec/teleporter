@@ -1,0 +1,293 @@
+package overlayapi
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/lanmusec/teleporter/center/internal/overlay"
+	protocol "github.com/lanmusec/teleporter/proto"
+)
+
+func newTestController(t *testing.T, clientPool string) *Controller {
+	t.Helper()
+	pools, err := overlay.NewPools(
+		netip.MustParsePrefix("10.240.0.0/12"),
+		netip.MustParsePrefix(clientPool),
+		netip.MustParsePrefix("10.241.0.0/16"),
+		[]netip.Prefix{netip.MustParsePrefix("10.240.255.0/24")},
+	)
+	if err != nil {
+		t.Fatalf("NewPools: %v", err)
+	}
+	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return controller
+}
+
+func registerGateway(t *testing.T, controller *Controller, network uint64, gateway peer.ID, realPrefixes ...string) *protocol.OverlayGatewayRegisterResponse {
+	t.Helper()
+	resp, err := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(gateway),
+		NetworkUid:     network,
+		Region:         "test-region",
+		Addrs:          []string{"/ip4/127.0.0.1/udp/4001/quic-v1"},
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   realPrefixes,
+		OverlayEnabled: true,
+		ForwardMode:    "nat",
+	})
+	if err != nil {
+		t.Fatalf("RegisterGateway(%d): %v", network, err)
+	}
+	return resp
+}
+
+func requireCode(t *testing.T, err *Error, code protocol.OverlayError_Code) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("expected error code %v, got nil", code)
+	}
+	if err.Code != code {
+		t.Fatalf("error code = %v, want %v (%s)", err.Code, code, err.Message)
+	}
+}
+
+func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	b := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	c := registerGateway(t, controller, 101, peer.ID("gateway-c"), "192.168.31.0/24")
+	if len(b.Prefixes) != 1 || len(c.Prefixes) != 1 {
+		t.Fatalf("prefixes: b=%v c=%v", b.Prefixes, c.Prefixes)
+	}
+	if b.Prefixes[0].VirtualPrefix == c.Prefixes[0].VirtualPrefix {
+		t.Fatalf("overlapping real prefixes got the same virtual prefix %s", b.Prefixes[0].VirtualPrefix)
+	}
+
+	real := netip.MustParsePrefix("192.168.31.0/24")
+	virtualB := netip.MustParsePrefix(b.Prefixes[0].VirtualPrefix)
+	mapped, err := overlay.MapAddr(netip.MustParseAddr("192.168.31.80"), real, virtualB)
+	if err != nil {
+		t.Fatalf("MapAddr: %v", err)
+	}
+	unmapped, err := overlay.UnmapAddr(mapped, virtualB, real)
+	if err != nil || unmapped.String() != "192.168.31.80" {
+		t.Fatalf("UnmapAddr = %s, %v", unmapped, err)
+	}
+
+	identity := Identity{DeviceID: 42, Networks: []uint64{100, 101}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{
+		Networks: []uint64{100, 101},
+		Posture:  &protocol.OverlayPosture{Os: "linux"},
+	})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	if join.VirtualIp == "" {
+		t.Fatal("Join returned no virtual IP")
+	}
+	if len(join.Routes) != 2 {
+		t.Fatalf("routes = %d, want 2", len(join.Routes))
+	}
+	if len(join.Gateways) != 2 {
+		t.Fatalf("gateways = %d, want 2", len(join.Gateways))
+	}
+	if len(join.Acl) != 2 {
+		t.Fatalf("acl = %d, want 2", len(join.Acl))
+	}
+	if join.Gateways[0].RelayAddrs[0] != "/ip4/127.0.0.1/udp/4002/quic-v1" {
+		t.Fatalf("relay addrs = %v", join.Gateways[0].RelayAddrs)
+	}
+	vip := join.VirtualIp
+	revision := join.PolicyRevision
+
+	again, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	if oerr != nil {
+		t.Fatalf("rejoin: %v", oerr)
+	}
+	if again.VirtualIp != vip {
+		t.Fatalf("virtual IP changed on rejoin: %s -> %s", vip, again.VirtualIp)
+	}
+	if again.PolicyRevision != revision {
+		t.Fatalf("revision changed on idempotent rejoin: %d -> %d", revision, again.PolicyRevision)
+	}
+
+	syncResp, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SinceRevision: revision})
+	if oerr != nil {
+		t.Fatalf("Sync: %v", oerr)
+	}
+	if syncResp.VirtualIp != vip || syncResp.PolicyRevision != revision || len(syncResp.Routes) != 2 {
+		t.Fatalf("unexpected sync snapshot: %+v", syncResp)
+	}
+
+	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
+		GatewayPeerId: []byte("gateway-b"),
+		Relay:         "relay-b",
+	})
+	if oerr != nil {
+		t.Fatalf("Heartbeat: %v", oerr)
+	}
+	if beat.PolicyRevision != revision {
+		t.Fatalf("heartbeat bumped revision: %d -> %d", revision, beat.PolicyRevision)
+	}
+
+	audit, oerr := controller.Audit(identity, &protocol.OverlayAuditRequest{
+		Events: []*protocol.OverlayAuditEvent{
+			{Action: "connect", DeviceId: 42, NetworkUid: 100},
+			{Action: "connect", DeviceId: 43, NetworkUid: 100},
+			{Action: "connect", DeviceId: 42, NetworkUid: 102},
+			{Action: "connect"},
+		},
+	})
+	if oerr != nil {
+		t.Fatalf("Audit: %v", oerr)
+	}
+	if audit.Accepted != 2 {
+		t.Fatalf("audit accepted = %d, want 2", audit.Accepted)
+	}
+	if got := controller.AuditEvents(); len(got) != 2 || got[1].DeviceId != 42 {
+		t.Fatalf("unexpected audit events: %+v", got)
+	}
+
+	_, oerr = controller.Join(Identity{DeviceID: 42, Networks: []uint64{100}}, &protocol.OverlayJoinRequest{
+		Networks: []uint64{101},
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
+}
+
+func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	first := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	revision := first.PolicyRevision
+	second := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	if second.PolicyRevision != revision {
+		t.Fatalf("idempotent register bumped revision: %d -> %d", revision, second.PolicyRevision)
+	}
+	if first.Prefixes[0].VirtualPrefix != second.Prefixes[0].VirtualPrefix {
+		t.Fatal("idempotent register changed virtual prefix")
+	}
+
+	req := &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-d"),
+		NetworkUid:     100,
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   []string{"192.168.31.0/24"},
+		OverlayEnabled: true,
+	}
+	_, oerr := controller.RegisterGateway(peer.ID("gateway-d"), req)
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-b"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-x"),
+		NetworkUid:     100,
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   []string{"192.168.31.0/24"},
+		OverlayEnabled: true,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-e"),
+		NetworkUid:     102,
+		RealPrefixes:   []string{"192.168.31.0/24"},
+		OverlayEnabled: true,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-e"),
+		NetworkUid:     102,
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   []string{"192.168.0.0/16", "192.168.1.0/24"},
+		OverlayEnabled: true,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-e"),
+		NetworkUid:     102,
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   []string{"192.168.31.0/31"},
+		OverlayEnabled: true,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+}
+
+func TestClientAddressAllocationAndRelease(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/30")
+	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+
+	join := func(device uint64) *protocol.OverlayJoinResponse {
+		t.Helper()
+		resp, oerr := controller.Join(Identity{DeviceID: device, Networks: []uint64{100}},
+			&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+		if oerr != nil {
+			t.Fatalf("Join(%d): %v", device, oerr)
+		}
+		return resp
+	}
+	first := join(1)
+	second := join(2)
+	if first.VirtualIp == second.VirtualIp {
+		t.Fatalf("two devices got the same virtual IP %s", first.VirtualIp)
+	}
+	_, oerr := controller.Join(Identity{DeviceID: 3, Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	requireCode(t, oerr, protocol.OverlayError_CODE_NO_CAPACITY)
+
+	if !controller.ReleaseDevice(1) {
+		t.Fatal("ReleaseDevice(1) = false")
+	}
+	if controller.ReleaseDevice(1) {
+		t.Fatal("releasing a missing device succeeded")
+	}
+	if _, _, ok := controller.ClientBinding(1); ok {
+		t.Fatal("released device still has a binding")
+	}
+	third := join(3)
+	if third.VirtualIp == second.VirtualIp {
+		t.Fatal("released address was not reusable")
+	}
+}
+
+func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
+	pools, err := overlay.NewPools(
+		netip.MustParsePrefix("10.240.0.0/12"),
+		netip.MustParsePrefix("10.240.0.0/16"),
+		netip.MustParsePrefix("10.241.0.0/16"),
+		[]netip.Prefix{netip.MustParsePrefix("10.240.255.0/24")},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	controller, err := New(Options{
+		Pools: pools,
+		ACL: []*protocol.OverlayAclRule{
+			{NetworkUid: 100, DestPrefix: "10.0.0.0/8", Protocol: "tcp", Action: "deny", Enabled: true},
+			{NetworkUid: 101, DestPrefix: "10.0.0.0/8", Protocol: "tcp", Action: "deny", Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+
+	_, oerr := controller.Sync(Identity{DeviceID: 7, Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
+	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+
+	join, oerr := controller.Join(Identity{DeviceID: 7, Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	if len(join.Acl) != 1 || join.Acl[0].NetworkUid != 100 {
+		t.Fatalf("base ACL not filtered: %+v", join.Acl)
+	}
+	if join.Acl[0].Revision != join.PolicyRevision {
+		t.Fatalf("ACL revision %d != policy revision %d", join.Acl[0].Revision, join.PolicyRevision)
+	}
+}

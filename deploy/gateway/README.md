@@ -1,5 +1,9 @@
 # teleporter 网关（tgateway）安装包
 
+> 当前安装包仅提供代理模式。L3 overlay 虚拟网（客户端 Agent 入网、TUN/路由/NAT、
+> 网关间组网）为设计方案，尚未实现，见
+> [docs/l3-overlay-client-access-design.md](../../docs/l3-overlay-client-access-design.md)。
+
 本包包含 `tgateway` 二进制、安装/卸载脚本、systemd 单元、最小配置示例与 SHA256
 校验和。支持 linux-amd64 与 linux-arm64（按下载的包为准）。
 

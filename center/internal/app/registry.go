@@ -7,26 +7,40 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	"github.com/prometheus/client_golang/prometheus"
 	"golang.org/x/crypto/bcrypt"
 
 	"github.com/lanmusec/teleporter/center/internal/clientapi"
 	"github.com/lanmusec/teleporter/center/internal/httpapi"
+	"github.com/lanmusec/teleporter/center/internal/overlay"
+	"github.com/lanmusec/teleporter/center/internal/overlayapi"
 	"github.com/lanmusec/teleporter/center/internal/server"
 	"github.com/lanmusec/teleporter/center/internal/sharedstate"
 	"github.com/lanmusec/teleporter/center/internal/store"
 	"github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/config"
+	"github.com/lanmusec/teleporter/shared/devicecred"
 	"github.com/lanmusec/teleporter/shared/metrics"
 	"github.com/lanmusec/teleporter/shared/p2p"
 )
 
 type StoreConfig struct {
 	DSN string `yaml:"dsn"`
+}
+
+type OverlayConfig struct {
+	Pool          string          `yaml:"pool"`
+	ClientPool    string          `yaml:"client_pool"`
+	NetworkPool   string          `yaml:"network_pool"`
+	Reserved      []string        `yaml:"reserved"`
+	RenewInterval config.Duration `yaml:"renew_interval"`
 }
 
 type Config struct {
@@ -39,6 +53,7 @@ type Config struct {
 	EnrollEndpoints   []string        `yaml:"enroll_endpoints"`
 	Store             StoreConfig     `yaml:"store"`
 	Log               config.Log      `yaml:"log"`
+	Overlay           OverlayConfig   `yaml:"overlay"`
 
 	AdminUser         string `yaml:"admin_user"`
 	AdminPassword     string `yaml:"admin_password"`
@@ -62,6 +77,13 @@ func DefaultConfig() *Config {
 		LeaseTTL:   config.Duration(60 * time.Second),
 		AdminUser:  "admin",
 		Log:        config.Log{Level: "info"},
+		Overlay: OverlayConfig{
+			Pool:          "10.240.0.0/12",
+			ClientPool:    "10.240.0.0/16",
+			NetworkPool:   "10.241.0.0/16",
+			Reserved:      []string{"10.240.255.0/24"},
+			RenewInterval: config.Duration(30 * time.Second),
+		},
 	}
 }
 
@@ -98,7 +120,34 @@ func (c *Config) Validate() error {
 	} else if len(c.AdminPassword) > 72 {
 		return errors.New("admin_password: exceeds bcrypt 72-byte limit; use admin_password_hash")
 	}
+	if err := c.validateOverlay(); err != nil {
+		return err
+	}
 	return c.validateSessionBackend()
+}
+
+func (c *Config) validateOverlay() error {
+	if c.Overlay.Pool == "" {
+		return nil
+	}
+	for _, item := range []struct {
+		name  string
+		value string
+	}{
+		{"overlay.pool", c.Overlay.Pool},
+		{"overlay.client_pool", c.Overlay.ClientPool},
+		{"overlay.network_pool", c.Overlay.NetworkPool},
+	} {
+		if _, err := netip.ParsePrefix(item.value); err != nil {
+			return fmt.Errorf("%s: %w", item.name, err)
+		}
+	}
+	for i, reserved := range c.Overlay.Reserved {
+		if _, err := netip.ParsePrefix(reserved); err != nil {
+			return fmt.Errorf("overlay.reserved[%d]: %w", i, err)
+		}
+	}
+	return nil
 }
 
 // sessionBackend 返回生效的共享状态后端（空 = memory）。
@@ -220,8 +269,34 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	clientSrv.Start()
 
+	overlayPools, err := newOverlayPools(cfg.Overlay)
+	if err != nil {
+		return fmt.Errorf("overlay pools: %w", err)
+	}
+	overlayController, err := overlayapi.New(overlayapi.Options{
+		Pools:           overlayPools,
+		RenewInterval:   cfg.Overlay.RenewInterval.D(),
+		CenterPublicKey: clientSrv.CenterPublicKey(),
+	})
+	if err != nil {
+		return fmt.Errorf("overlay controller: %w", err)
+	}
+	overlaySrv, err := overlayapi.NewServer(overlayapi.ServerOptions{
+		Host:                node.Host,
+		Controller:          overlayController,
+		AuthenticateClient:  overlayClientAuth(clientSrv, st),
+		AuthenticateGateway: overlayGatewayAuth(st),
+		Logger:              log,
+	})
+	if err != nil {
+		return fmt.Errorf("overlay api: %w", err)
+	}
+	overlaySrv.Start()
+	defer overlaySrv.Close()
+
 	log.Info("registry protocol serving", "lease_ttl", cfg.LeaseTTL.D().String())
 	log.Info("client protocol serving", "protocol", protocol.ClientID)
+	log.Info("overlay protocol serving", "protocol", protocol.OverlayID)
 
 	handler, err := httpapi.Handler(httpapi.Options{
 		Store: st,
@@ -260,6 +335,104 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	log.Info("tcenter shutting down")
 	return nil
+}
+
+func newOverlayPools(cfg OverlayConfig) (*overlay.Pools, error) {
+	if cfg.Pool == "" {
+		cfg = DefaultConfig().Overlay
+	}
+	overlayPrefix, err := netip.ParsePrefix(cfg.Pool)
+	if err != nil {
+		return nil, fmt.Errorf("overlay.pool: %w", err)
+	}
+	clientPool, err := netip.ParsePrefix(cfg.ClientPool)
+	if err != nil {
+		return nil, fmt.Errorf("overlay.client_pool: %w", err)
+	}
+	networkPool, err := netip.ParsePrefix(cfg.NetworkPool)
+	if err != nil {
+		return nil, fmt.Errorf("overlay.network_pool: %w", err)
+	}
+	reserved := make([]netip.Prefix, 0, len(cfg.Reserved))
+	for i, value := range cfg.Reserved {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return nil, fmt.Errorf("overlay.reserved[%d]: %w", i, err)
+		}
+		reserved = append(reserved, prefix)
+	}
+	pools, err := overlay.NewPools(overlayPrefix, clientPool, networkPool, reserved)
+	if err != nil {
+		return nil, err
+	}
+	return pools, nil
+}
+
+func overlayClientAuth(clientSrv *clientapi.Server, st store.Store) overlayapi.ClientAuthFunc {
+	return func(ctx context.Context, remote peer.ID, auth *protocol.DeviceAuth, action devicecred.Action) (overlayapi.Identity, error) {
+		user, cred, device, err := clientSrv.AuthenticateDevice(ctx, remote, auth, action)
+		if err != nil {
+			return overlayapi.Identity{}, overlayAuthError(err)
+		}
+		// Use current membership, intersected with the signed credential, so a
+		// user removed from a network cannot keep using a stale overlay route.
+		networks, err := st.ListNetworksForUser(ctx, user.ID)
+		if err != nil {
+			return overlayapi.Identity{}, &overlayapi.Error{
+				Code:    protocol.OverlayError_CODE_INTERNAL,
+				Message: "store failure",
+			}
+		}
+		ids := make([]uint64, 0, len(networks))
+		for _, network := range networks {
+			if slices.Contains(cred.GetNetworks(), network.UID) {
+				ids = append(ids, network.UID)
+			}
+		}
+		return overlayapi.Identity{DeviceID: device.ID, Networks: ids}, nil
+	}
+}
+
+func overlayGatewayAuth(st store.Store) overlayapi.GatewayAuthFunc {
+	return func(ctx context.Context, remote peer.ID, req *protocol.OverlayGatewayRegisterRequest) error {
+		node, err := st.GetNode(ctx, remote.String())
+		if errors.Is(err, store.ErrNotFound) {
+			return &overlayapi.Error{
+				Code:    protocol.OverlayError_CODE_UNAUTHENTICATED,
+				Message: "gateway is not enrolled",
+			}
+		}
+		if err != nil {
+			return &overlayapi.Error{
+				Code:    protocol.OverlayError_CODE_INTERNAL,
+				Message: "store failure",
+			}
+		}
+		if node.NetworkUID != req.GetNetworkUid() {
+			return &overlayapi.Error{
+				Code:    protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
+				Message: "gateway does not belong to the network",
+			}
+		}
+		return nil
+	}
+}
+
+func overlayAuthError(err error) error {
+	var authErr *clientapi.AuthError
+	if errors.As(err, &authErr) {
+		code := protocol.OverlayError_CODE_UNAUTHENTICATED
+		switch authErr.Code {
+		case protocol.ClientError_CODE_CREDENTIAL_EXPIRED:
+			code = protocol.OverlayError_CODE_CREDENTIAL_EXPIRED
+		case protocol.ClientError_CODE_DEVICE_REVOKED:
+			code = protocol.OverlayError_CODE_DEVICE_REVOKED
+		case protocol.ClientError_CODE_INTERNAL:
+			code = protocol.OverlayError_CODE_INTERNAL
+		}
+		return &overlayapi.Error{Code: code, Message: authErr.Message}
+	}
+	return err
 }
 
 // —— 审计 outbox 分发 ——

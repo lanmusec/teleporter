@@ -8,6 +8,15 @@ tcenter:
   http_listen: 127.0.0.1:8090
   metrics_listen: 127.0.0.1:9101
   lease_ttl: 60s
+  # —— L3 overlay 地址池（P0 中心态在内存，重启后重新分配）——
+  # 客户端只获得 client_pool 内的虚拟 IP；网络虚拟段来自 network_pool；
+  # 10.240.255.0/24 预留给网关 TUN/保留地址。真实网段可跨网络重叠。
+  overlay:
+    pool: 10.240.0.0/12
+    client_pool: 10.240.0.0/16
+    network_pool: 10.241.0.0/16
+    reserved: [10.240.255.0/24]
+    renew_interval: 30s
   # 网关/PC 客户端接入公网端点（控制台"安装命令"据此拼接；留空则显示占位提示）
   # enroll_endpoints: [/ip4/203.0.113.20/udp/4001/quic-v1]
   store:

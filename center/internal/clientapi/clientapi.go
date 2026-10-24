@@ -429,3 +429,37 @@ func errResp(code protocol.ClientError_Code, msg string) *protocol.ClientRespons
 		Kind: &protocol.ClientResponse_Error{Error: &protocol.ClientError{Code: code, Message: msg}},
 	}
 }
+
+// AuthError is a device authentication failure with the client protocol code.
+type AuthError struct {
+	Code    protocol.ClientError_Code
+	Message string
+}
+
+func (e *AuthError) Error() string { return e.Message }
+
+// AuthenticateDevice verifies a device request for a non-clientapi protocol
+// (for example overlay join/sync/heartbeat/audit). The caller owns the
+// protocol-specific action and maps the returned AuthError code.
+func (s *Server) AuthenticateDevice(ctx context.Context, remote peer.ID, auth *protocol.DeviceAuth, action devicecred.Action) (store.User, *protocol.DeviceCredential, store.ClientDevice, error) {
+	user, cred, device, resp := s.authenticate(ctx, remote, auth, action)
+	if resp != nil {
+		protocolErr := resp.GetError()
+		if protocolErr == nil {
+			return store.User{}, nil, store.ClientDevice{}, &AuthError{
+				Code:    protocol.ClientError_CODE_UNAUTHORIZED,
+				Message: "device authentication failed",
+			}
+		}
+		return store.User{}, nil, store.ClientDevice{}, &AuthError{
+			Code:    protocolErr.Code,
+			Message: protocolErr.Message,
+		}
+	}
+	return user, cred, device, nil
+}
+
+// CenterPublicKey returns a copy of the marshaled center public key.
+func (s *Server) CenterPublicKey() []byte {
+	return append([]byte(nil), s.centerPubB...)
+}

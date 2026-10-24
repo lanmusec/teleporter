@@ -1,0 +1,199 @@
+syntax = "proto3";
+
+package teleporter.overlay.v1;
+
+import "client.proto";
+
+option go_package = "github.com/lanmusec/teleporter/proto;protocol";
+
+// PC 客户端与 tcenter 的 overlay 控制协议。
+// 一个流处理一次请求/响应，varint/长度前缀封帧；协议 ID：
+// /teleporter/overlay/1.0.0
+//
+// 认证复用 client.proto 的 DeviceAuth（设备凭据 + 签名 + 时间戳）；
+// 数据面使用独立的 libp2p 协议 /teleporter/overlay-data/1.0.0。
+
+message OverlayRequest {
+  oneof kind {
+    OverlayJoinRequest join = 1;
+    OverlaySyncRequest sync = 2;
+    OverlayHeartbeatRequest heartbeat = 3;
+    OverlayAuditRequest report_audit = 4;
+    // 网关通过同一控制流注册/续期自己的虚拟网段映射；认证由 libp2p 对端
+    // peer_id + 中心已有 enrollment/known peer 完成，不使用 DeviceAuth。
+    OverlayGatewayRegisterRequest gateway_register = 5;
+  }
+}
+
+message OverlayResponse {
+  oneof kind {
+    OverlayJoinResponse join = 1;
+    OverlaySyncResponse sync = 2;
+    OverlayHeartbeatResponse heartbeat = 3;
+    OverlayAuditResponse report_audit = 4;
+    OverlayGatewayRegisterResponse gateway_register = 5;
+    OverlayError error = 15;
+  }
+}
+
+message OverlayJoinRequest {
+  teleporter.client.v1.DeviceAuth auth = 1;
+  repeated uint64 networks = 2;
+  OverlayPosture posture = 3;
+  string platform = 4;
+  string app_version = 5;
+}
+
+message OverlayJoinResponse {
+  string virtual_ip = 1;
+  repeated OverlayRoute routes = 2;
+  repeated OverlayGatewayEndpoint gateways = 3;
+  repeated OverlayAclRule acl = 4;
+  OverlayDnsConfig dns = 5;
+  uint64 policy_revision = 6;
+  uint32 renew_interval_sec = 7;
+  bytes center_public_key = 8;
+}
+
+message OverlaySyncRequest {
+  teleporter.client.v1.DeviceAuth auth = 1;
+  uint64 since_revision = 2;
+}
+
+message OverlaySyncResponse {
+  string virtual_ip = 1;
+  repeated OverlayRoute routes = 2;
+  repeated OverlayGatewayEndpoint gateways = 3;
+  repeated OverlayAclRule acl = 4;
+  OverlayDnsConfig dns = 5;
+  uint64 policy_revision = 6;
+  bytes center_public_key = 7;
+}
+
+message OverlayHeartbeatRequest {
+  teleporter.client.v1.DeviceAuth auth = 1;
+  uint64 policy_revision = 2;
+  bytes gateway_peer_id = 3;
+  string relay = 4;
+}
+
+message OverlayHeartbeatResponse {
+  uint64 policy_revision = 1;
+  uint32 renew_interval_sec = 2;
+}
+
+message OverlayAuditRequest {
+  teleporter.client.v1.DeviceAuth auth = 1;
+  repeated OverlayAuditEvent events = 2;
+}
+
+message OverlayAuditResponse {
+  uint32 accepted = 1;
+}
+
+// 网关向中心注册一个网络的真实前缀，中心分配同掩码虚拟前缀。
+// v1 一个网络一个网关；重复注册是幂等的，用来续期/上报新地址。
+message OverlayGatewayRegisterRequest {
+  // 必须等于当前 libp2p 连接的对端 peer id。
+  bytes peer_id = 1;
+  uint64 network_uid = 2;
+  string region = 3;
+  repeated string addrs = 4;
+  // 可为 relay 传输地址（含 /p2p/<relay>）；客户端据此拼 p2p-circuit。
+  repeated string relay_addrs = 5;
+  repeated string real_prefixes = 6;
+  bool overlay_enabled = 7;
+  // v1 固定 nat。
+  string forward_mode = 8;
+}
+
+message OverlayGatewayRegisterResponse {
+  uint64 network_uid = 1;
+  repeated OverlayPrefixMapping prefixes = 2;
+  uint64 policy_revision = 3;
+  uint32 renew_interval_sec = 4;
+}
+
+message OverlayPrefixMapping {
+  string real_prefix = 1;
+  string virtual_prefix = 2;
+}
+
+message OverlayRoute {
+  string virtual_prefix = 1;
+  uint64 network_uid = 2;
+  repeated OverlayGatewayEndpoint candidates = 3;
+}
+
+message OverlayGatewayEndpoint {
+  bytes peer_id = 1;
+  string region = 2;
+  repeated string addrs = 3;
+  repeated string relay_addrs = 4;
+  uint32 priority = 5;
+  uint32 latency_ms = 6;
+  bool overlay_enabled = 7;
+  // v1 固定 nat；transparent 保留给后续部署模式。
+  string forward_mode = 8;
+}
+
+message OverlayAclRule {
+  uint64 id = 1;
+  uint64 network_uid = 2;
+  // 空 = 该网络内授权源；非空时按设备限制。
+  repeated uint64 device_ids = 3;
+  string src_prefix = 4;
+  string dest_prefix = 5;
+  string protocol = 6;
+  string ports = 7;
+  string action = 8;
+  bool enabled = 9;
+  uint64 revision = 10;
+}
+
+message OverlayPosture {
+  string os = 1;
+  string os_version = 2;
+  bool encrypted = 3;
+  bool mdm_enrolled = 4;
+  bool edr_present = 5;
+  int64 measured_at = 6;
+}
+
+message OverlayDnsConfig {
+  repeated string suffixes = 1;
+  repeated string search_domains = 2;
+}
+
+message OverlayAuditEvent {
+  string action = 1;
+  uint64 device_id = 2;
+  uint64 network_uid = 3;
+  string virtual_ip = 4;
+  string target = 5;
+  string protocol = 6;
+  uint64 bytes_up = 7;
+  uint64 bytes_down = 8;
+  uint64 duration_ms = 9;
+  string result = 10;
+  string reason = 11;
+  string via = 12;
+  bytes gateway_peer_id = 13;
+  string region = 14;
+}
+
+message OverlayError {
+  enum Code {
+    CODE_UNSPECIFIED = 0;
+    CODE_UNAUTHENTICATED = 1;
+    CODE_CREDENTIAL_EXPIRED = 2;
+    CODE_DEVICE_REVOKED = 3;
+    CODE_NETWORK_FORBIDDEN = 4;
+    CODE_NO_CAPACITY = 5;
+    CODE_INVALID_REQUEST = 6;
+    CODE_PROTOCOL_MISMATCH = 7;
+    CODE_INTERNAL = 8;
+  }
+  Code code = 1;
+  string message = 2;
+}

@@ -34,6 +34,13 @@ const (
 	ActionRefresh  Action = "refresh"
 	ActionDiscover Action = "discover"
 	ActionProxy    Action = "proxy"
+
+	// Overlay 控制流的动作按方法区分，避免 join/sync/heartbeat/audit
+	// 之间重放。
+	ActionOverlayJoin      Action = "overlay_join"
+	ActionOverlaySync      Action = "overlay_sync"
+	ActionOverlayHeartbeat Action = "overlay_heartbeat"
+	ActionOverlayAudit     Action = "overlay_audit"
 )
 
 var (

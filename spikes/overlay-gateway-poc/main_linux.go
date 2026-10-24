@@ -1,0 +1,1410 @@
+//go:build linux
+
+// Command overlay-gateway-poc validates the L3 overlay data path on Linux:
+//
+//	synthetic: synthetic client -> embedded relay -> gateway TUN -> DNAT/SNAT -> LAN target
+//	gateway:   relay + gateway TUN/NAT; writes a circuit address for a client process
+//	client:    client TUN packet pump -> relay -> gateway (run inside a netns)
+//
+// The gateway creates a dedicated TUN and nft table, enables ip_forward
+// temporarily, and restores the host state on exit. The synthetic mode sends
+// ICMP and TCP probes; the gateway/client modes are driven by real traffic
+// (ping/curl) from a client network namespace.
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/netip"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	circuitclient "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/client"
+	relayv2 "github.com/libp2p/go-libp2p/p2p/protocol/circuitv2/relay"
+	ma "github.com/multiformats/go-multiaddr"
+	"golang.org/x/sys/unix"
+
+	"github.com/lanmusec/teleporter/shared/p2p"
+)
+
+const (
+	streamProto = protocol.ID("/teleporter/overlay-poc/1.0.0")
+	clientPool  = "10.240.0.0/16"
+	clientRoute = "10.241.0.0/16"
+	tunAddr     = "10.240.255.1/32"
+	tunRoute    = "10.240.0.0/16"
+	defaultMTU  = 1350
+	nftTable    = "tpovl"
+	defaultMode = "synthetic"
+	udpPort     = 47012
+)
+
+var udpVirtual = netip.MustParseAddr("10.241.2.90")
+
+type config struct {
+	mode          string
+	targetReal    netip.Addr
+	targetVirtual netip.Addr
+	clientIP      netip.Addr
+	gatewayIP     netip.Addr
+	lanIface      string
+	tunName       string
+	timeout       time.Duration
+	hold          time.Duration
+	mtu           int
+	relayListen   string
+	stateFile     string
+	readyFile     string
+	udpReal       netip.Addr
+}
+
+type gatewayState struct {
+	Relay   string `json:"relay"`
+	Circuit string `json:"circuit"`
+	Gateway string `json:"gateway"`
+}
+
+func main() {
+	var (
+		mode          = flag.String("mode", defaultMode, "synthetic|gateway|client")
+		targetReal    = flag.String("target-real", "192.168.31.80", "real LAN target IPv4")
+		targetVirtual = flag.String("target-virtual", "10.241.2.80", "virtual target IPv4")
+		clientIP      = flag.String("client-ip", "10.240.5.7", "client virtual IPv4")
+		gatewayIP     = flag.String("gateway-ip", "192.168.31.90", "gateway LAN IPv4 used for SNAT")
+		lanIface      = flag.String("lan-if", "ens160", "LAN interface")
+		tunName       = flag.String("tun", "tpovl0", "TUN interface name")
+		timeout       = flag.Duration("timeout", 20*time.Second, "overall timeout / process lifetime")
+		hold          = flag.Duration("hold", 0, "synthetic: keep TUN/NAT state after a failed client")
+		mtu           = flag.Int("mtu", defaultMTU, "TUN MTU")
+		relayListen   = flag.String("relay-listen", "/ip4/127.0.0.1/udp/0/quic-v1", "relay listen multiaddr (gateway mode requires a fixed port)")
+		stateFile     = flag.String("state-file", "", "gateway/client state file")
+		readyFile     = flag.String("ready-file", "", "client ready file")
+		udpReal       = flag.String("udp-real", "", "real LAN UDP echo target; enables the 10.241.2.90 UDP mapping/probe")
+	)
+	flag.Parse()
+
+	cfg, err := parseConfig(*targetReal, *targetVirtual, *clientIP, *gatewayIP, *lanIface, *tunName, *timeout)
+	if err != nil {
+		fatal(err)
+	}
+	cfg.mode = *mode
+	cfg.hold = *hold
+	cfg.mtu = *mtu
+	cfg.relayListen = *relayListen
+	cfg.stateFile = *stateFile
+	cfg.readyFile = *readyFile
+	if *udpReal != "" {
+		addr, err := netip.ParseAddr(*udpReal)
+		if err != nil || !addr.Is4() {
+			fatal(fmt.Errorf("udp-real %q is not an IPv4 address", *udpReal))
+		}
+		cfg.udpReal = addr
+	}
+	if err := cfg.validate(); err != nil {
+		fatal(err)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	ctx, cancel := context.WithTimeout(ctx, cfg.timeout)
+	defer cancel()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	switch cfg.mode {
+	case "synthetic":
+		err = runSynthetic(ctx, cfg, log)
+	case "gateway":
+		err = runGateway(ctx, cfg, log)
+	case "client":
+		err = runClientAgent(ctx, cfg, log)
+	}
+	if err != nil {
+		fatal(err)
+	}
+}
+
+func (c config) validate() error {
+	switch c.mode {
+	case "synthetic", "gateway", "client":
+	default:
+		return fmt.Errorf("unknown mode %q", c.mode)
+	}
+	if c.mtu < 576 || c.mtu > 9000 {
+		return fmt.Errorf("mtu %d out of range", c.mtu)
+	}
+	if c.mode == "gateway" || c.mode == "client" {
+		if c.stateFile == "" {
+			return errors.New("state-file is required for gateway/client mode")
+		}
+	}
+	if c.mode == "client" && c.readyFile == "" {
+		return errors.New("ready-file is required for client mode")
+	}
+	if c.mode == "gateway" {
+		addr, err := ma.NewMultiaddr(c.relayListen)
+		if err != nil {
+			return fmt.Errorf("relay-listen: %w", err)
+		}
+		port, err := addr.ValueForProtocol(ma.P_UDP)
+		if err != nil {
+			return fmt.Errorf("relay-listen must be a UDP multiaddr: %w", err)
+		}
+		if port == "0" {
+			return errors.New("relay-listen must use a fixed UDP port in gateway mode")
+		}
+	}
+	return nil
+}
+
+func fatal(err error) {
+	fmt.Fprintln(os.Stderr, "overlay-gateway-poc:", err)
+	os.Exit(1)
+}
+
+func parseConfig(realTarget, virtualTarget, client, gateway, lanIface, tunName string, timeout time.Duration) (config, error) {
+	parse := func(name, s string) (netip.Addr, error) {
+		addr, err := netip.ParseAddr(s)
+		if err != nil || !addr.Is4() {
+			return netip.Addr{}, fmt.Errorf("%s %q is not an IPv4 address", name, s)
+		}
+		return addr, nil
+	}
+	targetReal, err := parse("target-real", realTarget)
+	if err != nil {
+		return config{}, err
+	}
+	targetVirtual, err := parse("target-virtual", virtualTarget)
+	if err != nil {
+		return config{}, err
+	}
+	clientIP, err := parse("client-ip", client)
+	if err != nil {
+		return config{}, err
+	}
+	gatewayIP, err := parse("gateway-ip", gateway)
+	if err != nil {
+		return config{}, err
+	}
+	if !netip.MustParsePrefix("10.240.0.0/16").Contains(clientIP) {
+		return config{}, errors.New("client-ip must be inside 10.240.0.0/16")
+	}
+	if !netip.MustParsePrefix("10.241.0.0/16").Contains(targetVirtual) {
+		return config{}, errors.New("target-virtual must be inside 10.241.0.0/16")
+	}
+	if lanIface == "" || tunName == "" || len(tunName) > 15 {
+		return config{}, errors.New("lan-if and tun must be non-empty (tun <= 15 chars)")
+	}
+	if timeout <= 0 {
+		return config{}, errors.New("timeout must be positive")
+	}
+	return config{
+		targetReal:    targetReal,
+		targetVirtual: targetVirtual,
+		clientIP:      clientIP,
+		gatewayIP:     gatewayIP,
+		lanIface:      lanIface,
+		tunName:       tunName,
+		timeout:       timeout,
+	}, nil
+}
+
+func runSynthetic(ctx context.Context, cfg config, log *slog.Logger) error {
+	dir, err := os.MkdirTemp("", "overlay-gateway-poc-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	netState, err := setupNetwork(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer netState.close()
+	fmt.Printf("TUN %s ready: %s -> %s (NAT %s via %s)\n",
+		netState.ifName, cfg.targetVirtual, cfg.targetReal, cfg.gatewayIP, cfg.lanIface)
+	hub := newPacketHub(netState.dev)
+
+	relayNode, err := newNode(dir, "relay", []string{"/ip4/127.0.0.1/udp/0/quic-v1"}, log)
+	if err != nil {
+		return err
+	}
+	defer relayNode.Close()
+	relaySvc, err := newRelayService(relayNode)
+	if err != nil {
+		return err
+	}
+	defer relaySvc.Close()
+	relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: relayNode.Host.Addrs()}
+
+	gatewayNode, err := newNode(dir, "gateway", nil, log)
+	if err != nil {
+		return err
+	}
+	defer gatewayNode.Close()
+	clientNode, err := newNode(dir, "client", nil, log)
+	if err != nil {
+		return err
+	}
+	defer clientNode.Close()
+
+	if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
+		return fmt.Errorf("gateway reserve: %w", err)
+	}
+	gatewayNode.Host.SetStreamHandler(streamProto, func(stream network.Stream) {
+		handleGatewayStream(stream, hub, cfg.timeout, cfg.clientIP)
+	})
+
+	circuit, err := circuitAddr(relayInfo, gatewayNode.Host.ID())
+	if err != nil {
+		return err
+	}
+	addr, err := ma.NewMultiaddr(circuit)
+	if err != nil {
+		return err
+	}
+	gatewayAddr, err := peer.AddrInfoFromP2pAddr(addr)
+	if err != nil {
+		return err
+	}
+	if err := clientNode.Host.Connect(ctx, *gatewayAddr); err != nil {
+		return fmt.Errorf("client connect via relay: %w", err)
+	}
+	if err := assertRelayed(clientNode, gatewayNode.Host.ID()); err != nil {
+		return err
+	}
+
+	fmt.Printf("client %s -> gateway %s via relay %s\n", cfg.clientIP, gatewayNode.Host.ID(), relayNode.Host.ID())
+	start := time.Now()
+	if err := runClient(ctx, clientNode, gatewayNode.Host.ID(), cfg); err != nil {
+		dumpNft(ctx)
+		if cfg.hold > 0 {
+			dumpHostDiag(ctx, netState.ifName, cfg)
+			fmt.Printf("holding %s for diagnostics\n", cfg.hold)
+			time.Sleep(cfg.hold)
+		}
+		return err
+	}
+	proto := "ICMP+TCP"
+	if cfg.udpReal.IsValid() {
+		proto += "+UDP"
+	}
+	fmt.Printf("%s+ACL/spoof-drop via relay+TUN+NAT in %s\n", proto, time.Since(start).Round(time.Millisecond))
+	dumpNft(ctx)
+	return nil
+}
+
+func runGateway(ctx context.Context, cfg config, log *slog.Logger) error {
+	dir, err := os.MkdirTemp("", "overlay-gateway-poc-gw-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	netState, err := setupNetwork(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer netState.close()
+	fmt.Printf("gateway TUN %s ready: %s route %s, %s -> %s (NAT %s via %s)\n",
+		netState.ifName, tunAddr, tunRoute, cfg.targetVirtual, cfg.targetReal, cfg.gatewayIP, cfg.lanIface)
+	hub := newPacketHub(netState.dev)
+
+	relayNode, err := newNode(dir, "relay", []string{cfg.relayListen}, log)
+	if err != nil {
+		return err
+	}
+	defer relayNode.Close()
+	relaySvc, err := newRelayService(relayNode)
+	if err != nil {
+		return err
+	}
+	defer relaySvc.Close()
+
+	relayTransport, err := ma.NewMultiaddr(cfg.relayListen)
+	if err != nil {
+		return fmt.Errorf("relay-listen: %w", err)
+	}
+	relayInfo := peer.AddrInfo{ID: relayNode.Host.ID(), Addrs: []ma.Multiaddr{relayTransport}}
+
+	gatewayNode, err := newNode(dir, "gateway", nil, log)
+	if err != nil {
+		return err
+	}
+	defer gatewayNode.Close()
+	if _, err := circuitclient.Reserve(ctx, gatewayNode.Host, relayInfo); err != nil {
+		return fmt.Errorf("gateway reserve: %w", err)
+	}
+	gatewayNode.Host.SetStreamHandler(streamProto, func(stream network.Stream) {
+		handleGatewayStream(stream, hub, 0, cfg.clientIP) // long-lived overlay stream
+	})
+
+	circuit, err := circuitAddr(relayInfo, gatewayNode.Host.ID())
+	if err != nil {
+		return err
+	}
+	relayFull := relayTransport.Encapsulate(ma.StringCast("/p2p/" + relayNode.Host.ID().String())).String()
+	st := gatewayState{
+		Relay:   relayFull,
+		Circuit: circuit,
+		Gateway: gatewayNode.Host.ID().String(),
+	}
+	if err := writeJSONAtomic(cfg.stateFile, st); err != nil {
+		return fmt.Errorf("write gateway state: %w", err)
+	}
+	fmt.Printf("gateway ready: relay=%s gateway=%s circuit=%s\n", st.Relay, st.Gateway, st.Circuit)
+
+	<-ctx.Done()
+	dumpNft(context.Background())
+	fmt.Println("gateway stopping")
+	return nil
+}
+
+func setupClientNetwork(ctx context.Context, cfg config) (*netState, error) {
+	if out, err := exec.Command("ip", "link", "show", cfg.tunName).CombinedOutput(); err == nil {
+		return nil, fmt.Errorf("client TUN %s already exists: %s", cfg.tunName, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("ip", "route", "show", clientRoute).CombinedOutput(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return nil, fmt.Errorf("client route %s already exists: %s", clientRoute, strings.TrimSpace(string(out)))
+	}
+
+	dev, err := createRawTUN(cfg.tunName)
+	if err != nil {
+		return nil, fmt.Errorf("create client TUN: %w", err)
+	}
+	ns := &netState{dev: dev, ifName: dev.ifName}
+	success := false
+	defer func() {
+		if !success {
+			ns.close()
+		}
+	}()
+
+	if err := runCmd(ctx, "ip", "link", "set", "dev", ns.ifName, "up", "mtu", fmt.Sprint(cfg.mtu)); err != nil {
+		return nil, err
+	}
+	if err := runCmd(ctx, "ip", "addr", "replace", cfg.clientIP.String()+"/32", "dev", ns.ifName); err != nil {
+		return nil, err
+	}
+	ns.hasAddr = true
+	if err := runCmd(ctx, "ip", "route", "replace", clientRoute, "dev", ns.ifName, "src", cfg.clientIP.String()); err != nil {
+		return nil, err
+	}
+	ns.hasRoute = true
+	fmt.Printf("client TUN %s ready: %s/32 route %s src %s\n", ns.ifName, cfg.clientIP, clientRoute, cfg.clientIP)
+	success = true
+	return ns, nil
+}
+
+func runClientAgent(ctx context.Context, cfg config, log *slog.Logger) error {
+	dir, err := os.MkdirTemp("", "overlay-gateway-poc-client-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+
+	netState, err := setupClientNetwork(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer netState.close()
+
+	clientNode, err := newNode(dir, "client", nil, log)
+	if err != nil {
+		return err
+	}
+	defer clientNode.Close()
+
+	st, err := waitGatewayState(ctx, cfg.stateFile)
+	if err != nil {
+		return err
+	}
+	circuitMA, err := ma.NewMultiaddr(st.Circuit)
+	if err != nil {
+		return fmt.Errorf("parse gateway circuit %q: %w", st.Circuit, err)
+	}
+	gatewayAddr, err := peer.AddrInfoFromP2pAddr(circuitMA)
+	if err != nil {
+		return fmt.Errorf("parse gateway addr: %w", err)
+	}
+	pump := &clientPump{dev: netState.dev}
+	go pump.runTUN()
+
+	reconnectCh := make(chan os.Signal, 1)
+	signal.Notify(reconnectCh, syscall.SIGUSR1)
+	defer signal.Stop(reconnectCh)
+
+	readyWritten := false
+	attempts := 0
+	streamNo := 0
+	backoff := 500 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			pump.logStats("client stopped")
+			return nil
+		}
+		attempts++
+		stream, err := connectOverlayStream(ctx, clientNode, *gatewayAddr)
+		if err != nil {
+			fmt.Printf("client connect attempt #%d failed: %v\n", attempts, err)
+			if !sleepContext(ctx, backoff) {
+				pump.logStats("client stopped")
+				return nil
+			}
+			continue
+		}
+		streamNo++
+		pump.setStream(stream)
+		if !readyWritten {
+			if err := writeJSONAtomic(cfg.readyFile, st); err != nil {
+				pump.clearStream(stream)
+				_ = stream.Close()
+				return fmt.Errorf("write ready file: %w", err)
+			}
+			readyWritten = true
+		}
+		fmt.Printf("client stream ready #%d: gateway %s via relay %s\n", streamNo, st.Gateway, st.Relay)
+
+		errCh := make(chan error, 1)
+		go func() { errCh <- pump.readStream(stream) }()
+		select {
+		case <-ctx.Done():
+			pump.clearStream(stream)
+			_ = stream.Close()
+			pump.logStats("client stopped")
+			return nil
+		case <-reconnectCh:
+			fmt.Println("client reconnect requested")
+			pump.clearStream(stream)
+			_ = stream.Close()
+		case err := <-errCh:
+			fmt.Printf("client stream #%d closed: %v\n", streamNo, err)
+			pump.clearStream(stream)
+		}
+		_ = stream.Close()
+		pump.stats.reconnects.Add(1)
+		pump.logStats("client stats")
+		if !sleepContext(ctx, backoff) {
+			pump.logStats("client stopped")
+			return nil
+		}
+	}
+}
+
+func connectOverlayStream(ctx context.Context, node *p2p.Node, gateway peer.AddrInfo) (network.Stream, error) {
+	if err := node.Host.Connect(ctx, gateway); err != nil {
+		return nil, fmt.Errorf("connect via relay: %w", err)
+	}
+	if err := assertRelayed(node, gateway.ID); err != nil {
+		return nil, err
+	}
+	stream, err := node.Host.NewStream(ctx, gateway.ID, streamProto)
+	if err != nil {
+		return nil, fmt.Errorf("open overlay stream: %w", err)
+	}
+	return stream, nil
+}
+
+type clientStats struct {
+	tunPackets    atomic.Uint64
+	streamPackets atomic.Uint64
+	drops         atomic.Uint64
+	reconnects    atomic.Uint64
+}
+
+type clientPump struct {
+	dev    *rawTun
+	mu     sync.Mutex
+	stream network.Stream
+	stats  clientStats
+}
+
+func (p *clientPump) setStream(stream network.Stream) {
+	p.mu.Lock()
+	p.stream = stream
+	p.mu.Unlock()
+}
+
+func (p *clientPump) clearStream(stream network.Stream) {
+	p.mu.Lock()
+	if p.stream == stream {
+		p.stream = nil
+	}
+	p.mu.Unlock()
+}
+
+func (p *clientPump) currentStream() network.Stream {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.stream
+}
+
+// runTUN is the single TUN reader for the client lifetime. It survives stream
+// reconnects; packets that arrive while no stream is active are dropped.
+func (p *clientPump) runTUN() {
+	buf := make([]byte, 65535)
+	for {
+		n, err := p.dev.Read(buf)
+		if err != nil {
+			return
+		}
+		pkt := buf[:n]
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue
+		}
+		p.stats.tunPackets.Add(1)
+		stream := p.currentStream()
+		if stream == nil {
+			p.stats.drops.Add(1)
+			continue
+		}
+		fmt.Printf("client TUN -> relay: %dB %s\n", len(pkt), packetSummary(pkt))
+		if err := writeFrame(stream, pkt); err != nil {
+			p.stats.drops.Add(1)
+			p.clearStream(stream)
+			_ = stream.Close()
+		}
+	}
+}
+
+func (p *clientPump) readStream(stream network.Stream) error {
+	for {
+		pkt, err := readFrame(stream)
+		if err != nil {
+			return fmt.Errorf("client stream read: %w", err)
+		}
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue
+		}
+		p.stats.streamPackets.Add(1)
+		fmt.Printf("relay -> client TUN: %dB %s\n", len(pkt), packetSummary(pkt))
+		n, err := p.dev.Write(pkt)
+		if err != nil {
+			return fmt.Errorf("client TUN write: %w", err)
+		}
+		if n != len(pkt) {
+			return fmt.Errorf("client short TUN write: %d/%d", n, len(pkt))
+		}
+	}
+}
+
+func (p *clientPump) logStats(prefix string) {
+	fmt.Printf("%s: tun=%d stream=%d drops=%d reconnects=%d\n", prefix,
+		p.stats.tunPackets.Load(), p.stats.streamPackets.Load(),
+		p.stats.drops.Load(), p.stats.reconnects.Load())
+}
+
+func sleepContext(ctx context.Context, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
+}
+
+func waitGatewayState(ctx context.Context, path string) (gatewayState, error) {
+	ticker := time.NewTicker(100 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if b, err := os.ReadFile(path); err == nil {
+			var st gatewayState
+			if err := json.Unmarshal(b, &st); err == nil && st.Circuit != "" && st.Gateway != "" {
+				return st, nil
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return gatewayState{}, fmt.Errorf("wait gateway state %s: %w", path, ctx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func writeJSONAtomic(path string, v any) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, append(b, '\n'), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
+}
+
+func newNode(dir, name string, listenAddrs []string, log *slog.Logger) (*p2p.Node, error) {
+	opts := p2p.Options{
+		IdentityKeyPath: filepath.Join(dir, name+".key"),
+		Logger:          log,
+	}
+	if len(listenAddrs) > 0 {
+		opts.ListenAddrs = listenAddrs
+	} else {
+		// Relay-only peers: the test must not silently use a direct connection.
+		opts.EnableRelayTransport = true
+	}
+	return p2p.New(opts)
+}
+
+func newRelayService(node *p2p.Node) (*relayv2.Relay, error) {
+	res := relayv2.DefaultResources()
+	res.MaxReservations = 64
+	res.MaxCircuits = 1024
+	res.ReservationTTL = time.Hour
+	res.Limit = nil // overlay traffic is long-lived; do not use fallback limits.
+	return relayv2.New(node.Host, relayv2.WithResources(res))
+}
+
+func circuitAddr(relay peer.AddrInfo, dest peer.ID) (string, error) {
+	if len(relay.Addrs) == 0 {
+		return "", errors.New("relay has no addresses")
+	}
+	return relay.Addrs[0].Encapsulate(ma.StringCast(fmt.Sprintf(
+		"/p2p/%s/p2p-circuit/p2p/%s", relay.ID, dest,
+	))).String(), nil
+}
+
+func assertRelayed(node *p2p.Node, dest peer.ID) error {
+	conns := node.Host.Network().ConnsToPeer(dest)
+	if len(conns) == 0 {
+		return errors.New("no connection to gateway")
+	}
+	if _, err := conns[0].RemoteMultiaddr().ValueForProtocol(ma.P_CIRCUIT); err != nil {
+		return fmt.Errorf("connection is not relayed: %s", conns[0].RemoteMultiaddr())
+	}
+	return nil
+}
+
+type netState struct {
+	dev        *rawTun
+	ifName     string
+	oldForward string
+	hasNft     bool
+	hasRoute   bool
+	hasAddr    bool
+}
+
+// rawTun is a minimal Linux TUN without IFF_VNET_HDR: reads and writes are raw
+// IPv4/IPv6 packets, which keeps this PoC focused on the L3/NAT path.
+type rawTun struct {
+	file   *os.File
+	ifName string
+}
+
+func createRawTUN(name string) (*rawTun, error) {
+	fd, err := unix.Open("/dev/net/tun", unix.O_RDWR|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open /dev/net/tun: %w", err)
+	}
+	ifr, err := unix.NewIfreq(name)
+	if err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	ifr.SetUint16(unix.IFF_TUN | unix.IFF_NO_PI)
+	if err := unix.IoctlIfreq(fd, unix.TUNSETIFF, ifr); err != nil {
+		unix.Close(fd)
+		return nil, fmt.Errorf("TUNSETIFF %s: %w", name, err)
+	}
+	if err := unix.SetNonblock(fd, true); err != nil {
+		unix.Close(fd)
+		return nil, err
+	}
+	return &rawTun{file: os.NewFile(uintptr(fd), "/dev/net/tun"), ifName: name}, nil
+}
+
+func (t *rawTun) Read(p []byte) (int, error)  { return t.file.Read(p) }
+func (t *rawTun) Write(p []byte) (int, error) { return t.file.Write(p) }
+func (t *rawTun) Close() error                { return t.file.Close() }
+
+func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
+	if out, err := exec.Command("ip", "link", "show", cfg.tunName).CombinedOutput(); err == nil {
+		return nil, fmt.Errorf("TUN %s already exists: %s", cfg.tunName, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("ip", "route", "show", tunRoute).CombinedOutput(); err == nil && strings.TrimSpace(string(out)) != "" {
+		return nil, fmt.Errorf("route %s already exists: %s", tunRoute, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command("nft", "list", "table", "ip", nftTable).CombinedOutput(); err == nil {
+		return nil, fmt.Errorf("nft table ip %s already exists: %s", nftTable, strings.TrimSpace(string(out)))
+	}
+
+	dev, err := createRawTUN(cfg.tunName)
+	if err != nil {
+		return nil, fmt.Errorf("create TUN: %w", err)
+	}
+	ifName := dev.ifName
+	ns := &netState{dev: dev, ifName: ifName}
+	success := false
+	defer func() {
+		if !success {
+			ns.close()
+		}
+	}()
+
+	oldForward, err := os.ReadFile("/proc/sys/net/ipv4/ip_forward")
+	if err != nil {
+		return nil, fmt.Errorf("read ip_forward: %w", err)
+	}
+	ns.oldForward = strings.TrimSpace(string(oldForward))
+	if ns.oldForward != "1" {
+		if err := os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte("1\n"), 0o644); err != nil {
+			return nil, fmt.Errorf("enable ip_forward: %w", err)
+		}
+	}
+
+	if err := runCmd(ctx, "ip", "link", "set", "dev", ifName, "up", "mtu", fmt.Sprint(cfg.mtu)); err != nil {
+		return nil, err
+	}
+	if err := runCmd(ctx, "ip", "addr", "replace", tunAddr, "dev", ifName); err != nil {
+		return nil, err
+	}
+	ns.hasAddr = true
+	if err := runCmd(ctx, "ip", "route", "replace", tunRoute, "dev", ifName); err != nil {
+		return nil, err
+	}
+	ns.hasRoute = true
+
+	allowedVirtual := cfg.targetVirtual.String()
+	extraDNAT := ""
+	if cfg.udpReal.IsValid() {
+		allowedVirtual += ", " + udpVirtual.String()
+		extraDNAT = fmt.Sprintf("    ip daddr %s counter dnat to %s\n", udpVirtual, cfg.udpReal)
+	}
+
+	script := fmt.Sprintf(`table ip %s {
+  chain prerouting {
+    type nat hook prerouting priority dstnat; policy accept;
+    counter comment "prerouting-total"
+    ip saddr %s counter comment "client-src-in"
+    ip daddr %s counter comment "virt-dst-in"
+    ip protocol icmp counter comment "icmp-in"
+    ip daddr %s counter dnat to %s
+%s  }
+  chain output {
+    type filter hook output priority filter; policy accept;
+    ip saddr %s counter comment "client-src-output"
+    ip daddr %s counter comment "virt-dst-output"
+  }
+  chain postrouting {
+    type nat hook postrouting priority srcnat; policy accept;
+    counter comment "postrouting-total"
+    ip saddr %s counter comment "client-src-post"
+    ip saddr %s oifname "%s" counter snat to %s
+  }
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    ct state established,related counter accept
+    iifname "%s" oifname "%s" counter accept
+    iifname "%s" oifname "%s" counter accept
+  }
+  chain acl {
+    type filter hook prerouting priority raw; policy accept;
+    iifname "%s" ip saddr != %s counter drop comment "deny-spoofed-src"
+    iifname "%s" ip daddr != { %s } counter drop comment "deny-virt-dst"
+  }
+}
+`, nftTable,
+		cfg.clientIP, cfg.targetVirtual, cfg.targetVirtual, cfg.targetReal, extraDNAT,
+		cfg.clientIP, cfg.targetVirtual,
+		cfg.clientIP, clientPool, cfg.lanIface, cfg.gatewayIP,
+		ifName, cfg.lanIface, cfg.lanIface, ifName,
+		ifName, clientPool, ifName, allowedVirtual)
+	if err := runNft(ctx, script); err != nil {
+		return nil, err
+	}
+	ns.hasNft = true
+	success = true
+	dumpHostDiag(ctx, ifName, cfg)
+	return ns, nil
+}
+
+func dumpHostDiag(ctx context.Context, ifName string, cfg config) {
+	for _, args := range [][]string{
+		{"-s", "link", "show", ifName},
+		{"route", "get", cfg.targetVirtual.String()},
+		{"route", "get", cfg.targetReal.String()},
+	} {
+		out, err := exec.CommandContext(ctx, "ip", args...).CombinedOutput()
+		text := strings.TrimSpace(string(out))
+		if err != nil {
+			fmt.Printf("diag ip %s: %v: %s\n", strings.Join(args, " "), err, text)
+			continue
+		}
+		fmt.Printf("diag ip %s:\n%s\n", strings.Join(args, " "), text)
+	}
+	for _, path := range []string{
+		"/proc/sys/net/ipv4/ip_forward",
+		"/proc/sys/net/ipv4/conf/all/rp_filter",
+		"/proc/sys/net/ipv4/conf/" + cfg.lanIface + "/rp_filter",
+	} {
+		if b, err := os.ReadFile(path); err == nil {
+			fmt.Printf("diag %s=%s\n", path, strings.TrimSpace(string(b)))
+		}
+	}
+	if out, err := exec.CommandContext(ctx, "conntrack", "-L", "-s", cfg.clientIP.String()).CombinedOutput(); err != nil {
+		fmt.Printf("diag conntrack: %v: %s\n", err, strings.TrimSpace(string(out)))
+	} else {
+		fmt.Printf("diag conntrack from %s:\n%s\n", cfg.clientIP, strings.TrimSpace(string(out)))
+	}
+}
+
+func (n *netState) close() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if n.hasNft {
+		_, _ = exec.CommandContext(ctx, "nft", "delete", "table", "ip", nftTable).CombinedOutput()
+	}
+	if n.hasRoute {
+		_, _ = exec.CommandContext(ctx, "ip", "route", "del", tunRoute, "dev", n.ifName).CombinedOutput()
+	}
+	if n.hasAddr {
+		_, _ = exec.CommandContext(ctx, "ip", "addr", "del", tunAddr, "dev", n.ifName).CombinedOutput()
+	}
+	if n.dev != nil {
+		_ = n.dev.Close()
+	}
+	_, _ = exec.CommandContext(ctx, "ip", "link", "del", n.ifName).CombinedOutput()
+	if n.oldForward != "" && n.oldForward != "1" {
+		_ = os.WriteFile("/proc/sys/net/ipv4/ip_forward", []byte(n.oldForward+"\n"), 0o644)
+	}
+}
+
+func runCmd(ctx context.Context, name string, args ...string) error {
+	cmd := exec.CommandContext(ctx, name, args...)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func runNft(ctx context.Context, script string) error {
+	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nft apply: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// packetHub owns the single gateway TUN reader. A per-stream reader would
+// compete for packets across reconnects; the hub fans return packets out to
+// the currently registered streams instead. This PoC has one client, so
+// fan-out is sufficient; multi-client routing needs a per-client map.
+type packetHub struct {
+	dev     *rawTun
+	mu      sync.Mutex
+	streams map[network.Stream]struct{}
+	started bool
+}
+
+func newPacketHub(dev *rawTun) *packetHub {
+	return &packetHub{dev: dev, streams: make(map[network.Stream]struct{})}
+}
+
+func (h *packetHub) add(stream network.Stream) {
+	h.mu.Lock()
+	h.streams[stream] = struct{}{}
+	start := !h.started
+	h.started = true
+	h.mu.Unlock()
+	if start {
+		go h.readTUN()
+	}
+}
+
+func (h *packetHub) remove(stream network.Stream) {
+	h.mu.Lock()
+	delete(h.streams, stream)
+	h.mu.Unlock()
+}
+
+func (h *packetHub) readTUN() {
+	buf := make([]byte, 65535)
+	for {
+		n, err := h.dev.Read(buf)
+		if err != nil {
+			return
+		}
+		pkt := buf[:n]
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue // PoC is IPv4-only.
+		}
+		fmt.Printf("gateway <- TUN: %dB %s first=%x\n", len(pkt), packetSummary(pkt), pkt[:min(24, len(pkt))])
+		h.mu.Lock()
+		for stream := range h.streams {
+			if err := writeFrame(stream, pkt); err != nil {
+				delete(h.streams, stream)
+				_ = stream.Close()
+			}
+		}
+		h.mu.Unlock()
+	}
+}
+
+func handleGatewayStream(stream network.Stream, hub *packetHub, timeout time.Duration, allowedClient netip.Addr) {
+	defer stream.Close()
+	defer hub.remove(stream)
+	hub.add(stream)
+	if timeout > 0 {
+		_ = stream.SetDeadline(time.Now().Add(timeout))
+	}
+
+	// client -> TUN: inbound virtual packets enter the kernel, where DNAT/SNAT
+	// and forwarding send them to the real LAN target.
+	for {
+		pkt, err := readFrame(stream)
+		if err != nil {
+			return
+		}
+		if len(pkt) < 20 || pkt[0]>>4 != 4 {
+			continue // PoC is IPv4-only.
+		}
+		// The stream belongs to one client; reject inner spoofing even when the
+		// forged source is inside the overlay pool (the nft ACL is defense in
+		// depth for sources outside the pool).
+		if src := packetSource(pkt); allowedClient.IsValid() && src != allowedClient {
+			fmt.Printf("gateway drop spoofed source: %s (expected %s) %s\n",
+				src, allowedClient, packetSummary(pkt))
+			continue
+		}
+		fmt.Printf("gateway <- client: %dB %s\n", len(pkt), packetSummary(pkt))
+		if err := writeTun(hub.dev, pkt); err != nil {
+			fmt.Printf("gateway TUN write failed: %v\n", err)
+			return
+		}
+	}
+}
+
+func packetSource(packet []byte) netip.Addr {
+	if len(packet) < 20 || packet[0]>>4 != 4 {
+		return netip.Addr{}
+	}
+	return netip.AddrFrom4([4]byte(packet[12:16]))
+}
+
+func writeTun(dev *rawTun, packet []byte) error {
+	n, err := dev.Write(packet)
+	fmt.Printf("gateway TUN write: packet=%dB wrote=%d err=%v head=%x\n",
+		len(packet), n, err, packet[:min(32, len(packet))])
+	if err != nil {
+		return fmt.Errorf("write TUN: %w", err)
+	}
+	if n != len(packet) {
+		return fmt.Errorf("short TUN write: %d/%d", n, len(packet))
+	}
+	return nil
+}
+
+func runClient(ctx context.Context, client *p2p.Node, gateway peer.ID, cfg config) error {
+	stream, err := client.Host.NewStream(ctx, gateway, streamProto)
+	if err != nil {
+		return fmt.Errorf("open stream: %w", err)
+	}
+	defer stream.Close()
+	_ = stream.SetDeadline(time.Now().Add(cfg.timeout))
+
+	if err := probeICMP(stream, cfg); err != nil {
+		return err
+	}
+	if err := probeTCP(stream, cfg); err != nil {
+		return err
+	}
+	if cfg.udpReal.IsValid() {
+		if err := probeUDP(stream, cfg); err != nil {
+			return err
+		}
+	}
+	if err := probeDenied(stream, cfg); err != nil {
+		return err
+	}
+	return probeSpoof(stream, cfg)
+}
+
+func probeUDP(stream network.Stream, cfg config) error {
+	srcPort := uint16(40000 + time.Now().UnixNano()%20000)
+	payload := []byte("tporter-udp-poc")
+	pkt := buildUDP(cfg.clientIP, udpVirtual, srcPort, udpPort, payload)
+	fmt.Printf("client udp-probe -> gateway: %dB %s\n", len(pkt), packetSummary(pkt))
+	if err := writeFrame(stream, pkt); err != nil {
+		return err
+	}
+	got, err := readFramesFor(stream, 3*time.Second, func(reply []byte) bool {
+		return isUDPReply(reply, cfg.clientIP, udpVirtual, srcPort, udpPort, payload)
+	})
+	if err != nil {
+		return fmt.Errorf("udp probe: %w", err)
+	}
+	if !got {
+		return fmt.Errorf("no UDP reply from %s:%d", udpVirtual, udpPort)
+	}
+	fmt.Println("UDP echo received")
+	return nil
+}
+
+func buildUDP(src, dst netip.Addr, srcPort, dstPort uint16, payload []byte) []byte {
+	udp := make([]byte, 8+len(payload))
+	binary.BigEndian.PutUint16(udp[0:2], srcPort)
+	binary.BigEndian.PutUint16(udp[2:4], dstPort)
+	binary.BigEndian.PutUint16(udp[4:6], uint16(len(udp)))
+	copy(udp[8:], payload)
+
+	pseudo := make([]byte, 12+len(udp))
+	s := src.As4()
+	d := dst.As4()
+	copy(pseudo[0:4], s[:])
+	copy(pseudo[4:8], d[:])
+	pseudo[9] = 17
+	binary.BigEndian.PutUint16(pseudo[10:12], uint16(len(udp)))
+	copy(pseudo[12:], udp)
+	sum := checksum(pseudo)
+	if sum == 0 {
+		sum = 0xffff
+	}
+	binary.BigEndian.PutUint16(udp[6:8], sum)
+	return buildIPv4(src, dst, 17, udp)
+}
+
+func isUDPReply(packet []byte, client, server netip.Addr, clientPort, serverPort uint16, payload []byte) bool {
+	if len(packet) < 28 || packet[0]>>4 != 4 || packet[9] != 17 {
+		return false
+	}
+	ihl := int(packet[0]&0x0f) * 4
+	if ihl < 20 || len(packet) < ihl+8 {
+		return false
+	}
+	src := netip.AddrFrom4([4]byte(packet[12:16]))
+	dst := netip.AddrFrom4([4]byte(packet[16:20]))
+	if src != server || dst != client {
+		return false
+	}
+	udp := packet[ihl:]
+	if binary.BigEndian.Uint16(udp[0:2]) != serverPort ||
+		binary.BigEndian.Uint16(udp[2:4]) != clientPort {
+		return false
+	}
+	length := int(binary.BigEndian.Uint16(udp[4:6]))
+	if length < 8 || len(udp) < length {
+		return false
+	}
+	return bytes.Equal(udp[8:length], payload)
+}
+
+func probeDenied(stream network.Stream, cfg config) error {
+	denied := netip.AddrFrom4([4]byte{10, 241, 2, 81})
+	if denied == cfg.targetVirtual {
+		denied = netip.AddrFrom4([4]byte{10, 241, 2, 82})
+	}
+	id := uint16(time.Now().UnixNano() ^ int64(os.Getpid()) ^ 0x5151)
+	pkt := buildEchoRequest(cfg.clientIP, denied, id, 1)
+	fmt.Printf("client denied-probe -> gateway: %dB %s\n", len(pkt), packetSummary(pkt))
+	if err := writeFrame(stream, pkt); err != nil {
+		return err
+	}
+	got, err := readFramesFor(stream, 400*time.Millisecond, func(reply []byte) bool {
+		return isEchoReply(reply, cfg.clientIP, denied, id, 1)
+	})
+	if err != nil {
+		return fmt.Errorf("denied probe: %w", err)
+	}
+	if got {
+		return fmt.Errorf("gateway forwarded denied destination %s", denied)
+	}
+	fmt.Println("denied destination correctly dropped (check deny-virt-dst counter)")
+	return nil
+}
+
+func probeSpoof(stream network.Stream, cfg config) error {
+	spoof := netip.AddrFrom4([4]byte{10, 240, 99, 99})
+	id := uint16(time.Now().UnixNano() ^ int64(os.Getpid()) ^ 0x5353)
+	pkt := buildEchoRequest(spoof, cfg.targetVirtual, id, 1)
+	fmt.Printf("client spoof-probe -> gateway: %dB %s\n", len(pkt), packetSummary(pkt))
+	if err := writeFrame(stream, pkt); err != nil {
+		return err
+	}
+	got, err := readFramesFor(stream, 400*time.Millisecond, func(reply []byte) bool {
+		return isEchoReply(reply, spoof, cfg.targetVirtual, id, 1)
+	})
+	if err != nil {
+		return fmt.Errorf("spoof probe: %w", err)
+	}
+	if got {
+		return errors.New("gateway forwarded a spoofed source")
+	}
+	fmt.Println("spoofed source correctly dropped")
+	return nil
+}
+
+func readFramesFor(stream network.Stream, timeout time.Duration, match func([]byte) bool) (bool, error) {
+	if err := stream.SetReadDeadline(time.Now().Add(timeout)); err != nil {
+		return false, err
+	}
+	defer stream.SetReadDeadline(time.Time{})
+	for {
+		pkt, err := readFrame(stream)
+		if err != nil {
+			if isTimeout(err) {
+				return false, nil
+			}
+			return false, err
+		}
+		if match(pkt) {
+			return true, nil
+		}
+	}
+}
+
+func isTimeout(err error) bool {
+	if errors.Is(err, os.ErrDeadlineExceeded) || errors.Is(err, context.DeadlineExceeded) {
+		return true
+	}
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
+}
+
+func probeICMP(stream network.Stream, cfg config) error {
+	// A fresh ICMP identifier forces a new conntrack entry, so the NAT chains
+	// are evaluated instead of reusing a mapping from a previous run.
+	id := uint16(time.Now().UnixNano() ^ int64(os.Getpid()))
+	const seq = 1
+	packet := buildEchoRequest(cfg.clientIP, cfg.targetVirtual, id, seq)
+	fmt.Printf("client -> gateway: %dB %s id=%#04x seq=%d\n", len(packet), packetSummary(packet), id, seq)
+	if err := writeFrame(stream, packet); err != nil {
+		return err
+	}
+	for {
+		reply, err := readFrame(stream)
+		if err != nil {
+			return fmt.Errorf("wait ICMP reply: %w", err)
+		}
+		if !isEchoReply(reply, cfg.clientIP, cfg.targetVirtual, id, seq) {
+			continue
+		}
+		fmt.Printf("client <- gateway: %dB %s\n", len(reply), packetSummary(reply))
+		return nil
+	}
+}
+
+func probeTCP(stream network.Stream, cfg config) error {
+	srcPort := uint16(30000 + time.Now().UnixNano()%20000)
+	const dstPort = 443
+	seq := uint32(time.Now().UnixNano())
+	syn := tcpPacket(cfg.clientIP, cfg.targetVirtual, srcPort, dstPort, seq, 0, 0x02)
+	fmt.Printf("client -> gateway: %dB %s\n", len(syn), packetSummary(syn))
+	if err := writeFrame(stream, syn); err != nil {
+		return err
+	}
+	for {
+		reply, err := readFrame(stream)
+		if err != nil {
+			return fmt.Errorf("wait TCP SYN-ACK: %w", err)
+		}
+		serverSeq, ok := isSYNACK(reply, cfg.clientIP, cfg.targetVirtual, srcPort, dstPort, seq)
+		if !ok {
+			continue
+		}
+		fmt.Printf("client <- gateway: %dB %s\n", len(reply), packetSummary(reply))
+		rst := tcpPacket(cfg.clientIP, cfg.targetVirtual, srcPort, dstPort, serverSeq+1, 0, 0x04)
+		if err := writeFrame(stream, rst); err != nil {
+			return err
+		}
+		// Let the kernel forward the RST before the caller tears down nft/TUN.
+		time.Sleep(50 * time.Millisecond)
+		return nil
+	}
+}
+
+func dumpNft(_ context.Context) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "nft", "-a", "list", "table", "ip", nftTable).CombinedOutput()
+	if err != nil {
+		fmt.Printf("nft dump failed: %v: %s\n", err, strings.TrimSpace(string(out)))
+		return
+	}
+	fmt.Printf("nft counters:\n%s\n", strings.TrimSpace(string(out)))
+}
+
+func packetSummary(packet []byte) string {
+	if len(packet) < 20 || packet[0]>>4 != 4 {
+		return "non-ipv4"
+	}
+	ihl := int(packet[0]&0x0f) * 4
+	if ihl < 20 || len(packet) < ihl {
+		return "bad-ipv4"
+	}
+	src := netip.AddrFrom4([4]byte(packet[12:16]))
+	dst := netip.AddrFrom4([4]byte(packet[16:20]))
+	proto := packet[9]
+	extra := ""
+	switch proto {
+	case 1:
+		if len(packet) >= ihl+1 {
+			extra = fmt.Sprintf(" icmp-type=%d", packet[ihl])
+		}
+	case 6:
+		if len(packet) >= ihl+20 {
+			sport := binary.BigEndian.Uint16(packet[ihl:])
+			dport := binary.BigEndian.Uint16(packet[ihl+2:])
+			extra = fmt.Sprintf(" tcp=%d->%d flags=%#02x", sport, dport, packet[ihl+13])
+		}
+	}
+	return fmt.Sprintf("%s -> %s proto=%d%s", src, dst, proto, extra)
+}
+
+func writeFrame(stream network.Stream, packet []byte) error {
+	if len(packet) == 0 || len(packet) > 65535 {
+		return fmt.Errorf("frame length %d out of range", len(packet))
+	}
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(packet)))
+	if _, err := stream.Write(hdr[:]); err != nil {
+		return fmt.Errorf("write frame length: %w", err)
+	}
+	if _, err := stream.Write(packet); err != nil {
+		return fmt.Errorf("write frame payload: %w", err)
+	}
+	return nil
+}
+
+func readFrame(stream network.Stream) ([]byte, error) {
+	var hdr [4]byte
+	if _, err := io.ReadFull(stream, hdr[:]); err != nil {
+		return nil, err
+	}
+	n := binary.BigEndian.Uint32(hdr[:])
+	if n == 0 || n > 65535 {
+		return nil, fmt.Errorf("invalid frame length %d", n)
+	}
+	pkt := make([]byte, n)
+	if _, err := io.ReadFull(stream, pkt); err != nil {
+		return nil, err
+	}
+	return pkt, nil
+}
+
+func buildIPv4(src, dst netip.Addr, proto byte, payload []byte) []byte {
+	ip := make([]byte, 20+len(payload))
+	ip[0] = 0x45
+	binary.BigEndian.PutUint16(ip[2:4], uint16(len(ip)))
+	binary.BigEndian.PutUint16(ip[4:6], 0x4242)
+	ip[8] = 64
+	ip[9] = proto
+	s := src.As4()
+	d := dst.As4()
+	copy(ip[12:16], s[:])
+	copy(ip[16:20], d[:])
+	binary.BigEndian.PutUint16(ip[10:12], checksum(ip[:20]))
+	copy(ip[20:], payload)
+	return ip
+}
+
+func buildEchoRequest(src, dst netip.Addr, id, seq uint16) []byte {
+	payload := []byte("tporter-overlay-poc")
+	icmp := make([]byte, 8+len(payload))
+	icmp[0] = 8 // echo request
+	icmp[1] = 0
+	binary.BigEndian.PutUint16(icmp[4:6], id)
+	binary.BigEndian.PutUint16(icmp[6:8], seq)
+	copy(icmp[8:], payload)
+	binary.BigEndian.PutUint16(icmp[2:4], checksum(icmp))
+	return buildIPv4(src, dst, 1, icmp)
+}
+
+func tcpPacket(src, dst netip.Addr, srcPort, dstPort uint16, seq, ack uint32, flags byte) []byte {
+	tcp := make([]byte, 20)
+	binary.BigEndian.PutUint16(tcp[0:2], srcPort)
+	binary.BigEndian.PutUint16(tcp[2:4], dstPort)
+	binary.BigEndian.PutUint32(tcp[4:8], seq)
+	binary.BigEndian.PutUint32(tcp[8:12], ack)
+	tcp[12] = 5 << 4
+	tcp[13] = flags
+	binary.BigEndian.PutUint16(tcp[14:16], 0xffff)
+
+	pseudo := make([]byte, 12+len(tcp))
+	s := src.As4()
+	d := dst.As4()
+	copy(pseudo[0:4], s[:])
+	copy(pseudo[4:8], d[:])
+	pseudo[9] = 6
+	binary.BigEndian.PutUint16(pseudo[10:12], uint16(len(tcp)))
+	copy(pseudo[12:], tcp)
+	binary.BigEndian.PutUint16(tcp[16:18], checksum(pseudo))
+	return buildIPv4(src, dst, 6, tcp)
+}
+
+func isEchoReply(packet []byte, client, target netip.Addr, id, seq uint16) bool {
+	if len(packet) < 20 || packet[0]>>4 != 4 || packet[9] != 1 {
+		return false
+	}
+	ihl := int(packet[0]&0x0f) * 4
+	if ihl < 20 || len(packet) < ihl+8 {
+		return false
+	}
+	src := netip.AddrFrom4([4]byte(packet[12:16]))
+	dst := netip.AddrFrom4([4]byte(packet[16:20]))
+	if src != target || dst != client {
+		return false
+	}
+	icmp := packet[ihl:]
+	return icmp[0] == 0 && binary.BigEndian.Uint16(icmp[4:6]) == id &&
+		binary.BigEndian.Uint16(icmp[6:8]) == seq
+}
+
+func isSYNACK(packet []byte, client, target netip.Addr, srcPort, dstPort uint16, seq uint32) (uint32, bool) {
+	if len(packet) < 40 || packet[0]>>4 != 4 || packet[9] != 6 {
+		return 0, false
+	}
+	ihl := int(packet[0]&0x0f) * 4
+	if ihl < 20 || len(packet) < ihl+20 {
+		return 0, false
+	}
+	src := netip.AddrFrom4([4]byte(packet[12:16]))
+	dst := netip.AddrFrom4([4]byte(packet[16:20]))
+	if src != target || dst != client {
+		return 0, false
+	}
+	tcp := packet[ihl:]
+	if binary.BigEndian.Uint16(tcp[0:2]) != dstPort ||
+		binary.BigEndian.Uint16(tcp[2:4]) != srcPort {
+		return 0, false
+	}
+	if tcp[13]&0x12 != 0x12 || binary.BigEndian.Uint32(tcp[8:12]) != seq+1 {
+		return 0, false
+	}
+	return binary.BigEndian.Uint32(tcp[4:8]), true
+}
+
+func checksum(b []byte) uint16 {
+	var sum uint32
+	for i := 0; i+1 < len(b); i += 2 {
+		sum += uint32(b[i])<<8 | uint32(b[i+1])
+	}
+	if len(b)%2 == 1 {
+		sum += uint32(b[len(b)-1]) << 8
+	}
+	for sum>>16 != 0 {
+		sum = (sum & 0xffff) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}

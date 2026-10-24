@@ -17,6 +17,13 @@ const ClientID = "/teleporter/client/1.0.0"
 // ProxyID 是网关代理数据面协议的 libp2p 协议名。
 const ProxyID = "/teleporter/proxy/1.0.0"
 
+// OverlayID 是客户端/网关与中心的 overlay 控制协议。
+const OverlayID = "/teleporter/overlay/1.0.0"
+
+// OverlayDataID 是客户端与网关的 overlay 数据面协议（P0 使用自定义
+// length-prefixed IPv4 帧；v1 设计见 docs/l3-overlay-client-access-design.md）。
+const OverlayDataID = "/teleporter/overlay-data/1.0.0"
+
 // MaxMessageSize 上限 1 MiB：控制消息都很小，超限视为异常。
 const MaxMessageSize = 1 << 20
 

@@ -1,0 +1,621 @@
+// Package overlayapi implements the center-side L3 overlay control plane.
+//
+// P0 keeps overlay bindings in memory: gateway real->virtual prefix mappings,
+// stable client virtual IPs, revisioned route/ACL snapshots, leases and an
+// audit buffer. Authentication is intentionally outside this package; the
+// libp2p server passes an authenticated Identity to the controller.
+package overlayapi
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"net/netip"
+	"slices"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/peer"
+	ma "github.com/multiformats/go-multiaddr"
+	"google.golang.org/protobuf/proto"
+
+	"github.com/lanmusec/teleporter/center/internal/overlay"
+	protocol "github.com/lanmusec/teleporter/proto"
+)
+
+// Identity is the authenticated subject of an overlay control request.
+// Networks are the networks the device credential is allowed to use.
+type Identity struct {
+	DeviceID uint64
+	Networks []uint64
+}
+
+// Options configures the controller.
+type Options struct {
+	Pools           *overlay.Pools
+	RenewInterval   time.Duration
+	Now             func() time.Time
+	CenterPublicKey []byte
+	// ACL, when non-empty, is returned to clients (filtered by network and
+	// device). When empty, a per-route allow rule is generated.
+	ACL            []*protocol.OverlayAclRule
+	MaxAuditEvents int
+}
+
+// Error is a control-plane error with an OverlayError code.
+type Error struct {
+	Code    protocol.OverlayError_Code
+	Message string
+}
+
+func (e *Error) Error() string {
+	if e == nil {
+		return ""
+	}
+	return e.Message
+}
+
+func newError(code protocol.OverlayError_Code, format string, args ...any) *Error {
+	return &Error{Code: code, Message: fmt.Sprintf(format, args...)}
+}
+
+type gateway struct {
+	networkUID     uint64
+	peerID         peer.ID
+	region         string
+	addrs          []string
+	relayAddrs     []string
+	overlayEnabled bool
+	forwardMode    string
+	prefixes       map[netip.Prefix]netip.Prefix
+	lastSeen       time.Time
+}
+
+type clientBinding struct {
+	deviceID    uint64
+	virtualIP   netip.Addr
+	networks    []uint64
+	posture     *protocol.OverlayPosture
+	platform    string
+	appVersion  string
+	lastGateway peer.ID
+	lastRelay   string
+	lastSeen    time.Time
+}
+
+// Controller owns the in-memory overlay control-plane state.
+type Controller struct {
+	mu sync.Mutex
+
+	pools     *overlay.Pools
+	renew     time.Duration
+	now       func() time.Time
+	centerKey []byte
+	baseACL   []*protocol.OverlayAclRule
+	maxAudit  int
+
+	revision uint64
+	gateways map[uint64]*gateway
+	clients  map[uint64]*clientBinding
+	audit    []*protocol.OverlayAuditEvent
+}
+
+// New creates a controller. Pools must already be constructed with the overlay
+// address plan; persistence/rehydration is the caller's responsibility in P0.
+func New(opts Options) (*Controller, error) {
+	if opts.Pools == nil {
+		return nil, errors.New("overlayapi: pools are required")
+	}
+	renew := opts.RenewInterval
+	if renew <= 0 {
+		renew = 30 * time.Second
+	}
+	now := opts.Now
+	if now == nil {
+		now = time.Now
+	}
+	maxAudit := opts.MaxAuditEvents
+	if maxAudit <= 0 {
+		maxAudit = 4096
+	}
+	acl := make([]*protocol.OverlayAclRule, 0, len(opts.ACL))
+	for _, rule := range opts.ACL {
+		if rule != nil {
+			acl = append(acl, proto.Clone(rule).(*protocol.OverlayAclRule))
+		}
+	}
+	return &Controller{
+		pools:     opts.Pools,
+		renew:     renew,
+		now:       now,
+		centerKey: slices.Clone(opts.CenterPublicKey),
+		baseACL:   acl,
+		maxAudit:  maxAudit,
+		revision:  1,
+		gateways:  make(map[uint64]*gateway),
+		clients:   make(map[uint64]*clientBinding),
+	}, nil
+}
+
+// RegisterGateway registers or renews the single gateway of a network. It is
+// idempotent when the prefix set and metadata are unchanged.
+func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewayRegisterRequest) (*protocol.OverlayGatewayRegisterResponse, *Error) {
+	if remote == "" {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "missing remote peer")
+	}
+	if len(req.GetPeerId()) == 0 || !bytes.Equal(req.GetPeerId(), []byte(remote)) {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "peer_id does not match the stream peer")
+	}
+	if req.GetNetworkUid() == 0 {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "network_uid is required")
+	}
+	if !req.GetOverlayEnabled() {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "overlay_enabled must be true")
+	}
+	if len(req.GetRelayAddrs()) == 0 {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "at least one relay address is required")
+	}
+	if err := validateMultiaddrs("addrs", req.GetAddrs()); err != nil {
+		return nil, err
+	}
+	if err := validateMultiaddrs("relay_addrs", req.GetRelayAddrs()); err != nil {
+		return nil, err
+	}
+	reals, err := parseRealPrefixes(req.GetRealPrefixes())
+	if err != nil {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
+	}
+	if len(reals) == 0 {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "at least one real prefix is required")
+	}
+	forward := req.GetForwardMode()
+	if forward == "" {
+		forward = "nat"
+	}
+	if forward != "nat" {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "unsupported forward_mode %q", forward)
+	}
+
+	now := c.now()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	gw := c.gateways[req.GetNetworkUid()]
+	if gw != nil && gw.peerID != remote {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST,
+			"network %d already has gateway %s", req.GetNetworkUid(), gw.peerID)
+	}
+	changed := false
+	if gw == nil {
+		gw = &gateway{
+			networkUID: req.GetNetworkUid(),
+			peerID:     remote,
+			prefixes:   make(map[netip.Prefix]netip.Prefix),
+		}
+		changed = true
+	}
+
+	// Allocate missing mappings before mutating gateway state so a pool error
+	// can be rolled back cleanly.
+	pending := make(map[netip.Prefix]netip.Prefix, len(reals))
+	var allocated []netip.Prefix
+	for _, real := range reals {
+		if virtual, ok := gw.prefixes[real]; ok {
+			pending[real] = virtual
+			continue
+		}
+		virtual, err := c.pools.AllocateMappedPrefix(real)
+		if err != nil {
+			for _, segment := range allocated {
+				_ = c.pools.ReleaseNetworkSegment(segment)
+			}
+			return nil, newError(protocol.OverlayError_CODE_NO_CAPACITY,
+				"allocate virtual prefix for %s: %v", real, err)
+		}
+		pending[real] = virtual
+		allocated = append(allocated, virtual)
+		changed = true
+	}
+	for real, virtual := range gw.prefixes {
+		if _, ok := pending[real]; !ok {
+			_ = c.pools.ReleaseNetworkSegment(virtual)
+			changed = true
+		}
+	}
+	if gw.region != req.GetRegion() ||
+		!slices.Equal(gw.addrs, req.GetAddrs()) ||
+		!slices.Equal(gw.relayAddrs, req.GetRelayAddrs()) ||
+		gw.overlayEnabled != true ||
+		gw.forwardMode != forward {
+		changed = true
+	}
+	gw.region = req.GetRegion()
+	gw.addrs = slices.Clone(req.GetAddrs())
+	gw.relayAddrs = slices.Clone(req.GetRelayAddrs())
+	gw.overlayEnabled = true
+	gw.forwardMode = forward
+	gw.prefixes = pending
+	gw.lastSeen = now
+	c.gateways[req.GetNetworkUid()] = gw
+
+	if changed {
+		c.revision++
+	}
+	resp := &protocol.OverlayGatewayRegisterResponse{
+		NetworkUid:       gw.networkUID,
+		PolicyRevision:   c.revision,
+		RenewIntervalSec: c.renewSeconds(),
+	}
+	for _, real := range sortedReals(gw.prefixes) {
+		resp.Prefixes = append(resp.Prefixes, &protocol.OverlayPrefixMapping{
+			RealPrefix:    real.String(),
+			VirtualPrefix: gw.prefixes[real].String(),
+		})
+	}
+	return resp, nil
+}
+
+// Join allocates (or reuses) a stable virtual IP for the authenticated device
+// and returns a full route/ACL snapshot.
+func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (*protocol.OverlayJoinResponse, *Error) {
+	networks, authErr := authorizeNetworks(identity, req.GetNetworks())
+	if authErr != nil {
+		return nil, authErr
+	}
+	now := c.now()
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	binding := c.clients[identity.DeviceID]
+	changed := false
+	if binding == nil {
+		addr, err := c.pools.AllocateClient()
+		if err != nil {
+			return nil, newError(protocol.OverlayError_CODE_NO_CAPACITY, "allocate client virtual IP: %v", err)
+		}
+		binding = &clientBinding{
+			deviceID:  identity.DeviceID,
+			virtualIP: addr,
+		}
+		c.clients[identity.DeviceID] = binding
+		changed = true
+	}
+	if !slices.Equal(binding.networks, networks) {
+		binding.networks = networks
+		changed = true
+	}
+	if posture := req.GetPosture(); posture != nil {
+		binding.posture = proto.Clone(posture).(*protocol.OverlayPosture)
+	} else {
+		binding.posture = nil
+	}
+	binding.platform = req.GetPlatform()
+	binding.appVersion = req.GetAppVersion()
+	binding.lastSeen = now
+	if changed {
+		c.revision++
+	}
+	return c.snapshotLocked(binding), nil
+}
+
+// Sync returns a full snapshot (P0 ignores since_revision; the revision is
+// stable when nothing changed, so clients can detect no-op syncs).
+func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (*protocol.OverlaySyncResponse, *Error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	binding := c.clients[identity.DeviceID]
+	if binding == nil {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+	}
+	networks := intersectNetworks(binding.networks, identity.Networks)
+	if !slices.Equal(binding.networks, networks) {
+		binding.networks = networks
+		c.revision++
+	}
+	binding.lastSeen = c.now()
+	snapshot := c.snapshotLocked(binding)
+	return &protocol.OverlaySyncResponse{
+		VirtualIp:       snapshot.VirtualIp,
+		Routes:          snapshot.Routes,
+		Gateways:        snapshot.Gateways,
+		Acl:             snapshot.Acl,
+		Dns:             snapshot.Dns,
+		PolicyRevision:  snapshot.PolicyRevision,
+		CenterPublicKey: snapshot.CenterPublicKey,
+	}, nil
+}
+
+// Heartbeat renews the client lease and reports the current revision.
+func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeatRequest) (*protocol.OverlayHeartbeatResponse, *Error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	binding := c.clients[identity.DeviceID]
+	if binding == nil {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+	}
+	binding.lastSeen = c.now()
+	if gatewayID := req.GetGatewayPeerId(); len(gatewayID) > 0 {
+		binding.lastGateway = peer.ID(gatewayID)
+	}
+	if relay := req.GetRelay(); relay != "" {
+		binding.lastRelay = relay
+	}
+	return &protocol.OverlayHeartbeatResponse{
+		PolicyRevision:   c.revision,
+		RenewIntervalSec: c.renewSeconds(),
+	}, nil
+}
+
+// Audit accepts client audit events after checking device/network ownership.
+func (c *Controller) Audit(identity Identity, req *protocol.OverlayAuditRequest) (*protocol.OverlayAuditResponse, *Error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	binding := c.clients[identity.DeviceID]
+	if binding == nil {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+	}
+	var accepted uint32
+	for _, event := range req.GetEvents() {
+		if event == nil {
+			continue
+		}
+		if deviceID := event.GetDeviceId(); deviceID != 0 && deviceID != identity.DeviceID {
+			continue
+		}
+		if networkUID := event.GetNetworkUid(); networkUID != 0 &&
+			!slices.Contains(binding.networks, networkUID) {
+			continue
+		}
+		event = proto.Clone(event).(*protocol.OverlayAuditEvent)
+		if event.DeviceId == 0 {
+			event.DeviceId = identity.DeviceID
+		}
+		c.audit = append(c.audit, event)
+		accepted++
+	}
+	if len(c.audit) > c.maxAudit {
+		c.audit = c.audit[len(c.audit)-c.maxAudit:]
+	}
+	return &protocol.OverlayAuditResponse{Accepted: accepted}, nil
+}
+
+// ReleaseDevice drops a device binding and frees its virtual IP. It is called
+// on revocation/expiry by the control-plane owner.
+func (c *Controller) ReleaseDevice(deviceID uint64) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	binding := c.clients[deviceID]
+	if binding == nil {
+		return false
+	}
+	_ = c.pools.ReleaseClient(binding.virtualIP)
+	delete(c.clients, deviceID)
+	c.revision++
+	return true
+}
+
+// Revision returns the current overlay policy revision.
+func (c *Controller) Revision() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.revision
+}
+
+// ClientBinding returns a device's virtual IP and networks (for tests/admin).
+func (c *Controller) ClientBinding(deviceID uint64) (netip.Addr, []uint64, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	binding := c.clients[deviceID]
+	if binding == nil {
+		return netip.Addr{}, nil, false
+	}
+	return binding.virtualIP, slices.Clone(binding.networks), true
+}
+
+// AuditEvents returns a copy of the accepted audit buffer.
+func (c *Controller) AuditEvents() []*protocol.OverlayAuditEvent {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]*protocol.OverlayAuditEvent, 0, len(c.audit))
+	for _, event := range c.audit {
+		out = append(out, proto.Clone(event).(*protocol.OverlayAuditEvent))
+	}
+	return out
+}
+
+func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoinResponse {
+	resp := &protocol.OverlayJoinResponse{
+		VirtualIp:        binding.virtualIP.String(),
+		Dns:              &protocol.OverlayDnsConfig{},
+		PolicyRevision:   c.revision,
+		RenewIntervalSec: c.renewSeconds(),
+		CenterPublicKey:  slices.Clone(c.centerKey),
+	}
+	for _, network := range binding.networks {
+		gw := c.gateways[network]
+		if gw == nil {
+			continue
+		}
+		endpoint := gatewayEndpoint(gw)
+		resp.Gateways = append(resp.Gateways, endpoint)
+		for _, real := range sortedReals(gw.prefixes) {
+			virtual := gw.prefixes[real]
+			resp.Routes = append(resp.Routes, &protocol.OverlayRoute{
+				VirtualPrefix: virtual.String(),
+				NetworkUid:    network,
+				Candidates:    []*protocol.OverlayGatewayEndpoint{endpoint},
+			})
+		}
+	}
+	resp.Acl = c.aclLocked(binding)
+	return resp
+}
+
+func (c *Controller) aclLocked(binding *clientBinding) []*protocol.OverlayAclRule {
+	if len(c.baseACL) > 0 {
+		out := make([]*protocol.OverlayAclRule, 0, len(c.baseACL))
+		for _, rule := range c.baseACL {
+			networkUID := rule.GetNetworkUid()
+			if networkUID != 0 && !slices.Contains(binding.networks, networkUID) {
+				continue
+			}
+			if devices := rule.GetDeviceIds(); len(devices) > 0 &&
+				!slices.Contains(devices, binding.deviceID) {
+				continue
+			}
+			clone := proto.Clone(rule).(*protocol.OverlayAclRule)
+			clone.Revision = c.revision
+			out = append(out, clone)
+		}
+		return out
+	}
+	var out []*protocol.OverlayAclRule
+	for _, network := range binding.networks {
+		gw := c.gateways[network]
+		if gw == nil {
+			continue
+		}
+		for _, real := range sortedReals(gw.prefixes) {
+			out = append(out, &protocol.OverlayAclRule{
+				NetworkUid: network,
+				DeviceIds:  []uint64{binding.deviceID},
+				SrcPrefix:  binding.virtualIP.String() + "/32",
+				DestPrefix: gw.prefixes[real].String(),
+				Protocol:   "any",
+				Ports:      "any",
+				Action:     "allow",
+				Enabled:    true,
+				Revision:   c.revision,
+			})
+		}
+	}
+	return out
+}
+
+func (c *Controller) renewSeconds() uint32 {
+	seconds := uint32(c.renew / time.Second)
+	if seconds == 0 {
+		seconds = 1
+	}
+	return seconds
+}
+
+func gatewayEndpoint(gw *gateway) *protocol.OverlayGatewayEndpoint {
+	return &protocol.OverlayGatewayEndpoint{
+		PeerId:         []byte(gw.peerID),
+		Region:         gw.region,
+		Addrs:          slices.Clone(gw.addrs),
+		RelayAddrs:     slices.Clone(gw.relayAddrs),
+		OverlayEnabled: gw.overlayEnabled,
+		ForwardMode:    gw.forwardMode,
+	}
+}
+
+func sortedReals(prefixes map[netip.Prefix]netip.Prefix) []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(prefixes))
+	for real := range prefixes {
+		out = append(out, real)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if cmp := out[i].Addr().Compare(out[j].Addr()); cmp != 0 {
+			return cmp < 0
+		}
+		return out[i].Bits() < out[j].Bits()
+	})
+	return out
+}
+
+func parseRealPrefixes(raw []string) ([]netip.Prefix, error) {
+	seen := make(map[netip.Prefix]struct{}, len(raw))
+	out := make([]netip.Prefix, 0, len(raw))
+	for _, value := range raw {
+		prefix, err := netip.ParsePrefix(value)
+		if err != nil {
+			return nil, fmt.Errorf("real_prefix %q: %w", value, err)
+		}
+		prefix = prefix.Masked()
+		if !prefix.Addr().Is4() {
+			return nil, fmt.Errorf("real_prefix %q is not IPv4", value)
+		}
+		if prefix.Bits() < 8 || prefix.Bits() > 30 {
+			return nil, fmt.Errorf("real_prefix %q must be between /8 and /30", value)
+		}
+		if _, ok := seen[prefix]; ok {
+			continue
+		}
+		seen[prefix] = struct{}{}
+		out = append(out, prefix)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if cmp := out[i].Addr().Compare(out[j].Addr()); cmp != 0 {
+			return cmp < 0
+		}
+		return out[i].Bits() < out[j].Bits()
+	})
+	for i := range out {
+		for j := i + 1; j < len(out); j++ {
+			if out[i].Overlaps(out[j]) {
+				return nil, fmt.Errorf("real prefixes %s and %s overlap", out[i], out[j])
+			}
+		}
+	}
+	return out, nil
+}
+
+func validateMultiaddrs(field string, values []string) *Error {
+	for _, value := range values {
+		if value == "" {
+			return newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%s contains an empty address", field)
+		}
+		if _, err := ma.NewMultiaddr(value); err != nil {
+			return newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%s %q: %v", field, value, err)
+		}
+	}
+	return nil
+}
+
+func authorizeNetworks(identity Identity, requested []uint64) ([]uint64, *Error) {
+	if identity.DeviceID == 0 {
+		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "missing device identity")
+	}
+	allowed := normalizeNetworks(identity.Networks)
+	if len(requested) == 0 {
+		if len(allowed) == 0 {
+			return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN, "no networks are authorized")
+		}
+		return allowed, nil
+	}
+	out := normalizeNetworks(requested)
+	for _, network := range out {
+		if network == 0 || !slices.Contains(allowed, network) {
+			return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
+				"network %d is not authorized", network)
+		}
+	}
+	return out, nil
+}
+
+func normalizeNetworks(networks []uint64) []uint64 {
+	out := slices.Clone(networks)
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func intersectNetworks(a, b []uint64) []uint64 {
+	allowed := make(map[uint64]struct{}, len(b))
+	for _, network := range b {
+		allowed[network] = struct{}{}
+	}
+	var out []uint64
+	for _, network := range normalizeNetworks(a) {
+		if _, ok := allowed[network]; ok {
+			out = append(out, network)
+		}
+	}
+	return out
+}
