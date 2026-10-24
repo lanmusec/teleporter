@@ -24,7 +24,7 @@ linux:
     - deb
     - rpm
   category: Network
-  icon: assets/icon.png
+  icon: assets/icons
   executableName: tporter
   synopsis: tporter private proxy client
   maintainer: lanmusec <dev@lanmusec.invalid>
@@ -45,7 +45,7 @@ mac:
     - dmg
     - zip
   category: public.app-category.utilities
-  icon: assets/icon.png
+  icon: assets/icon.icns
   hardenedRuntime: true
   gatekeeperAssess: false
   # extraResources 中的可执行文件必须随 app 一起用 Developer ID 签名；

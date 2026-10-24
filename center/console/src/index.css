@@ -130,11 +130,6 @@ select {
 .brand-mark {
   display: block;
   flex: none;
-  color: currentColor;
-}
-
-.brand-mark__signal {
-  animation: brand-signal 4s ease-in-out infinite;
 }
 
 /* ——— Application shell ——— */
@@ -960,10 +955,6 @@ select {
   gap: 12px;
 }
 
-.login-stage__brand .brand-mark {
-  color: var(--tp-mint);
-}
-
 .login-stage__word {
   font-family: var(--tp-font-display);
   font-size: 19px;
@@ -995,7 +986,6 @@ select {
 }
 
 .login-stage__portal .brand-mark {
-  color: var(--tp-mint);
   filter: drop-shadow(0 0 24px rgba(207, 233, 218, 0.14));
 }
 
@@ -1347,16 +1337,6 @@ code {
   }
   50% {
     opacity: 0.4;
-  }
-}
-
-@keyframes brand-signal {
-  0%,
-  100% {
-    opacity: 0.55;
-  }
-  50% {
-    opacity: 1;
   }
 }
 
