@@ -54,6 +54,8 @@ CLOG=$TMP/client.log
 PING=$TMP/ping.txt
 PING2=$TMP/ping2.txt
 PING3=$TMP/ping3.txt
+DISABLE_PING=$TMP/disable-ping.txt
+REENABLE_PING=$TMP/reenable-ping.txt
 REVOKED_PING=$TMP/revoked-ping.txt
 CENTER_PID=
 GWPID=
@@ -82,7 +84,7 @@ trap cleanup EXIT
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$MEMBER_COOKIE" \
   "$RESP" "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" \
-  "$PING" "$PING2" "$PING3" "$REVOKED_PING"
+  "$PING" "$PING2" "$PING3" "$DISABLE_PING" "$REENABLE_PING" "$REVOKED_PING"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -262,6 +264,32 @@ wait_binding "$GW_BINDINGS" "$VIP" && REBOUND=1
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING3" 2>&1
 PING3_RC=$?
 
+# Disable the member's user: the overlay binding must be released and the
+# disabled account rejected. Re-enabling lets the signed heartbeat re-join.
+DISABLE_CODE=$(post_json "$ADMIN_BASE/v1/users/$MEMBER_ID/disabled" "$COOKIE" PUT '{"disabled":true}')
+DISABLE_RELEASED=$(python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+print(d.get("overlay_released",0))' "$RESP" 2>/dev/null)
+DISABLE_DROPPED=0
+wait_no_binding "$GW_BINDINGS" && DISABLE_DROPPED=1
+ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" > "$DISABLE_PING" 2>&1
+DISABLE_PING_RC=$?
+DISABLE_REJECTED=0
+for _ in $(seq 1 50); do
+  if grep -q 'CODE_UNAUTHENTICATED' "$CLOG"; then DISABLE_REJECTED=1; break; fi
+  sleep 0.1
+done
+ENABLE_CODE=$(post_json "$ADMIN_BASE/v1/users/$MEMBER_ID/disabled" "$COOKIE" PUT '{"disabled":false}')
+REENABLE_REJOINED=0
+for _ in $(seq 1 150); do
+  if [ "$(grep -c 'client re-joined' "$CLOG")" -ge 2 ]; then REENABLE_REJOINED=1; break; fi
+  sleep 0.1
+done
+REENABLE_REBOUND=0
+wait_binding "$GW_BINDINGS" "$VIP" && REENABLE_REBOUND=1
+ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$REENABLE_PING" 2>&1
+REENABLE_PING_RC=$?
+
 REVOKE_CODE=$(curl -sS -o "$RESP" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -X DELETE "$ADMIN_BASE/v1/devices/$DEVICE_ID")
 DEVICE_RELEASED=$(python3 -c 'import json,sys
@@ -286,6 +314,10 @@ echo "== removed member (code=$REMOVE_CODE released=$REMOVE_RELEASED dropped=$BI
 cat "$PING2"
 echo "== re-added (code=$ADD_CODE rejoin=$REJOINED rebound=$REBOUND ping_rc=$PING3_RC) =="
 cat "$PING3"
+echo "== user disabled (code=$DISABLE_CODE released=$DISABLE_RELEASED dropped=$DISABLE_DROPPED ping_rc=$DISABLE_PING_RC rejected=$DISABLE_REJECTED) =="
+cat "$DISABLE_PING"
+echo "== user re-enabled (code=$ENABLE_CODE rejoin=$REENABLE_REJOINED rebound=$REENABLE_REBOUND ping_rc=$REENABLE_PING_RC) =="
+cat "$REENABLE_PING"
 echo "== device revoke (code=$REVOKE_CODE released=$DEVICE_RELEASED dropped=$BINDING_DROPPED2 log=$REVOKED_LOG ping_rc=$REVOKED_RC rejoin_count=$REJOIN_COUNT) =="
 cat "$REVOKED_PING"
 
@@ -310,10 +342,19 @@ FAIL=0
 [ "$REJOINED" -ne 1 ] && FAIL=1
 [ "$REBOUND" -ne 1 ] && FAIL=1
 [ "$PING3_RC" -ne 0 ] && FAIL=1
+[ "$DISABLE_CODE" != "200" ] && FAIL=1
+[ "$DISABLE_RELEASED" != "1" ] && FAIL=1
+[ "$DISABLE_DROPPED" -ne 1 ] && FAIL=1
+[ "$DISABLE_PING_RC" -eq 0 ] && FAIL=1
+[ "$DISABLE_REJECTED" -ne 1 ] && FAIL=1
+[ "$ENABLE_CODE" != "200" ] && FAIL=1
+[ "$REENABLE_REJOINED" -ne 1 ] && FAIL=1
+[ "$REENABLE_REBOUND" -ne 1 ] && FAIL=1
+[ "$REENABLE_PING_RC" -ne 0 ] && FAIL=1
 [ "$REVOKE_CODE" != "200" ] && FAIL=1
 [ "$DEVICE_RELEASED" != "1" ] && FAIL=1
 [ "$BINDING_DROPPED2" -ne 1 ] && FAIL=1
 [ "$REVOKED_LOG" -ne 1 ] && FAIL=1
 [ "$REVOKED_RC" -eq 0 ] && FAIL=1
-[ "$REJOIN_COUNT" -ne 1 ] && FAIL=1
+[ "$REJOIN_COUNT" -ne 2 ] && FAIL=1
 exit "$FAIL"

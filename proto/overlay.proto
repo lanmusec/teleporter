@@ -179,6 +179,8 @@ message OverlayAclRule {
   string action = 8;
   bool enabled = 9;
   uint64 revision = 10;
+  // 数值越大越先匹配；同优先级 deny 先于 allow。默认 0。
+  uint32 priority = 11;
 }
 
 message OverlayPosture {

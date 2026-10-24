@@ -70,7 +70,7 @@ func TestOverlayACLRoutes(t *testing.T) {
 	url := srv.URL + "/v1/networks/acl-net/overlay-acl"
 
 	body := `{"rules":[
-		{"dest_prefix":"10.241.0.80/32","src_prefix":"10.240.0.1/32","protocol":"tcp","ports":"443","action":"allow"},
+		{"dest_prefix":"10.241.0.80/32","src_prefix":"10.240.0.1/32","protocol":"tcp","ports":"443","action":"allow","priority":7},
 		{"dest_prefix":"10.241.0.80/32","src_prefix":"10.240.0.1/32","protocol":"tcp","ports":"22","action":"deny","enabled":true}
 	]}`
 	code, resp := doJSON(t, admin, http.MethodPut, url, body)
@@ -82,7 +82,7 @@ func TestOverlayACLRoutes(t *testing.T) {
 		t.Fatalf("saved rules = %v", resp)
 	}
 	first := rules[0].(map[string]any)
-	if first["enabled"] != true || first["id"].(float64) == 0 {
+	if first["enabled"] != true || first["id"].(float64) == 0 || first["priority"].(float64) != 7 {
 		t.Fatalf("saved rule view = %v", first)
 	}
 	revision := resp["revision"].(float64)

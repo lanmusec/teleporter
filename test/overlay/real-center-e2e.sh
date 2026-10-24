@@ -280,9 +280,9 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
 ACL_BODY=$(python3 -c 'import json,sys
 vip,target=sys.argv[1],sys.argv[2]
 print(json.dumps({"rules":[
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow"},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow"},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny"}
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow","priority":20},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow","priority":20},
+ {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny","priority":10}
 ]}))' "$VIP" "$TARGET")
 ACL_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/overlay-acl"
 ACL_CODE=$(curl -sS -o "$ACL_JSON" -w '%{http_code}' -b "$COOKIE" \
@@ -392,7 +392,9 @@ if [ "$RESTART_CHECK" = "1" ]; then
       -H "Origin: $ADMIN_BASE" "$ACL_URL")
     if [ "$ACL_GET_CODE" = "200" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-print(len(d.get("rules",[])))' "$ACL_AFTER" 2>/dev/null | grep -qx 3; then
+rules=d.get("rules",[])
+ok=len(rules)==3 and any(r.get("priority")==20 and r.get("action")=="allow" for r in rules) and any(r.get("priority")==10 and r.get("action")=="deny" for r in rules)
+sys.exit(0 if ok else 1)' "$ACL_AFTER" 2>/dev/null; then
       ACL_RESTORED=1
       break
     fi

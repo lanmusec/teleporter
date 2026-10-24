@@ -401,7 +401,7 @@ func TestSnapshotRestoresACL(t *testing.T) {
 	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
 	saved, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
 		DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
-		Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true,
+		Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true, Priority: 15,
 	}})
 	if err != nil {
 		t.Fatalf("ReplaceNetworkACL: %v", err)
@@ -416,6 +416,7 @@ func TestSnapshotRestoresACL(t *testing.T) {
 	}
 	list := restored.ListNetworkACL(100)
 	if len(list) != 1 || list[0].GetId() != saved[0].GetId() ||
+		list[0].GetPriority() != 15 ||
 		!hasRule(list, "10.241.0.80/32", "tcp", "443", "allow") {
 		t.Fatalf("restored ACL = %+v", list)
 	}

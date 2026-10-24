@@ -20,12 +20,13 @@ type gatewayACLUpdate struct {
 }
 
 type aclMatch struct {
-	src   netip.Prefix // invalid = any source
-	dst   netip.Addr
-	proto overlayacl.Protocol
-	ports []string
-	drop  bool
-	label string
+	src      netip.Prefix // invalid = any source
+	dst      netip.Addr
+	proto    overlayacl.Protocol
+	ports    []string
+	drop     bool
+	priority uint32
+	label    string
 }
 
 // buildGatewayACLScript compiles center ACL rules into an nft script. Only
@@ -62,7 +63,7 @@ func buildGatewayACLScript(table string, rules []*tpproto.OverlayAclRule, client
 		devices[client.GetDeviceId()] = addr.Unmap()
 	}
 
-	var denies, allows []aclMatch
+	var matches []aclMatch
 	allowedSet := make(map[netip.Addr]struct{})
 	for i, rule := range rules {
 		if rule == nil || !rule.GetEnabled() {
@@ -128,19 +129,15 @@ func buildGatewayACLScript(table string, rules []*tpproto.OverlayAclRule, client
 				allowedSet[target] = struct{}{}
 			}
 			for _, src := range sources {
-				match := aclMatch{
-					src:   src,
-					dst:   target,
-					proto: protocolName,
-					ports: ports,
-					drop:  action == overlayacl.ActionDeny,
-					label: fmt.Sprintf("acl-%s-%d", action, ruleNo),
-				}
-				if match.drop {
-					denies = append(denies, match)
-				} else {
-					allows = append(allows, match)
-				}
+				matches = append(matches, aclMatch{
+					src:      src,
+					dst:      target,
+					proto:    protocolName,
+					ports:    ports,
+					drop:     action == overlayacl.ActionDeny,
+					priority: rule.GetPriority(),
+					label:    fmt.Sprintf("acl-%s-%d", action, ruleNo),
+				})
 			}
 		}
 	}
@@ -151,13 +148,28 @@ func buildGatewayACLScript(table string, rules []*tpproto.OverlayAclRule, client
 	}
 	sort.Strings(allowed)
 
+	// Higher priority first; at equal priority deny precedes allow (the
+	// pre-priority behavior) while preserving rule order inside each group.
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].priority != matches[j].priority {
+			return matches[i].priority > matches[j].priority
+		}
+		if matches[i].drop != matches[j].drop {
+			return matches[i].drop
+		}
+		return false
+	})
+
 	var b strings.Builder
 	fmt.Fprintf(&b, "flush chain ip %s acl_dynamic\n", table)
-	for _, match := range denies {
+	allowRules, denyRules := 0, 0
+	for _, match := range matches {
 		writeACLMatch(&b, table, match)
-	}
-	for _, match := range allows {
-		writeACLMatch(&b, table, match)
+		if match.drop {
+			denyRules++
+		} else {
+			allowRules++
+		}
 	}
 	fmt.Fprintf(&b, "add rule ip %s acl_dynamic ip daddr @allowed_dst counter drop comment \"acl-default\"\n", table)
 	fmt.Fprintf(&b, "flush set ip %s allowed_dst\n", table)
@@ -167,8 +179,8 @@ func buildGatewayACLScript(table string, rules []*tpproto.OverlayAclRule, client
 	return &gatewayACLUpdate{
 		Script:     b.String(),
 		Allowed:    allowed,
-		AllowRules: len(allows),
-		DenyRules:  len(denies),
+		AllowRules: allowRules,
+		DenyRules:  denyRules,
 	}, nil
 }
 

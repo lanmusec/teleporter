@@ -107,3 +107,25 @@ func TestBuildGatewayACLScriptInvalid(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildGatewayACLScriptPriority(t *testing.T) {
+	target := netip.MustParseAddr("10.241.0.80")
+	update, err := buildGatewayACLScript("tpovl", []*tpproto.OverlayAclRule{
+		{DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "22", Action: "deny", Enabled: true, Priority: 10},
+		{DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "22", Action: "allow", Enabled: true, Priority: 20},
+		{DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "22", Action: "deny", Enabled: true, Priority: 20},
+	}, nil, []netip.Addr{target})
+	if err != nil {
+		t.Fatalf("buildGatewayACLScript: %v", err)
+	}
+	deny10 := strings.Index(update.Script, "comment \"acl-deny-1\"")
+	allow20 := strings.Index(update.Script, "comment \"acl-allow-2\"")
+	deny20 := strings.Index(update.Script, "comment \"acl-deny-3\"")
+	if deny10 < 0 || allow20 < 0 || deny20 < 0 {
+		t.Fatalf("priority rules missing:\n%s", update.Script)
+	}
+	if !(deny20 < allow20 && allow20 < deny10) {
+		t.Fatalf("priority ordering deny20=%d allow20=%d deny10=%d:\n%s",
+			deny20, allow20, deny10, update.Script)
+	}
+}

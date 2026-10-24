@@ -90,6 +90,7 @@ func newOverlayMembershipFixture(t *testing.T) *overlayMembershipFixture {
 		Auth:              AuthConfig{},
 		PeerID:            "test-peer",
 		OverlayMembership: controller,
+		OverlayRevoker:    controller,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -168,5 +169,27 @@ func TestNodeRevokeRemovesOverlayGateway(t *testing.T) {
 	}
 	if _, _, ok := f.controller.ClientBinding(f.device.ID); !ok {
 		t.Fatal("node revoke dropped a client binding")
+	}
+}
+
+func TestUserDisableReleasesOverlayBinding(t *testing.T) {
+	f := newOverlayMembershipFixture(t)
+	url := f.server + "/v1/users/" + itoa(f.alice.ID) + "/disabled"
+	code, body := doJSON(t, f.admin, http.MethodPut, url, `{"disabled":true}`)
+	if code != http.StatusOK {
+		t.Fatalf("disable user = %d %v", code, body)
+	}
+	if body["overlay_released"].(float64) != 1 {
+		t.Fatalf("overlay_released = %v", body["overlay_released"])
+	}
+	if _, _, ok := f.controller.ClientBinding(f.device.ID); ok {
+		t.Fatal("overlay binding survived user disable")
+	}
+	code, body = doJSON(t, f.admin, http.MethodPut, url, `{"disabled":false}`)
+	if code != http.StatusOK {
+		t.Fatalf("enable user = %d %v", code, body)
+	}
+	if body["overlay_released"].(float64) != 0 {
+		t.Fatalf("enable released = %v", body["overlay_released"])
 	}
 }

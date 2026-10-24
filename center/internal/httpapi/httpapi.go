@@ -102,7 +102,7 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/auth/me", authState.handleMe)
 	mux.HandleFunc("PUT /v1/auth/password", authState.handleChangePassword)
 
-	registerUserRoutes(mux, authState, log)
+	registerUserRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerNetworkRoutes(mux, authState, opts.OverlayMembership, log)
 	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)

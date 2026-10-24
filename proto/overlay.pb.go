@@ -1556,14 +1556,16 @@ type OverlayAclRule struct {
 	Id         uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	NetworkUid uint64                 `protobuf:"varint,2,opt,name=network_uid,json=networkUid,proto3" json:"network_uid,omitempty"`
 	// 空 = 该网络内授权源；非空时按设备限制。
-	DeviceIds     []uint64 `protobuf:"varint,3,rep,packed,name=device_ids,json=deviceIds,proto3" json:"device_ids,omitempty"`
-	SrcPrefix     string   `protobuf:"bytes,4,opt,name=src_prefix,json=srcPrefix,proto3" json:"src_prefix,omitempty"`
-	DestPrefix    string   `protobuf:"bytes,5,opt,name=dest_prefix,json=destPrefix,proto3" json:"dest_prefix,omitempty"`
-	Protocol      string   `protobuf:"bytes,6,opt,name=protocol,proto3" json:"protocol,omitempty"`
-	Ports         string   `protobuf:"bytes,7,opt,name=ports,proto3" json:"ports,omitempty"`
-	Action        string   `protobuf:"bytes,8,opt,name=action,proto3" json:"action,omitempty"`
-	Enabled       bool     `protobuf:"varint,9,opt,name=enabled,proto3" json:"enabled,omitempty"`
-	Revision      uint64   `protobuf:"varint,10,opt,name=revision,proto3" json:"revision,omitempty"`
+	DeviceIds  []uint64 `protobuf:"varint,3,rep,packed,name=device_ids,json=deviceIds,proto3" json:"device_ids,omitempty"`
+	SrcPrefix  string   `protobuf:"bytes,4,opt,name=src_prefix,json=srcPrefix,proto3" json:"src_prefix,omitempty"`
+	DestPrefix string   `protobuf:"bytes,5,opt,name=dest_prefix,json=destPrefix,proto3" json:"dest_prefix,omitempty"`
+	Protocol   string   `protobuf:"bytes,6,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Ports      string   `protobuf:"bytes,7,opt,name=ports,proto3" json:"ports,omitempty"`
+	Action     string   `protobuf:"bytes,8,opt,name=action,proto3" json:"action,omitempty"`
+	Enabled    bool     `protobuf:"varint,9,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	Revision   uint64   `protobuf:"varint,10,opt,name=revision,proto3" json:"revision,omitempty"`
+	// 数值越大越先匹配；同优先级 deny 先于 allow。默认 0。
+	Priority      uint32 `protobuf:"varint,11,opt,name=priority,proto3" json:"priority,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1664,6 +1666,13 @@ func (x *OverlayAclRule) GetEnabled() bool {
 func (x *OverlayAclRule) GetRevision() uint64 {
 	if x != nil {
 		return x.Revision
+	}
+	return 0
+}
+
+func (x *OverlayAclRule) GetPriority() uint32 {
+	if x != nil {
+		return x.Priority
 	}
 	return 0
 }
@@ -2125,7 +2134,7 @@ const file_overlay_proto_rawDesc = "" +
 	"\n" +
 	"latency_ms\x18\x06 \x01(\rR\tlatencyMs\x12'\n" +
 	"\x0foverlay_enabled\x18\a \x01(\bR\x0eoverlayEnabled\x12!\n" +
-	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xa0\x02\n" +
+	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xbc\x02\n" +
 	"\x0eOverlayAclRule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
@@ -2141,7 +2150,8 @@ const file_overlay_proto_rawDesc = "" +
 	"\x06action\x18\b \x01(\tR\x06action\x12\x18\n" +
 	"\aenabled\x18\t \x01(\bR\aenabled\x12\x1a\n" +
 	"\brevision\x18\n" +
-	" \x01(\x04R\brevision\"\xc2\x01\n" +
+	" \x01(\x04R\brevision\x12\x1a\n" +
+	"\bpriority\x18\v \x01(\rR\bpriority\"\xc2\x01\n" +
 	"\x0eOverlayPosture\x12\x0e\n" +
 	"\x02os\x18\x01 \x01(\tR\x02os\x12\x1d\n" +
 	"\n" +

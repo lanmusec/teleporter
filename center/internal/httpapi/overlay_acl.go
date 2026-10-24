@@ -16,6 +16,7 @@ type overlayACLRuleRequest struct {
 	Ports      string   `json:"ports,omitempty"`
 	Action     string   `json:"action"`
 	Enabled    *bool    `json:"enabled,omitempty"`
+	Priority   uint32   `json:"priority,omitempty"`
 }
 
 type overlayACLRuleView struct {
@@ -28,6 +29,7 @@ type overlayACLRuleView struct {
 	Action     string   `json:"action"`
 	Enabled    bool     `json:"enabled"`
 	Revision   uint64   `json:"revision,omitempty"`
+	Priority   uint32   `json:"priority,omitempty"`
 }
 
 func overlayACLRuleToView(rule *protocol.OverlayAclRule) overlayACLRuleView {
@@ -41,6 +43,7 @@ func overlayACLRuleToView(rule *protocol.OverlayAclRule) overlayACLRuleView {
 		Action:     rule.GetAction(),
 		Enabled:    rule.GetEnabled(),
 		Revision:   rule.GetRevision(),
+		Priority:   rule.GetPriority(),
 	}
 }
 
@@ -100,6 +103,7 @@ func registerOverlayACLRoutes(mux *http.ServeMux, a *authState, mgr OverlayACLMa
 				Ports:      item.Ports,
 				Action:     item.Action,
 				Enabled:    enabled,
+				Priority:   item.Priority,
 			})
 		}
 		saved, revision, err := mgr.ReplaceNetworkACL(net.UID, rules)

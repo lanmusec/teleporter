@@ -13,7 +13,7 @@ import (
 )
 
 // registerUserRoutes 注册系统管理员用户管理（admin-only）。
-func registerUserRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
+func registerUserRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker, log *slog.Logger) {
 	s := a.store
 
 	mux.HandleFunc("GET /v1/users", func(w http.ResponseWriter, r *http.Request) {
@@ -197,6 +197,19 @@ func registerUserRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			}
 			return
 		}
+		overlayReleased := 0
+		if req.Disabled && revoker != nil {
+			devices, err := s.ListClientDevices(r.Context())
+			if err != nil {
+				log.Warn("list devices for overlay release", "user_id", id, "err", err)
+			} else {
+				for _, device := range devices {
+					if device.UserID == id && revoker.ReleaseDevice(device.ID) {
+						overlayReleased++
+					}
+				}
+			}
+		}
 		if req.Disabled {
 			if err := a.revokeUserSessions(r.Context(), id, ""); err != nil {
 				a.storageUnavailable(w, err)
@@ -207,10 +220,16 @@ func registerUserRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 		if req.Disabled {
 			action = "user.disable"
 		}
-		a.audit(r, action, auditTargetUser(id), map[string]any{"username": target.Username})
-		log.Info("user disabled state changed", "actor", si.User.Username, "target", target.Username, "disabled", req.Disabled)
+		a.audit(r, action, auditTargetUser(id), map[string]any{
+			"username": target.Username, "overlay_released": overlayReleased,
+		})
+		log.Info("user disabled state changed",
+			"actor", si.User.Username, "target", target.Username,
+			"disabled", req.Disabled, "overlay_released", overlayReleased)
 		target.Disabled = req.Disabled
-		writeJSON(w, http.StatusOK, map[string]any{"user": target})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"user": target, "overlay_released": overlayReleased,
+		})
 	})
 
 	mux.HandleFunc("PUT /v1/users/{id}/role", func(w http.ResponseWriter, r *http.Request) {
