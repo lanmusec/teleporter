@@ -129,6 +129,8 @@ message OverlayGatewaySyncRequest {
   bytes peer_id = 1;
   uint64 network_uid = 2;
   uint64 since_revision = 3;
+  // 长轮询：revision 未变化时服务器最多等待 wait_sec，然后返回当前快照。
+  uint32 wait_sec = 4;
 }
 
 message OverlayGatewaySyncResponse {

@@ -1,6 +1,7 @@
 package overlayapi
 
 import (
+	"context"
 	"net/netip"
 	"strconv"
 	"testing"
@@ -585,6 +586,39 @@ func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil || newJoin.VirtualIp != join.VirtualIp {
 		t.Fatalf("released VIP not reused: %+v, %v", newJoin, oerr)
+	}
+}
+
+func TestWaitForRevision(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	revision := controller.Revision()
+	done := make(chan uint64, 1)
+	started := make(chan struct{})
+	go func() {
+		close(started)
+		done <- controller.WaitForRevision(context.Background(), revision)
+	}()
+	<-started
+	time.Sleep(20 * time.Millisecond)
+	if _, _, err := controller.ReplaceNetworkACL(100, nil); err != nil {
+		t.Fatalf("ReplaceNetworkACL: %v", err)
+	}
+	select {
+	case got := <-done:
+		if got <= revision {
+			t.Fatalf("WaitForRevision returned %d, want > %d", got, revision)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("WaitForRevision did not wake on revision change")
+	}
+	if got := controller.WaitForRevision(context.Background(), revision); got <= revision {
+		t.Fatalf("already-new revision = %d, want > %d", got, revision)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	current := controller.Revision()
+	if got := controller.WaitForRevision(ctx, current); got != current {
+		t.Fatalf("timeout wait = %d, want %d", got, current)
 	}
 }
 

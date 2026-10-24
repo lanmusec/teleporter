@@ -1181,6 +1181,8 @@ type OverlayGatewaySyncRequest struct {
 	PeerId        []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
 	NetworkUid    uint64                 `protobuf:"varint,2,opt,name=network_uid,json=networkUid,proto3" json:"network_uid,omitempty"`
 	SinceRevision uint64                 `protobuf:"varint,3,opt,name=since_revision,json=sinceRevision,proto3" json:"since_revision,omitempty"`
+	// 长轮询：revision 未变化时服务器最多等待 wait_sec，然后返回当前快照。
+	WaitSec       uint32 `protobuf:"varint,4,opt,name=wait_sec,json=waitSec,proto3" json:"wait_sec,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1232,6 +1234,13 @@ func (x *OverlayGatewaySyncRequest) GetNetworkUid() uint64 {
 func (x *OverlayGatewaySyncRequest) GetSinceRevision() uint64 {
 	if x != nil {
 		return x.SinceRevision
+	}
+	return 0
+}
+
+func (x *OverlayGatewaySyncRequest) GetWaitSec() uint32 {
+	if x != nil {
+		return x.WaitSec
 	}
 	return 0
 }
@@ -2098,12 +2107,13 @@ const file_overlay_proto_rawDesc = "" +
 	"\x14OverlayPrefixMapping\x12\x1f\n" +
 	"\vreal_prefix\x18\x01 \x01(\tR\n" +
 	"realPrefix\x12%\n" +
-	"\x0evirtual_prefix\x18\x02 \x01(\tR\rvirtualPrefix\"|\n" +
+	"\x0evirtual_prefix\x18\x02 \x01(\tR\rvirtualPrefix\"\x97\x01\n" +
 	"\x19OverlayGatewaySyncRequest\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
 	"networkUid\x12%\n" +
-	"\x0esince_revision\x18\x03 \x01(\x04R\rsinceRevision\"\xbc\x02\n" +
+	"\x0esince_revision\x18\x03 \x01(\x04R\rsinceRevision\x12\x19\n" +
+	"\bwait_sec\x18\x04 \x01(\rR\awaitSec\"\xbc\x02\n" +
 	"\x1aOverlayGatewaySyncResponse\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x04R\x0epolicyRevision\x12E\n" +
 	"\aclients\x18\x02 \x03(\v2+.teleporter.overlay.v1.OverlayClientBindingR\aclients\x127\n" +

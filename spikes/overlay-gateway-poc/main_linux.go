@@ -86,6 +86,7 @@ type config struct {
 	region        string
 	bindingsFile  string
 	syncInterval  time.Duration
+	syncWait      time.Duration
 
 	// Real tcenter: clients enroll with a username/password over ClientID and
 	// sign overlay requests; gateways enroll with a network token over the
@@ -141,7 +142,8 @@ func main() {
 		realPrefix    = flag.String("real-prefix", "", "real LAN prefix registered with the center (gateway mode)")
 		region        = flag.String("region", "poc", "gateway region reported to the center")
 		bindingsFile  = flag.String("bindings-file", "", "gateway sync snapshot file (center mode)")
-		syncInterval  = flag.Duration("sync-interval", time.Second, "gateway sync poll interval")
+		syncInterval  = flag.Duration("sync-interval", time.Second, "gateway sync retry/idle interval after a response")
+		syncWait      = flag.Duration("sync-wait", 5*time.Second, "gateway sync long-poll wait for a revision change (0 disables)")
 		enrollUser    = flag.String("enroll-user", "", "real tcenter username used by client enrollment")
 		enrollPass    = flag.String("enroll-password", "", "real tcenter password used by client enrollment (test only)")
 		enrollDevice  = flag.String("enroll-device", "overlay-poc", "device name used by client enrollment")
@@ -166,6 +168,7 @@ func main() {
 	cfg.region = *region
 	cfg.bindingsFile = *bindingsFile
 	cfg.syncInterval = *syncInterval
+	cfg.syncWait = *syncWait
 	cfg.enrollUser = *enrollUser
 	cfg.enrollPassword = *enrollPass
 	cfg.enrollDevice = *enrollDevice
@@ -216,6 +219,9 @@ func (c config) validate() error {
 	}
 	if c.mtu < 576 || c.mtu > 9000 {
 		return fmt.Errorf("mtu %d out of range", c.mtu)
+	}
+	if c.syncWait < 0 {
+		return errors.New("sync-wait must not be negative")
 	}
 	if c.mode == "gateway" || c.mode == "client" {
 		if c.stateFile == "" {
@@ -2024,12 +2030,19 @@ func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, poli
 	if interval <= 0 {
 		interval = time.Second
 	}
+	waitSec := uint32(0)
+	if cfg.syncWait >= time.Second {
+		waitSec = uint32(cfg.syncWait / time.Second)
+	}
+	var since uint64
 	var lastACL string
 	for {
 		resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
 			Kind: &tpproto.OverlayRequest_GatewaySync{GatewaySync: &tpproto.OverlayGatewaySyncRequest{
-				PeerId:     []byte(gatewayNode.Host.ID()),
-				NetworkUid: cfg.network,
+				PeerId:        []byte(gatewayNode.Host.ID()),
+				NetworkUid:    cfg.network,
+				SinceRevision: since,
+				WaitSec:       waitSec,
 			}},
 		})
 		if err != nil {
@@ -2056,6 +2069,7 @@ func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, poli
 					}
 				}
 				fmt.Printf("gateway sync: revision=%d clients=%d active=%d\n", syncResp.PolicyRevision, len(syncResp.Clients), count)
+				since = syncResp.PolicyRevision
 			}
 		}
 		select {

@@ -161,6 +161,17 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 	case *protocol.OverlayRequest_GatewaySync:
 		// Sync is authorized by the gateway registration bound to this network
 		// and remote peer (RegisterGateway required the Node/enrollment auth).
+		// wait_sec turns polling into a change-aware long poll: the response is
+		// sent as soon as the overlay revision changes (or the wait expires).
+		if wait := kind.GatewaySync.GetWaitSec(); wait > 0 {
+			waitDur := time.Duration(wait) * time.Second
+			if maxWait := s.timeout - 2*time.Second; maxWait > 0 && waitDur > maxWait {
+				waitDur = maxWait
+			}
+			waitCtx, cancel := context.WithTimeout(ctx, waitDur)
+			s.controller.WaitForRevision(waitCtx, kind.GatewaySync.GetSinceRevision())
+			cancel()
+		}
 		resp, cErr := s.controller.GatewaySync(remote, kind.GatewaySync)
 		if cErr != nil {
 			return errorFailure(cErr)

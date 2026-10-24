@@ -8,6 +8,7 @@ package overlayapi
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -100,10 +101,11 @@ type Controller struct {
 	nextACLID uint64
 	maxAudit  int
 
-	revision uint64
-	gateways map[uint64]*gateway
-	clients  map[uint64]*clientBinding
-	audit    []*protocol.OverlayAuditEvent
+	revision   uint64
+	revisionCh chan struct{}
+	gateways   map[uint64]*gateway
+	clients    map[uint64]*clientBinding
+	audit      []*protocol.OverlayAuditEvent
 }
 
 // New creates a controller. Pools must already be constructed with the overlay
@@ -148,16 +150,17 @@ func New(opts Options) (*Controller, error) {
 		}
 	}
 	return &Controller{
-		pools:     opts.Pools,
-		renew:     renew,
-		now:       now,
-		centerKey: slices.Clone(opts.CenterPublicKey),
-		baseACL:   acl,
-		nextACLID: nextACLID,
-		maxAudit:  maxAudit,
-		revision:  1,
-		gateways:  make(map[uint64]*gateway),
-		clients:   make(map[uint64]*clientBinding),
+		pools:      opts.Pools,
+		renew:      renew,
+		now:        now,
+		centerKey:  slices.Clone(opts.CenterPublicKey),
+		baseACL:    acl,
+		nextACLID:  nextACLID,
+		maxAudit:   maxAudit,
+		revision:   1,
+		revisionCh: make(chan struct{}),
+		gateways:   make(map[uint64]*gateway),
+		clients:    make(map[uint64]*clientBinding),
 	}, nil
 }
 
@@ -269,7 +272,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	c.gateways[req.GetNetworkUid()] = gw
 
 	if changed {
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	resp := &protocol.OverlayGatewayRegisterResponse{
 		NetworkUid:       gw.networkUID,
@@ -329,7 +332,7 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 	binding.appVersion = req.GetAppVersion()
 	binding.lastSeen = now
 	if changed {
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	return c.snapshotLocked(binding), nil
 }
@@ -347,7 +350,7 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 	networks := intersectNetworks(binding.networks, identity.Networks)
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	binding.lastSeen = c.now()
 	snapshot := c.snapshotLocked(binding)
@@ -376,7 +379,7 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	// update their per-stream source policy on the next sync.
 	if identity.PeerID != "" && binding.peerID != identity.PeerID {
 		binding.peerID = identity.PeerID
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	// The authenticator supplies the current network membership; drop networks
 	// the device can no longer use (e.g. member removed) even if the management
@@ -384,7 +387,7 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	networks := intersectNetworks(binding.networks, identity.Networks)
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
-		c.revision++
+		c.bumpRevisionLocked()
 		if len(networks) == 0 {
 			_ = c.pools.ReleaseClient(binding.virtualIP)
 			delete(c.clients, identity.DeviceID)
@@ -450,7 +453,7 @@ func (c *Controller) ReleaseDevice(deviceID uint64) bool {
 	}
 	_ = c.pools.ReleaseClient(binding.virtualIP)
 	delete(c.clients, deviceID)
-	c.revision++
+	c.bumpRevisionLocked()
 	return true
 }
 
@@ -489,7 +492,7 @@ func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64
 		affected = append(affected, deviceID)
 	}
 	if len(affected) > 0 {
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	sort.Slice(affected, func(i, j int) bool { return affected[i] < affected[j] })
 	return affected, c.revision
@@ -532,7 +535,7 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 		}
 	}
 	if gatewayRemoved || affected > 0 {
-		c.revision++
+		c.bumpRevisionLocked()
 	}
 	return affected, gatewayRemoved, c.revision
 }
@@ -551,8 +554,43 @@ func (c *Controller) RemoveGateway(networkUID uint64, peerID string) bool {
 		_ = c.pools.ReleaseNetworkSegment(virtual)
 	}
 	delete(c.gateways, networkUID)
-	c.revision++
+	c.bumpRevisionLocked()
 	return true
+}
+
+// bumpRevisionLocked increments the revision and wakes gateway sync waiters.
+// Callers must hold c.mu.
+func (c *Controller) bumpRevisionLocked() {
+	c.revision++
+	c.notifyRevisionLocked()
+}
+
+func (c *Controller) notifyRevisionLocked() {
+	if c.revisionCh != nil {
+		close(c.revisionCh)
+	}
+	c.revisionCh = make(chan struct{})
+}
+
+// WaitForRevision blocks until the overlay revision is greater than since or
+// ctx expires. Gateways use it for near-real-time sync without fixed polling.
+func (c *Controller) WaitForRevision(ctx context.Context, since uint64) uint64 {
+	c.mu.Lock()
+	if c.revision > since {
+		revision := c.revision
+		c.mu.Unlock()
+		return revision
+	}
+	if c.revisionCh == nil {
+		c.revisionCh = make(chan struct{})
+	}
+	changed := c.revisionCh
+	c.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-changed:
+	}
+	return c.Revision()
 }
 
 // Revision returns the current overlay policy revision.
@@ -620,6 +658,7 @@ func (c *Controller) ReplaceNetworkACL(networkUID uint64, rules []*protocol.Over
 	}
 	c.baseACL = kept
 	c.revision = revision
+	c.notifyRevisionLocked()
 	out := make([]*protocol.OverlayAclRule, 0, len(prepared))
 	for _, rule := range prepared {
 		out = append(out, proto.Clone(rule).(*protocol.OverlayAclRule))
@@ -787,7 +826,7 @@ func (c *Controller) ExpireClients(before time.Time) []uint64 {
 		expired = append(expired, deviceID)
 	}
 	if len(expired) > 0 {
-		c.revision++
+		c.bumpRevisionLocked()
 		sort.Slice(expired, func(i, j int) bool { return expired[i] < expired[j] })
 	}
 	return expired
