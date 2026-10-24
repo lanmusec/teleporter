@@ -9,6 +9,9 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -298,7 +301,7 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	center := newMockCenter(t, logger, gw)
 	host, port := startTCPEcho(t)
 
-	eng, err := engine.New(engine.Settings{SocksListen: "127.0.0.1:0"}, logger)
+	eng, err := engine.New(engine.Settings{SocksListen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0"}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +343,7 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	if err := json.Unmarshal(readResponse(t, reader, 2), &result); err != nil {
 		t.Fatal(err)
 	}
-	if result.Status.State != engine.StateOnline || result.Status.SocksAddr == "" {
+	if result.Status.State != engine.StateOnline || result.Status.SocksAddr == "" || result.Status.HTTPAddr == "" {
 		t.Fatalf("enroll status = %+v", result.Status)
 	}
 	if result.DeviceKey == "" || result.Credential == "" || result.CenterPublicKey == "" {
@@ -348,6 +351,7 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	}
 	socksEcho(t, result.Status.SocksAddr, host, port)
 	socksUDPEcho(t, result.Status.SocksAddr, host, port)
+	httpProxyEcho(t, result.Status.HTTPAddr)
 
 	if err := writer.WriteRequest(3, "refresh", nil); err != nil {
 		t.Fatal(err)
@@ -366,6 +370,9 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	}
 	if code := readErrorCode(t, reader, 4); code != "device_revoked" {
 		t.Fatalf("revoked refresh code = %q", code)
+	}
+	if st := eng.Status(); st.State != engine.StateUnauthorized || st.SocksAddr != "" || st.HTTPAddr != "" {
+		t.Fatalf("listeners must be closed after revocation: %+v", st)
 	}
 
 	if err := writer.WriteRequest(5, "shutdown", nil); err != nil {
@@ -399,7 +406,7 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	eng2, err := engine.New(engine.Settings{SocksListen: "127.0.0.1:0"}, logger)
+	eng2, err := engine.New(engine.Settings{SocksListen: "127.0.0.1:0", HTTPListen: "127.0.0.1:0"}, logger)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -410,10 +417,39 @@ func TestControlEnrollProxyUnlockShutdown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unlock: %v", err)
 	}
-	if res.Status.State != engine.StateOnline || res.Status.SocksAddr == "" || res.Credential == "" {
+	if res.Status.State != engine.StateOnline || res.Status.SocksAddr == "" || res.Status.HTTPAddr == "" || res.Credential == "" {
 		t.Fatalf("unlock result = %+v", res)
 	}
 	socksEcho(t, res.Status.SocksAddr, host, port)
+	httpProxyEcho(t, res.Status.HTTPAddr)
+}
+
+func httpProxyEcho(t *testing.T, proxyAddr string) {
+	t.Helper()
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "http-ok")
+	}))
+	defer target.Close()
+	proxyURL, err := url.Parse("http://" + proxyAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{
+		Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)},
+		Timeout:   5 * time.Second,
+	}
+	resp, err := client.Get(target.URL)
+	if err != nil {
+		t.Fatalf("http proxy GET: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || string(body) != "http-ok" {
+		t.Fatalf("http proxy response = %d %q", resp.StatusCode, body)
+	}
 }
 
 func socksUDPEcho(t *testing.T, proxyAddr, targetHost string, targetPort uint16) {

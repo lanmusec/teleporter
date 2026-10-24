@@ -1,14 +1,18 @@
 import path from 'node:path'
 import { app, clipboard, Menu, nativeImage, Tray } from 'electron'
 import type { EngineManager } from './engine-manager'
-import type { EngineStatus } from '../shared/types'
+import type { SystemProxyController } from './system-proxy/controller'
+import { systemProxyStatusText } from '../shared/system-proxy'
+import type { EngineStatus, SystemProxyState } from '../shared/types'
 
 export class TrayController {
   private tray: Tray | null = null
   private status: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
+  private systemProxy: SystemProxyState = { desired: false, phase: 'disabled' }
 
   constructor(
     private readonly manager: EngineManager,
+    private readonly proxy: SystemProxyController,
     private readonly showWindow: () => void,
     private readonly quit: () => void,
   ) {}
@@ -22,20 +26,44 @@ export class TrayController {
     this.tray.setToolTip('tporter')
     // macOS 上 setContextMenu 接管点击事件：只弹菜单，不唤起主窗口。
     if (process.platform !== 'darwin') this.tray.on('click', this.showWindow)
-    this.update(this.status)
+    this.rebuild()
   }
 
   update(status: EngineStatus): void {
     this.status = status
+    this.rebuild()
+  }
+
+  updateSystemProxy(state: SystemProxyState): void {
+    this.systemProxy = state
+    this.rebuild()
+  }
+
+  private rebuild(): void {
     if (!this.tray) return
+    const { status, systemProxy } = this
     const stateLabel = stateText(status.state)
     const online = status.state === 'online'
-    const proxy = status.socks_addr || '未启动'
-    this.tray.setToolTip(`tporter · ${stateLabel}${online ? ` · ${proxy}` : ''}`)
+    const socks = status.socks_addr || '未启动'
+    const http = status.http_addr || ''
+    this.tray.setToolTip(
+      `tporter · ${stateLabel}${online ? ` · SOCKS ${socks}` : ''}${online && http ? ` · HTTP ${http}` : ''}`,
+    )
+    const busy = systemProxy.phase === 'installing' || systemProxy.phase === 'enabling' || systemProxy.phase === 'restoring'
+    const canToggle =
+      !busy && systemProxy.phase !== 'unsupported' && (online || systemProxy.phase === 'active')
     this.tray.setContextMenu(
       Menu.buildFromTemplate([
         { label: `状态：${stateLabel}`, enabled: false },
-        { label: `代理：${proxy}`, enabled: false },
+        { label: `SOCKS5：${socks}`, enabled: false },
+        ...(online && http ? [{ label: `HTTP：${http}`, enabled: false }] : []),
+        {
+          label: `系统代理：${systemProxyStatusText(systemProxy)}`,
+          enabled: canToggle,
+          click: () => {
+            void this.proxy.setDesired(!systemProxy.desired).catch(() => undefined)
+          },
+        },
         { type: 'separator' },
         {
           label: '打开主窗口',
@@ -49,9 +77,14 @@ export class TrayController {
           enabled: online || this.manager.identity() !== null,
         },
         {
-          label: '复制代理地址',
+          label: '复制 SOCKS5 地址',
           enabled: online,
-          click: () => clipboard.writeText(proxy),
+          click: () => clipboard.writeText(socks),
+        },
+        {
+          label: '复制 HTTP 地址',
+          enabled: online && Boolean(http),
+          click: () => clipboard.writeText(http),
         },
         { type: 'separator' },
         { label: '退出 tporter', click: () => this.quit() },

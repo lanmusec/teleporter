@@ -1,5 +1,5 @@
 // tporter-engine 是 PC 客户端的 Go sidecar：设备身份、中心注册/续签、
-// 网关代理与本地 SOCKS5；Electron 通过 UDS/named pipe 控制。
+// 网关代理与本地 SOCKS5/HTTP 代理；Electron 通过 UDS/named pipe 控制。
 package main
 
 import (
@@ -21,6 +21,7 @@ func main() {
 		controlEndpoint  string
 		controlStdio     bool
 		socksListen      string
+		httpListen       string
 		preferredGateway string
 		udpEnabled       bool
 		logLevel         string
@@ -29,6 +30,7 @@ func main() {
 	flag.StringVar(&controlEndpoint, "control", "", "control endpoint (UDS path or \\\\.\\pipe\\name)")
 	flag.BoolVar(&controlStdio, "control-stdio", false, "serve JSON-RPC over stdio (dev/test only)")
 	flag.StringVar(&socksListen, "socks-listen", "127.0.0.1:1080", "local SOCKS5 listen address")
+	flag.StringVar(&httpListen, "http-listen", "127.0.0.1:1081", "local HTTP proxy listen address")
 	flag.StringVar(&preferredGateway, "preferred-gateway", "", "preferred gateway peer id")
 	flag.BoolVar(&udpEnabled, "udp-enabled", true, "enable local SOCKS5 UDP ASSOCIATE")
 	flag.StringVar(&logLevel, "log-level", "info", "log level: debug|info|warn|error")
@@ -62,6 +64,7 @@ func main() {
 
 	eng, err := engine.New(engine.Settings{
 		SocksListen:      socksListen,
+		HTTPListen:       httpListen,
 		PreferredGateway: preferredGateway,
 		DisableUDP:       !udpEnabled,
 	}, logger)

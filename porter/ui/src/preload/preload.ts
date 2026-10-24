@@ -10,6 +10,8 @@ const api: TeleporterAPI = {
   clearIdentity: () => ipcRenderer.invoke('engine:clear-identity'),
   getLogs: () => ipcRenderer.invoke('app:get-logs'),
   updateSettings: (patch) => ipcRenderer.invoke('app:update-settings', patch),
+  setSystemProxy: (enabled: boolean) => ipcRenderer.invoke('app:set-system-proxy', enabled),
+  uninstallSystemProxyHelper: () => ipcRenderer.invoke('app:uninstall-system-proxy'),
   quit: () => ipcRenderer.invoke('app:quit'),
   copyText: (text: string) => ipcRenderer.invoke('app:copy', text),
   onEvent: (callback: (event: EngineEvent) => void) => {

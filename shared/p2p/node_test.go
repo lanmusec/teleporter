@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	swarm "github.com/libp2p/go-libp2p/p2p/net/swarm"
+	ma "github.com/multiformats/go-multiaddr"
 )
 
 const (
@@ -155,6 +158,39 @@ func TestPrivateNetwork(t *testing.T) {
 	defer bcancel()
 	if err := cliBad.Host.Connect(bctx, ai); err == nil {
 		t.Fatal("expected connect with wrong psk to fail")
+	}
+}
+
+func TestRelayTransportOption(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		enable bool
+		want   bool
+	}{
+		{name: "disabled by default without listeners", enable: false, want: false},
+		{name: "explicitly enabled", enable: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			n, err := New(Options{
+				IdentityKeyPath:      filepath.Join(t.TempDir(), "node.key"),
+				Logger:               testSlog(),
+				EnableRelayTransport: tc.enable,
+			})
+			if err != nil {
+				t.Fatalf("create node: %v", err)
+			}
+			defer n.Close()
+			sw, ok := n.Host.Network().(*swarm.Swarm)
+			if !ok {
+				t.Fatalf("host network is %T, want *swarm.Swarm", n.Host.Network())
+			}
+			id := n.Host.ID()
+			addr := ma.StringCast(fmt.Sprintf(
+				"/ip4/127.0.0.1/udp/4001/quic-v1/p2p/%s/p2p-circuit/p2p/%s", id, id))
+			if got := sw.TransportForDialing(addr) != nil; got != tc.want {
+				t.Fatalf("relay transport available = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

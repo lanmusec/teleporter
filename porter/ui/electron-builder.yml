@@ -14,6 +14,9 @@ extraResources:
   - from: resources/engine
     to: engine
     filter: ["**/*"]
+  - from: resources/helper
+    to: helper
+    filter: ["**/*"]
 npmRebuild: false
 linux:
   target:
@@ -45,3 +48,8 @@ mac:
   icon: assets/icon.png
   hardenedRuntime: true
   gatekeeperAssess: false
+  # extraResources 中的可执行文件必须随 app 一起用 Developer ID 签名；
+  # 发布时还必须完成调用方签名校验（见 docs/system-proxy.md）。
+  binaries:
+    - Contents/Resources/engine/tporter-engine
+    - Contents/Resources/helper/tporter-helper

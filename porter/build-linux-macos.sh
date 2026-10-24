@@ -7,6 +7,7 @@
 #
 # 环境变量：
 #   TPORTER_ENGINE_BIN   可选：使用已有的 engine 二进制（跳过 Go 编译）
+#   TPORTER_HELPER_BIN   可选：使用已有的系统代理 helper 二进制（跳过 Go 编译）
 #   CSC_LINK / CSC_KEY_PASSWORD / APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD
 #                           macOS 签名/公证（发布时设置）
 #   ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR
@@ -29,7 +30,7 @@ for arg in "$@"; do
     --skip-tests) SKIP_TESTS=1 ;;
     --no-install) NO_INSTALL=1 ;;
     -h|--help)
-      sed -n '2,19p' "$0"
+      sed -n '2,20p' "$0"
       exit 0
       ;;
     *)
@@ -81,6 +82,16 @@ else
   CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o porter/bin/tporter-engine ./porter/engine
 fi
 
+if [ -n "${TPORTER_HELPER_BIN:-}" ]; then
+  [ -x "$TPORTER_HELPER_BIN" ] || die "TPORTER_HELPER_BIN 不可执行：$TPORTER_HELPER_BIN"
+  cp "$TPORTER_HELPER_BIN" porter/bin/tporter-helper
+  chmod 0755 porter/bin/tporter-helper
+  echo "-- 使用已有 helper：$TPORTER_HELPER_BIN"
+else
+  echo "-- 编译系统代理 helper"
+  CGO_ENABLED=0 go build -trimpath -ldflags "$LDFLAGS" -o porter/bin/tporter-helper ./porter/helper
+fi
+
 cd porter/ui
 if [ "$NO_INSTALL" -eq 0 ]; then
   echo "-- 安装 Electron 依赖"
@@ -95,8 +106,9 @@ fi
 echo "-- 构建 main/preload/renderer"
 VERSION="$APP_VERSION" npm run build
 
-echo "-- 准备 engine extraResources"
+echo "-- 准备 engine/helper extraResources"
 npm run stage-engine
+npm run stage-helper
 
 echo "-- 打包 $TARGET"
 # shellcheck disable=SC2086

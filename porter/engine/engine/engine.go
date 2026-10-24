@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/lanmusec/teleporter/porter/engine/center"
 	"github.com/lanmusec/teleporter/porter/engine/device"
 	"github.com/lanmusec/teleporter/porter/engine/gateway"
+	"github.com/lanmusec/teleporter/porter/engine/httpproxy"
 	"github.com/lanmusec/teleporter/porter/engine/socks5"
 	"github.com/lanmusec/teleporter/porter/engine/transport"
 	protocol "github.com/lanmusec/teleporter/proto"
@@ -40,8 +42,14 @@ const (
 	maxRetryInterval     = 5 * time.Minute
 )
 
+const (
+	defaultSocksListen = "127.0.0.1:1080"
+	defaultHTTPListen  = "127.0.0.1:1081"
+)
+
 type Settings struct {
 	SocksListen      string
+	HTTPListen       string
 	PreferredGateway string
 	DisableUDP       bool
 }
@@ -82,6 +90,7 @@ type GatewayView struct {
 type Status struct {
 	State               string        `json:"state"`
 	SocksAddr           string        `json:"socks_addr,omitempty"`
+	HTTPAddr            string        `json:"http_addr,omitempty"`
 	DeviceID            uint64        `json:"device_id,omitempty"`
 	UserID              uint64        `json:"user_id,omitempty"`
 	PeerID              string        `json:"peer_id,omitempty"`
@@ -122,6 +131,8 @@ type Engine struct {
 	dialer        *gateway.Dialer
 	socks         *socks5.Server
 	socksAddr     string
+	httpProxy     *httpproxy.Server
+	httpAddr      string
 	refreshCancel context.CancelFunc
 	latencies     map[string]uint32
 	udpEnabled    bool
@@ -136,19 +147,35 @@ func New(settings Settings, log *slog.Logger) (*Engine, error) {
 		return nil, errors.New("engine: logger is required")
 	}
 	if settings.SocksListen == "" {
-		settings.SocksListen = "127.0.0.1:1080"
+		settings.SocksListen = defaultSocksListen
 	}
-	host, _, err := net.SplitHostPort(settings.SocksListen)
-	if err != nil {
-		return nil, fmt.Errorf("engine: invalid socks listen %q: %w", settings.SocksListen, err)
+	if settings.HTTPListen == "" {
+		settings.HTTPListen = defaultHTTPListen
 	}
-	ip := net.ParseIP(host)
-	if ip == nil || !ip.IsLoopback() {
-		return nil, fmt.Errorf("engine: socks listen must bind to loopback, got %q", settings.SocksListen)
+	if err := validateLoopbackListen("socks", settings.SocksListen); err != nil {
+		return nil, err
+	}
+	if err := validateLoopbackListen("http", settings.HTTPListen); err != nil {
+		return nil, err
 	}
 	e := &Engine{settings: settings, state: StateLocked, udpEnabled: !settings.DisableUDP}
 	e.log = slog.New(&eventLogHandler{inner: log.Handler(), engine: e})
 	return e, nil
+}
+
+func validateLoopbackListen(name, addr string) error {
+	host, portStr, err := net.SplitHostPort(addr)
+	if err != nil {
+		return fmt.Errorf("engine: invalid %s listen %q: %w", name, addr, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("engine: %s listen must bind to loopback, got %q", name, addr)
+	}
+	if _, err := strconv.ParseUint(portStr, 10, 16); err != nil {
+		return fmt.Errorf("engine: invalid %s listen port %q", name, portStr)
+	}
+	return nil
 }
 
 func (e *Engine) SetEmitter(fn func(event string, data any)) {
@@ -240,6 +267,7 @@ func (e *Engine) Status() Status {
 	st := Status{
 		State:       e.state,
 		SocksAddr:   e.socksAddr,
+		HTTPAddr:    e.httpAddr,
 		LastError:   e.lastErr,
 		TrafficUp:   e.trafficUp.Load(),
 		TrafficDown: e.trafficDown.Load(),
@@ -386,7 +414,7 @@ func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*UnlockResult, err
 	}, nil
 }
 
-// activate 安装已解锁会话并启动本地 SOCKS5 与凭据续签循环。
+// activate 安装已解锁会话并启动本地 SOCKS5、HTTP 代理与凭据续签循环。
 func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.PrivKey, cred *protocol.DeviceCredential, nets []*protocol.NetworkInfo, gws []*protocol.GatewayInfo) error {
 	catalog, err := gateway.NewCatalog(gws, e.settings.PreferredGateway)
 	if err != nil {
@@ -396,6 +424,11 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 	counting := &countingDialer{engine: e, inner: dialer}
 	socks, err := socks5.New(counting, e.settings.SocksListen, e.log)
 	if err != nil {
+		return err
+	}
+	httpProxy, err := httpproxy.New(counting, e.settings.HTTPListen, e.log)
+	if err != nil {
+		_ = socks.Close()
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -409,6 +442,8 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 	e.dialer = dialer
 	e.socks = socks
 	e.socksAddr = socks.Addr()
+	e.httpProxy = httpProxy
+	e.httpAddr = httpProxy.Addr()
 	e.refreshCancel = cancel
 	e.state = StateOnline
 	e.lastErr = ""
@@ -416,7 +451,12 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 
 	go func() {
 		if err := socks.Serve(ctx); err != nil {
-			e.log.Warn("local socks server exited", "err", err)
+			e.localProxyFailed("socks", err)
+		}
+	}()
+	go func() {
+		if err := httpProxy.Serve(ctx); err != nil {
+			e.localProxyFailed("http", err)
 		}
 	}()
 	go e.refreshLoop(ctx)
@@ -425,6 +465,12 @@ func (e *Engine) activate(tr *transport.Client, cli *center.Client, priv crypto.
 	e.emitEvent("device.changed", e.Status())
 	go e.measureLatencies(tr, gws)
 	return nil
+}
+
+func (e *Engine) localProxyFailed(name string, err error) {
+	e.log.Error("local proxy server exited", "proxy", name, "err", err)
+	e.stopSession()
+	e.setState(StateError, fmt.Sprintf("本地 %s 代理异常退出：%v", name, err))
 }
 
 func (e *Engine) Refresh(ctx context.Context) (*Status, error) {
@@ -438,6 +484,7 @@ func (e *Engine) Refresh(ctx context.Context) (*Status, error) {
 	if err != nil {
 		code, msg := mapCenterError(err)
 		if code == "credential_expired" || code == "device_revoked" || code == "unauthorized" {
+			e.stopSession()
 			e.setState(StateUnauthorized, msg)
 		}
 		return nil, &Error{Code: code, Message: msg}
@@ -495,6 +542,7 @@ func (e *Engine) refreshLoop(ctx context.Context) {
 		if err != nil {
 			code, msg := mapCenterError(err)
 			if code == "credential_expired" || code == "device_revoked" || code == "unauthorized" {
+				e.stopSession()
 				e.setState(StateUnauthorized, msg)
 				return
 			}
@@ -553,9 +601,11 @@ func (e *Engine) stopSession() {
 	e.mu.Lock()
 	cancel := e.refreshCancel
 	socks := e.socks
+	httpProxy := e.httpProxy
 	tr := e.tr
 	e.refreshCancel = nil
 	e.socks = nil
+	e.httpProxy = nil
 	e.tr = nil
 	e.dialer = nil
 	e.center = nil
@@ -563,11 +613,15 @@ func (e *Engine) stopSession() {
 	e.nets = nil
 	e.gws = nil
 	e.socksAddr = ""
+	e.httpAddr = ""
 	e.state = StateLocked
 	e.lastErr = ""
 	e.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if httpProxy != nil {
+		_ = httpProxy.Close()
 	}
 	if socks != nil {
 		_ = socks.Close()

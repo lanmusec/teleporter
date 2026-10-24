@@ -15,12 +15,13 @@ import DevicePage from './pages/DevicePage'
 import SettingsPage from './pages/SettingsPage'
 import LogsPage from './pages/LogsPage'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
-import type { EngineStatus, LogEntry, TeleporterAPI } from '../../src/shared/types'
+import type { EngineStatus, LogEntry, SystemProxyState, TeleporterAPI } from '../../src/shared/types'
 import './styles.css'
 
 const demoStatus: EngineStatus = {
   state: 'online',
   socks_addr: '127.0.0.1:1080',
+  http_addr: '127.0.0.1:1081',
   device_id: 12,
   user_id: 3,
   peer_id: '12D3KooWSoQNtMoEWu49Cv3hMeczTk9V1Ydd2eoJDtDmJrKXKUTf',
@@ -48,6 +49,14 @@ const demoStatus: EngineStatus = {
   ],
   traffic_up: 18_432_110,
   traffic_down: 152_880_900,
+}
+
+const demoProxy: SystemProxyState = {
+  desired: true,
+  phase: 'active',
+  helperVersion: '0.4.0',
+  httpAddr: demoStatus.http_addr,
+  socksAddr: demoStatus.socks_addr,
 }
 
 const demoLogs: LogEntry[] = [
@@ -78,6 +87,7 @@ function Preview() {
   const [page, setPage] = useState<PageKey>(initial in pages ? initial : 'home')
   const identity = { center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenter', deviceName: '办公笔记本' }
   const noop = async () => undefined
+  const noopProxy = async () => demoProxy
   return (
     <div className="app-shell">
       <aside className="rail">
@@ -85,7 +95,8 @@ function Preview() {
         <div className="rail__status">
           <StatusPill state={demoStatus.state} />
           <div className="mono rail__proxy">{demoStatus.socks_addr}</div>
-          <span className="kicker">本地 SOCKS5</span>
+          <div className="mono rail__proxy rail__proxy--http">{demoStatus.http_addr}</div>
+          <span className="kicker">本地 SOCKS5 / HTTP</span>
         </div>
         <nav className="rail__nav">
           {(Object.keys(pages) as PageKey[]).map((key) => (
@@ -101,6 +112,7 @@ function Preview() {
         {page === 'home' && (
           <HomePage
             status={demoStatus}
+            systemProxy={demoProxy}
             traffic={{ up: demoStatus.traffic_up, down: demoStatus.traffic_down, rateUp: 42_100, rateDown: 380_000 }}
             onConnect={noop}
             onDisconnect={noop}
@@ -115,9 +127,12 @@ function Preview() {
           <SettingsPage
             settings={{ ...DEFAULT_SETTINGS, center: identity.center, deviceName: identity.deviceName }}
             status={demoStatus}
+            systemProxy={demoProxy}
             version="0.4.0"
             platform="linux"
             onSave={noop}
+            onSetSystemProxy={noopProxy}
+            onUninstallSystemProxy={noopProxy}
           />
         )}
         {page === 'logs' && <LogsPage logs={demoLogs} onReload={noop} />}

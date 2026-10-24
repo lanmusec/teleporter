@@ -8,6 +8,7 @@
 #
 # 版本：使用 porter/ui/package.json 的 version；发布前先更新该值。
 # 签名：设置 CSC_LINK / CSC_KEY_PASSWORD 后 electron-builder 会自动签名。
+# 已有二进制：设置 TPORTER_ENGINE_BIN / TPORTER_HELPER_BIN 可跳过对应 Go 编译。
 # 网络受限：可设置 ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR；
 #           MSI 需要下载 WiX，失败时用 -NsisOnly 只打 NSIS。
 [CmdletBinding()]
@@ -18,7 +19,6 @@ param(
     [switch]$NoInstall,
     [switch]$NsisOnly
 )
-
 $ErrorActionPreference = 'Stop'
 $Root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $Root
@@ -60,6 +60,19 @@ if ($env:TPORTER_ENGINE_BIN) {
     if ($LASTEXITCODE -ne 0) { throw 'Go engine 编译失败' }
 }
 
+if ($env:TPORTER_HELPER_BIN) {
+    if (-not (Test-Path $env:TPORTER_HELPER_BIN)) { throw "TPORTER_HELPER_BIN 不存在：$env:TPORTER_HELPER_BIN" }
+    Copy-Item $env:TPORTER_HELPER_BIN (Join-Path $Root 'porter\bin\tporter-helper.exe') -Force
+    Write-Host "-- 使用已有 helper：$env:TPORTER_HELPER_BIN"
+} else {
+    Write-Host '-- 编译系统代理 helper'
+    $env:CGO_ENABLED = '0'
+    $env:GOOS = 'windows'
+    $env:GOARCH = $GoArch
+    & go build -trimpath -ldflags $ldflags -o porter\bin\tporter-helper.exe .\porter\helper
+    if ($LASTEXITCODE -ne 0) { throw 'Go helper 编译失败' }
+}
+
 Set-Location (Join-Path $Root 'porter\ui')
 if (-not $NoInstall) {
     Write-Host '-- 安装 Electron 依赖'
@@ -80,9 +93,11 @@ $env:VERSION = $AppVersion
 & npm run build
 if ($LASTEXITCODE -ne 0) { throw 'renderer/main 构建失败' }
 
-Write-Host '-- 准备 engine extraResources'
+Write-Host '-- 准备 engine/helper extraResources'
 & npm run stage-engine
 if ($LASTEXITCODE -ne 0) { throw 'stage-engine 失败' }
+& npm run stage-helper
+if ($LASTEXITCODE -ne 0) { throw 'stage-helper 失败' }
 
 $archFlag = if ($Arch -eq 'arm64') { '--arm64' } else { '--x64' }
 Write-Host "-- 打包 Windows ($Arch)"

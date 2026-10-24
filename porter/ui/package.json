@@ -20,10 +20,11 @@
     "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
     "test": "vitest run",
     "stage-engine": "node scripts/stage-engine.mjs",
-    "package": "npm run build && npm run stage-engine && electron-builder",
-    "package:linux": "npm run build && npm run stage-engine && electron-builder --linux AppImage deb rpm",
-    "package:win": "npm run build && npm run stage-engine && electron-builder --win nsis msi",
-    "package:mac": "npm run build && npm run stage-engine && electron-builder --mac dmg zip"
+    "stage-helper": "node scripts/stage-helper.mjs",
+    "package": "npm run build && npm run stage-engine && npm run stage-helper && electron-builder",
+    "package:linux": "npm run build && npm run stage-engine && npm run stage-helper && electron-builder --linux AppImage deb rpm",
+    "package:win": "npm run build && npm run stage-engine && npm run stage-helper && electron-builder --win nsis msi",
+    "package:mac": "npm run build && npm run stage-engine && npm run stage-helper && electron-builder --mac dmg zip"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",

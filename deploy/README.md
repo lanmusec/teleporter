@@ -1,7 +1,7 @@
 # teleporter 部署说明
 
 产品形态：私有单租户。「tcenter 控制面 + tgateway LAN 出口 + PC 客户端（Electron +
-Go sidecar）」；v1 使用 **SOCKS5 代理**，不创建 TUN、不分配虚拟地址、不配置路由。
+Go sidecar）」；v1 使用 **SOCKS5 与本地 HTTP 代理**，不创建 TUN、不分配虚拟地址、不配置路由。
 
 ```
 PC 客户端 ──libp2p──> tcenter（设备注册/续签/发现 + ACL/撤销）
@@ -18,7 +18,8 @@ PC 客户端 ──libp2p──> tcenter（设备注册/续签/发现 + ACL/撤�
 | 网关监听端口（默认 `4001/udp`，可改） | tgateway libp2p 代理流 | tcenter/PC 客户端直连或经中继 |
 | `127.0.0.1:8443` | 控制台 HTTPS（`:8080` 跳转） | 默认仅本机；跨机用 SSH 隧道 |
 | `127.0.0.1:9101/9102` | 指标 | loopback |
-| `127.0.0.1:1080` | PC 本地 SOCKS5 | 仅本机应用 |
+| `127.0.0.1:1080` | PC 本地 SOCKS5（含 UDP） | 仅本机应用 |
+| `127.0.0.1:1081` | PC 本地 HTTP 代理（HTTP + CONNECT） | 仅本机应用 |
 
 v1 不需要也不应暴露 tcenter 的 8090 管理 HTTP API（nginx 同源反代 `/v1`）。
 
@@ -105,14 +106,19 @@ PC 客户端是独立安装包（Electron + Go engine），不放在控制面离
 
 1. 安装并启动 Teleporter。
 2. 输入 tcenter multiaddr、账号密码、设备名，点击“绑定并连接”。
-3. 引擎在 `127.0.0.1:1080` 启动本地 SOCKS5（可在设置中修改端口）：
-   - 浏览器/系统代理：SOCKS5 主机 `127.0.0.1`，端口 `1080`；
-   - 需要代理感知的应用在自身设置中填写同一地址。
+3. 引擎启动两个本地代理（端口可在设置中修改）：
+   - SOCKS5：`127.0.0.1:1080`，支持 TCP 与 UDP ASSOCIATE；
+   - HTTP：`127.0.0.1:1081`，支持普通 HTTP 与 HTTPS CONNECT。
+   - 设置页可一键开启系统代理（macOS 全部启用服务、Windows WinINet、Linux GNOME），
+     HTTP/HTTPS 指向 HTTP 端口，SOCKS 指向 SOCKS 端口；也可以手动填写上述地址。
 4. 网络与出口、实时流量、凭据到期时间、日志均在客户端内可见。
-5. 关闭窗口默认收起到托盘；退出应用会停止 engine 并关闭本地代理。
+5. 关闭窗口默认收起到托盘；退出应用会停止 engine 并关闭本地代理并恢复原系统代理设置。
 
-**v1 限制**：仅支持能使用 SOCKS5/系统代理的应用。RDP、SMB、VNC、SSH 等
-非代理感知应用暂不可用；本地端口转发/透明代理/TUN 属于 v2。
+**v1 限制**：仅支持能使用 SOCKS5/HTTP/系统代理的应用。系统代理只覆盖
+macOS 网络服务、Windows WinINet 和 GNOME；不读取这些设置的应用（curl/git、
+WinHTTP、KDE、未启用系统代理的 Firefox 等）需要手动配置。RDP、SMB、VNC、SSH 等
+非代理感知应用暂不可用；本地端口转发/透明代理/TUN 属于 v2。详见
+[`docs/system-proxy.md`](../docs/system-proxy.md)。
 
 ## 控制台
 

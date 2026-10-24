@@ -33,6 +33,9 @@ type Options struct {
 
 	// EnableHolePunching 启用 DCUtR 打洞服务（经中继连接后尝试升级直连）。
 	EnableHolePunching bool
+	// EnableRelayTransport 启用中继传输，用于无监听地址的客户端经 /p2p-circuit 拨号。
+	// libp2p 的 NoListenAddrs 默认关闭 relay，因此这类节点必须显式开启。
+	EnableRelayTransport bool
 	// HolePunchHook 可选：接收 DCUtR 事件（用于指标导出）。
 	HolePunchHook func(*holepunch.Event)
 	// ConnectionGater 在连接建立时做准入拦截（如仅允许经中继的入站）。
@@ -87,6 +90,9 @@ func New(opts Options) (*Node, error) {
 	}
 	if opts.ConnectionGater != nil {
 		libp2pOpts = append(libp2pOpts, libp2p.ConnectionGater(opts.ConnectionGater))
+	}
+	if opts.EnableRelayTransport {
+		libp2pOpts = append(libp2pOpts, libp2p.EnableRelay())
 	}
 	if opts.EnableHolePunching {
 		libp2pOpts = append(libp2pOpts,

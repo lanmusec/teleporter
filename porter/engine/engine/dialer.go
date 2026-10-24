@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"io"
+	"time"
 
 	"github.com/lanmusec/teleporter/porter/engine/gateway"
 	"github.com/lanmusec/teleporter/porter/engine/socks5"
@@ -56,6 +57,27 @@ func (s *countingStream) Write(p []byte) (int, error) {
 		s.engine.trafficUp.Add(uint64(n))
 	}
 	return n, err
+}
+
+func (s *countingStream) SetDeadline(t time.Time) error {
+	if conn, ok := s.ReadWriteCloser.(interface{ SetDeadline(time.Time) error }); ok {
+		return conn.SetDeadline(t)
+	}
+	return nil
+}
+
+func (s *countingStream) SetReadDeadline(t time.Time) error {
+	if conn, ok := s.ReadWriteCloser.(interface{ SetReadDeadline(time.Time) error }); ok {
+		return conn.SetReadDeadline(t)
+	}
+	return nil
+}
+
+func (s *countingStream) SetWriteDeadline(t time.Time) error {
+	if conn, ok := s.ReadWriteCloser.(interface{ SetWriteDeadline(time.Time) error }); ok {
+		return conn.SetWriteDeadline(t)
+	}
+	return nil
 }
 
 type countingUDP struct {

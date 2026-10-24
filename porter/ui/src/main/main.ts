@@ -1,13 +1,15 @@
 import fs from 'node:fs'
-import net from 'node:net'
 import path from 'node:path'
-import { app, BrowserWindow, clipboard, ipcMain, safeStorage, session } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, powerMonitor, safeStorage, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { EngineManager } from './engine-manager'
 import { SecureStore } from './secure-store'
 import { SettingsStore } from './settings'
+import { SystemProxyController } from './system-proxy/controller'
+import { HelperClient } from './system-proxy/helper-client'
+import { HelperInstaller } from './system-proxy/installer'
 import { TrayController } from './tray'
-import type { AppSettings, EngineEvent, InitState } from '../shared/types'
+import type { AppSettings, EngineEvent, InitState, SystemProxyState } from '../shared/types'
 
 const startHidden = process.argv.includes('--hidden')
 const gotLock = app.requestSingleInstanceLock()
@@ -18,6 +20,7 @@ if (!gotLock) {
 let win: BrowserWindow | null = null
 let tray: TrayController | null = null
 let manager: EngineManager | null = null
+let systemProxy: SystemProxyController | null = null
 let quitting = false
 
 const userData = app.getPath('userData')
@@ -85,6 +88,15 @@ function createWindow(): void {
       win?.hide()
     }
   })
+  if (process.platform === 'win32') {
+    // Windows 注销/关机不一定走 before-quit；抓住会话结束事件尽快恢复，
+    // 时间不够时由 helper lease 和下次登录启动恢复兜底。
+    const onSessionEnd = (): void => {
+      void systemProxy?.prepareForQuit().catch(() => undefined)
+    }
+    win.on('query-session-end', onSessionEnd)
+    win.on('session-end', onSessionEnd)
+  }
   win.once('ready-to-show', () => {
     if (!startHidden) win?.show()
   })
@@ -145,11 +157,12 @@ function applyAutoStart(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled })
 }
 
-function validSocksListen(value: string): boolean {
-  const host = value.startsWith('[') ? value.slice(1, value.indexOf(']')) : value.split(':')[0]
-  if (!host) return false
-  if (net.isIP(host) === 0) return false
-  return host === '127.0.0.1' || host === '::1'
+function validLoopbackListen(value: string): boolean {
+  if (typeof value !== 'string') return false
+  const match = /^(127\.0\.0\.1|\[::1\]):(\d{1,5})$/.exec(value)
+  if (!match) return false
+  const port = Number(match[2])
+  return port >= 1 && port <= 65535
 }
 
 function registerIPC(): void {
@@ -164,6 +177,7 @@ function registerIPC(): void {
       identity: manager?.identity() ?? null,
       logs: manager?.getLogs() ?? [],
       encryptionAvailable: secureStore.available(),
+      systemProxy: systemProxy?.getState() ?? { desired: false, phase: 'disabled' },
     }
   })
 
@@ -194,13 +208,22 @@ function registerIPC(): void {
   ipcMain.handle('app:get-logs', () => manager?.getLogs() ?? [])
 
   ipcMain.handle('app:update-settings', async (_event, patch: unknown) => {
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new Error('无效的设置项')
+    }
+    // systemProxyEnabled 是系统代理控制器的专用字段，禁止渲染进程绕过 helper 直接写入。
+    const { systemProxyEnabled: _ignored, ...allowed } = patch as Record<string, unknown>
     settings = settingsStore.load()
-    const next: AppSettings = { ...settings, ...(patch as Partial<AppSettings>) }
-    if (!validSocksListen(next.socksListen)) {
-      throw new Error('本地代理地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
+    const next: AppSettings = { ...settings, ...(allowed as Partial<AppSettings>) }
+    if (!validLoopbackListen(next.socksListen)) {
+      throw new Error('本地 SOCKS 地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
+    }
+    if (!validLoopbackListen(next.httpListen)) {
+      throw new Error('本地 HTTP 地址必须是 127.0.0.1:<port> 或 [::1]:<port>')
     }
     const restartNeeded =
       next.socksListen !== settings.socksListen ||
+      next.httpListen !== settings.httpListen ||
       next.preferredGateway !== settings.preferredGateway ||
       next.udpEnabled !== settings.udpEnabled
     settings = next
@@ -217,6 +240,15 @@ function registerIPC(): void {
     return settings
   })
 
+  ipcMain.handle('app:set-system-proxy', async (_event, enabled: unknown): Promise<SystemProxyState> => {
+    if (typeof enabled !== 'boolean') throw new Error('系统代理开关只接受布尔值')
+    return requireSystemProxy().setDesired(enabled)
+  })
+
+  ipcMain.handle('app:uninstall-system-proxy', async (): Promise<SystemProxyState> => {
+    return requireSystemProxy().uninstall()
+  })
+
   ipcMain.handle('app:copy', (_event, text: unknown) => {
     clipboard.writeText(String(text ?? '').slice(0, 4096))
   })
@@ -231,6 +263,58 @@ function requireManager(): EngineManager {
   return manager
 }
 
+function requireSystemProxy(): SystemProxyController {
+  if (!systemProxy) throw new Error('system proxy controller not ready')
+  return systemProxy
+}
+
+function setupPowerMonitor(): void {
+  powerMonitor.on('lock-screen', () => {
+    void systemProxy?.suspend('屏幕已锁定').catch(() => undefined)
+  })
+  powerMonitor.on('unlock-screen', () => {
+    void systemProxy?.resume().catch(() => undefined)
+  })
+  powerMonitor.on('suspend', () => {
+    void systemProxy?.suspend('系统已休眠').catch(() => undefined)
+  })
+  powerMonitor.on('resume', () => {
+    void systemProxy?.resume().catch(() => undefined)
+  })
+  // 注销/关机路径没有 before-quit 保证；仍尽力同步恢复，helper lease 兜底。
+  powerMonitor.on('shutdown', () => {
+    void systemProxy?.prepareForQuit().catch(() => undefined)
+  })
+}
+
+async function prepareShutdown(): Promise<void> {
+  if (systemProxy) {
+    try {
+      await withTimeout(systemProxy.prepareForQuit(), 8000)
+    } catch (err) {
+      manager?.addAppLog('warn', `退出前恢复系统代理失败或超时：${String(err)}`)
+    }
+  }
+  await manager?.stop()
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('timeout')), timeoutMs)
+    timer.unref?.()
+    promise.then(
+      (value) => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (err) => {
+        clearTimeout(timer)
+        reject(err)
+      },
+    )
+  })
+}
+
 function setupUpdater(): void {
   const updateURL = process.env.TELEPORTER_UPDATE_URL
   if (!app.isPackaged || !updateURL) return
@@ -242,7 +326,7 @@ function setupUpdater(): void {
   })
   autoUpdater.on('update-downloaded', () => {
     quitting = true
-    void manager?.stop().finally(() => autoUpdater.quitAndInstall())
+    void prepareShutdown().finally(() => autoUpdater.quitAndInstall())
   })
   autoUpdater.checkForUpdates().catch(() => undefined)
 }
@@ -259,17 +343,44 @@ async function bootstrap(): Promise<void> {
     enginePath: resolveEnginePath(),
     settings: settingsStore,
     secure: secureStore,
-    onStatus: (status) => tray?.update(status),
+    onStatus: (status) => {
+      tray?.update(status)
+      void systemProxy?.syncEngine(status)
+    },
     onEvent: (event) => sendEvent(event),
+  })
+  systemProxy = new SystemProxyController({
+    settings: settingsStore,
+    installer: new HelperInstaller({
+      userDataDir: userData,
+      appVersion: app.getVersion(),
+      log: (level, message) => manager?.addAppLog(level, message),
+    }),
+    createHelper: () => new HelperClient(),
+    getEngineStatus: () => manager?.getStatus() ?? { state: 'stopped', traffic_up: 0, traffic_down: 0 },
+    onState: (state) => {
+      sendEvent({ event: 'system-proxy.changed', data: state })
+      tray?.updateSystemProxy(state)
+    },
+    appVersion: app.getVersion(),
+    log: (level, message) => manager?.addAppLog(level, message),
   })
   installCSP()
   createWindow()
-  tray = new TrayController(manager, showWindow, () => app.quit())
+  tray = new TrayController(manager, systemProxy, showWindow, () => app.quit())
   tray.create()
   tray.update(manager.getStatus())
+  tray.updateSystemProxy(systemProxy.getState())
   registerIPC()
   session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false))
   setupUpdater()
+  setupPowerMonitor()
+  // 先恢复上次崩溃遗留的系统代理，再启动 engine；启动过程中不弹管理员授权。
+  try {
+    await systemProxy.init()
+  } catch (err) {
+    manager.addAppLog('error', `系统代理初始化失败：${String(err)}`)
+  }
   try {
     await manager.start()
   } catch (err) {
@@ -286,7 +397,7 @@ app.on('before-quit', (event) => {
   if (quitting) return
   event.preventDefault()
   quitting = true
-  void (manager?.stop() ?? Promise.resolve()).finally(() => {
+  void prepareShutdown().finally(() => {
     tray?.destroy()
     app.quit()
   })

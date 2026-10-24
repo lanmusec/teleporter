@@ -18,6 +18,7 @@ import type {
   IdentitySummary,
   InitState,
   LogEntry,
+  SystemProxyState,
 } from '../../src/shared/types'
 import BindPage from './pages/BindPage'
 import HomePage from './pages/HomePage'
@@ -37,6 +38,7 @@ const NAV: { key: PageKey; label: string; icon: React.ReactNode }[] = [
 ]
 
 const emptyStatus: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
+const emptySystemProxy: SystemProxyState = { desired: false, phase: 'disabled' }
 
 export default function App() {
   const [init, setInit] = useState<InitState | null>(null)
@@ -44,6 +46,7 @@ export default function App() {
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [identity, setIdentity] = useState<IdentitySummary | null>(null)
   const [logs, setLogs] = useState<LogEntry[]>([])
+  const [systemProxy, setSystemProxyState] = useState<SystemProxyState>(emptySystemProxy)
   const [page, setPage] = useState<PageKey>('home')
   const [traffic, setTraffic] = useState({ up: 0, down: 0, rateUp: 0, rateDown: 0 })
   const [loading, setLoading] = useState(true)
@@ -54,6 +57,7 @@ export default function App() {
     setSettings(state.settings)
     setIdentity(state.identity)
     setLogs(state.logs)
+    setSystemProxyState(state.systemProxy ?? emptySystemProxy)
     setTraffic({
       up: state.status.traffic_up ?? 0,
       down: state.status.traffic_down ?? 0,
@@ -98,6 +102,11 @@ export default function App() {
           rateUp: data.up ?? 0,
           rateDown: data.down ?? 0,
         })
+        return
+      }
+      if (event.event === 'system-proxy.changed') {
+        const next = event.data as SystemProxyState
+        if (next?.phase) setSystemProxyState(next)
         return
       }
       if (event.event === 'log') {
@@ -150,6 +159,18 @@ export default function App() {
     await refreshInit()
   }
 
+  const setSystemProxy = async (enabled: boolean) => {
+    const next = await window.teleporter.setSystemProxy(enabled)
+    setSystemProxyState(next)
+    return next
+  }
+
+  const uninstallSystemProxy = async () => {
+    const next = await window.teleporter.uninstallSystemProxyHelper()
+    setSystemProxyState(next)
+    return next
+  }
+
   const reloadLogs = async () => {
     setLogs(await window.teleporter.getLogs())
   }
@@ -184,7 +205,10 @@ export default function App() {
         <div className="rail__status">
           <StatusPill state={status.state} />
           <div className="mono rail__proxy">{status.socks_addr || '127.0.0.1:1080'}</div>
-          {status.state === 'online' && <span className="kicker">本地 SOCKS5</span>}
+          {status.state === 'online' && status.http_addr && (
+            <div className="mono rail__proxy rail__proxy--http">HTTP {status.http_addr}</div>
+          )}
+          {status.state === 'online' && <span className="kicker">本地 SOCKS5 / HTTP</span>}
         </div>
         <nav className="rail__nav" aria-label="主导航">
           {NAV.map((item) => (
@@ -208,6 +232,7 @@ export default function App() {
         {page === 'home' && (
           <HomePage
             status={status}
+            systemProxy={systemProxy}
             traffic={traffic}
             onConnect={unlock}
             onDisconnect={lock}
@@ -222,9 +247,12 @@ export default function App() {
           <SettingsPage
             settings={settings}
             status={status}
+            systemProxy={systemProxy}
             version={init?.version ?? ''}
             platform={init?.platform ?? ''}
             onSave={saveSettings}
+            onSetSystemProxy={setSystemProxy}
+            onUninstallSystemProxy={uninstallSystemProxy}
           />
         )}
         {page === 'logs' && <LogsPage logs={logs} onReload={reloadLogs} />}

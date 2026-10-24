@@ -28,9 +28,10 @@ func New(priv crypto.PrivKey, log *slog.Logger) (*Client, error) {
 		return nil, errors.New("transport: device key is required")
 	}
 	node, err := p2p.New(p2p.Options{
-		IdentityKey:        priv,
-		Logger:             log,
-		EnableHolePunching: true,
+		IdentityKey:          priv,
+		Logger:               log,
+		EnableRelayTransport: true,
+		EnableHolePunching:   true,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("transport: %w", err)
@@ -77,9 +78,11 @@ func (c *Client) Ping(ctx context.Context, id peer.ID, timeout time.Duration) (t
 }
 
 // OpenStream 打开控制/代理协议流；调用方负责超时与关闭。
+// 经中继的代理数据面连接被 libp2p 标记为 limited，默认禁止开流，必须显式放行。
 func (c *Client) OpenStream(ctx context.Context, id peer.ID, protocolID string) (network.Stream, error) {
 	sctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()
+	sctx = network.WithAllowLimitedConn(sctx, "tporter.proxy")
 	stream, err := c.node.Host.NewStream(sctx, id, libp2pprotocol.ID(protocolID))
 	if err != nil {
 		return nil, fmt.Errorf("transport: open %s to %s: %w", protocolID, id, err)

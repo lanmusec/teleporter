@@ -9,17 +9,26 @@ import {
 } from '@ant-design/icons'
 import { CopyValue, PageHeader, StatusPill } from '../components'
 import { bytes, expiry, shortID } from '../format'
-import type { EngineStatus } from '../../../src/shared/types'
+import { systemProxyStatusText } from '../../../src/shared/system-proxy'
+import type { EngineStatus, SystemProxyState } from '../../../src/shared/types'
 
 interface Props {
   status: EngineStatus
+  systemProxy: SystemProxyState
   traffic: { up: number; down: number; rateUp: number; rateDown: number }
   onConnect: () => Promise<void>
   onDisconnect: () => Promise<void>
   onRefresh: () => Promise<void>
 }
 
-export default function HomePage({ status, traffic, onConnect, onDisconnect, onRefresh }: Props) {
+export default function HomePage({
+  status,
+  systemProxy,
+  traffic,
+  onConnect,
+  onDisconnect,
+  onRefresh,
+}: Props) {
   const online = status.state === 'online'
   const networks = status.networks ?? []
   const gateways = status.gateways ?? []
@@ -32,7 +41,7 @@ export default function HomePage({ status, traffic, onConnect, onDisconnect, onR
         title={online ? '信号在线。' : '等待连接。'}
         description={
           online
-            ? '本地应用通过 SOCKS5 进入远端网络；数据面直连网关，必要时自动经 trelay 兜底。'
+            ? '本地应用通过 SOCKS5 或 HTTP 代理进入远端网络；数据面直连网关，必要时自动经 trelay 兜底。'
             : '绑定后引擎会自动续签凭据并启动本地代理。'
         }
         actions={
@@ -63,13 +72,27 @@ export default function HomePage({ status, traffic, onConnect, onDisconnect, onR
 
       <section className="home-hero">
         <div className="home-hero__proxy">
-          <div className="eyebrow">Local SOCKS5</div>
+          <div className="eyebrow">Local proxies</div>
           {status.socks_addr ? (
-            <CopyValue value={status.socks_addr} label="复制地址" />
+            <>
+              <div className="proxy-address">
+                <span className="kicker">SOCKS5</span>
+                <CopyValue value={status.socks_addr} label="复制地址" />
+              </div>
+              {status.http_addr && (
+                <div className="proxy-address">
+                  <span className="kicker">HTTP / CONNECT</span>
+                  <CopyValue value={status.http_addr} label="复制地址" />
+                </div>
+              )}
+            </>
           ) : (
             <div className="home-hero__empty">未启动</div>
           )}
-          <p className="kicker">浏览器或系统代理填写该地址；UDP ASSOCIATE 由设置控制。</p>
+          <p className="kicker">
+            浏览器或系统代理填写对应地址；UDP ASSOCIATE 由设置控制。
+            {systemProxy.desired && ` 系统代理：${systemProxyStatusText(systemProxy)}。`}
+          </p>
         </div>
         <div className="home-hero__signal" aria-hidden="true">
           <svg viewBox="0 0 220 80">
@@ -159,7 +182,7 @@ export default function HomePage({ status, traffic, onConnect, onDisconnect, onR
       <div className="notice">
         <span>使用边界</span>
         <p>
-          v1 仅支持 SOCKS5 / 系统代理可用的应用。RDP、SMB、VNC、SSH 等不能设置代理的应用暂不可用；
+          v1 支持 SOCKS5 与 HTTP/HTTPS（系统代理）应用。RDP、SMB、VNC、SSH 等不能设置代理的应用暂不可用；
           本地端口转发属于 v2。
         </p>
       </div>

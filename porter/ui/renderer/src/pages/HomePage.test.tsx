@@ -7,6 +7,7 @@ import type { EngineStatus } from '../../../src/shared/types'
 const status: EngineStatus = {
   state: 'online',
   socks_addr: '127.0.0.1:1080',
+  http_addr: '127.0.0.1:1081',
   device_id: 1,
   user_id: 2,
   peer_id: '12D3KooWSoQNtMoEWu49Cv3hMeczTk9V1Ydd2eoJDtDmJrKXKUTf',
@@ -50,6 +51,7 @@ describe('HomePage', () => {
     render(
       <HomePage
         status={status}
+        systemProxy={{ desired: true, phase: 'active' }}
         traffic={{ up: 1024, down: 2048, rateUp: 100, rateDown: 200 }}
         onConnect={noop}
         onDisconnect={noop}
@@ -58,6 +60,8 @@ describe('HomePage', () => {
     )
     expect(screen.getByText('信号在线。')).toBeTruthy()
     expect(screen.getByText('127.0.0.1:1080')).toBeTruthy()
+    expect(screen.getByText('127.0.0.1:1081')).toBeTruthy()
+    expect(screen.getByText(/系统代理：已开启/)).toBeTruthy()
     expect(screen.getByText(/24 ms/)).toBeTruthy()
     expect(screen.getByText(/研发网络/)).toBeTruthy()
   })

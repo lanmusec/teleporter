@@ -87,6 +87,10 @@ export class EngineManager {
     this.opts.settings.save(settings)
   }
 
+  addAppLog(level: string, message: string): void {
+    this.addLog('app', level, message)
+  }
+
   async start(): Promise<void> {
     if (this.rpc?.connected) return
     if (this.startPromise) return this.startPromise
@@ -127,6 +131,8 @@ export class EngineManager {
       this.endpoint,
       '--socks-listen',
       this.settings.socksListen,
+      '--http-listen',
+      this.settings.httpListen,
       '--log-level',
       'info',
     ]

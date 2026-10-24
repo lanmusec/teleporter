@@ -27,6 +27,7 @@ export interface GatewayView {
 export interface EngineStatus {
   state: EngineState
   socks_addr?: string
+  http_addr?: string
   device_id?: number
   user_id?: number
   peer_id?: string
@@ -42,10 +43,33 @@ export interface AppSettings {
   center: string
   deviceName: string
   socksListen: string
+  httpListen: string
   preferredGateway: string
   udpEnabled: boolean
   autoStart: boolean
   closeToTray: boolean
+  /** 用户对系统代理的意图；只能通过 app:set-system-proxy 写入。 */
+  systemProxyEnabled: boolean
+}
+
+export type SystemProxyPhase =
+  | 'unsupported'
+  | 'disabled'
+  | 'pending'
+  | 'installing'
+  | 'enabling'
+  | 'active'
+  | 'restoring'
+  | 'error'
+  | 'conflict'
+
+export interface SystemProxyState {
+  desired: boolean
+  phase: SystemProxyPhase
+  message?: string
+  helperVersion?: string
+  httpAddr?: string
+  socksAddr?: string
 }
 
 export interface IdentitySummary {
@@ -70,6 +94,7 @@ export interface InitState {
   identity: IdentitySummary | null
   logs: LogEntry[]
   encryptionAvailable: boolean
+  systemProxy: SystemProxyState
 }
 
 export interface EnrollInput {
@@ -93,6 +118,8 @@ export interface TeleporterAPI {
   clearIdentity(): Promise<EngineStatus>
   getLogs(): Promise<LogEntry[]>
   updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  setSystemProxy(enabled: boolean): Promise<SystemProxyState>
+  uninstallSystemProxyHelper(): Promise<SystemProxyState>
   quit(): Promise<void>
   copyText(text: string): Promise<void>
   onEvent(callback: (event: EngineEvent) => void): () => void

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 无 TUN 代理链路验收：真实 tcenter + tgateway + tporter-engine + 本地 SOCKS5。
-# 覆盖：设备 Enroll、TCP CONNECT（IP 目标）、UDP ASSOCIATE、ACL 拒绝、设备吊销。
+# 无 TUN 代理链路验收：真实 tcenter + tgateway + tporter-engine + 本地 SOCKS5/HTTP。
+# 覆盖：设备 Enroll、TCP CONNECT、UDP ASSOCIATE、HTTP 普通请求、HTTP CONNECT、ACL 拒绝、设备吊销。
 # 依赖：bin/tcenter、bin/tgateway、porter/bin/tporter-engine、python3、curl、iproute2。
 set -euo pipefail
 
@@ -10,7 +10,9 @@ CENTER_HTTP=28090
 CENTER_P2P=24001
 GATEWAY_P2P=24002
 SOCKS_PORT=21080
+HTTP_PROXY_PORT=21081
 HTTP_TARGET=28099
+UNREACHABLE_TARGET=28097
 UDP_TARGET=28098
 ADMIN_USER=admin
 ADMIN_PASS=tp-proxy-acceptance-$(date +%s)
@@ -83,6 +85,7 @@ add_acl() {
     -d "$1" "$ORIGIN/v1/networks/proxy-acceptance/proxy-acl" >/dev/null
 }
 add_acl "{\"dest_cidr\":\"$HOST_IP/32\",\"protocol\":\"tcp\",\"ports\":\"$HTTP_TARGET\",\"enabled\":true}"
+add_acl "{\"dest_cidr\":\"$HOST_IP/32\",\"protocol\":\"tcp\",\"ports\":\"$UNREACHABLE_TARGET\",\"enabled\":true}"
 add_acl "{\"dest_cidr\":\"$HOST_IP/32\",\"protocol\":\"udp\",\"ports\":\"$UDP_TARGET\",\"enabled\":true}"
 
 TOKEN_JSON=$(curl -fsS -b "$COOKIE_JAR" -H "Origin: $ORIGIN" -H 'Content-Type: application/json' \
@@ -152,7 +155,8 @@ python3 "$WORK/udp_target.py" >/dev/null 2>&1 &
 PIDS+=($!)
 
 SOCKET=$WORK/engine.sock
-"$ROOT/porter/bin/tporter-engine" --control "$SOCKET" --socks-listen "127.0.0.1:$SOCKS_PORT" --log-level warn \
+"$ROOT/porter/bin/tporter-engine" --control "$SOCKET" --socks-listen "127.0.0.1:$SOCKS_PORT" \
+  --http-listen "127.0.0.1:$HTTP_PROXY_PORT" --log-level warn \
   >"$WORK/engine.log" 2>&1 &
 PIDS+=($!)
 for _ in $(seq 1 50); do
@@ -161,16 +165,18 @@ for _ in $(seq 1 50); do
 done
 [ -S "$SOCKET" ] || die "engine 控制 socket 未创建"
 
-log "控制通道 Enroll + TCP/UDP/ACL/吊销验收"
+log "控制通道 Enroll + TCP/UDP/HTTP/ACL/吊销验收"
 COOKIE_VALUE=$(awk '$6=="tcenter_session" {print "tcenter_session=" $7}' "$COOKIE_JAR")
 [ -n "$COOKIE_VALUE" ] || die "无法读取会话 Cookie"
 COOKIE="$COOKIE_VALUE" ORIGIN="$ORIGIN" CENTER_ID="$CENTER_ID" CENTER_P2P="$CENTER_P2P" \
-ADMIN_USER="$ADMIN_USER" ADMIN_PASS="$ADMIN_PASS" HOST_IP="$HOST_IP" SOCKS_PORT="$SOCKS_PORT" HTTP_TARGET="$HTTP_TARGET" UDP_TARGET="$UDP_TARGET" \
+ADMIN_USER="$ADMIN_USER" ADMIN_PASS="$ADMIN_PASS" HOST_IP="$HOST_IP" SOCKS_PORT="$SOCKS_PORT" HTTP_PROXY_PORT="$HTTP_PROXY_PORT" \
+HTTP_TARGET="$HTTP_TARGET" UNREACHABLE_TARGET="$UNREACHABLE_TARGET" UDP_TARGET="$UDP_TARGET" \
 SOCKET="$SOCKET" WORK="$WORK" python3 - <<'PY'
-import json, os, socket, struct, sys, time, urllib.request
+import http.client, json, os, socket, struct, sys, time, urllib.request
 
 HOST = os.environ['HOST_IP']
 SOCKS = ('127.0.0.1', int(os.environ['SOCKS_PORT']))
+HTTP_PROXY = ('127.0.0.1', int(os.environ['HTTP_PROXY_PORT']))
 CTRL = os.environ['SOCKET']
 ORIGIN = os.environ['ORIGIN']
 COOKIE = os.environ['COOKIE']
@@ -230,6 +236,7 @@ result = request(ctrl, 2, 'enroll', {
 status = result['status']
 assert status['state'] == 'online', status
 assert status['socks_addr'].endswith(str(os.environ['SOCKS_PORT'])), status
+assert status['http_addr'].endswith(str(os.environ['HTTP_PROXY_PORT'])), status
 
 # 网关延迟上报（engine 异步探测 RTT）。
 latency = 0
@@ -267,6 +274,42 @@ while True:
 conn.close()
 assert b'proxy-ok' in data, data[:200]
 print('TCP CONNECT: ok')
+
+
+def http_proxy_get(port, path='/'):
+    conn = http.client.HTTPConnection(*HTTP_PROXY, timeout=10)
+    try:
+        conn.request('GET', f'http://{HOST}:{port}{path}', headers={'Host': f'{HOST}:{port}'})
+        resp = conn.getresponse()
+        return resp.status, resp.read()
+    finally:
+        conn.close()
+
+
+# 本地 HTTP 代理：普通 HTTP 请求。
+code, body = http_proxy_get(int(os.environ['HTTP_TARGET']))
+assert code == 200 and b'proxy-ok' in body, (code, body[:200])
+print('HTTP proxy GET: ok')
+
+# 本地 HTTP 代理：CONNECT 隧道（HTTPS 走同一 CONNECT 路径）。
+tunnel = http.client.HTTPConnection(*HTTP_PROXY, timeout=10)
+tunnel.set_tunnel(HOST, int(os.environ['HTTP_TARGET']))
+tunnel.request('GET', '/', headers={'Host': 'acceptance'})
+resp = tunnel.getresponse()
+body = resp.read()
+assert resp.status == 200 and b'proxy-ok' in body, (resp.status, body[:200])
+tunnel.close()
+print('HTTP CONNECT: ok')
+
+# ACL 拒绝：未授权端口 → 403。
+code, body = http_proxy_get(int(os.environ['HTTP_TARGET']) + 1)
+assert code == 403, (code, body[:200])
+print('HTTP ACL deny: ok')
+
+# 目标不可达：ACL 放行但无监听端口 → 502。
+code, body = http_proxy_get(int(os.environ['UNREACHABLE_TARGET']))
+assert code == 502, (code, body[:200])
+print('HTTP unreachable: ok')
 
 # 本机吞吐基线（4 MiB 下载；非正式基准，仅记录链路边界）。
 conn, rep = socks_connect(HOST, int(os.environ['HTTP_TARGET']))
@@ -411,4 +454,4 @@ PY
 TUN_AFTER=$(ip -o link show type tun 2>/dev/null | wc -l || true)
 [ "$TUN_BEFORE" = "$TUN_AFTER" ] || die "验收期间创建了 TUN 设备"
 
-log "通过：TCP/UDP 代理、ACL 拒绝、设备吊销；未使用 TUN"
+log "通过：TCP/UDP/HTTP 代理、ACL 拒绝、设备吊销；未使用 TUN"

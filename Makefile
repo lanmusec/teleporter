@@ -2,6 +2,9 @@ MODULE    := github.com/lanmusec/teleporter
 TARGETS   := tcenter=center trelay=relay tgateway=gateway
 CLIENT_ENGINE     := porter/bin/tporter-engine
 CLIENT_ENGINE_PKG := ./porter/engine
+CLIENT_HELPER      := porter/bin/tporter-helper
+CLIENT_HELPER_PKG  := ./porter/helper
+HELPER_PLATFORMS  := linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64
 PLATFORMS := linux/amd64 linux/arm64
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
@@ -19,15 +22,20 @@ build:
 		go build -ldflags '$(LDFLAGS)' -o bin/$$bin ./$$pkg || exit 1; \
 	done
 	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_ENGINE) $(CLIENT_ENGINE_PKG)
+	go build -ldflags '$(LDFLAGS)' -o $(CLIENT_HELPER) $(CLIENT_HELPER_PKG)
 
 build-all:
 	@mkdir -p bin porter/bin
 	@for t in $(TARGETS); do for plat in $(PLATFORMS); do \
 		bin=$${t%%=*}; pkg=$${t#*=}; \
-		GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/$$bin-$${plat%/*}-$${plat#*/} ./$$pkg || exit 1; \
+		CGO_ENABLED=0 GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/$$bin-$${plat%/*}-$${plat#*/} ./$$pkg || exit 1; \
 	done; done
 	@for plat in $(PLATFORMS); do \
-		GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-engine-$${plat%/*}-$${plat#*/} $(CLIENT_ENGINE_PKG) || exit 1; \
+		CGO_ENABLED=0 GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-engine-$${plat%/*}-$${plat#*/} $(CLIENT_ENGINE_PKG) || exit 1; \
+	done
+	@for plat in $(HELPER_PLATFORMS); do \
+		os=$${plat%/*}; arch=$${plat#*/}; ext=; [ "$$os" = windows ] && ext=.exe; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch go build -ldflags '$(LDFLAGS)' -o porter/bin/tporter-helper-$$os-$$arch$$ext $(CLIENT_HELPER_PKG) || exit 1; \
 	done
 
 vet:
