@@ -27,6 +27,37 @@ export interface GwNode {
   last_seen: string
 }
 
+export interface OverlayMapping {
+  real_prefix: string
+  virtual_prefix: string
+}
+
+export interface OverlayGateway {
+  peer_id: string
+  region?: string
+  relay_addrs?: string[] | null
+  forward_mode?: string
+  mappings: OverlayMapping[]
+  last_seen?: string
+}
+
+export interface OverlayClient {
+  device_id: number
+  peer_id: string
+  virtual_ip: string
+  platform?: string
+  app_version?: string
+  last_seen?: string
+}
+
+export interface NetworkOverlay {
+  network_uid: number
+  revision: number
+  gateways: OverlayGateway[]
+  clients: OverlayClient[]
+  online_clients: number
+}
+
 // Overlay ACL rule. IDs/revisions are assigned by the center on PUT.
 export interface OverlayRule {
   id?: number

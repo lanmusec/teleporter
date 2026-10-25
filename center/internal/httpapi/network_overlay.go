@@ -1,0 +1,171 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"time"
+)
+
+// networkOverlayView is the read-only virtual-address view for one network.
+// VIPs are allocated per client; mappings are allocated per gateway real prefix.
+type networkOverlayView struct {
+	NetworkUID    uint64               `json:"network_uid"`
+	Revision      uint64               `json:"revision"`
+	Gateways      []overlayGatewayView `json:"gateways"`
+	Clients       []overlayClientView  `json:"clients"`
+	OnlineClients int                  `json:"online_clients"`
+}
+
+type overlayGatewayView struct {
+	PeerID      string               `json:"peer_id"`
+	Region      string               `json:"region,omitempty"`
+	RelayAddrs  []string             `json:"relay_addrs,omitempty"`
+	ForwardMode string               `json:"forward_mode,omitempty"`
+	Mappings    []overlayMappingView `json:"mappings"`
+	LastSeen    string               `json:"last_seen,omitempty"`
+}
+
+type overlayMappingView struct {
+	RealPrefix    string `json:"real_prefix"`
+	VirtualPrefix string `json:"virtual_prefix"`
+}
+
+type overlayClientView struct {
+	DeviceID   uint64 `json:"device_id"`
+	PeerID     string `json:"peer_id"`
+	VirtualIP  string `json:"virtual_ip"`
+	Platform   string `json:"platform,omitempty"`
+	AppVersion string `json:"app_version,omitempty"`
+	LastSeen   string `json:"last_seen,omitempty"`
+}
+
+type overlaySnapshot struct {
+	Revision uint64                `json:"revision"`
+	Gateways []overlayGatewayState `json:"gateways"`
+	Clients  []overlayClientState  `json:"clients"`
+}
+
+type overlayGatewayState struct {
+	NetworkUID  uint64          `json:"network_uid"`
+	PeerID      string          `json:"peer_id"`
+	Region      string          `json:"region,omitempty"`
+	RelayAddrs  []string        `json:"relay_addrs,omitempty"`
+	ForwardMode string          `json:"forward_mode,omitempty"`
+	Prefixes    []overlayPrefix `json:"prefixes"`
+	LastSeen    int64           `json:"last_seen_unix,omitempty"`
+}
+
+type overlayPrefix struct {
+	RealPrefix    string `json:"real_prefix"`
+	VirtualPrefix string `json:"virtual_prefix"`
+}
+
+type overlayClientState struct {
+	DeviceID   uint64   `json:"device_id"`
+	PeerID     string   `json:"peer_id"`
+	VirtualIP  string   `json:"virtual_ip"`
+	Networks   []uint64 `json:"networks"`
+	Platform   string   `json:"platform,omitempty"`
+	AppVersion string   `json:"app_version,omitempty"`
+	LastSeen   int64    `json:"last_seen_unix,omitempty"`
+}
+
+func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector OverlayInspector, log *slog.Logger) {
+	mux.HandleFunc("GET /v1/networks/{network}/overlay", func(w http.ResponseWriter, r *http.Request) {
+		net, _, ok := a.requireNetworkRead(w, r)
+		if !ok {
+			return
+		}
+		if inspector == nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":   "overlay_unavailable",
+				"message": "overlay inspector is not configured",
+			})
+			return
+		}
+		data, revision, err := inspector.Snapshot()
+		if err != nil {
+			log.Error("network overlay snapshot", "network", net.ID, "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+			return
+		}
+		view, err := buildNetworkOverlay(net.UID, revision, data)
+		if err != nil {
+			log.Error("parse network overlay snapshot", "network", net.ID, "err", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
+			return
+		}
+		writeJSON(w, http.StatusOK, view)
+	})
+}
+
+// buildNetworkOverlay filters the global overlay snapshot down to one network.
+// Arrays are always non-nil so the UI can distinguish "empty" from a failed
+// response.
+func buildNetworkOverlay(networkUID, revision uint64, data []byte) (networkOverlayView, error) {
+	var snap overlaySnapshot
+	if err := json.Unmarshal(data, &snap); err != nil {
+		return networkOverlayView{}, err
+	}
+	if revision == 0 {
+		revision = snap.Revision
+	}
+	view := networkOverlayView{
+		NetworkUID: networkUID,
+		Revision:   revision,
+		Gateways:   make([]overlayGatewayView, 0, 1),
+		Clients:    make([]overlayClientView, 0),
+	}
+	for _, gw := range snap.Gateways {
+		if gw.NetworkUID != networkUID {
+			continue
+		}
+		mappings := make([]overlayMappingView, 0, len(gw.Prefixes))
+		for _, p := range gw.Prefixes {
+			mappings = append(mappings, overlayMappingView{
+				RealPrefix:    p.RealPrefix,
+				VirtualPrefix: p.VirtualPrefix,
+			})
+		}
+		view.Gateways = append(view.Gateways, overlayGatewayView{
+			PeerID:      gw.PeerID,
+			Region:      gw.Region,
+			RelayAddrs:  append([]string(nil), gw.RelayAddrs...),
+			ForwardMode: gw.ForwardMode,
+			Mappings:    mappings,
+			LastSeen:    unixTime(gw.LastSeen),
+		})
+	}
+	for _, client := range snap.Clients {
+		if !containsUint64(client.Networks, networkUID) {
+			continue
+		}
+		view.Clients = append(view.Clients, overlayClientView{
+			DeviceID:   client.DeviceID,
+			PeerID:     client.PeerID,
+			VirtualIP:  client.VirtualIP,
+			Platform:   client.Platform,
+			AppVersion: client.AppVersion,
+			LastSeen:   unixTime(client.LastSeen),
+		})
+	}
+	view.OnlineClients = len(view.Clients)
+	return view, nil
+}
+
+func containsUint64(values []uint64, want uint64) bool {
+	for _, value := range values {
+		if value == want {
+			return true
+		}
+	}
+	return false
+}
+
+func unixTime(sec int64) string {
+	if sec <= 0 {
+		return ""
+	}
+	return time.Unix(sec, 0).UTC().Format(time.RFC3339)
+}

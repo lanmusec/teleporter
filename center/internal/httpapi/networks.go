@@ -113,8 +113,9 @@ func (a *authState) networkViewFor(ctx context.Context, net store.Network, acces
 	}
 }
 
-func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayMembership, log *slog.Logger) {
+func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayMembership, inspector OverlayInspector, log *slog.Logger) {
 	s := a.store
+	registerNetworkOverlayRoute(mux, a, inspector, log)
 
 	mux.HandleFunc("GET /v1/networks", func(w http.ResponseWriter, r *http.Request) {
 		si, ok := sessionFrom(r)

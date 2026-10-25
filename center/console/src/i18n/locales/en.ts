@@ -211,6 +211,7 @@ const en = {
     readOnly: 'Read-only',
     tabs: {
       nodes: 'Gateways',
+      overlay: 'Virtual addresses',
       acl: 'Overlay ACL',
       pending: 'Pending',
       members: 'Members',
@@ -229,6 +230,28 @@ const en = {
       revokeConfirm:
         'Revoke {{peer}}? This deletes the node and enrollment credential; re-enrollment requires a new token.',
       revoked: 'Revoked. Re-enrollment requires a new token.',
+    },
+    overlay: {
+      hint:
+        'VIPs are assigned per client; gateway mappings translate each real LAN prefix to a virtual prefix.',
+      networkUid: 'Network UID',
+      revision: 'Overlay revision',
+      onlineClients: 'Online clients',
+      gatewayMappings: 'Gateway prefix mappings',
+      gatewayHint: 'Mappings are allocated when a gateway registers its real prefix.',
+      gatewayEmpty: 'No gateway prefix mappings yet.',
+      gatewayPeer: 'Gateway PeerID',
+      realPrefix: 'Real prefix',
+      virtualPrefix: 'Virtual prefix',
+      region: 'Region',
+      lastSeen: 'Last seen',
+      clients: 'Online clients',
+      clientsHint: 'VIPs are assigned when devices join the network.',
+      clientsEmpty: 'No clients have joined this network yet.',
+      device: 'Device',
+      peerId: 'PeerID',
+      virtualIp: 'Virtual IP',
+      platformVersion: 'Platform / version',
     },
     pending: {
       hint: 'Enrolled but unregistered nodes: the gateway is offline or has not started; entries appear here after the lease expires.',

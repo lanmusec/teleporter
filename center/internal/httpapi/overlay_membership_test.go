@@ -23,6 +23,7 @@ type overlayMembershipFixture struct {
 	controller   *overlayapi.Controller
 	server       string
 	admin        *http.Client
+	member       *http.Client
 	gatewayPeer  peer.ID
 	gatewayUID   uint64
 	clientPeerID peer.ID
@@ -90,6 +91,7 @@ func newOverlayMembershipFixture(t *testing.T) *overlayMembershipFixture {
 		Auth:              AuthConfig{},
 		PeerID:            "test-peer",
 		OverlayMembership: controller,
+		OverlayInspector:  controller,
 		OverlayRevoker:    controller,
 	})
 	if err != nil {
@@ -97,9 +99,10 @@ func newOverlayMembershipFixture(t *testing.T) *overlayMembershipFixture {
 	}
 	srv := newHTTPTestServer(t, h)
 	admin, _ := loginAs(t, srv, "admin", testPassword)
+	member, _ := loginAs(t, srv, "alice-member", testPassword)
 	return &overlayMembershipFixture{
 		env: env, network: network, alice: alice, device: device,
-		controller: controller, server: srv.URL, admin: admin,
+		controller: controller, server: srv.URL, admin: admin, member: member,
 		gatewayPeer: gatewayPeer, gatewayUID: network.UID,
 		clientPeerID: clientPeerID,
 	}

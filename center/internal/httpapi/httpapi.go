@@ -38,6 +38,13 @@ type OverlayMembership interface {
 	RemoveGateway(networkUID uint64, peerID string) bool
 }
 
+// OverlayInspector exposes the current persisted overlay snapshot for the
+// read-only virtual-address view. The controller serializes all networks; the
+// HTTP layer filters it to the network the caller is authorized to read.
+type OverlayInspector interface {
+	Snapshot() ([]byte, uint64, error)
+}
+
 // Options 是管理 API 的构造参数。
 type Options struct {
 	Store             store.Store
@@ -48,6 +55,7 @@ type Options struct {
 	OverlayRevoker    OverlayRevoker    // optional
 	OverlayACL        OverlayACLManager // optional
 	OverlayMembership OverlayMembership // optional
+	OverlayInspector  OverlayInspector  // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -103,7 +111,7 @@ func Handler(opts Options) (http.Handler, error) {
 	mux.HandleFunc("PUT /v1/auth/password", authState.handleChangePassword)
 
 	registerUserRoutes(mux, authState, opts.OverlayRevoker, log)
-	registerNetworkRoutes(mux, authState, opts.OverlayMembership, log)
+	registerNetworkRoutes(mux, authState, opts.OverlayMembership, opts.OverlayInspector, log)
 	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerOverlayACLRoutes(mux, authState, opts.OverlayACL, log)

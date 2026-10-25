@@ -339,6 +339,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		OverlayRevoker:    overlayController,
 		OverlayACL:        overlayController,
 		OverlayMembership: overlayController,
+		OverlayInspector:  overlayController,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)

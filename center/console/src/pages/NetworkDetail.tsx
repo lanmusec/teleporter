@@ -8,6 +8,7 @@ import AccessTag from '../components/AccessTag'
 import PageHeader from '../components/PageHeader'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkMembers from '../components/NetworkMembers'
+import NetworkOverlay from '../components/NetworkOverlay'
 import OverlayACL from '../components/OverlayACL'
 import type { GwNode, KnownPeer, Network, NetworkAccess } from '../types'
 import { relTime, shortId } from '../utils'
@@ -260,6 +261,11 @@ export default function NetworkDetail() {
           onChange={setTab}
           items={[
             { key: 'nodes', label: t('networkDetail.tabs.nodes'), children: nodesTable },
+            {
+              key: 'overlay',
+              label: t('networkDetail.tabs.overlay'),
+              children: <NetworkOverlay network={id} />,
+            },
             { key: 'acl', label: t('networkDetail.tabs.acl'), children: aclTable },
             { key: 'pending', label: t('networkDetail.tabs.pending'), children: pendingTable },
             {
