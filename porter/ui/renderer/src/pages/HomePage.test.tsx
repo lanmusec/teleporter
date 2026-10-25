@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import { I18nProvider } from '../i18n'
+import HomePage from './HomePage'
+import type { EngineStatus, HelperState } from '../../../src/shared/types'
+
+const status: EngineStatus = {
+  state: 'online',
+  virtual_ip: '10.240.0.9',
+  policy_revision: 12,
+  credential_expires_at: Math.floor(Date.now() / 1000) + 3600,
+  networks: [{ uid: 7, id: 'net-a', name: 'Office', policy_revision: 12 }],
+  routes: [
+    {
+      virtual_prefix: '10.241.1.0/24',
+      network_uid: 7,
+      gateway_peer: '12D3KooWSGpuGgsQfXsgTkRwJ4FJvPzJz5FLpZQw7z6kKk4hM3nA',
+      relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
+    },
+  ],
+  gateways: [
+    {
+      peer_id: '12D3KooWSGpuGgsQfXsgTkRwJ4FJvPzJz5FLpZQw7z6kKk4hM3nA',
+      network_uid: 7,
+      region: 'site-a',
+      relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
+      forward_mode: 'nat',
+    },
+  ],
+  active_relay: '/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust',
+  capture_state: 'helper:tpovl0',
+  traffic_up: 1024,
+  traffic_down: 2048,
+}
+
+function renderHome(helper: HelperState = { phase: 'ready' }, override: Partial<EngineStatus> = {}) {
+  const noop = vi.fn(async () => undefined)
+  render(
+    <I18nProvider language="en">
+      <HomePage
+        status={{ ...status, ...override }}
+        helper={helper}
+        traffic={{ up: 1024, down: 2048, rateUp: 0, rateDown: 0 }}
+        onConnect={noop}
+        onDisconnect={noop}
+        onRefresh={noop}
+      />
+    </I18nProvider>,
+  )
+}
+
+describe('HomePage overlay view', () => {
+  it('shows the virtual IP, authorized prefix and relay-only gateway', () => {
+    renderHome()
+    expect(screen.getByText('Overlay connected')).toBeTruthy()
+    expect(screen.getAllByText('10.240.0.9').length).toBeGreaterThan(0)
+    expect(screen.getByText('10.241.1.0/24')).toBeTruthy()
+    expect(screen.getAllByText('Office').length).toBeGreaterThan(0)
+    expect(screen.getByText(/helper · tpovl0/)).toBeTruthy()
+    expect(screen.getAllByText(/site-a/).length).toBeGreaterThan(0)
+  })
+
+  it('surfaces a missing helper when capture is disabled', () => {
+    renderHome({ phase: 'error', message: 'authorization cancelled' }, { capture_state: 'disabled' })
+    expect(screen.getByText('Local capture unavailable')).toBeTruthy()
+    expect(screen.getByText('authorization cancelled')).toBeTruthy()
+  })
+})

@@ -47,6 +47,9 @@ jobs:
         run: make gateway
       - name: Build overlay PoC
         run: make overlay-poc
+      - name: Electron UI test/typecheck/build
+        working-directory: porter/ui
+        run: npm ci --no-audit --no-fund && npm test && npm run typecheck && npm run build
       - name: Build headless engine client driver
         run: make client-driver
       - name: Build tporter net-helper (Linux)

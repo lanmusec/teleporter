@@ -1,0 +1,458 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { EngineRPC, EngineRPCError } from './engine-rpc'
+import type { HelperConnection } from './helper/helper-manager'
+import type { SecureStore, StoredIdentity } from './secure-store'
+import type { SettingsStore } from './settings'
+import { translate } from '../shared/i18n'
+import type {
+  AppSettings,
+  EngineEvent,
+  EngineStatus,
+  EnrollInput,
+  IdentitySummary,
+  LogEntry,
+} from '../shared/types'
+
+interface Options {
+  userDataDir: string
+  appVersion: string
+  enginePath: string
+  settings: SettingsStore
+  secure: SecureStore
+  getHelper: () => HelperConnection | null
+  onStatus?: (status: EngineStatus) => void
+  onEvent?: (event: EngineEvent) => void
+}
+
+interface UnlockResponse {
+  status: EngineStatus
+  credential: string
+}
+
+interface EnrollResponse {
+  status: EngineStatus
+  device_key: string
+  credential: string
+  center_public_key: string
+}
+
+const MAX_LOGS = 500
+const MAX_RESTARTS = 5
+const SLOG_LINE = /^time=\S+ level=(DEBUG|INFO|WARN|ERROR) msg=/
+
+export class EngineManager {
+  private child: ChildProcess | null = null
+  private rpc: EngineRPC | null = null
+  private endpoint = ''
+  private status: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
+  private logs: LogEntry[] = []
+  private stopping = false
+  private restarting = false
+  private restartAttempts = 0
+  private startPromise: Promise<void> | null = null
+  private stderrBuffer = ''
+  private settings: AppSettings
+  private helper: HelperConnection | null = null
+
+  onStatus?: (status: EngineStatus) => void
+  onEvent?: (event: EngineEvent) => void
+
+  constructor(private readonly opts: Options) {
+    this.onStatus = opts.onStatus
+    this.onEvent = opts.onEvent
+    this.settings = opts.settings.load()
+  }
+
+  getStatus(): EngineStatus {
+    return this.status
+  }
+
+  getLogs(): LogEntry[] {
+    return [...this.logs]
+  }
+
+  identity(): IdentitySummary | null {
+    const id = this.opts.secure.load()
+    if (!id) return null
+    return {
+      center: id.center,
+      deviceName: id.deviceName,
+      deviceId: id.deviceId,
+      peerId: id.peerId,
+    }
+  }
+
+  updateSettings(settings: AppSettings): void {
+    this.settings = settings
+    this.opts.settings.save(settings)
+  }
+
+  setHelper(helper: HelperConnection | null): void {
+    this.helper = helper
+  }
+
+  addAppLog(level: string, message: string): void {
+    this.addLog('app', level, message)
+  }
+
+  async start(): Promise<void> {
+    if (this.rpc?.connected) return
+    if (this.startPromise) return this.startPromise
+    this.startPromise = this.doStart().finally(() => {
+      this.startPromise = null
+    })
+    return this.startPromise
+  }
+
+  private async doStart(): Promise<void> {
+    this.stopping = false
+    this.helper = this.opts.getHelper()
+    this.endpoint = this.makeEndpoint()
+    this.spawnEngine()
+    try {
+      await this.connectRPC()
+      await this.hello()
+      const identity = this.opts.secure.load()
+      if (identity) {
+        await this.unlockWithIdentity(identity)
+      } else {
+        this.setStatus((await this.request<EngineStatus>('status')) ?? this.status)
+      }
+      this.restartAttempts = 0
+    } catch (err) {
+      this.addLog('app', 'error', `engine start failed: ${messageOf(err)}`)
+      this.setStatus({ ...this.status, state: 'error', last_error: messageOf(err) })
+      throw err
+    }
+  }
+
+  private spawnEngine(): void {
+    const args = ['--control', this.endpoint, '--log-level', 'info']
+    if (this.helper) {
+      args.push('--helper-socket', this.helper.endpoint, '--helper-token-file', this.helper.tokenFile)
+    }
+    const child = spawn(this.opts.enginePath, args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    })
+    this.child = child
+    child.stderr?.on('data', (chunk: Buffer) => this.consumeOutput(chunk.toString('utf8'), 'engine'))
+    child.stdout?.on('data', (chunk: Buffer) => this.consumeOutput(chunk.toString('utf8'), 'engine'))
+    child.on('error', (err) => {
+      this.addLog('app', 'error', `engine spawn error: ${err.message}`)
+    })
+    child.on('exit', (code, signal) => {
+      this.child = null
+      this.rpc?.close()
+      this.rpc = null
+      if (this.stopping) return
+      const reason = `engine exited (${signal ?? code ?? 'unknown'})`
+      this.addLog('app', 'warn', reason)
+      this.setStatus({ ...this.status, state: 'error', last_error: reason })
+      this.scheduleRestart()
+    })
+  }
+
+  private scheduleRestart(): void {
+    if (this.restarting || this.stopping) return
+    if (this.restartAttempts >= MAX_RESTARTS) {
+      this.addLog('app', 'error', 'engine restart limit reached')
+      return
+    }
+    this.restarting = true
+    const delay = Math.min(30000, 1000 * 2 ** this.restartAttempts)
+    this.restartAttempts++
+    setTimeout(() => {
+      this.restarting = false
+      if (this.stopping) return
+      this.start().catch((err) => {
+        this.addLog('app', 'error', `engine restart failed: ${messageOf(err)}`)
+      })
+    }, delay)
+  }
+
+  private async connectRPC(): Promise<void> {
+    this.rpc?.close()
+    const rpc = new EngineRPC(this.endpoint)
+    rpc.on('event', (event: EngineEvent) => this.handleEngineEvent(event))
+    rpc.on('error', (err: Error) => this.addLog('app', 'warn', `engine control: ${err.message}`))
+    this.rpc = rpc
+    const deadline = Date.now() + 10000
+    let lastErr: unknown = null
+    while (Date.now() < deadline) {
+      if (!this.child) throw new Error('engine process exited before control connect')
+      try {
+        await rpc.connect(750)
+        return
+      } catch (err) {
+        lastErr = err
+        await sleep(100)
+      }
+    }
+    rpc.close()
+    throw new Error(`control socket not ready: ${messageOf(lastErr)}`)
+  }
+
+  private async hello(): Promise<void> {
+    await this.request('hello', {
+      protocol_version: '1.0',
+      app_version: this.opts.appVersion,
+      nonce: randomBytes(8).toString('hex'),
+    })
+  }
+
+  private async unlockWithIdentity(identity: StoredIdentity): Promise<void> {
+    try {
+      const result = await this.request<UnlockResponse>(
+        'unlock',
+        {
+          center: identity.center,
+          device_key: identity.deviceKey,
+          credential: identity.credential,
+        },
+        60000,
+      )
+      this.opts.secure.updateCredential(result.credential)
+      if (this.settings.center !== identity.center) {
+        const current = this.opts.settings.load()
+        this.settings = { ...current, center: identity.center }
+        this.opts.settings.save(this.settings)
+      }
+      this.setStatus(result.status)
+    } catch (err) {
+      const code = err instanceof EngineRPCError ? err.code : ''
+      const state = ['credential_expired', 'device_revoked', 'unauthorized'].includes(code)
+        ? 'unauthorized'
+        : 'error'
+      this.setStatus({ ...this.status, state, last_error: messageOf(err) })
+      this.onEvent?.({ event: 'error', data: { code, message: messageOf(err) } })
+    }
+  }
+
+  async enroll(input: EnrollInput): Promise<EngineStatus> {
+    await this.start()
+    const result = await this.request<EnrollResponse>(
+      'enroll',
+      {
+        center: input.center,
+        username: input.username,
+        password: input.password,
+        device_name: input.deviceName,
+        platform: platformName(),
+      },
+      60000,
+    )
+    const identity: StoredIdentity = {
+      center: input.center,
+      deviceName: input.deviceName,
+      deviceKey: result.device_key,
+      credential: result.credential,
+      centerPublicKey: result.center_public_key,
+      deviceId: result.status.device_id,
+      peerId: result.status.peer_id,
+    }
+    this.opts.secure.save(identity)
+    const current = this.opts.settings.load()
+    this.settings = { ...current, center: input.center, deviceName: input.deviceName }
+    this.opts.settings.save(this.settings)
+    this.setStatus(result.status)
+    return this.status
+  }
+
+  async unlock(): Promise<EngineStatus> {
+    const identity = this.opts.secure.load()
+    if (!identity) throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
+    await this.start()
+    const helper = this.opts.getHelper()
+    if (this.helper?.endpoint !== helper?.endpoint) {
+      // The helper became available (or changed) after the engine started; a
+      // restart picks up the capture backend before the unlock.
+      this.helper = helper
+      await this.restart()
+    }
+    const result = await this.request<UnlockResponse>(
+      'unlock',
+      { center: identity.center, device_key: identity.deviceKey, credential: identity.credential },
+      60000,
+    )
+    this.opts.secure.updateCredential(result.credential)
+    this.setStatus(result.status)
+    return this.status
+  }
+
+  async lock(): Promise<EngineStatus> {
+    if (!this.rpc?.connected) {
+      this.setStatus({ ...this.status, state: 'locked' })
+      return this.status
+    }
+    const status = await this.request<EngineStatus>('lock')
+    this.setStatus(status)
+    return this.status
+  }
+
+  async refresh(): Promise<EngineStatus> {
+    const status = await this.request<EngineStatus>('refresh', undefined, 60000)
+    this.setStatus(status)
+    return this.status
+  }
+
+  async logout(): Promise<void> {
+    this.addAppLog('info', 'signing out; stopping engine')
+    try {
+      await this.stop()
+    } catch (err) {
+      this.addAppLog('warn', `engine stop failed during logout: ${messageOf(err)}`)
+    }
+    this.opts.secure.clear()
+    this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
+    this.addAppLog('info', 'local device identity cleared')
+  }
+
+  async stop(): Promise<void> {
+    this.stopping = true
+    const rpc = this.rpc
+    if (rpc?.connected) {
+      try {
+        await rpc.request('shutdown', undefined, 3000)
+      } catch {
+        // force kill below
+      }
+    }
+    rpc?.close()
+    this.rpc = null
+    const child = this.child
+    if (child) {
+      const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()))
+      child.kill()
+      await Promise.race([exited, sleep(2000)])
+      if (this.child) {
+        try {
+          this.child.kill('SIGKILL')
+        } catch {
+          // already gone
+        }
+      }
+      this.child = null
+    }
+    this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
+  }
+
+  async restart(): Promise<void> {
+    await this.stop()
+    this.stopping = false
+    await this.start()
+  }
+
+  private request<T>(method: string, params?: unknown, timeout = 15000): Promise<T> {
+    if (!this.rpc) return Promise.reject(new EngineRPCError('engine_not_running', 'engine is not running'))
+    return this.rpc.request<T>(method, params, timeout)
+  }
+
+  private handleEngineEvent(event: EngineEvent): void {
+    if (event.event === 'credential.updated') {
+      const credential = (event.data as { credential?: string } | null)?.credential
+      if (credential) {
+        try {
+          this.opts.secure.updateCredential(credential)
+        } catch (err) {
+          this.addLog('app', 'warn', `failed to persist credential: ${messageOf(err)}`)
+        }
+      }
+      return
+    }
+    if (event.event === 'status.changed' || event.event === 'device.changed') {
+      const status = event.data as EngineStatus
+      if (status?.state) this.setStatus(status)
+      return
+    }
+    if (event.event === 'log') {
+      const entry = event.data as LogEntry
+      if (entry?.at) this.recordLog(entry)
+      this.onEvent?.(event)
+      return
+    }
+    if (event.event === 'error') {
+      const message = (event.data as { message?: string } | null)?.message ?? 'engine error'
+      this.setStatus({ ...this.status, last_error: message })
+      this.onEvent?.(event)
+      return
+    }
+    this.onEvent?.(event)
+  }
+
+  private setStatus(status: EngineStatus): void {
+    this.status = status
+    this.onStatus?.(status)
+    this.onEvent?.({ event: 'status.changed', data: status })
+  }
+
+  private consumeOutput(text: string, source: 'engine' | 'app'): void {
+    this.stderrBuffer += text
+    let idx = this.stderrBuffer.indexOf('\n')
+    while (idx >= 0) {
+      const line = this.stderrBuffer.slice(0, idx).trim()
+      this.stderrBuffer = this.stderrBuffer.slice(idx + 1)
+      if (line) {
+        const level = /level=(ERROR|WARN)/.exec(line)?.[1]?.toLowerCase() ?? 'info'
+        if (!(source === 'engine' && this.rpc?.connected && SLOG_LINE.test(line))) {
+          this.addLog(source, level, line)
+        }
+      }
+      idx = this.stderrBuffer.indexOf('\n')
+    }
+  }
+
+  private addLog(source: 'engine' | 'app', level: string, message: string): void {
+    this.recordLog({ at: Date.now(), source, level, message })
+  }
+
+  private recordLog(entry: LogEntry): void {
+    this.logs.push({
+      at: entry.at || Date.now(),
+      source: entry.source === 'app' ? 'app' : 'engine',
+      level: entry.level || 'info',
+      message: entry.message || '',
+    })
+    if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS)
+  }
+
+  private makeEndpoint(): string {
+    if (process.platform === 'win32') {
+      return `\\\\.\\pipe\\tporter-engine-${randomBytes(8).toString('hex')}`
+    }
+    const dir = path.join(this.opts.userDataDir, 'engine')
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
+    let endpoint = path.join(dir, 'control.sock')
+    if (Buffer.byteLength(endpoint) > 100) {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : 'user'
+      const fallbackDir = path.join(os.tmpdir(), `tporter-${uid}-${randomBytes(4).toString('hex')}`)
+      fs.mkdirSync(fallbackDir, { recursive: true, mode: 0o700 })
+      endpoint = path.join(fallbackDir, 'engine.sock')
+    }
+    return endpoint
+  }
+}
+
+function platformName(): string {
+  switch (process.platform) {
+    case 'win32':
+      return 'windows'
+    case 'darwin':
+      return 'macos'
+    default:
+      return 'linux'
+  }
+}
+
+function messageOf(err: unknown): string {
+  if (err instanceof Error) return err.message
+  return String(err)
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}

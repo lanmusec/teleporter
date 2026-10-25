@@ -1,0 +1,55 @@
+{
+  "name": "tporter",
+  "productName": "tporter",
+  "private": true,
+  "version": "0.1.0",
+  "description": "tporter overlay PC client (Electron + Go engine)",
+  "author": {
+    "name": "lanmusec",
+    "email": "dev@lanmusec.invalid"
+  },
+  "homepage": "https://github.com/lanmusec/teleporter",
+  "desktopName": "tporter.desktop",
+  "main": "dist-electron/main/main.js",
+  "scripts": {
+    "dev:renderer": "vite",
+    "dev:electron": "npm run build:main && electron .",
+    "build:main": "tsc -p tsconfig.main.json",
+    "build:renderer": "vite build",
+    "build": "npm run build:main && npm run build:renderer",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.main.json --noEmit",
+    "test": "vitest run",
+    "stage-engine": "node scripts/stage-engine.mjs",
+    "stage-net-helper": "node scripts/stage-net-helper.mjs",
+    "stage-binaries": "npm run stage-engine && npm run stage-net-helper",
+    "fetch-wintun": "node scripts/fetch-wintun.mjs",
+    "package": "npm run build && npm run stage-binaries && electron-builder",
+    "package:linux": "npm run build && npm run stage-binaries && electron-builder --linux AppImage deb rpm",
+    "package:win": "npm run build && npm run stage-engine && npm run fetch-wintun && npm run stage-net-helper && electron-builder --win nsis msi",
+    "package:mac": "npm run build && npm run stage-binaries && electron-builder --mac dmg zip"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.9"
+  },
+  "devDependencies": {
+    "@ant-design/icons": "^6.3.4",
+    "@fontsource-variable/sora": "^5.3.0",
+    "@fontsource/ibm-plex-mono": "^5.3.0",
+    "@fontsource/ibm-plex-sans": "^5.3.0",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^26.6.5",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.2",
+    "antd": "^6.6.6",
+    "electron": "^45.0.0",
+    "electron-builder": "^26.15.3",
+    "jsdom": "^30.1.3",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.5",
+    "vitest": "^5.0.5"
+  }
+}

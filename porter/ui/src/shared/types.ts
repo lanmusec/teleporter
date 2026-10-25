@@ -1,0 +1,124 @@
+import type { Language } from './i18n'
+
+export type { Language } from './i18n'
+
+export type EngineState =
+  | 'locked'
+  | 'enrolling'
+  | 'connecting'
+  | 'online'
+  | 'unauthorized'
+  | 'error'
+  | 'stopped'
+
+export interface NetworkView {
+  uid: number
+  id: string
+  name: string
+  policy_revision: number
+}
+
+export interface RouteView {
+  virtual_prefix: string
+  network_uid: number
+  gateway_peer?: string
+  relay_addrs?: string[]
+}
+
+export interface GatewayView {
+  peer_id: string
+  network_uid: number
+  region?: string
+  addrs?: string[]
+  relay_addrs?: string[]
+  forward_mode?: string
+}
+
+export interface EngineStatus {
+  state: EngineState
+  device_id?: number
+  user_id?: number
+  peer_id?: string
+  credential_expires_at?: number
+  virtual_ip?: string
+  networks?: NetworkView[]
+  routes?: RouteView[]
+  gateways?: GatewayView[]
+  policy_revision?: number
+  active_relay?: string
+  /** disabled | restarting | tun:<iface> | helper:<iface> */
+  capture_state?: string
+  last_error?: string
+  traffic_up: number
+  traffic_down: number
+}
+
+export type HelperPhase = 'unsupported' | 'not_installed' | 'starting' | 'ready' | 'error'
+
+export interface HelperState {
+  phase: HelperPhase
+  endpoint?: string
+  version?: string
+  message?: string
+}
+
+export interface AppSettings {
+  language: Language
+  center: string
+  deviceName: string
+  autoStart: boolean
+  closeToTray: boolean
+}
+
+export interface IdentitySummary {
+  center: string
+  deviceName: string
+  deviceId?: number
+  peerId?: string
+}
+
+export interface LogEntry {
+  at: number
+  source: 'engine' | 'app'
+  level: string
+  message: string
+}
+
+export interface InitState {
+  version: string
+  platform: string
+  defaultDeviceName: string
+  settings: AppSettings
+  status: EngineStatus
+  identity: IdentitySummary | null
+  logs: LogEntry[]
+  encryptionAvailable: boolean
+  helper: HelperState
+}
+
+export interface EnrollInput {
+  center: string
+  username: string
+  password: string
+  deviceName: string
+}
+
+export interface EngineEvent {
+  event: string
+  data: unknown
+}
+
+export interface TeleporterAPI {
+  init(): Promise<InitState>
+  enroll(input: EnrollInput): Promise<EngineStatus>
+  unlock(): Promise<EngineStatus>
+  lock(): Promise<EngineStatus>
+  refresh(): Promise<EngineStatus>
+  logout(): Promise<InitState>
+  getLogs(): Promise<LogEntry[]>
+  updateSettings(patch: Partial<AppSettings>): Promise<AppSettings>
+  repairHelper(): Promise<HelperState>
+  quit(): Promise<void>
+  copyText(text: string): Promise<void>
+  onEvent(callback: (event: EngineEvent) => void): () => void
+}

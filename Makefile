@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all gateway client-driver nethelper vet test check-layout web clean control-pkg gw-pkg overlay-poc
+.PHONY: build build-all gateway engine client-driver nethelper nethelper-host vet test check-layout web clean control-pkg gw-pkg overlay-poc
 
 build:
 	@mkdir -p bin
@@ -44,6 +44,15 @@ client-driver:
 nethelper:
 	@mkdir -p bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/tporter-net-helper ./porter/nethelper
+
+# Host-platform engine/helper binaries for running the Electron app locally.
+engine:
+	@mkdir -p bin
+	go build -ldflags '$(LDFLAGS)' -o bin/tporter-engine ./porter/engine
+
+nethelper-host:
+	@mkdir -p bin
+	go build -ldflags '$(LDFLAGS)' -o bin/tporter-net-helper ./porter/nethelper
 
 vet:
 	go vet ./...

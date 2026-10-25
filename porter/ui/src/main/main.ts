@@ -1,0 +1,382 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { app, BrowserWindow, clipboard, ipcMain, safeStorage, session } from 'electron'
+import { autoUpdater } from 'electron-updater'
+import { EngineManager } from './engine-manager'
+import { HelperManager } from './helper/helper-manager'
+import { SecureStore } from './secure-store'
+import { SettingsStore } from './settings'
+import { TrayController } from './tray'
+import { deviceNameFromHostname } from '../shared/device-name'
+import { normalizeLanguage, translate, type MessageKey, type MessageParams } from '../shared/i18n'
+import type {
+  AppSettings,
+  EngineEvent,
+  InitState,
+  EnrollInput,
+  HelperState,
+} from '../shared/types'
+
+const startHidden = process.argv.includes('--hidden')
+const gotLock = app.requestSingleInstanceLock()
+if (!gotLock) app.quit()
+
+let win: BrowserWindow | null = null
+let tray: TrayController | null = null
+let manager: EngineManager | null = null
+let helper: HelperManager | null = null
+let quitting = false
+let shutdownComplete = false
+
+const userData = app.getPath('userData')
+const settingsStore = new SettingsStore(path.join(userData, 'settings.json'))
+const secureStore = new SecureStore(path.join(userData, 'identity.bin'))
+let settings: AppSettings = settingsStore.load()
+
+function t(key: MessageKey, params?: MessageParams): string {
+  return translate(settings.language, key, params)
+}
+
+function sendEvent(event: EngineEvent): void {
+  if (win && !win.isDestroyed()) win.webContents.send('engine:event', event)
+}
+
+function log(level: 'info' | 'warn' | 'error', message: string): void {
+  const line = `[${level}] ${message}`
+  if (level === 'error') console.error(line)
+  else if (level === 'warn') console.warn(line)
+  else console.log(line)
+  manager?.addAppLog(level, message)
+}
+
+function resolveEnginePath(): string {
+  const name = process.platform === 'win32' ? 'tporter-engine.exe' : 'tporter-engine'
+  if (process.env.TPORTER_ENGINE_PATH) return process.env.TPORTER_ENGINE_PATH
+  if (app.isPackaged) return path.join(process.resourcesPath, 'engine', name)
+  const packageRoot = app.getAppPath()
+  return path.resolve(packageRoot, '..', '..', 'bin', name)
+}
+
+function resolveHelperPath(): string {
+  const name = process.platform === 'win32' ? 'tporter-net-helper.exe' : 'tporter-net-helper'
+  if (process.env.TPORTER_NETHELPER_PATH) return process.env.TPORTER_NETHELPER_PATH
+  if (app.isPackaged) return path.join(process.resourcesPath, 'net-helper', name)
+  return path.resolve(app.getAppPath(), '..', '..', 'bin', name)
+}
+
+function installCSP(): void {
+  const dev = !app.isPackaged
+  const devOrigins = 'http://127.0.0.1:5173 http://localhost:5173 ws://127.0.0.1:5173 ws://localhost:5173'
+  const policy = [
+    "default-src 'self'",
+    dev ? `script-src 'self' 'unsafe-inline' ${devOrigins}` : "script-src 'self'",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    "img-src 'self' data:",
+    dev ? `connect-src 'self' ${devOrigins}` : "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "frame-ancestors 'none'",
+  ].join('; ')
+  session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+    callback({
+      responseHeaders: {
+        ...details.responseHeaders,
+        'Content-Security-Policy': [policy],
+      },
+    })
+  })
+}
+
+function createWindow(): void {
+  win = new BrowserWindow({
+    width: 1120,
+    height: 760,
+    minWidth: 940,
+    minHeight: 620,
+    show: false,
+    backgroundColor: '#F2F6F1',
+    title: 'tporter',
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, '..', 'preload', 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      spellcheck: false,
+    },
+  })
+  win.setMenuBarVisibility(false)
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', (event, url) => {
+    const devURL = process.env.VITE_DEV_SERVER_URL
+    if (!devURL || !url.startsWith(devURL)) event.preventDefault()
+  })
+  win.on('close', (event) => {
+    if (!quitting && settings.closeToTray) {
+      event.preventDefault()
+      win?.hide()
+    }
+  })
+  win.once('ready-to-show', () => {
+    if (!startHidden) win?.show()
+  })
+  if (!app.isPackaged) {
+    void win.loadURL(process.env.VITE_DEV_SERVER_URL ?? 'http://127.0.0.1:5173')
+  } else {
+    void win.loadFile(path.join(app.getAppPath(), 'dist', 'renderer', 'index.html'))
+  }
+}
+
+function showWindow(): void {
+  if (!win || win.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (win.isMinimized()) win.restore()
+  win.show()
+  win.focus()
+}
+
+function applyAutoStart(enabled: boolean): void {
+  if (process.platform === 'linux') {
+    const dir = path.join(app.getPath('home'), '.config', 'autostart')
+    const file = path.join(dir, 'tporter.desktop')
+    if (!enabled) {
+      try {
+        fs.unlinkSync(file)
+      } catch {
+        // absent
+      }
+      return
+    }
+    fs.mkdirSync(dir, { recursive: true })
+    const exec = process.env.APPIMAGE || process.execPath
+    const quoted = `"${exec.replace(/"/g, '\\"')}" --hidden`
+    fs.writeFileSync(
+      file,
+      [
+        '[Desktop Entry]',
+        'Type=Application',
+        'Name=tporter',
+        `Exec=${quoted}`,
+        'X-GNOME-Autostart-enabled=true',
+        'Terminal=false',
+        '',
+      ].join('\n'),
+      { mode: 0o644 },
+    )
+    return
+  }
+  if (!app.isPackaged) return
+  app.setLoginItemSettings({ openAtLogin: enabled })
+}
+
+function buildInitState(): InitState {
+  settings = settingsStore.load()
+  const status = manager?.getStatus() ?? { state: 'stopped', traffic_up: 0, traffic_down: 0 }
+  return {
+    version: app.getVersion(),
+    platform: process.platform,
+    defaultDeviceName: deviceNameFromHostname(os.hostname()),
+    settings,
+    status,
+    identity: manager?.identity() ?? null,
+    logs: manager?.getLogs() ?? [],
+    encryptionAvailable: safeStorageAvailable(),
+    helper: helper?.getState() ?? { phase: 'unsupported' },
+  }
+}
+
+function broadcastHelper(state: HelperState): void {
+  sendEvent({ event: 'helper.changed', data: state })
+}
+
+async function ensureHelper(force: boolean): Promise<HelperState> {
+  if (!helper) return { phase: 'unsupported' }
+  const state = await helper.ensure(force)
+  broadcastHelper(state)
+  if (state.phase === 'ready' && manager) {
+    manager.setHelper(helper.connection())
+    if (manager.identity()) {
+      try {
+        await manager.restart()
+      } catch (err) {
+        manager.addAppLog('warn', `engine restart with net-helper failed: ${String(err)}`)
+      }
+    }
+  }
+  return state
+}
+
+function safeStorageAvailable(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable()
+  } catch {
+    return false
+  }
+}
+
+function registerIPC(): void {
+  ipcMain.handle('app:init', (): InitState => buildInitState())
+
+  ipcMain.handle('engine:enroll', async (_event, input: unknown) => {
+    if (!manager) throw new Error(t('app.loading'))
+    const value = input as Partial<EnrollInput>
+    if (!value?.center || !value.username || !value.password || !value.deviceName) {
+      throw new Error(t('bind.centerRequired'))
+    }
+    const status = await manager.enroll({
+      center: value.center.trim(),
+      username: value.username,
+      password: value.password,
+      deviceName: value.deviceName.trim(),
+    })
+    // First bind: request helper privileges after the identity exists.
+    void ensureHelper(false)
+    return status
+  })
+
+  ipcMain.handle('engine:unlock', async () => {
+    if (!manager) throw new Error(t('app.loading'))
+    const state = await helper?.ensure(false)
+    if (state) {
+      broadcastHelper(state)
+      manager.setHelper(helper?.connection() ?? null)
+    }
+    return manager.unlock()
+  })
+
+  ipcMain.handle('engine:lock', async () => {
+    if (!manager) throw new Error(t('app.loading'))
+    return manager.lock()
+  })
+
+  ipcMain.handle('engine:refresh', async () => {
+    if (!manager) throw new Error(t('app.loading'))
+    return manager.refresh()
+  })
+
+  ipcMain.handle('app:logout', async (): Promise<InitState> => {
+    if (manager) await manager.logout()
+    return buildInitState()
+  })
+
+  ipcMain.handle('app:get-logs', () => manager?.getLogs() ?? [])
+
+  ipcMain.handle('app:update-settings', async (_event, patch: unknown): Promise<AppSettings> => {
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new Error(t('settings.title'))
+    }
+    const requested = patch as Partial<AppSettings>
+    const next: AppSettings = {
+      ...settings,
+      ...requested,
+      language: normalizeLanguage(requested.language ?? settings.language),
+      center: typeof requested.center === 'string' ? requested.center.trim() : settings.center,
+      deviceName: typeof requested.deviceName === 'string' ? requested.deviceName.trim() : settings.deviceName,
+      autoStart: typeof requested.autoStart === 'boolean' ? requested.autoStart : settings.autoStart,
+      closeToTray:
+        typeof requested.closeToTray === 'boolean' ? requested.closeToTray : settings.closeToTray,
+    }
+    const languageChanged = next.language !== settings.language
+    settings = next
+    settingsStore.save(next)
+    manager?.updateSettings(next)
+    applyAutoStart(next.autoStart)
+    if (languageChanged) tray?.setLanguage(next.language)
+    return settings
+  })
+
+  ipcMain.handle('app:repair-helper', async (): Promise<HelperState> => ensureHelper(true))
+
+  ipcMain.handle('app:quit', () => {
+    app.quit()
+  })
+
+  ipcMain.handle('app:copy', (_event, text: unknown) => {
+    if (typeof text === 'string' && text.length <= 4096) clipboard.writeText(text)
+  })
+}
+
+async function bootstrap(): Promise<void> {
+  installCSP()
+  applyAutoStart(settings.autoStart)
+
+  helper = new HelperManager({
+    userDataDir: userData,
+    appVersion: app.getVersion(),
+    helperPath: resolveHelperPath(),
+    log,
+    logFile: path.join(userData, 'nethelper.log'),
+  })
+  await helper.init()
+
+  manager = new EngineManager({
+    userDataDir: userData,
+    appVersion: app.getVersion(),
+    enginePath: resolveEnginePath(),
+    settings: settingsStore,
+    secure: secureStore,
+    getHelper: () => helper?.connection() ?? null,
+    onStatus: (status) => {
+      tray?.update(status)
+    },
+    onEvent: (event) => {
+      sendEvent(event)
+      if (event.event === 'helper.changed') return
+    },
+  })
+  manager.setHelper(helper.connection())
+  manager.onStatus = (status) => tray?.update(status)
+
+  registerIPC()
+  createWindow()
+
+  tray = new TrayController(manager, showWindow, () => app.quit(), settings.language)
+  tray.create()
+  tray.update(manager.getStatus())
+
+  helper.onState = (state) => {
+    broadcastHelper(state)
+    tray?.updateHelper(state)
+  }
+
+  try {
+    await manager.start()
+  } catch (err) {
+    log('error', `engine start failed: ${String(err)}`)
+  }
+
+  if (secureStore.load() && helper.getState().phase !== 'ready') {
+    void ensureHelper(false).catch((err) => log('warn', `net-helper startup failed: ${String(err)}`))
+  }
+
+  app.on('second-instance', () => showWindow())
+  app.on('activate', () => showWindow())
+}
+
+app.whenReady().then(bootstrap).catch((err) => {
+  log('error', `app bootstrap failed: ${String(err)}`)
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin' && !settings.closeToTray) app.quit()
+})
+
+app.on('before-quit', (event) => {
+  if (shutdownComplete) return
+  event.preventDefault()
+  quitting = true
+  void (manager?.stop() ?? Promise.resolve()).finally(() => {
+    shutdownComplete = true
+    app.quit()
+  })
+})
+
+if (app.isPackaged) {
+  setTimeout(() => {
+    void autoUpdater.checkForUpdatesAndNotify().catch(() => undefined)
+  }, 15000)
+}
