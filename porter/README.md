@@ -50,6 +50,28 @@ TPORTER_NETHELPER_BIN=/path/to/tporter-net-helper \
 Windows 对应环境变量为 `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN`。
 也可以先执行 `make engine nethelper-host`，脚本会直接使用 `bin/` 下的二进制。
 
+## macOS 卸载
+
+客户端包含 root net-helper、TUN/路由和本地设备凭证，直接拖入废纸篓会留下特权进程
+和状态。使用独立卸载器（需管理员授权一次）：
+
+```bash
+./porter/uninstall-macos.sh --dry-run   # 只显示将删除的内容
+./porter/uninstall-macos.sh             # 输入 uninstall 确认
+```
+
+也可以双击 `porter/uninstall-tporter.command`，或加 `--yes` 非交互执行。脚本会：
+
+- 停止 App/engine，并向 root net-helper 发送 SIGTERM，让其清理 utun/路由/journal
+- bootout 并删除旧代理版本遗留的 `io.lanmusec.teleporter.helper` /
+  `io.lanmusec.teleporter.nethelper` LaunchDaemon
+- 删除 App、`~/Library/Application Support/tporter`、token、缓存和
+  `tporter Safe Storage` Keychain 项
+- 检查残留进程、LaunchService、Keychain 和 `10.240/10.241` 路由
+
+不会修改其他 utun/VPN、默认路由或系统 DNS，也不会删除 tcenter 侧设备记录；
+如需彻底移除设备，请在控制台设备页撤销。
+
 ## 版本与签名
 
 - 版本取自 `porter/ui/package.json`；engine/net-helper 的版本、commit 和构建时间
