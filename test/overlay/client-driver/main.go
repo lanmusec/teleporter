@@ -16,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -61,6 +62,8 @@ func main() {
 		readyPath    = flag.String("ready", "", "ready state JSON path")
 		tun          = flag.String("tun", "tpovl0", "capture TUN name")
 		mtu          = flag.Int("mtu", 1350, "capture MTU")
+		helperSocket = flag.String("helper-socket", "", "privileged net-helper control socket")
+		helperToken  = flag.String("helper-token-file", "", "file containing the net-helper control token")
 		timeout      = flag.Duration("timeout", 0, "exit after this duration (0 = until signal)")
 		readyTimeout = flag.Duration("ready-timeout", 45*time.Second, "wait for an active relay stream")
 		logLevel     = flag.String("log-level", "debug", "debug|info|warn|error")
@@ -93,7 +96,26 @@ func main() {
 		logger.Warn("ignoring saved client state", "err", err)
 	}
 
-	eng, err := engine.New(engine.Settings{EnableCapture: true, TunName: *tun, MTU: *mtu}, logger)
+	settings := engine.Settings{EnableCapture: *helperSocket == "", TunName: *tun, MTU: *mtu}
+	if *helperSocket != "" {
+		if *helperToken == "" {
+			logger.Error("-helper-socket requires -helper-token-file")
+			os.Exit(2)
+		}
+		raw, err := os.ReadFile(*helperToken)
+		if err != nil {
+			logger.Error("read helper token file", "err", err)
+			os.Exit(1)
+		}
+		token := strings.TrimSpace(string(raw))
+		if token == "" {
+			logger.Error("helper token file is empty")
+			os.Exit(1)
+		}
+		settings.HelperSocket = *helperSocket
+		settings.HelperToken = token
+	}
+	eng, err := engine.New(settings, logger)
 	if err != nil {
 		logger.Error("engine init failed", "err", err)
 		os.Exit(1)

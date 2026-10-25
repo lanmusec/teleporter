@@ -319,6 +319,15 @@ func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
 		dp:     gs.dp,
 	}
 	go sc.writeLoop()
+	// A data-plane shutdown must not wait for a healthy gateway stream to end
+	// on its own; close it so readLoop can return promptly.
+	go func() {
+		select {
+		case <-gs.dp.ctx.Done():
+			sc.close()
+		case <-sc.done:
+		}
+	}()
 	return sc, nil
 }
 

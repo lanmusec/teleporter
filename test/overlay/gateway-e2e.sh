@@ -2,7 +2,8 @@
 # Production tgateway + real tcenter/trelay + production engine client E2E.
 #
 # Requires root, TCENTER_BIN, TGATEWAY_BIN, TRELAY_BIN, CLIENT_BIN (headless
-# tporter engine driver from make client-driver), TP_CENTER_PASS (test admin
+# tporter engine driver from make client-driver), NETHELPER_BIN (privileged
+# tporter-net-helper), TP_CENTER_PASS (test admin
 # password; never commit it), and a reachable LAN target at TARGET_REAL.
 # STORE_DSN is optional; empty selects the in-memory center store (use a fresh
 # Postgres DB for restart tests).
@@ -13,6 +14,7 @@
 set +e
 
 CLIENT_BIN=${CLIENT_BIN:-${BIN:-}}
+NETHELPER_BIN=${NETHELPER_BIN:-}
 TCENTER_BIN=${TCENTER_BIN:-}
 TGATEWAY_BIN=${TGATEWAY_BIN:-}
 TRELAY_BIN=${TRELAY_BIN:-}
@@ -40,7 +42,7 @@ TARGET_OFFSET=${TARGET_OFFSET:-80}
 TIMEOUT=${TIMEOUT:-180}
 DEBUG_HOLD=${DEBUG_HOLD:-0}
 
-for pair in "CLIENT_BIN:$CLIENT_BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
+for pair in "CLIENT_BIN:$CLIENT_BIN" "NETHELPER_BIN:$NETHELPER_BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
   name=${pair%%:*}; value=${pair#*:}
   if [ -z "$value" ] || [ ! -x "$value" ]; then
     echo "$name must point to an executable" >&2
@@ -72,6 +74,11 @@ GW_STATE=$TMP/tgateway-state.json
 CLIENT_STATE=$TMP/client-state.json
 CLIENT_READY=$TMP/client.json
 CLIENT_LOG=$TMP/client.log
+HELPER_LOG=$TMP/helper.log
+HELPER_SOCK=$TMP/helper.sock
+HELPER_CONDUIT=$TMP/conduit.sock
+HELPER_STATE=$TMP/helper-state
+HELPER_TOKEN=$TMP/helper.token
 COOKIE=$TMP/cookies.txt
 TOKEN_JSON=$TMP/token.json
 ACL_JSON=$TMP/acl.json
@@ -81,6 +88,7 @@ CENTER_PID=
 RELAY_PID=
 GW_PID=
 CLIENT_PID=
+HELPER_PID=
 
 cleanup() {
   set +e
@@ -89,11 +97,13 @@ cleanup() {
     return 0
   fi
   [ -n "$CLIENT_PID" ] && kill "$CLIENT_PID" 2>/dev/null
+  [ -n "$HELPER_PID" ] && kill "$HELPER_PID" 2>/dev/null
   [ -n "$GW_PID" ] && kill "$GW_PID" 2>/dev/null
   [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null
   [ -n "$CENTER_PID" ] && kill "$CENTER_PID" 2>/dev/null
   sleep 1
   [ -n "$CLIENT_PID" ] && kill -9 "$CLIENT_PID" 2>/dev/null
+  [ -n "$HELPER_PID" ] && kill -9 "$HELPER_PID" 2>/dev/null
   [ -n "$GW_PID" ] && kill -9 "$GW_PID" 2>/dev/null
   [ -n "$RELAY_PID" ] && kill -9 "$RELAY_PID" 2>/dev/null
   [ -n "$CENTER_PID" ] && kill -9 "$CENTER_PID" 2>/dev/null
@@ -105,6 +115,18 @@ cleanup() {
   rm -rf "$TMP"
 }
 trap cleanup EXIT
+
+start_helper() {
+  ip netns exec "$NS" "$NETHELPER_BIN" run \
+    --state-dir "$HELPER_STATE" --socket "$HELPER_SOCK" --conduit "$HELPER_CONDUIT" \
+    --token-file "$HELPER_TOKEN" --allow-uid 0 --log-level debug >> "$HELPER_LOG" 2>&1 &
+  HELPER_PID=$!
+  for _ in $(seq 1 100); do
+    if [ -S "$HELPER_SOCK" ]; then return 0; fi
+    sleep 0.1
+  done
+  echo "net-helper did not start"; cat "$HELPER_LOG"; return 1
+}
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -217,16 +239,23 @@ ip netns exec "$NS" ip link set "$CLIENT_VETH" up
 ip netns exec "$NS" ip addr add "$VETH_PREFIX.2/24" dev "$CLIENT_VETH"
 ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
 
+# The privileged helper owns the client TUN/routes inside the isolated netns.
+mkdir -p "$HELPER_STATE"
+python3 -c 'import secrets; print(secrets.token_hex(32))' > "$HELPER_TOKEN"
+chmod 600 "$HELPER_TOKEN"
+start_helper || exit 1
+
 ip netns exec "$NS" env TP_CENTER_PASS="$TP_CENTER_PASS" "$CLIENT_BIN" \
   -center "/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID" \
   -user "$ADMIN_USER" -device-name "gateway-e2e-client" \
   -state "$CLIENT_STATE" -ready "$CLIENT_READY" \
+  -helper-socket "$HELPER_SOCK" -helper-token-file "$HELPER_TOKEN" \
   -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" -log-level debug > "$CLIENT_LOG" 2>&1 &
 CLIENT_PID=$!
 CLIENT_OK=0
 for _ in $(seq 1 300); do [ -f "$CLIENT_READY" ] && { CLIENT_OK=1; break; }; sleep 0.1; done
 if [ "$CLIENT_OK" -ne 1 ]; then
-  echo "client did not become ready"; cat "$CLIENT_LOG"; echo "== gateway =="; tail -80 "$GW_LOG"; exit 1
+  echo "client did not become ready"; cat "$CLIENT_LOG"; echo "== helper =="; cat "$HELPER_LOG"; echo "== gateway =="; tail -80 "$GW_LOG"; exit 1
 fi
 VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY")
 ROUTE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["routes"][0])' "$CLIENT_READY")
@@ -327,10 +356,49 @@ done
 if [ "$STREAM_OK" -ne 1 ]; then echo "client did not reconnect after SIGKILL restart"; tail -40 "$CLIENT_LOG"; exit 1; fi
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" >/dev/null 2>&1 || { echo "ping failed after SIGKILL restart"; exit 1; }
 
+# Net-helper crash: the engine keeps the overlay session alive, rebuilds its
+# capture when the helper comes back, and traffic resumes. The restarted helper
+# must first recover the stale TUN/journal left by SIGKILL.
+kill -9 "$HELPER_PID"; wait "$HELPER_PID" 2>/dev/null; HELPER_PID=
+start_helper || exit 1
+RECOVER_OK=0
+for _ in $(seq 1 300); do
+  if grep -q 'local capture recovered' "$CLIENT_LOG" &&
+     ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" >/dev/null 2>&1; then RECOVER_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$RECOVER_OK" -ne 1 ]; then
+  echo "client did not recover after net-helper restart"
+  tail -80 "$CLIENT_LOG"; echo "== helper =="; tail -80 "$HELPER_LOG"; exit 1
+fi
+if ! grep -q 'recovering stale net-helper capture' "$HELPER_LOG"; then
+  echo "restarted net-helper did not recover its stale journal"; tail -80 "$HELPER_LOG"; exit 1
+fi
+
+# Graceful engine shutdown must stop the helper and remove the client TUN,
+# routes and journal.
+kill "$CLIENT_PID" 2>/dev/null
+wait "$CLIENT_PID" 2>/dev/null; CLIENT_PID=
+STOP_OK=0
+for _ in $(seq 1 100); do
+  if ! ip netns exec "$NS" ip link show tpovl0 >/dev/null 2>&1; then STOP_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$STOP_OK" -ne 1 ]; then
+  echo "net-helper left the client TUN after engine shutdown"; tail -40 "$HELPER_LOG"; exit 1
+fi
+if ip netns exec "$NS" ip route show | grep -q ' dev tpovl0'; then
+  echo "net-helper left client routes after engine shutdown"; exit 1
+fi
+if [ -f "$HELPER_STATE/capture.json" ]; then
+  echo "net-helper left its capture journal after engine shutdown"; exit 1
+fi
+
 echo "== gateway status =="; curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status"; echo
 echo "== nft =="; nft list table ip tpgw
 echo "== client routes =="; ip netns exec "$NS" ip route show
 echo "== client log =="; tail -20 "$CLIENT_LOG"
+echo "== helper log =="; tail -20 "$HELPER_LOG"
 echo "== gateway tail =="; tail -20 "$GW_LOG"
 echo "gateway_e2e_ok vip=$VIP target=$TARGET curl=$CURL_CODE acl_deny_hits=$DENY_HIT acl_default_hits=$DEFAULT_HIT"
 

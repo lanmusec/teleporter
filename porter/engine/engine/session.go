@@ -40,6 +40,14 @@ type centerSnapshot struct {
 	renew     time.Duration
 }
 
+func prefixStrings(prefixes []netip.Prefix) []string {
+	out := make([]string, 0, len(prefixes))
+	for _, p := range prefixes {
+		out = append(out, p.String())
+	}
+	return out
+}
+
 func (s *centerSnapshot) prefixes() []netip.Prefix {
 	out := make([]netip.Prefix, 0, len(s.routes))
 	for _, r := range s.routes {
@@ -105,6 +113,7 @@ type session struct {
 	ready   chan error
 	done    chan struct{}
 	updates chan *centerSnapshot
+	recover chan dataPlaneFailure
 	tr      *transport.Client
 	overlay *overlayclient.Client
 
@@ -131,6 +140,7 @@ func newSession(e *Engine, tr *transport.Client, overlay *overlayclient.Client, 
 		ready:   make(chan error, 1),
 		done:    make(chan struct{}),
 		updates: make(chan *centerSnapshot, updateQueueSize),
+		recover: make(chan dataPlaneFailure, 1),
 		tr:      tr, overlay: overlay,
 		renew: renew,
 	}
@@ -259,7 +269,104 @@ func (s *session) run(initial *centerSnapshot) {
 				s.reportFatal(StateError, err.Error())
 				return
 			}
+		case failure := <-s.recover:
+			if err := s.recoverCapture(failure); err != nil {
+				if s.ctx.Err() != nil {
+					return
+				}
+				s.log.Error("capture recovery failed", "err", err)
+				s.reportFatal(StateError, err.Error())
+				return
+			}
 		}
+	}
+}
+
+type dataPlaneFailure struct {
+	dp  *dataPlane
+	err error
+}
+
+// recoverCapture rebuilds the local capture and data plane after the TUN or
+// net-helper conduit disappeared (for example, a helper restart). The overlay
+// control session stays online and the center lease continues to be renewed.
+func (s *session) recoverCapture(failure dataPlaneFailure) error {
+	s.stateMu.RLock()
+	current := s.current
+	isCurrent := s.dp == failure.dp
+	s.stateMu.RUnlock()
+	if !isCurrent || current == nil {
+		return nil
+	}
+	s.log.Warn("local capture failed; rebuilding", "err", failure.err)
+	s.e.mu.Lock()
+	s.e.state = StateConnecting
+	s.e.captureState = "restarting"
+	s.e.activeRelay = ""
+	s.e.lastErr = ""
+	s.e.mu.Unlock()
+	s.e.emitEvent("status.changed", s.e.Status())
+
+	deadline := time.Now().Add(60 * time.Second)
+	backoff := 500 * time.Millisecond
+	for {
+		if s.ctx.Err() != nil {
+			return s.ctx.Err()
+		}
+		s.stopDataPlane()
+		capture, captureState, err := s.buildCapture(current)
+		if err == nil {
+			s.orderEndpoints(current)
+			dp := newDataPlane(s.ctx, s.log, s.tr, capture, current.vip, current.routes, current.endpoints,
+				&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
+			dp.Start()
+			s.stateMu.Lock()
+			s.dp = dp
+			s.captureState = captureState
+			s.stateMu.Unlock()
+			go s.watchDataPlane(dp)
+			s.publish(current)
+			s.log.Info("local capture recovered")
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("capture recovery timed out: %w", err)
+		}
+		s.log.Warn("capture rebuild failed; retrying", "err", err, "backoff", backoff)
+		select {
+		case <-s.ctx.Done():
+			return s.ctx.Err()
+		case <-time.After(backoff):
+		}
+		backoff *= 2
+		if backoff > 5*time.Second {
+			backoff = 5 * time.Second
+		}
+	}
+}
+
+func (s *session) buildCapture(snap *centerSnapshot) (packetCapture, string, error) {
+	switch {
+	case s.e.settings.HelperSocket != "":
+		if len(snap.routes) == 0 {
+			return nil, "", errors.New("engine: center returned no overlay routes; cannot start net-helper")
+		}
+		capture, err := createHelperCapture(s.ctx, s.e.settings, snap.vip.String(), prefixStrings(snap.prefixes()))
+		if err != nil {
+			return nil, "", err
+		}
+		return capture, "helper:" + capture.Name(), nil
+	case s.e.settings.EnableCapture:
+		if len(snap.routes) == 0 {
+			return nil, "", errors.New("engine: center returned no overlay routes; cannot install capture")
+		}
+		capture, err := createCapture(s.e.settings.TunName, snap.vip, snap.prefixes(), s.e.settings.MTU)
+		if err != nil {
+			return nil, "", err
+		}
+		return capture, "tun:" + capture.Name(), nil
+	default:
+		return nil, "disabled", nil
 	}
 }
 
@@ -281,18 +388,9 @@ func (s *session) apply(snap *centerSnapshot) error {
 	topologyChanged := !sameTopology(prev, snap)
 	if topologyChanged || oldDP == nil {
 		s.stopDataPlane()
-		var capture packetCapture
-		captureState := "disabled"
-		if s.e.settings.EnableCapture {
-			if len(snap.routes) == 0 {
-				return errors.New("engine: center returned no overlay routes; cannot install capture")
-			}
-			var err error
-			capture, err = createCapture(s.e.settings.TunName, snap.vip, snap.prefixes(), s.e.settings.MTU)
-			if err != nil {
-				return err
-			}
-			captureState = "tun:" + capture.Name()
+		capture, captureState, err := s.buildCapture(snap)
+		if err != nil {
+			return err
 		}
 		s.orderEndpoints(snap)
 		dp := newDataPlane(s.ctx, s.log, s.tr, capture, snap.vip, snap.routes, snap.endpoints,
@@ -318,7 +416,10 @@ func (s *session) apply(snap *centerSnapshot) error {
 func (s *session) watchDataPlane(dp *dataPlane) {
 	select {
 	case err := <-dp.Fatal():
-		s.reportFatal(StateError, err.Error())
+		select {
+		case s.recover <- dataPlaneFailure{dp: dp, err: err}:
+		case <-s.ctx.Done():
+		}
 	case <-dp.ctx.Done():
 	case <-s.ctx.Done():
 	}

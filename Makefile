@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all gateway client-driver vet test check-layout web clean control-pkg gw-pkg overlay-poc
+.PHONY: build build-all gateway client-driver nethelper vet test check-layout web clean control-pkg gw-pkg overlay-poc
 
 build:
 	@mkdir -p bin
@@ -39,6 +39,11 @@ overlay-poc:
 client-driver:
 	@mkdir -p bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/tporter-client-driver ./test/overlay/client-driver
+
+# Privileged net-helper (Linux in Phase 2; macOS/Windows backends follow).
+nethelper:
+	@mkdir -p bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/tporter-net-helper ./porter/nethelper
 
 vet:
 	go vet ./...

@@ -43,11 +43,17 @@ const (
 
 type Settings struct {
 	// EnableCapture creates a local Linux TUN inside the engine. The Electron
-	// app will use the privileged net-helper conduit instead; this mode is for
+	// app uses the privileged net-helper conduit instead; this mode is for
 	// headless Linux development and E2E.
 	EnableCapture bool
 	TunName       string
 	MTU           int
+
+	// HelperSocket selects the privileged net-helper capture backend. When set,
+	// the helper owns the TUN/routes and the engine only exchanges packets over
+	// the authenticated conduit. HelperToken is the local control token.
+	HelperSocket string
+	HelperToken  string
 }
 
 type EnrollParams struct {
@@ -170,6 +176,16 @@ func New(settings Settings, log *slog.Logger) (*Engine, error) {
 	}
 	if settings.MTU < 576 || settings.MTU > 9000 {
 		return nil, fmt.Errorf("engine: invalid MTU %d", settings.MTU)
+	}
+	if settings.HelperSocket != "" {
+		if settings.EnableCapture {
+			return nil, errors.New("engine: EnableCapture and HelperSocket are mutually exclusive")
+		}
+		if settings.HelperToken == "" {
+			return nil, errors.New("engine: helper token is required with HelperSocket")
+		}
+	} else if settings.HelperToken != "" {
+		return nil, errors.New("engine: helper token requires HelperSocket")
 	}
 	e := &Engine{settings: settings, state: StateLocked, captureState: "disabled"}
 	e.log = slog.New(&eventLogHandler{inner: log.Handler(), engine: e})

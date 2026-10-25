@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/lanmusec/teleporter/porter/engine/control"
@@ -25,12 +26,16 @@ func main() {
 		enableCapture   bool
 		tunName         string
 		mtu             int
+		helperSocket    string
+		helperTokenFile string
 		logLevel        string
 		showVersion     bool
 	)
 	flag.StringVar(&controlEndpoint, "control", "", "control endpoint (UDS path or \\\\.\\pipe\\name)")
 	flag.BoolVar(&controlStdio, "control-stdio", false, "serve JSON-RPC over stdio (dev/test only)")
 	flag.BoolVar(&enableCapture, "capture", false, "create a local Linux TUN (headless/testing; requires root)")
+	flag.StringVar(&helperSocket, "helper-socket", "", "privileged net-helper control socket")
+	flag.StringVar(&helperTokenFile, "helper-token-file", "", "file containing the net-helper control token")
 	flag.StringVar(&tunName, "tun", "tporter0", "capture TUN interface name")
 	flag.IntVar(&mtu, "mtu", 1350, "capture MTU")
 	flag.StringVar(&logLevel, "log-level", "info", "log level: debug|info|warn|error")
@@ -62,10 +67,33 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 	logger.Info("teleporter engine starting", "version", version.Version)
 
+	if helperSocket != "" && enableCapture {
+		logger.Error("--capture and --helper-socket are mutually exclusive")
+		os.Exit(2)
+	}
+	helperToken := ""
+	if helperSocket != "" {
+		if helperTokenFile == "" {
+			logger.Error("--helper-socket requires --helper-token-file")
+			os.Exit(2)
+		}
+		raw, err := os.ReadFile(helperTokenFile)
+		if err != nil {
+			logger.Error("read helper token file", "err", err)
+			os.Exit(1)
+		}
+		helperToken = strings.TrimSpace(string(raw))
+		if helperToken == "" {
+			logger.Error("helper token file is empty")
+			os.Exit(1)
+		}
+	}
 	eng, err := engine.New(engine.Settings{
 		EnableCapture: enableCapture,
 		TunName:       tunName,
 		MTU:           mtu,
+		HelperSocket:  helperSocket,
+		HelperToken:   helperToken,
 	}, logger)
 	if err != nil {
 		logger.Error("engine init failed", "err", err)
