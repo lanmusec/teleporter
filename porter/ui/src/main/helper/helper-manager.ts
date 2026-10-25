@@ -19,7 +19,10 @@ interface Options {
   logFile: string
 }
 
-const START_TIMEOUT_MS = 30000
+// The macOS/Linux authorization dialog needs time for the user to enter an
+// administrator password; do not treat an unanswered dialog as a failed start
+// after a few seconds.
+const START_TIMEOUT_MS = 120000
 
 /**
  * Owns the privileged net-helper process. The helper is only responsible for
