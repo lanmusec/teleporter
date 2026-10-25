@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import { HelperManager } from './helper-manager'
+import { darwinLaunchCommand, HelperManager } from './helper-manager'
 
 const dirs: string[] = []
 
@@ -26,5 +26,19 @@ describe('HelperManager.init', () => {
 
     expect(helper.getState().phase).not.toBe('unsupported')
     await expect(helper.init()).resolves.toMatchObject({ phase: 'not_installed' })
+  })
+})
+
+describe('darwinLaunchCommand', () => {
+  it('quotes the log redirect exactly once', () => {
+    const command = darwinLaunchCommand(
+      '/Applications/tporter.app/Contents/Resources/net-helper/tporter-net-helper',
+      ['run', '--state-dir', '/var/db/tporter-nethelper-502', '--token-file', '/Users/zgq/Library/Application Support/tporter/nethelper.token'],
+      '/Users/zgq/Library/Application Support/tporter/nethelper.log',
+    )
+    expect(command).toBe(
+      "'/Applications/tporter.app/Contents/Resources/net-helper/tporter-net-helper' 'run' '--state-dir' '/var/db/tporter-nethelper-502' '--token-file' '/Users/zgq/Library/Application Support/tporter/nethelper.token' >> '/Users/zgq/Library/Application Support/tporter/nethelper.log' 2>&1 &",
+    )
+    expect(command).not.toContain("''")
   })
 })

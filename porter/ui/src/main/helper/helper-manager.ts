@@ -204,16 +204,7 @@ export class HelperManager {
     }
     if (process.platform === 'darwin') {
       fs.mkdirSync(path.dirname(this.opts.logFile), { recursive: true, mode: 0o700 })
-      const command = [
-        this.opts.helperPath,
-        ...args,
-        '>>',
-        shellQuote(this.opts.logFile),
-        '2>&1',
-        '&',
-      ]
-        .map((part) => (part.startsWith('>>') || part === '2>&1' || part === '&' ? part : shellQuote(part)))
-        .join(' ')
+      const command = darwinLaunchCommand(this.opts.helperPath, args, this.opts.logFile)
       const script = `do shell script ${appleScriptString(command)} with administrator privileges`
       await new Promise<void>((resolve, reject) => {
         const child = spawn('/usr/bin/osascript', ['-e', script], { stdio: ['ignore', 'pipe', 'pipe'] })
@@ -300,6 +291,21 @@ function findExecutable(candidates: string[]): string | null {
     if (fs.existsSync(candidate)) return candidate
   }
   return null
+}
+
+/**
+ * Builds the /bin/sh command executed by `osascript ... with administrator
+ * privileges`. Every path/argument is quoted exactly once; the log redirect is
+ * assembled as a pair so the path never goes through shellQuote twice.
+ */
+export function darwinLaunchCommand(helperPath: string, args: string[], logFile: string): string {
+  return [
+    shellQuote(helperPath),
+    ...args.map(shellQuote),
+    `>> ${shellQuote(logFile)}`,
+    '2>&1',
+    '&',
+  ].join(' ')
 }
 
 function shellQuote(value: string): string {
