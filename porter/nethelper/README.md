@@ -61,8 +61,11 @@ tporter-engine --helper-socket /run/teleporter-nethelper/control.sock \
 
 - Linux：raw TUN（`capture_linux.go`），已在隔离主机通过完整 E2E。
 - macOS：utun 后端（`capture_darwin.go`，基于 wireguard-go tun），使用
-  `ifconfig`/`route` 配置 VIP 与授权前缀；已通过编译与 framing 单测，仍需在
-  有管理员权限的 macOS 实验机做实际 utun/路由/睡眠恢复验证。
+  `ifconfig`/`route` 配置 VIP 与授权前缀。已在 arm64 macOS 实验机对真实测试
+  tcenter/relay/tgateway 完成特权 smoke：创建 utun、安装授权前缀路由、默认路由
+  不变、ICMP/HTTPS/UDP DNS 可达、客户端退出后 utun/路由/journal 清理干净
+  （`test/platform/macos-smoke.sh` 可复现）。launchd 服务化、签名/公证、睡眠和
+  网络切换恢复仍未验证。
 - Windows：Wintun、命名管道和 LocalSystem 服务尚未实现；会明确返回不支持，
   不静默降级。
 - 安装/服务化/签名：Linux 目前由 Electron 通过 `pkexec` 启动，macOS 通过
