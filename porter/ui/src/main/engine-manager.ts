@@ -26,6 +26,7 @@ interface Options {
   getHelper: () => HelperConnection | null
   onStatus?: (status: EngineStatus) => void
   onEvent?: (event: EngineEvent) => void
+  onLog?: (entry: LogEntry) => void
 }
 
 interface UnlockResponse {
@@ -57,6 +58,7 @@ export class EngineManager {
   private stderrBuffer = ''
   private settings: AppSettings
   private helper: HelperConnection | null = null
+  private storedIdentity: StoredIdentity | null
 
   onStatus?: (status: EngineStatus) => void
   onEvent?: (event: EngineEvent) => void
@@ -65,6 +67,7 @@ export class EngineManager {
     this.onStatus = opts.onStatus
     this.onEvent = opts.onEvent
     this.settings = opts.settings.load()
+    this.storedIdentity = opts.secure.load()
   }
 
   getStatus(): EngineStatus {
@@ -76,7 +79,7 @@ export class EngineManager {
   }
 
   identity(): IdentitySummary | null {
-    const id = this.opts.secure.load()
+    const id = this.storedIdentity
     if (!id) return null
     return {
       center: id.center,
@@ -84,6 +87,11 @@ export class EngineManager {
       deviceId: id.deviceId,
       peerId: id.peerId,
     }
+  }
+
+  /** True once a device identity has been loaded or enrolled in this process. */
+  hasIdentity(): boolean {
+    return this.storedIdentity !== null
   }
 
   updateSettings(settings: AppSettings): void {
@@ -117,6 +125,7 @@ export class EngineManager {
       await this.connectRPC()
       await this.hello()
       const identity = this.opts.secure.load()
+      if (identity) this.storedIdentity = identity
       if (identity) {
         await this.unlockWithIdentity(identity)
       } else {
@@ -206,6 +215,7 @@ export class EngineManager {
   }
 
   private async unlockWithIdentity(identity: StoredIdentity): Promise<void> {
+    this.storedIdentity = identity
     try {
       const result = await this.request<UnlockResponse>(
         'unlock',
@@ -217,6 +227,7 @@ export class EngineManager {
         60000,
       )
       this.opts.secure.updateCredential(result.credential)
+      this.storedIdentity = { ...identity, credential: result.credential }
       if (this.settings.center !== identity.center) {
         const current = this.opts.settings.load()
         this.settings = { ...current, center: identity.center }
@@ -256,6 +267,7 @@ export class EngineManager {
       peerId: result.status.peer_id,
     }
     this.opts.secure.save(identity)
+    this.storedIdentity = identity
     const current = this.opts.settings.load()
     this.settings = { ...current, center: input.center, deviceName: input.deviceName }
     this.opts.settings.save(this.settings)
@@ -266,6 +278,7 @@ export class EngineManager {
   async unlock(): Promise<EngineStatus> {
     const identity = this.opts.secure.load()
     if (!identity) throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
+    this.storedIdentity = identity
     await this.start()
     const helper = this.opts.getHelper()
     if (this.helper?.endpoint !== helper?.endpoint) {
@@ -280,6 +293,7 @@ export class EngineManager {
       60000,
     )
     this.opts.secure.updateCredential(result.credential)
+    this.storedIdentity = { ...identity, credential: result.credential }
     this.setStatus(result.status)
     return this.status
   }
@@ -308,6 +322,7 @@ export class EngineManager {
       this.addAppLog('warn', `engine stop failed during logout: ${messageOf(err)}`)
     }
     this.opts.secure.clear()
+    this.storedIdentity = null
     this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
     this.addAppLog('info', 'local device identity cleared')
   }
@@ -358,6 +373,9 @@ export class EngineManager {
       if (credential) {
         try {
           this.opts.secure.updateCredential(credential)
+          if (this.storedIdentity) {
+            this.storedIdentity = { ...this.storedIdentity, credential }
+          }
         } catch (err) {
           this.addLog('app', 'warn', `failed to persist credential: ${messageOf(err)}`)
         }
@@ -418,6 +436,8 @@ export class EngineManager {
       message: entry.message || '',
     })
     if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS)
+    const written = this.logs[this.logs.length - 1]
+    if (written) this.opts.onLog?.(written)
   }
 
   private makeEndpoint(): string {

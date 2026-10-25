@@ -57,6 +57,10 @@ export class HelperManager {
       this.state = { phase: 'unsupported', message: 'net-helper disabled by TPORTER_DISABLE_HELPER' }
     } else if (!this.external && process.platform !== 'linux' && process.platform !== 'darwin') {
       this.state = { phase: 'unsupported', message: 'net-helper is not implemented on this platform yet' }
+    } else {
+      // init()/ensure() must be allowed to probe and launch the helper. The
+      // unsupported default is only for platforms that have no backend.
+      this.state = { phase: 'not_installed', endpoint: this.endpoint }
     }
   }
 
@@ -116,30 +120,30 @@ export class HelperManager {
       })
       return this.getState()
     }
-    const token = this.ensureToken()
-    fs.mkdirSync(this.runtimeDir, { recursive: true, mode: 0o700 })
-    try {
-      fs.chmodSync(this.runtimeDir, 0o700)
-    } catch {
-      // best effort
-    }
-    for (const file of [this.endpoint, this.conduit]) {
-      try {
-        fs.unlinkSync(file)
-      } catch {
-        // absent
-      }
-    }
-    if (!fs.existsSync(this.opts.helperPath)) {
-      this.setState({
-        phase: 'error',
-        endpoint: this.endpoint,
-        message: `net-helper binary not found: ${this.opts.helperPath}`,
-      })
-      return this.getState()
-    }
     this.setState({ phase: 'starting', endpoint: this.endpoint })
     try {
+      const token = this.ensureToken()
+      fs.mkdirSync(this.runtimeDir, { recursive: true, mode: 0o700 })
+      try {
+        fs.chmodSync(this.runtimeDir, 0o700)
+      } catch {
+        // best effort
+      }
+      for (const file of [this.endpoint, this.conduit]) {
+        try {
+          fs.unlinkSync(file)
+        } catch {
+          // absent
+        }
+      }
+      if (!fs.existsSync(this.opts.helperPath)) {
+        this.setState({
+          phase: 'error',
+          endpoint: this.endpoint,
+          message: `net-helper binary not found: ${this.opts.helperPath}`,
+        })
+        return this.getState()
+      }
       await this.launch(token)
     } catch (err) {
       this.setState({

@@ -36,6 +36,13 @@ running (service, launchd, or a manual test start), set both
 `TPORTER_NETHELPER_ENDPOINT` and `TPORTER_NETHELPER_TOKEN_FILE` to reuse it
 without spawning a second helper.
 
+Main-process diagnostics are appended to
+`<userData>/app.log` (rotated at 2 MB); the macOS helper output goes to
+`<userData>/nethelper.log`. These files contain state/errors and peer or path
+information, never passwords, device keys or helper tokens. GUI launches send
+stdout/stderr to `/dev/null`, so use these files when capture or helper startup
+fails.
+
 `renderer/preview.html` renders a mocked overlay session for UI work:
 
 ```text

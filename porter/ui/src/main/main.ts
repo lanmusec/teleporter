@@ -4,6 +4,7 @@ import path from 'node:path'
 import { app, BrowserWindow, clipboard, ipcMain, safeStorage, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { EngineManager } from './engine-manager'
+import { FileLog } from './file-log'
 import { HelperManager } from './helper/helper-manager'
 import { SecureStore } from './secure-store'
 import { SettingsStore } from './settings'
@@ -32,6 +33,7 @@ let shutdownComplete = false
 const userData = app.getPath('userData')
 const settingsStore = new SettingsStore(path.join(userData, 'settings.json'))
 const secureStore = new SecureStore(path.join(userData, 'identity.bin'))
+const fileLog = new FileLog(userData)
 let settings: AppSettings = settingsStore.load()
 
 function t(key: MessageKey, params?: MessageParams): string {
@@ -47,6 +49,7 @@ function log(level: 'info' | 'warn' | 'error', message: string): void {
   if (level === 'error') console.error(line)
   else if (level === 'warn') console.warn(line)
   else console.log(line)
+  fileLog.write(level, message)
   manager?.addAppLog(level, message)
 }
 
@@ -201,7 +204,7 @@ async function ensureHelper(force: boolean): Promise<HelperState> {
   broadcastHelper(state)
   if (state.phase === 'ready' && manager) {
     manager.setHelper(helper.connection())
-    if (manager.identity()) {
+    if (manager.hasIdentity()) {
       try {
         await manager.restart()
       } catch (err) {
@@ -305,6 +308,10 @@ function registerIPC(): void {
 async function bootstrap(): Promise<void> {
   installCSP()
   applyAutoStart(settings.autoStart)
+  log(
+    'info',
+    `app starting version=${app.getVersion()} packaged=${app.isPackaged} platform=${process.platform} safeStorage=${safeStorageAvailable()}`,
+  )
 
   helper = new HelperManager({
     userDataDir: userData,
@@ -329,6 +336,9 @@ async function bootstrap(): Promise<void> {
       sendEvent(event)
       if (event.event === 'helper.changed') return
     },
+    onLog: (entry) => {
+      if (entry.source === 'engine') fileLog.write(entry.level, entry.message, entry.at)
+    },
   })
   manager.setHelper(helper.connection())
   manager.onStatus = (status) => tray?.update(status)
@@ -351,8 +361,15 @@ async function bootstrap(): Promise<void> {
     log('error', `engine start failed: ${String(err)}`)
   }
 
-  if (secureStore.load() && helper.getState().phase !== 'ready') {
+  log(
+    'info',
+    `engine bootstrap state=${manager.getStatus().state} identity=${manager.hasIdentity()} helper=${helper.getState().phase}`,
+  )
+  if (manager.hasIdentity() && helper.getState().phase !== 'ready') {
+    log('info', 'starting net-helper after identity load')
     void ensureHelper(false).catch((err) => log('warn', `net-helper startup failed: ${String(err)}`))
+  } else if (!manager.hasIdentity()) {
+    log('info', 'net-helper auto-start skipped: no device identity')
   }
 
   app.on('second-instance', () => showWindow())

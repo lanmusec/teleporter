@@ -1,0 +1,30 @@
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { afterEach, describe, expect, it } from 'vitest'
+import { HelperManager } from './helper-manager'
+
+const dirs: string[] = []
+
+afterEach(() => {
+  for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('HelperManager.init', () => {
+  it('probes instead of treating supported platforms as unsupported', async () => {
+    if (process.platform !== 'linux' && process.platform !== 'darwin') return
+    if (process.env.TPORTER_DISABLE_HELPER === '1') return
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tporter-helper-test-'))
+    dirs.push(dir)
+    const helper = new HelperManager({
+      userDataDir: dir,
+      appVersion: 'test',
+      helperPath: path.join(dir, 'missing-net-helper'),
+      log: () => undefined,
+      logFile: path.join(dir, 'nethelper.log'),
+    })
+
+    expect(helper.getState().phase).not.toBe('unsupported')
+    await expect(helper.init()).resolves.toMatchObject({ phase: 'not_installed' })
+  })
+})
