@@ -49,12 +49,14 @@ import (
 
 	tpproto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/devicecred"
+	"github.com/lanmusec/teleporter/shared/overlayaddr"
+	"github.com/lanmusec/teleporter/shared/overlaydata"
 	"github.com/lanmusec/teleporter/shared/p2p"
 	"github.com/lanmusec/teleporter/shared/regclient"
 )
 
 const (
-	streamProto = protocol.ID("/teleporter/overlay-poc/1.0.0")
+	streamProto = protocol.ID(tpproto.OverlayDataID)
 	clientPool  = "10.240.0.0/16"
 	clientRoute = "10.241.0.0/16"
 	tunAddr     = "10.240.255.1/32"
@@ -1773,21 +1775,7 @@ func heartbeatInterval(seconds uint32) time.Duration {
 }
 
 func mapRealAddr(real netip.Addr, realPrefix, virtualPrefix netip.Prefix) (netip.Addr, error) {
-	if !realPrefix.Contains(real) {
-		return netip.Addr{}, fmt.Errorf("address %s is outside %s", real, realPrefix)
-	}
-	if realPrefix.Bits() != virtualPrefix.Bits() {
-		return netip.Addr{}, fmt.Errorf("prefix masks differ: %s / %s", realPrefix, virtualPrefix)
-	}
-	hostBits := 32 - realPrefix.Bits()
-	mask := uint32((uint64(1) << hostBits) - 1)
-	realBytes := real.As4()
-	virtualBytes := virtualPrefix.Addr().As4()
-	r := binary.BigEndian.Uint32(realBytes[:])
-	v := binary.BigEndian.Uint32(virtualBytes[:])
-	var out [4]byte
-	binary.BigEndian.PutUint32(out[:], (v&^mask)|(r&mask))
-	return netip.AddrFrom4(out), nil
+	return overlayaddr.MapAddr(real, realPrefix, virtualPrefix)
 }
 
 func mappingFor(prefixes []*tpproto.OverlayPrefixMapping, realPrefix netip.Prefix) (netip.Prefix, error) {
@@ -2874,34 +2862,11 @@ func packetSummary(packet []byte) string {
 }
 
 func writeFrame(stream network.Stream, packet []byte) error {
-	if len(packet) == 0 || len(packet) > 65535 {
-		return fmt.Errorf("frame length %d out of range", len(packet))
-	}
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(packet)))
-	if _, err := stream.Write(hdr[:]); err != nil {
-		return fmt.Errorf("write frame length: %w", err)
-	}
-	if _, err := stream.Write(packet); err != nil {
-		return fmt.Errorf("write frame payload: %w", err)
-	}
-	return nil
+	return overlaydata.WriteFrame(stream, packet)
 }
 
 func readFrame(stream network.Stream) ([]byte, error) {
-	var hdr [4]byte
-	if _, err := io.ReadFull(stream, hdr[:]); err != nil {
-		return nil, err
-	}
-	n := binary.BigEndian.Uint32(hdr[:])
-	if n == 0 || n > 65535 {
-		return nil, fmt.Errorf("invalid frame length %d", n)
-	}
-	pkt := make([]byte, n)
-	if _, err := io.ReadFull(stream, pkt); err != nil {
-		return nil, err
-	}
-	return pkt, nil
+	return overlaydata.ReadFrame(stream)
 }
 
 func buildIPv4(src, dst netip.Addr, proto byte, payload []byte) []byte {

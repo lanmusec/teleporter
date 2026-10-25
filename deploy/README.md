@@ -1,19 +1,20 @@
-# teleporter 部署说明（overlay-only 控制面）
+# teleporter 部署说明（overlay-only）
 
 当前主分支已移除代理栈，只保留：
 
 - `tcenter`：注册/设备认证、网络/节点/令牌/审计、L3 overlay 控制面（join/sync/heartbeat/ACL）
 - `trelay`：Circuit Relay v2，overlay v1 的必选数据面
+- `tgateway`：Linux overlay 网关（TUN + nft 前缀 NAT/ACL，独立安装包）
 - 控制台：tcenter 管理入口
 
-生产 overlay 客户端与 overlay 网关数据面尚未并入主分支；旧代理客户端/tgateway 已归档
-（`archive/proxy-stack` / `proxy-stack-05dfd46`）。切换与数据边界见
+旧代理客户端/tgateway 已归档（`archive/proxy-stack` / `proxy-stack-05dfd46`）；
+生产 overlay 客户端 app 仍在迁移。切换与数据边界见
 [`docs/proxy-removal-cutover.md`](../docs/proxy-removal-cutover.md)。
 
 ```
-overlay 网关（待生产落地） ──libp2p──> tcenter
+tgateway（独立 Linux 主机） ──libp2p──> tcenter
         │
-        └── 经 trelay ──> overlay 客户端（待生产落地）
+        └── 经 trelay ──> overlay 客户端（迁移中）
 ```
 
 ## 端口
@@ -61,8 +62,10 @@ sudo deploy/up.sh
 
 ### 网关与客户端
 
-主分支暂不提供 overlay 网关安装包或客户端安装包。现有旧 tgateway/PC 客户端
-不兼容新 tcenter；迁移前不要直接把新控制面部署到仍服务旧客户端的线上中心。
+网关安装包由 `deploy/gateway/` 构建（`make gw-pkg`），见
+[`deploy/gateway/README.md`](gateway/README.md)。客户端 app 安装包仍在迁移中。
+现有旧 tgateway/PC 客户端不兼容新 tcenter；迁移前不要直接把新控制面部署到
+仍服务旧客户端的线上中心。
 
 ## 控制台
 

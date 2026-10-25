@@ -22,12 +22,18 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 | `two-region-e2e.sh` | 双区域重叠 LAN |
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
 | `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：ACL 时间窗、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
+| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter/trelay + PoC 测试客户端：前缀 NAT、ACL、无目标白名单、网关重启/SIGKILL journal 恢复 |
 
 `real-center-e2e.sh` 的 `BIN`/`TCENTER_BIN` 指向从当前仓库构建的 Linux 二进制；
 可选 `TRELAY_BIN`、`STORE_DSN`、`RELAY_COUNT` 等见脚本头注释。凭据通过环境变量
 传入（如 `TP_CENTER_PASS`），不要提交。脚本会等到注册中心 TTL 之后（默认
 `REGISTRY_TTL=60` 秒，可覆盖）确认 overlay 网关仍通过 `gateway_sync` 保活，
 不会被 `/v1/networks/{id}/nodes` 摘除。
+
+`gateway-e2e.sh` 需要 `TGATEWAY_BIN`（生产网关）、`TCENTER_BIN`、`TRELAY_BIN`
+和 `BIN`（overlay PoC 测试客户端）。默认使用内存 center；设置 `STORE_DSN`
+可使用隔离 Postgres。它会临时修改 `ip_forward`、创建 TUN/netns/nft，
+退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（之后必须手工清理）。
 
 执行前构建：
 
@@ -36,4 +42,5 @@ make build-all
 make overlay-poc
 ```
 
-注意：主分支已移除生产 overlay 网关/客户端；脚本只验证 PoC 数据面。
+注意：生产 overlay 网关在 `gateway/`（`make gateway`）；客户端 app 仍在迁移，
+`gateway-e2e.sh` 暂用 `spikes/overlay-gateway-poc` 的 client 模式做测试驱动。

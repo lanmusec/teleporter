@@ -769,6 +769,15 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 		OverlayEnabled: true,
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+
+	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte("gateway-e"),
+		NetworkUid:     102,
+		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:   []string{"10.240.1.0/24"},
+		OverlayEnabled: true,
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 }
 
 func TestClientAddressAllocationAndRelease(t *testing.T) {

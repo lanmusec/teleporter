@@ -1,0 +1,33 @@
+[Unit]
+Description=teleporter overlay gateway (tgateway)
+Documentation=https://github.com/lanmusec/teleporter
+ConditionPathExists=/dev/net/tun
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=teleporter
+Group=teleporter
+ExecStart=/usr/local/bin/tgateway -c /etc/teleporter/tgateway.yaml
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=20s
+
+# The gateway needs TUN/nft/iproute2 netlink permissions, not full root.
+AmbientCapabilities=CAP_NET_ADMIN
+CapabilityBoundingSet=CAP_NET_ADMIN
+DeviceAllow=/dev/net/tun rw
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ReadWritePaths=/var/lib/teleporter
+StateDirectory=teleporter
+StateDirectoryMode=0750
+UMask=0027
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

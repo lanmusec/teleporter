@@ -42,8 +42,9 @@ cd teleporter-control-*
   `admin_cookie_secure: true`（生成方式见仓库 deploy/README.md），然后
   `docker compose up -d --force-recreate tcenter`。管理员在控制台创建其他用户；
   网络 owner 可把已有用户加为只读成员。
-- 当前主分支暂不提供 overlay 网关或客户端安装包；旧 tgateway/PC 客户端与
-  overlay-only tcenter 不兼容，切换见 `docs/proxy-removal-cutover.md`。
+- overlay 网关由独立的 `deploy/gateway/` 包安装；客户端 app 安装包仍在迁移中。
+  旧 tgateway/PC 客户端与 overlay-only tcenter 不兼容，切换见
+  `docs/proxy-removal-cutover.md`。
 - 控制台网络 ACL 使用 overlay ACL（设备/源/目的/协议/端口/allow/deny/优先级/时间窗，
   默认拒绝）；代理 ACL 不会自动转换。设备在控制台“设备”页管理/吊销。
 

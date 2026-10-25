@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all vet test check-layout web clean control-pkg overlay-poc
+.PHONY: build build-all gateway vet test check-layout web clean control-pkg gw-pkg overlay-poc
 
 build:
 	@mkdir -p bin
@@ -23,6 +23,13 @@ build-all:
 		bin=$${t%%=*}; pkg=$${t#*=}; \
 		CGO_ENABLED=0 GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/$$bin-$${plat%/*}-$${plat#*/} ./$$pkg || exit 1; \
 	done; done
+	@for plat in $(PLATFORMS); do \
+		CGO_ENABLED=0 GOOS=$${plat%/*} GOARCH=$${plat#*/} go build -ldflags '$(LDFLAGS)' -o bin/tgateway-$${plat%/*}-$${plat#*/} ./gateway || exit 1; \
+	done
+
+gateway:
+	@mkdir -p bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/tgateway-linux-amd64 ./gateway
 
 overlay-poc:
 	@mkdir -p bin
@@ -35,8 +42,10 @@ test:
 	go test ./...
 
 check-layout:
-	@bad=$$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./proto ./shared/... | grep -E 'teleporter/(center|relay)(/|$$)' || true); \
+	@bad=$$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./proto ./shared/... | grep -E 'teleporter/(center|relay|gateway)(/|$$)' || true); \
 	if [ -n "$$bad" ]; then echo "layout violation: proto/shared must not import roles"; echo "$$bad"; exit 1; fi
+	@bad=$$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./gateway/... | grep -E 'teleporter/(center|relay)(/|$$)' || true); \
+	if [ -n "$$bad" ]; then echo "layout violation: gateway must not import center/relay"; echo "$$bad"; exit 1; fi
 	@bad=$$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./center/... | grep -E 'teleporter/relay(/|$$)' || true); \
 	if [ -n "$$bad" ]; then echo "layout violation: center must not import relay"; echo "$$bad"; exit 1; fi
 	@bad=$$(go list -f '{{.ImportPath}} {{join .Deps " "}}' ./relay/... | grep -E 'teleporter/center(/|$$)' || true); \
@@ -50,6 +59,10 @@ web:
 # 打控制面离线包（镜像+dist+部署文件 → dist/teleporter-control-<version>.tar.gz）
 control-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
+
+# 网关离线包（Linux amd64/arm64）
+gw-pkg:
+	VERSION=$(VERSION) COMMIT=$(COMMIT) DATE=$(DATE) deploy/gateway/pack.sh
 
 clean:
 	rm -rf bin center/console/dist dist

@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"net/netip"
 	"sync"
+
+	"github.com/lanmusec/teleporter/shared/overlayaddr"
 )
 
 const (
@@ -287,91 +289,21 @@ func (p *Pools) isReserved(addr netip.Addr) bool {
 }
 
 // MapPrefix maps a real prefix into an allocated virtual prefix with the same
-// mask length. Host bits are preserved, so the mapping is reversible. The
-// virtual prefix must have the same mask as the real prefix and must have been
-// allocated from a network segment by the caller.
+// mask length. The shared implementation is used by the center, gateway, and
+// client so all three compute identical mappings.
 func MapPrefix(real, virtual netip.Prefix) (netip.Prefix, error) {
-	real, err := normalizeReal("real", real)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	virtual, err = normalizeSegment("virtual", virtual)
-	if err != nil {
-		return netip.Prefix{}, err
-	}
-	if real.Bits() != virtual.Bits() {
-		return netip.Prefix{}, fmt.Errorf(
-			"real prefix %s and virtual prefix %s must have the same mask", real, virtual,
-		)
-	}
-	mappedAddr := mapAddrUnchecked(real.Addr(), real.Bits(), virtual)
-	mapped := netip.PrefixFrom(mappedAddr, real.Bits()).Masked()
-	if mapped != virtual {
-		return netip.Prefix{}, fmt.Errorf(
-			"real prefix %s does not map onto virtual prefix %s", real, virtual,
-		)
-	}
-	return mapped, nil
+	return overlayaddr.MapPrefix(real, virtual)
 }
 
 // MapAddr maps a single real address using its real prefix and the allocated
-// virtual prefix. Both prefixes must have the same mask and the real address
-// must be inside realPrefix.
-func MapAddr(real netip.Addr, realPrefix, virtual netip.Prefix) (netip.Addr, error) {
-	realPrefix, err := normalizeReal("real", realPrefix)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	virtual, err = normalizeSegment("virtual", virtual)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	if realPrefix.Bits() != virtual.Bits() {
-		return netip.Addr{}, fmt.Errorf(
-			"real prefix %s and virtual prefix %s must have the same mask", realPrefix, virtual,
-		)
-	}
-	real = real.Unmap()
-	if !real.Is4() || !realPrefix.Contains(real) {
-		return netip.Addr{}, fmt.Errorf("address %s is outside real prefix %s", real, realPrefix)
-	}
-	mapped := mapAddrUnchecked(real, realPrefix.Bits(), virtual)
-	return mapped, nil
+// virtual prefix.
+func MapAddr(real netip.Addr, realPrefix, virtualPrefix netip.Prefix) (netip.Addr, error) {
+	return overlayaddr.MapAddr(real, realPrefix, virtualPrefix)
 }
 
-// UnmapAddr maps a virtual address back to its real address. virtualPrefix is
-// the result of MapPrefix(realPrefix, segment) and must have the same mask as
-// realPrefix.
+// UnmapAddr maps a virtual address back to its real address.
 func UnmapAddr(virtual netip.Addr, virtualPrefix, realPrefix netip.Prefix) (netip.Addr, error) {
-	virtualPrefix, err := normalizeReal("virtual", virtualPrefix)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	realPrefix, err = normalizeReal("real", realPrefix)
-	if err != nil {
-		return netip.Addr{}, err
-	}
-	if virtualPrefix.Bits() != realPrefix.Bits() {
-		return netip.Addr{}, fmt.Errorf(
-			"virtual %s and real %s must have the same mask", virtualPrefix, realPrefix,
-		)
-	}
-	virtual = virtual.Unmap()
-	if !virtual.Is4() || !virtualPrefix.Contains(virtual) {
-		return netip.Addr{}, fmt.Errorf("address %s is outside virtual prefix %s", virtual, virtualPrefix)
-	}
-	real := mapAddrUnchecked(virtual, virtualPrefix.Bits(), realPrefix)
-	if !realPrefix.Contains(real) {
-		return netip.Addr{}, fmt.Errorf("mapped address escapes real prefix %s", realPrefix)
-	}
-	return real, nil
-}
-
-func mapAddrUnchecked(addr netip.Addr, bits int, target netip.Prefix) netip.Addr {
-	hostbits := uint(32 - bits)
-	hostMask := (uint64(1) << hostbits) - 1
-	v := uint64(addrUint32(target.Addr())) | (uint64(addrUint32(addr)) & hostMask)
-	return uint32ToAddr(uint32(v))
+	return overlayaddr.UnmapAddr(virtual, virtualPrefix, realPrefix)
 }
 
 func normalizePool(name string, p netip.Prefix) (netip.Prefix, error) {

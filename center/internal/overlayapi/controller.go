@@ -195,6 +195,12 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	if len(reals) == 0 {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "at least one real prefix is required")
 	}
+	for _, real := range reals {
+		if real.Overlaps(c.pools.Overlay()) {
+			return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST,
+				"real prefix %s overlaps the center overlay pool %s", real, c.pools.Overlay())
+		}
+	}
 	allowedTargets, err := parseAllowedTargets(req.GetAllowedRealTargets(), reals)
 	if err != nil {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)

@@ -43,5 +43,7 @@ jobs:
         run: make test
       - name: Build tcenter/trelay
         run: make build-all
+      - name: Build tgateway (Linux)
+        run: make gateway
       - name: Build overlay PoC
         run: make overlay-poc

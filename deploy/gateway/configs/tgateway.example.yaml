@@ -1,0 +1,53 @@
+# tgateway: L3 overlay gateway (Linux, TUN + nftables NAT).
+# Copy to /etc/teleporter/tgateway.yaml, fill placeholders, then run install.sh.
+tgateway:
+  # First enrollment only. After the center binds this PeerID in known_peers,
+  # the token may be removed; restarts re-register without it.
+  enroll_token: "tp-enr-REPLACE_ME"
+
+  identity_key: /var/lib/teleporter/tgateway.key
+
+  # The gateway must advertise at least one listen address to the registry.
+  # Data traffic is still relay-only; block inbound UDP to this port if desired.
+  listen:
+    - /ip4/0.0.0.0/udp/4001/quic-v1
+
+  tcenter_endpoints:
+    - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWREPLACE_WITH_CENTER_PEER
+
+  region: site-a
+
+  # Real LAN prefixes behind this gateway. The center allocates same-mask
+  # virtual prefixes. No per-target allowlist is required; authorization is
+  # the center overlay ACL (default deny).
+  real_prefixes:
+    - 192.168.1.0/24
+
+  lan_iface: eth0
+  # Empty: auto-detect the first IPv4 address on lan_iface.
+  snat_address: ""
+
+  tun:
+    name: tpgw0
+    mtu: 1350
+
+  relay:
+    # Empty addrs: discover relays registered with tcenter.
+    addrs: []
+    region: ""
+    max_reservations: 8
+    discovery_interval: 60s
+    health_interval: 20s
+
+  sync:
+    wait: 5s
+    retry_interval: 1s
+
+  policy:
+    max_stale: 0s
+
+  state_cache: /var/lib/teleporter/tgateway-state.json
+  metrics_listen: 127.0.0.1:9102
+  health_listen: 127.0.0.1:9103
+  log:
+    level: info
