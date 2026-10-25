@@ -26,6 +26,12 @@ type relayEndpoint struct {
 	reserved *circuit.Reservation
 }
 
+// reservationRefreshBefore renews the relay-v2 reservation before its TTL
+// expires. The relay's reservation TTL (default 1h) is independent from the
+// libp2p connection's liveness, so a live relay ping alone does not prove the
+// gateway is still dialable through /p2p-circuit.
+const reservationRefreshBefore = 5 * time.Minute
+
 type relayManager struct {
 	cfg      *Config
 	node     *p2p.Node
@@ -143,15 +149,33 @@ func (r *relayManager) check(ctx context.Context) {
 		ep := r.active[full]
 		r.mu.Unlock()
 		if ep != nil {
-			if relayPing(ctx, r.node, ep.info) {
+			now := time.Now()
+			pingOK := relayPing(ctx, r.node, ep.info)
+			if pingOK && !reservationNeedsRefresh(ep.reserved, now) {
 				continue
 			}
+			// Refresh near TTL expiry even if the relay connection is healthy.
+			// Close the relay connection first so the relay can replace the
+			// existing reservation cleanly.
 			_ = r.node.Host.Network().ClosePeer(ep.info.ID)
 			if err := r.reserve(ctx, &known[i]); err == nil {
 				r.mu.Lock()
 				r.active[full] = &known[i]
 				r.mu.Unlock()
-				r.log.Warn("relay re-reserved", "relay", full)
+				if pingOK {
+					expires := "unknown"
+					if known[i].reserved != nil {
+						expires = known[i].reserved.Expiration.UTC().Format(time.RFC3339)
+					}
+					r.log.Info("relay reservation refreshed", "relay", full, "expires", expires)
+				} else {
+					r.log.Warn("relay re-reserved", "relay", full)
+				}
+				continue
+			}
+			if ep.reserved != nil && now.Before(ep.reserved.Expiration) {
+				// The old reservation is still valid; retry on the next tick.
+				r.log.Warn("relay reservation refresh failed; keeping current reservation until expiry", "relay", full)
 				continue
 			}
 			r.mu.Lock()
@@ -176,6 +200,15 @@ func (r *relayManager) check(ctx context.Context) {
 		r.mu.Unlock()
 		r.publish(ctx)
 	}
+}
+
+// reservationNeedsRefresh reports whether the relay-v2 reservation is missing
+// or close enough to expiry that it should be renewed now.
+func reservationNeedsRefresh(res *circuit.Reservation, now time.Time) bool {
+	if res == nil || res.Expiration.IsZero() {
+		return true
+	}
+	return !now.Add(reservationRefreshBefore).Before(res.Expiration)
 }
 
 func (r *relayManager) publish(ctx context.Context) {
