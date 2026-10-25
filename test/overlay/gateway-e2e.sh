@@ -31,6 +31,7 @@ MTU=${MTU:-1350}
 CENTER_PORT=${CENTER_PORT:-14531}
 HTTP_PORT=${HTTP_PORT:-18293}
 RELAY_PORT=${RELAY_PORT:-47031}
+RELAY2_PORT=${RELAY2_PORT:-47032}
 GW_P2P_PORT=${GW_P2P_PORT:-45031}
 GW_METRICS_PORT=${GW_METRICS_PORT:-19112}
 GW_HEALTH_PORT=${GW_HEALTH_PORT:-19113}
@@ -38,8 +39,14 @@ NS=${NS:-tp-gw-e2e-ns}
 HOST_VETH=${HOST_VETH:-tp-gw-e2e}
 CLIENT_VETH=${CLIENT_VETH:-tp-cl-e2e}
 VETH_PREFIX=${VETH_PREFIX:-192.168.99}
+NS2=${NS2:-tp-gw-e2e-ns2}
+HOST_VETH2=${HOST_VETH2:-tp-gw-e2e2}
+CLIENT_VETH2=${CLIENT_VETH2:-tp-cl-e2e2}
+VETH_PREFIX2=${VETH_PREFIX2:-192.168.98}
+SRC_PREFIX=${SRC_PREFIX:-10.240.0.0/16}
+DNS_REAL=${DNS_REAL:-192.168.31.1}
 TARGET_OFFSET=${TARGET_OFFSET:-80}
-TIMEOUT=${TIMEOUT:-180}
+TIMEOUT=${TIMEOUT:-300}
 DEBUG_HOLD=${DEBUG_HOLD:-0}
 
 for pair in "CLIENT_BIN:$CLIENT_BIN" "NETHELPER_BIN:$NETHELPER_BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
@@ -68,6 +75,8 @@ CENTER_LOG=$TMP/tcenter.log
 CENTER_STATE=$TMP/center.json
 RELAY_CONFIG=$TMP/trelay.yaml
 RELAY_LOG=$TMP/trelay.log
+RELAY2_CONFIG=$TMP/trelay2.yaml
+RELAY2_LOG=$TMP/trelay2.log
 GW_CONFIG=$TMP/tgateway.yaml
 GW_LOG=$TMP/tgateway.log
 GW_STATE=$TMP/tgateway-state.json
@@ -79,6 +88,14 @@ HELPER_SOCK=$TMP/helper.sock
 HELPER_CONDUIT=$TMP/conduit.sock
 HELPER_STATE=$TMP/helper-state
 HELPER_TOKEN=$TMP/helper.token
+CLIENT2_STATE=$TMP/client2-state.json
+CLIENT2_READY=$TMP/client2.json
+CLIENT2_LOG=$TMP/client2.log
+HELPER2_LOG=$TMP/helper2.log
+HELPER2_SOCK=$TMP/helper2.sock
+HELPER2_CONDUIT=$TMP/conduit2.sock
+HELPER2_STATE=$TMP/helper2-state
+HELPER2_TOKEN=$TMP/helper2.token
 COOKIE=$TMP/cookies.txt
 TOKEN_JSON=$TMP/token.json
 ACL_JSON=$TMP/acl.json
@@ -86,9 +103,12 @@ HEALTH=$TMP/health.json
 OLD_FORWARD=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)
 CENTER_PID=
 RELAY_PID=
+RELAY2_PID=
 GW_PID=
 CLIENT_PID=
+CLIENT2_PID=
 HELPER_PID=
+HELPER2_PID=
 
 cleanup() {
   set +e
@@ -96,19 +116,17 @@ cleanup() {
     echo "DEBUG_HOLD: leaving processes/resources for inspection; tmp=$TMP"
     return 0
   fi
-  [ -n "$CLIENT_PID" ] && kill "$CLIENT_PID" 2>/dev/null
-  [ -n "$HELPER_PID" ] && kill "$HELPER_PID" 2>/dev/null
-  [ -n "$GW_PID" ] && kill "$GW_PID" 2>/dev/null
-  [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null
-  [ -n "$CENTER_PID" ] && kill "$CENTER_PID" 2>/dev/null
+  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
+    [ -n "$pid" ] && kill "$pid" 2>/dev/null
+  done
   sleep 1
-  [ -n "$CLIENT_PID" ] && kill -9 "$CLIENT_PID" 2>/dev/null
-  [ -n "$HELPER_PID" ] && kill -9 "$HELPER_PID" 2>/dev/null
-  [ -n "$GW_PID" ] && kill -9 "$GW_PID" 2>/dev/null
-  [ -n "$RELAY_PID" ] && kill -9 "$RELAY_PID" 2>/dev/null
-  [ -n "$CENTER_PID" ] && kill -9 "$CENTER_PID" 2>/dev/null
+  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
+    [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
+  done
   ip netns del "$NS" 2>/dev/null
+  ip netns del "$NS2" 2>/dev/null
   ip link del "$HOST_VETH" 2>/dev/null
+  ip link del "$HOST_VETH2" 2>/dev/null
   nft delete table ip tpgw 2>/dev/null
   ip link del tpgw0 2>/dev/null
   sysctl -qw net.ipv4.ip_forward="$OLD_FORWARD" 2>/dev/null
@@ -117,15 +135,114 @@ cleanup() {
 trap cleanup EXIT
 
 start_helper() {
-  ip netns exec "$NS" "$NETHELPER_BIN" run \
-    --state-dir "$HELPER_STATE" --socket "$HELPER_SOCK" --conduit "$HELPER_CONDUIT" \
-    --token-file "$HELPER_TOKEN" --allow-uid 0 --log-level debug >> "$HELPER_LOG" 2>&1 &
-  HELPER_PID=$!
+  local ns=$1 state=$2 sock=$3 conduit=$4 token=$5 log=$6
+  ip netns exec "$ns" "$NETHELPER_BIN" run \
+    --state-dir "$state" --socket "$sock" --conduit "$conduit" \
+    --token-file "$token" --allow-uid 0 --log-level debug >> "$log" 2>&1 &
+  local pid=$!
   for _ in $(seq 1 100); do
-    if [ -S "$HELPER_SOCK" ]; then return 0; fi
+    if [ -S "$sock" ]; then echo "$pid"; return 0; fi
     sleep 0.1
   done
-  echo "net-helper did not start"; cat "$HELPER_LOG"; return 1
+  echo "net-helper did not start ($sock)" >&2
+  cat "$log" >&2
+  return 1
+}
+
+setup_client_net() {
+  local ns=$1 host=$2 veth=$3 prefix=$4
+  ip netns add "$ns" || { echo "netns add $ns failed" >&2; return 1; }
+  ip link add "$host" type veth peer name "$veth" || { echo "veth add $host failed" >&2; return 1; }
+  ip link set "$veth" netns "$ns"
+  ip addr add "$prefix.1/24" dev "$host"
+  ip link set "$host" up
+  ip netns exec "$ns" ip link set lo up
+  ip netns exec "$ns" ip link set "$veth" up
+  ip netns exec "$ns" ip addr add "$prefix.2/24" dev "$veth"
+  ip netns exec "$ns" ip route add default via "$prefix.1" dev "$veth"
+}
+
+# start_client prints the driver PID on stdout after the ready file appears.
+start_client() {
+  local ns=$1 state=$2 ready=$3 log=$4 sock=$5 token=$6 name=$7 hlog=$8
+  rm -f "$ready"
+  ip netns exec "$ns" env TP_CENTER_PASS="$TP_CENTER_PASS" "$CLIENT_BIN" \
+    -center "/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID" \
+    -user "$ADMIN_USER" -device-name "$name" \
+    -state "$state" -ready "$ready" \
+    -helper-socket "$sock" -helper-token-file "$token" \
+    -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" -log-level debug > "$log" 2>&1 &
+  local pid=$!
+  for _ in $(seq 1 450); do
+    if [ -f "$ready" ]; then echo "$pid"; return 0; fi
+    if ! kill -0 "$pid" 2>/dev/null; then break; fi
+    sleep 0.1
+  done
+  echo "client $name did not become ready" >&2
+  cat "$log" >&2
+  echo "== helper ==" >&2; cat "$hlog" >&2
+  return 1
+}
+
+wait_pid_gone() {
+  local pid=$1
+  for _ in $(seq 1 100); do
+    kill -0 "$pid" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  return 1
+}
+
+wait_ping() {
+  local ns=$1 vip=$2
+  for _ in $(seq 1 120); do
+    ping_client "$ns" "$vip" && return 0
+    sleep 0.25
+  done
+  return 1
+}
+
+wait_stream_count() {
+  local log=$1 want=$2
+  for _ in $(seq 1 300); do
+    if [ "$(grep -c 'overlay data stream ready' "$log")" -ge "$want" ]; then return 0; fi
+    sleep 0.1
+  done
+  return 1
+}
+
+ping_client() {
+  local ns=$1 vip=$2
+  ip netns exec "$ns" ping -c 1 -W 2 -I "$vip" "$TARGET" >/dev/null 2>&1
+}
+
+udp_dns_client() {
+  local ns=$1 vip=$2 dns=$3
+  ip netns exec "$ns" python3 -c '
+import socket, sys
+vip, dns = sys.argv[1], sys.argv[2]
+q = bytes.fromhex("abcd01000001000000000000076578616d706c6503636f6d0000010001")
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind((vip, 0))
+s.settimeout(3)
+s.sendto(q, (dns, 53))
+data, _ = s.recvfrom(2048)
+if len(data) < 12 or data[:2] != q[:2]:
+    raise SystemExit(1)
+' "$vip" "$dns"
+}
+
+https_client() {
+  local ns=$1 vip=$2
+  local code=000
+  for _ in 1 2 3; do
+    code=$(ip netns exec "$ns" curl -k -sS --interface "$vip" --max-time 10 \
+      -o /dev/null -w '%{http_code}' "https://$TARGET/" 2>/dev/null)
+    [ "$code" = "200" ] && { echo "$code"; return 0; }
+    sleep 1
+  done
+  echo "$code"
+  return 1
 }
 
 cat > "$CONFIG" <<EOF
@@ -139,8 +256,8 @@ tcenter:
     client_pool: 10.240.0.0/16
     network_pool: 10.241.0.0/16
     reserved: [10.240.255.0/24]
-    renew_interval: 5s
-    lease_ttl: 20s
+    renew_interval: 2s
+    lease_ttl: 6s
   store:
     dsn: "$STORE_DSN"
   admin_user: $ADMIN_USER
@@ -199,6 +316,28 @@ for _ in $(seq 1 200); do
 done
 if [ "$RELAY_OK" -ne 1 ]; then echo "trelay did not start"; cat "$RELAY_LOG"; exit 1; fi
 
+cat > "$RELAY2_CONFIG" <<EOF
+trelay:
+  listen: [/ip4/$GATEWAY_IP/udp/$RELAY2_PORT/quic-v1]
+  identity_key: $TMP/trelay2.key
+  tcenter_endpoints: [/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID]
+  register_interval: 2s
+  announce_addrs: [/ip4/$GATEWAY_IP/udp/$RELAY2_PORT/quic-v1]
+  limits:
+    max_circuits: 1024
+    reservation_ttl: 1h
+    buffer_size: 2048
+  log: {level: info}
+EOF
+"$TRELAY_BIN" -c "$RELAY2_CONFIG" > "$RELAY2_LOG" 2>&1 &
+RELAY2_PID=$!
+RELAY2_OK=0
+for _ in $(seq 1 200); do
+  if grep -q 'trelay relay service ready' "$RELAY2_LOG"; then RELAY2_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$RELAY2_OK" -ne 1 ]; then echo "second trelay did not start"; cat "$RELAY2_LOG"; exit 1; fi
+
 sysctl -qw net.ipv4.ip_forward=1
 cat > "$GW_CONFIG" <<EOF
 tgateway:
@@ -228,47 +367,56 @@ done
 if [ "$GW_READY" -ne 1 ]; then
   echo "tgateway did not become ready"; tail -80 "$GW_LOG"; echo "== center =="; tail -30 "$CENTER_LOG"; exit 1
 fi
-
-ip netns add "$NS" || { echo "netns add failed"; exit 1; }
-ip link add "$HOST_VETH" type veth peer name "$CLIENT_VETH" || { echo "veth add failed"; exit 1; }
-ip link set "$CLIENT_VETH" netns "$NS"
-ip addr add "$VETH_PREFIX.1/24" dev "$HOST_VETH"
-ip link set "$HOST_VETH" up
-ip netns exec "$NS" ip link set lo up
-ip netns exec "$NS" ip link set "$CLIENT_VETH" up
-ip netns exec "$NS" ip addr add "$VETH_PREFIX.2/24" dev "$CLIENT_VETH"
-ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
-
-# The privileged helper owns the client TUN/routes inside the isolated netns.
-mkdir -p "$HELPER_STATE"
-python3 -c 'import secrets; print(secrets.token_hex(32))' > "$HELPER_TOKEN"
-chmod 600 "$HELPER_TOKEN"
-start_helper || exit 1
-
-ip netns exec "$NS" env TP_CENTER_PASS="$TP_CENTER_PASS" "$CLIENT_BIN" \
-  -center "/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID" \
-  -user "$ADMIN_USER" -device-name "gateway-e2e-client" \
-  -state "$CLIENT_STATE" -ready "$CLIENT_READY" \
-  -helper-socket "$HELPER_SOCK" -helper-token-file "$HELPER_TOKEN" \
-  -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" -log-level debug > "$CLIENT_LOG" 2>&1 &
-CLIENT_PID=$!
-CLIENT_OK=0
-for _ in $(seq 1 300); do [ -f "$CLIENT_READY" ] && { CLIENT_OK=1; break; }; sleep 0.1; done
-if [ "$CLIENT_OK" -ne 1 ]; then
-  echo "client did not become ready"; cat "$CLIENT_LOG"; echo "== helper =="; cat "$HELPER_LOG"; echo "== gateway =="; tail -80 "$GW_LOG"; exit 1
+RELAYS_OK=0
+for _ in $(seq 1 300); do
+  RELAY_COUNT=$(curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status" 2>/dev/null |
+    python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("relays") or []))' 2>/dev/null)
+  if [ "${RELAY_COUNT:-0}" -ge 2 ]; then RELAYS_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$RELAYS_OK" -ne 1 ]; then
+  echo "gateway did not reserve both relays (count=${RELAY_COUNT:-0})"; tail -80 "$GW_LOG"; exit 1
 fi
+
+setup_client_net "$NS" "$HOST_VETH" "$CLIENT_VETH" "$VETH_PREFIX" || exit 1
+setup_client_net "$NS2" "$HOST_VETH2" "$CLIENT_VETH2" "$VETH_PREFIX2" || exit 1
+
+# The privileged helpers own each client TUN/routes inside its isolated netns.
+mkdir -p "$HELPER_STATE" "$HELPER2_STATE"
+python3 -c 'import secrets; print(secrets.token_hex(32))' > "$HELPER_TOKEN"
+python3 -c 'import secrets; print(secrets.token_hex(32))' > "$HELPER2_TOKEN"
+chmod 600 "$HELPER_TOKEN" "$HELPER2_TOKEN"
+HELPER_PID=$(start_helper "$NS" "$HELPER_STATE" "$HELPER_SOCK" "$HELPER_CONDUIT" "$HELPER_TOKEN" "$HELPER_LOG") || exit 1
+HELPER2_PID=$(start_helper "$NS2" "$HELPER2_STATE" "$HELPER2_SOCK" "$HELPER2_CONDUIT" "$HELPER2_TOKEN" "$HELPER2_LOG") || exit 1
+
+CLIENT_PID=$(start_client "$NS" "$CLIENT_STATE" "$CLIENT_READY" "$CLIENT_LOG" "$HELPER_SOCK" "$HELPER_TOKEN" "gateway-e2e-client" "$HELPER_LOG") || exit 1
+CLIENT2_PID=$(start_client "$NS2" "$CLIENT2_STATE" "$CLIENT2_READY" "$CLIENT2_LOG" "$HELPER2_SOCK" "$HELPER2_TOKEN" "gateway-e2e-client-2" "$HELPER2_LOG") || exit 1
 VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY")
+VIP2=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT2_READY")
 ROUTE=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["routes"][0])' "$CLIENT_READY")
+ROUTE2=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["routes"][0])' "$CLIENT2_READY")
+if [ "$VIP" = "$VIP2" ] || [ "$ROUTE" != "$ROUTE2" ]; then
+  echo "unexpected client addressing: vip1=$VIP vip2=$VIP2 route1=$ROUTE route2=$ROUTE2"; exit 1
+fi
+RELAY_CANDIDATES=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("relay_addrs") or []))' "$CLIENT_READY")
+if [ "$RELAY_CANDIDATES" -lt 2 ]; then
+  echo "client joined with only $RELAY_CANDIDATES relay candidate(s)"; cat "$CLIENT_READY"; exit 1
+fi
 TARGET=$(python3 -c 'import ipaddress,sys;print(ipaddress.ip_network(sys.argv[1],strict=False).network_address + int(sys.argv[2]))' "$ROUTE" "$TARGET_OFFSET")
 DENY_TARGET=$(python3 -c 'import ipaddress,sys;print(ipaddress.ip_network(sys.argv[1],strict=False).network_address + 81)' "$ROUTE")
+DNS_VIRTUAL=$(python3 -c 'import ipaddress,sys
+real=ipaddress.ip_address(sys.argv[1]); rp=ipaddress.ip_network(sys.argv[2],strict=False); vp=ipaddress.ip_network(sys.argv[3],strict=False)
+if real not in rp: raise SystemExit("DNS_REAL is outside REAL_PREFIX")
+print(vp.network_address + int(real) - int(rp.network_address))' "$DNS_REAL" "$REAL_PREFIX" "$ROUTE") || exit 1
 ACL_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/overlay-acl"
 ACL_BODY=$(python3 -c 'import json,sys
-vip,target,deny=sys.argv[1],sys.argv[2],sys.argv[3]
+src,target,deny,dns=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
 print(json.dumps({"rules":[
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow","priority":20},
- {"dest_prefix":deny+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"deny","priority":10}
-]}))' "$VIP" "$TARGET" "$DENY_TARGET")
+ {"dest_prefix":target+"/32","src_prefix":src,"protocol":"icmp","action":"allow","priority":20},
+ {"dest_prefix":target+"/32","src_prefix":src,"protocol":"tcp","ports":"443","action":"allow","priority":20},
+ {"dest_prefix":dns+"/32","src_prefix":src,"protocol":"udp","ports":"53","action":"allow","priority":20},
+ {"dest_prefix":deny+"/32","src_prefix":src,"protocol":"icmp","action":"deny","priority":10}
+]}))' "$SRC_PREFIX" "$TARGET" "$DENY_TARGET" "$DNS_VIRTUAL")
 ACL_CODE=$(curl -sS -o "$ACL_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
   -X PUT -d "$ACL_BODY" "$ACL_URL")
@@ -276,38 +424,67 @@ if [ "$ACL_CODE" != "200" ]; then echo "overlay ACL update failed: $ACL_CODE"; c
 
 ACL_APPLIED=0
 for _ in $(seq 1 200); do
-  if grep -q '"acl_allow":2' "$GW_LOG" && grep -q 'gateway policy applied' "$GW_LOG"; then ACL_APPLIED=1; break; fi
+  if grep -q '"acl_allow":3' "$GW_LOG" && grep -q 'gateway policy applied' "$GW_LOG"; then ACL_APPLIED=1; break; fi
   sleep 0.1
 done
 if [ "$ACL_APPLIED" -ne 1 ]; then echo "gateway did not apply ACL"; tail -80 "$GW_LOG"; exit 1; fi
+CLIENTS_OK=0
+for _ in $(seq 1 200); do
+  if grep -q '"clients":2' "$GW_LOG"; then CLIENTS_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$CLIENTS_OK" -ne 1 ]; then echo "gateway did not see both clients"; tail -80 "$GW_LOG"; exit 1; fi
 
 PING_OK=0
-for _ in $(seq 1 40); do
-  if ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" >/tmp/tp-gw-e2e-ping 2>&1; then PING_OK=1; break; fi
+PING2_OK=0
+for _ in $(seq 1 60); do
+  if [ "$PING_OK" -eq 0 ] && ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" >/tmp/tp-gw-e2e-ping 2>&1; then PING_OK=1; fi
+  if [ "$PING2_OK" -eq 0 ] && ip netns exec "$NS2" ping -c 1 -W 2 -I "$VIP2" "$TARGET" >/tmp/tp-gw-e2e-ping2 2>&1; then PING2_OK=1; fi
+  if [ "$PING_OK" -eq 1 ] && [ "$PING2_OK" -eq 1 ]; then break; fi
   sleep 0.25
 done
 if [ "$PING_OK" -ne 1 ]; then
-  echo "overlay ping failed"; cat /tmp/tp-gw-e2e-ping; tail -80 "$GW_LOG"; cat "$CLIENT_LOG"; exit 1
+  echo "overlay ping failed (client 1)"; cat /tmp/tp-gw-e2e-ping; tail -80 "$GW_LOG"; cat "$CLIENT_LOG"; exit 1
+fi
+if [ "$PING2_OK" -ne 1 ]; then
+  echo "overlay ping failed (client 2)"; cat /tmp/tp-gw-e2e-ping2; tail -80 "$GW_LOG"; cat "$CLIENT2_LOG"; exit 1
 fi
 
-CURL_CODE=$(ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
-  -o /dev/null -w '%{http_code}' "https://$TARGET/" 2>/tmp/tp-gw-e2e-curl)
+UDP_OK=0
+for _ in $(seq 1 20); do
+  if udp_dns_client "$NS" "$VIP" "$DNS_VIRTUAL"; then UDP_OK=1; break; fi
+  sleep 0.5
+done
+if [ "$UDP_OK" -ne 1 ]; then
+  echo "overlay UDP DNS query failed (client 1)"; tail -80 "$GW_LOG"; tail -40 "$CLIENT_LOG"; exit 1
+fi
+if ! udp_dns_client "$NS2" "$VIP2" "$DNS_VIRTUAL"; then
+  echo "overlay UDP DNS query failed (client 2)"; tail -80 "$GW_LOG"; tail -40 "$CLIENT2_LOG"; exit 1
+fi
+
+CURL_CODE=$(https_client "$NS" "$VIP")
 if [ "$CURL_CODE" != "200" ]; then
-  echo "overlay HTTPS failed: $CURL_CODE"; cat /tmp/tp-gw-e2e-curl; exit 1
+  echo "overlay HTTPS failed (client 1): $CURL_CODE"; tail -40 "$CLIENT_LOG"; exit 1
+fi
+CURL_CODE2=$(https_client "$NS2" "$VIP2")
+if [ "$CURL_CODE2" != "200" ]; then
+  echo "overlay HTTPS failed (client 2): $CURL_CODE2"; tail -40 "$CLIENT2_LOG"; exit 1
 fi
 
 DEFAULT_TARGET=$(python3 -c 'import ipaddress,sys;print(ipaddress.ip_network(sys.argv[1],strict=False).network_address + 82)' "$ROUTE")
 ip netns exec "$NS" ping -c 1 -W 1 -I "$VIP" "$DENY_TARGET" >/dev/null 2>&1 && { echo "denied target was reachable"; exit 1; }
 ip netns exec "$NS" ping -c 1 -W 1 -I "$VIP" "$DEFAULT_TARGET" >/dev/null 2>&1 && { echo "default-drop target was reachable"; exit 1; }
 sleep 0.3
-DENY_HIT=$(nft list table ip tpgw | awk '/comment "acl-deny-3"/{for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}')
+DENY_HIT=$(nft list table ip tpgw | awk '/comment "acl-deny-[0-9]+"/{for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}')
 DEFAULT_HIT=$(nft list table ip tpgw | awk '/comment "acl-default"/{for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}')
 if [ "${DENY_HIT:-0}" -eq 0 ] || [ "${DEFAULT_HIT:-0}" -eq 0 ]; then
   echo "ACL deny/default counters did not increment: deny=$DENY_HIT default=$DEFAULT_HIT"; nft -a list table ip tpgw; exit 1
 fi
-if ip netns exec "$NS" ip route show | grep -q '^0.0.0.0/0 dev tpovl0'; then
-  echo "client installed a default route through TUN"; exit 1
-fi
+for ns in "$NS" "$NS2"; do
+  if ip netns exec "$ns" ip route show | grep -q '^0.0.0.0/0 dev tpovl0'; then
+    echo "client $ns installed a default route through TUN"; exit 1
+  fi
+done
 
 # Graceful gateway restart: identity/mappings/ACL are retained and the test
 # client reconnects through the relay.
@@ -326,13 +503,11 @@ done
 if [ "$GW_READY" -ne 1 ]; then echo "gateway restart was not ready"; tail -80 "$GW_LOG"; exit 1; fi
 PEER_AFTER=$(curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status" | python3 -c 'import json,sys;print(json.load(sys.stdin)["peer_id"])')
 if [ "$PEER_BEFORE" != "$PEER_AFTER" ]; then echo "gateway PeerID changed across restart"; exit 1; fi
-STREAM_OK=0
-for _ in $(seq 1 300); do
-  if [ "$(grep -c 'overlay data stream ready' "$CLIENT_LOG")" -ge 2 ]; then STREAM_OK=1; break; fi
-  sleep 0.1
-done
-if [ "$STREAM_OK" -ne 1 ]; then echo "client did not reconnect after graceful restart"; tail -40 "$CLIENT_LOG"; exit 1; fi
-ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" >/dev/null 2>&1 || { echo "ping failed after graceful restart"; exit 1; }
+if ! wait_stream_count "$CLIENT_LOG" 2 || ! wait_stream_count "$CLIENT2_LOG" 2; then
+  echo "clients did not reconnect after graceful restart"; tail -40 "$CLIENT_LOG"; tail -40 "$CLIENT2_LOG"; exit 1
+fi
+wait_ping "$NS" "$VIP" || { echo "client 1 ping failed after graceful restart"; exit 1; }
+wait_ping "$NS2" "$VIP2" || { echo "client 2 ping failed after graceful restart"; exit 1; }
 
 # SIGKILL restart: the datapath journal must clean up the stale TUN/nft table
 # before installing the new instance.
@@ -348,23 +523,89 @@ for _ in $(seq 1 300); do
   sleep 0.1
 done
 if [ "$GW_READY" -ne 1 ]; then echo "gateway after SIGKILL was not ready"; tail -80 "$GW_LOG"; exit 1; fi
-STREAM_OK=0
-for _ in $(seq 1 300); do
-  if [ "$(grep -c 'overlay data stream ready' "$CLIENT_LOG")" -ge 3 ]; then STREAM_OK=1; break; fi
+if ! wait_stream_count "$CLIENT_LOG" 3 || ! wait_stream_count "$CLIENT2_LOG" 3; then
+  echo "clients did not reconnect after SIGKILL restart"; tail -40 "$CLIENT_LOG"; tail -40 "$CLIENT2_LOG"; exit 1
+fi
+wait_ping "$NS" "$VIP" || { echo "client 1 ping failed after SIGKILL restart"; exit 1; }
+wait_ping "$NS2" "$VIP2" || { echo "client 2 ping failed after SIGKILL restart"; exit 1; }
+
+# Relay failover: kill the relay currently carrying client 1 and verify both
+# clients move to the surviving relay without a new join.
+ACTIVE_RELAY=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("active_relay") or "")' "$CLIENT_READY")
+if [ -z "$ACTIVE_RELAY" ]; then echo "client 1 has no active relay in ready state"; cat "$CLIENT_READY"; exit 1; fi
+case "$ACTIVE_RELAY" in
+  */udp/$RELAY_PORT/*) KILLED_RELAY_PORT=$RELAY_PORT; SURVIVING_RELAY_PORT=$RELAY2_PORT; RELAY_PID_OLD=$RELAY_PID; RELAY_PID= ;;
+  */udp/$RELAY2_PORT/*) KILLED_RELAY_PORT=$RELAY2_PORT; SURVIVING_RELAY_PORT=$RELAY_PORT; RELAY_PID_OLD=$RELAY2_PID; RELAY2_PID= ;;
+  *) echo "unexpected active relay $ACTIVE_RELAY"; exit 1 ;;
+esac
+STREAMS_BEFORE=$(grep -c 'overlay data stream ready' "$CLIENT_LOG")
+kill -9 "$RELAY_PID_OLD" 2>/dev/null; wait "$RELAY_PID_OLD" 2>/dev/null
+FAILOVER_OK=0
+for _ in $(seq 1 1200); do
+  CURRENT_RELAY=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1])).get("active_relay") or "")' "$CLIENT_READY" 2>/dev/null)
+  case "$CURRENT_RELAY" in *"/udp/$SURVIVING_RELAY_PORT/"*)
+    if [ "$(grep -c 'overlay data stream ready' "$CLIENT_LOG")" -gt "$STREAMS_BEFORE" ] &&
+       ping_client "$NS" "$VIP" && ping_client "$NS2" "$VIP2"; then FAILOVER_OK=1; break; fi ;;
+  esac
   sleep 0.1
 done
-if [ "$STREAM_OK" -ne 1 ]; then echo "client did not reconnect after SIGKILL restart"; tail -40 "$CLIENT_LOG"; exit 1; fi
-ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" >/dev/null 2>&1 || { echo "ping failed after SIGKILL restart"; exit 1; }
+if [ "$FAILOVER_OK" -ne 1 ]; then
+  echo "relay failover failed (killed=$KILLED_RELAY_PORT active=$CURRENT_RELAY)"
+  tail -60 "$CLIENT_LOG"; tail -40 "$CLIENT2_LOG"; tail -40 "$GW_LOG"; exit 1
+fi
+
+# Engine restart: stop the driver gracefully, then unlock again with the saved
+# device key/credential against the same net-helper.
+STREAMS_BEFORE=$(grep -c 'overlay data stream ready' "$CLIENT_LOG")
+kill "$CLIENT_PID" 2>/dev/null
+wait_pid_gone "$CLIENT_PID" || { echo "engine did not stop for restart"; exit 1; }
+CLIENT_PID=
+for _ in $(seq 1 100); do
+  ip netns exec "$NS" ip link show tpovl0 >/dev/null 2>&1 || break
+  sleep 0.1
+done
+CLIENT_PID=$(start_client "$NS" "$CLIENT_STATE" "$CLIENT_READY" "$CLIENT_LOG" "$HELPER_SOCK" "$HELPER_TOKEN" "gateway-e2e-client" "$HELPER_LOG") || exit 1
+VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY")
+ENGINE_RESTART_OK=0
+for _ in $(seq 1 150); do
+  if grep -q 'overlay client unlocked' "$CLIENT_LOG" && ping_client "$NS" "$VIP" "$TARGET"; then ENGINE_RESTART_OK=1; break; fi
+  sleep 0.1
+done
+if [ "$ENGINE_RESTART_OK" -ne 1 ]; then
+  echo "engine restart recovery failed"; tail -80 "$CLIENT_LOG"; tail -40 "$HELPER_LOG"; exit 1
+fi
+
+# Lease expiry: freeze the engine past overlay.lease_ttl, then resume. The
+# heartbeat must re-join and traffic must recover (possibly with a new VIP).
+kill -STOP "$CLIENT_PID"
+sleep 10
+kill -CONT "$CLIENT_PID"
+LEASE_OK=0
+for _ in $(seq 1 400); do
+  if grep -q 'overlay re-joined after lease expiry' "$CLIENT_LOG"; then
+    VIP=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["virtual_ip"])' "$CLIENT_READY" 2>/dev/null)
+    if [ -n "$VIP" ] && ping_client "$NS" "$VIP" "$TARGET"; then LEASE_OK=1; break; fi
+  fi
+  sleep 0.1
+done
+if [ "$LEASE_OK" -ne 1 ]; then
+  echo "lease expiry re-join failed"; tail -80 "$CLIENT_LOG"; tail -40 "$CENTER_LOG"; exit 1
+fi
+if ! grep -q 'overlay client leases expired' "$CENTER_LOG"; then
+  echo "center did not expire the frozen client lease"; tail -40 "$CENTER_LOG"; exit 1
+fi
 
 # Net-helper crash: the engine keeps the overlay session alive, rebuilds its
 # capture when the helper comes back, and traffic resumes. The restarted helper
 # must first recover the stale TUN/journal left by SIGKILL.
-kill -9 "$HELPER_PID"; wait "$HELPER_PID" 2>/dev/null; HELPER_PID=
-start_helper || exit 1
+kill -9 "$HELPER_PID" 2>/dev/null
+wait_pid_gone "$HELPER_PID" || { echo "old net-helper did not exit"; exit 1; }
+HELPER_PID=
+rm -f "$HELPER_SOCK" "$HELPER_CONDUIT"
+HELPER_PID=$(start_helper "$NS" "$HELPER_STATE" "$HELPER_SOCK" "$HELPER_CONDUIT" "$HELPER_TOKEN" "$HELPER_LOG") || exit 1
 RECOVER_OK=0
 for _ in $(seq 1 300); do
-  if grep -q 'local capture recovered' "$CLIENT_LOG" &&
-     ip netns exec "$NS" ping -c 1 -W 2 -I "$VIP" "$TARGET" >/dev/null 2>&1; then RECOVER_OK=1; break; fi
+  if grep -q 'local capture recovered' "$CLIENT_LOG" && ping_client "$NS" "$VIP" "$TARGET"; then RECOVER_OK=1; break; fi
   sleep 0.1
 done
 if [ "$RECOVER_OK" -ne 1 ]; then
@@ -374,34 +615,42 @@ fi
 if ! grep -q 'recovering stale net-helper capture' "$HELPER_LOG"; then
   echo "restarted net-helper did not recover its stale journal"; tail -80 "$HELPER_LOG"; exit 1
 fi
+if ! wait_ping "$NS2" "$VIP2"; then echo "client 2 lost traffic after helper restart"; exit 1; fi
 
-# Graceful engine shutdown must stop the helper and remove the client TUN,
-# routes and journal.
-kill "$CLIENT_PID" 2>/dev/null
+# Graceful engine shutdown must stop both helpers and remove TUN, routes and
+# journals for both clients.
+kill "$CLIENT_PID" "$CLIENT2_PID" 2>/dev/null
 wait "$CLIENT_PID" 2>/dev/null; CLIENT_PID=
-STOP_OK=0
-for _ in $(seq 1 100); do
-  if ! ip netns exec "$NS" ip link show tpovl0 >/dev/null 2>&1; then STOP_OK=1; break; fi
-  sleep 0.1
+wait "$CLIENT2_PID" 2>/dev/null; CLIENT2_PID=
+for spec in "$NS:$HELPER_STATE:$HELPER_LOG" "$NS2:$HELPER2_STATE:$HELPER2_LOG"; do
+  ns=${spec%%:*}; rest=${spec#*:}; state=${rest%%:*}; hlog=${rest#*:}
+  STOP_OK=0
+  for _ in $(seq 1 200); do
+    tun_gone=0; journal_gone=0
+    ip netns exec "$ns" ip link show tpovl0 >/dev/null 2>&1 || tun_gone=1
+    [ -f "$state/capture.json" ] || journal_gone=1
+    if [ "$tun_gone" -eq 1 ] && [ "$journal_gone" -eq 1 ]; then STOP_OK=1; break; fi
+    sleep 0.1
+  done
+  if [ "$STOP_OK" -ne 1 ]; then
+    echo "net-helper did not finish cleanup in $ns (tun_gone=$tun_gone journal_gone=$journal_gone)"
+    tail -40 "$hlog"; exit 1
+  fi
+  if ip netns exec "$ns" ip route show | grep -q ' dev tpovl0'; then
+    echo "net-helper left client routes in $ns"; exit 1
+  fi
 done
-if [ "$STOP_OK" -ne 1 ]; then
-  echo "net-helper left the client TUN after engine shutdown"; tail -40 "$HELPER_LOG"; exit 1
-fi
-if ip netns exec "$NS" ip route show | grep -q ' dev tpovl0'; then
-  echo "net-helper left client routes after engine shutdown"; exit 1
-fi
-if [ -f "$HELPER_STATE/capture.json" ]; then
-  echo "net-helper left its capture journal after engine shutdown"; exit 1
-fi
 
 echo "== gateway status =="; curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status"; echo
 echo "== nft =="; nft list table ip tpgw
 echo "== client routes =="; ip netns exec "$NS" ip route show
 echo "== client log =="; tail -20 "$CLIENT_LOG"
+echo "== client 2 log =="; tail -20 "$CLIENT2_LOG"
 echo "== helper log =="; tail -20 "$HELPER_LOG"
+echo "== helper 2 log =="; tail -20 "$HELPER2_LOG"
 echo "== gateway tail =="; tail -20 "$GW_LOG"
-echo "gateway_e2e_ok vip=$VIP target=$TARGET curl=$CURL_CODE acl_deny_hits=$DENY_HIT acl_default_hits=$DEFAULT_HIT"
+echo "gateway_e2e_ok vip=$VIP vip2=$VIP2 target=$TARGET udp=$UDP_OK curl=$CURL_CODE curl2=$CURL_CODE2 acl_deny_hits=$DENY_HIT acl_default_hits=$DEFAULT_HIT"
 
 cleanup
 trap - EXIT
-rm -f /tmp/tp-gw-e2e-ping /tmp/tp-gw-e2e-curl
+rm -f /tmp/tp-gw-e2e-ping /tmp/tp-gw-e2e-ping2

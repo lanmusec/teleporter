@@ -37,19 +37,23 @@ type savedState struct {
 }
 
 type readyState struct {
-	VirtualIP  string   `json:"virtual_ip"`
-	PeerID     string   `json:"peer_id"`
-	Routes     []string `json:"routes"`
-	Gateway    string   `json:"gateway,omitempty"`
-	RelayAddrs []string `json:"relay_addrs,omitempty"`
-	Networks   []uint64 `json:"networks,omitempty"`
+	VirtualIP   string   `json:"virtual_ip"`
+	PeerID      string   `json:"peer_id"`
+	Routes      []string `json:"routes"`
+	Gateway     string   `json:"gateway,omitempty"`
+	RelayAddrs  []string `json:"relay_addrs,omitempty"`
+	ActiveRelay string   `json:"active_relay,omitempty"`
+	Capture     string   `json:"capture_state,omitempty"`
+	Networks    []uint64 `json:"networks,omitempty"`
 }
 
 type driver struct {
-	mu    sync.Mutex
-	state savedState
-	path  string
-	log   *slog.Logger
+	mu        sync.Mutex
+	state     savedState
+	path      string
+	readyPath string
+	ready     bool
+	log       *slog.Logger
 }
 
 func main() {
@@ -91,7 +95,7 @@ func main() {
 	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
 
-	d := &driver{path: *statePath, log: logger}
+	d := &driver{path: *statePath, readyPath: *readyPath, log: logger}
 	if err := d.load(*center); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logger.Warn("ignoring saved client state", "err", err)
 	}
@@ -192,6 +196,9 @@ func main() {
 		eng.Shutdown()
 		os.Exit(1)
 	}
+	d.mu.Lock()
+	d.ready = true
+	d.mu.Unlock()
 	logger.Info("overlay client ready", "vip", eng.Status().VirtualIP, "relay", eng.Status().ActiveRelay)
 
 	ticker := time.NewTicker(time.Second)
@@ -239,7 +246,7 @@ func waitActive(ctx context.Context, eng *engine.Engine, timeout time.Duration) 
 }
 
 func writeReady(path string, st engine.Status) error {
-	ready := readyState{PeerID: st.PeerID, VirtualIP: st.VirtualIP}
+	ready := readyState{PeerID: st.PeerID, VirtualIP: st.VirtualIP, ActiveRelay: st.ActiveRelay, Capture: st.CaptureState}
 	for _, r := range st.Routes {
 		ready.Routes = append(ready.Routes, r.VirtualPrefix)
 	}
@@ -314,6 +321,20 @@ func (d *driver) keyAndCredential() (libp2pcrypto.PrivKey, *protocol.DeviceCrede
 }
 
 func (d *driver) handleEvent(event string, data any) {
+	if event == "status.changed" {
+		if st, ok := data.(engine.Status); ok {
+			d.mu.Lock()
+			ready := d.ready
+			path := d.readyPath
+			d.mu.Unlock()
+			if ready && st.State == engine.StateOnline && path != "" {
+				if err := writeReady(path, st); err != nil {
+					d.log.Warn("refresh ready state", "err", err)
+				}
+			}
+		}
+		return
+	}
 	if event != "credential.updated" {
 		return
 	}

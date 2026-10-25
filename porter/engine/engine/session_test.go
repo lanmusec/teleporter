@@ -149,17 +149,17 @@ func TestSnapshotCompare(t *testing.T) {
 		return s
 	}
 	a, b := mk(1), mk(2)
-	if !sameTopology(a, b) {
+	if !sameDataTopology(a, b) || !sameCaptureTopology(a, b) {
 		t.Fatal("revision-only change should preserve topology")
 	}
 	if snapshotEqual(a, b) {
 		t.Fatal("revision change should not compare equal")
 	}
 	b.routes[0].Prefix = mustPrefix(t, "10.242.0.0/16")
-	if sameTopology(a, b) {
+	if sameDataTopology(a, b) {
 		t.Fatal("route change should change topology")
 	}
-	if sameTopology(nil, a) {
+	if sameDataTopology(nil, a) {
 		t.Fatal("nil snapshot cannot match")
 	}
 }

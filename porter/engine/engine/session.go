@@ -385,8 +385,9 @@ func (s *session) apply(snap *centerSnapshot) error {
 	if prev != nil && snapshotEqual(prev, snap) {
 		return nil
 	}
-	topologyChanged := !sameTopology(prev, snap)
-	if topologyChanged || oldDP == nil {
+	captureChanged := oldDP == nil || !sameCaptureTopology(prev, snap)
+	dataChanged := !sameDataTopology(prev, snap)
+	if captureChanged {
 		s.stopDataPlane()
 		capture, captureState, err := s.buildCapture(snap)
 		if err != nil {
@@ -403,7 +404,13 @@ func (s *session) apply(snap *centerSnapshot) error {
 		s.renew = snap.renew
 		s.stateMu.Unlock()
 		go s.watchDataPlane(dp)
+		s.log.Info("overlay capture ready", "vip", snap.vip.String(), "routes", len(snap.routes))
 	} else {
+		if dataChanged {
+			s.orderEndpoints(snap)
+			oldDP.Update(snap.routes, snap.endpoints)
+			s.log.Info("overlay data plane updated", "routes", len(snap.routes), "gateways", len(snap.endpoints))
+		}
 		s.stateMu.Lock()
 		s.current = snap
 		s.renew = snap.renew
@@ -573,6 +580,7 @@ func (s *session) heartbeatLoop() {
 			code := overlayCode(err)
 			switch code {
 			case proto.OverlayError_CODE_LEASE_EXPIRED:
+				s.log.Warn("overlay lease expired; re-joining")
 				if rerr := s.rejoin(); rerr != nil {
 					if fatal, state, msg := classifyFatal(rerr); fatal {
 						s.reportFatal(state, msg)
@@ -581,6 +589,7 @@ func (s *session) heartbeatLoop() {
 					s.log.Warn("overlay re-join failed", "err", rerr)
 					failing = true
 				} else {
+					s.log.Info("overlay re-joined after lease expiry")
 					failing = false
 				}
 			case proto.OverlayError_CODE_CREDENTIAL_EXPIRED:
@@ -879,7 +888,19 @@ func (s *session) orderEndpoints(snap *centerSnapshot) {
 	}
 }
 
-func sameTopology(a, b *centerSnapshot) bool {
+func sameCaptureTopology(a, b *centerSnapshot) bool {
+	if a == nil || b == nil || a.vip != b.vip || len(a.routes) != len(b.routes) {
+		return false
+	}
+	for i := range a.routes {
+		if a.routes[i].Prefix != b.routes[i].Prefix {
+			return false
+		}
+	}
+	return true
+}
+
+func sameDataTopology(a, b *centerSnapshot) bool {
 	if a == nil || b == nil || a.vip != b.vip {
 		return false
 	}
@@ -912,7 +933,7 @@ func sameTopology(a, b *centerSnapshot) bool {
 }
 
 func snapshotEqual(a, b *centerSnapshot) bool {
-	return sameTopology(a, b) && a.revision == b.revision && a.renew == b.renew
+	return sameDataTopology(a, b) && a.revision == b.revision && a.renew == b.renew
 }
 
 // verifyCenterCredential verifies the center-signed device credential against
