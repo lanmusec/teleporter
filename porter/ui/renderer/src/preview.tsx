@@ -43,6 +43,10 @@ const state: InitState = {
       { virtual_prefix: '10.241.1.0/24', network_uid: 7, gateway_peer: gateway, relay_addrs: [relayA] },
       { virtual_prefix: '10.242.0.0/16', network_uid: 7, gateway_peer: gateway, relay_addrs: [relayA] },
     ],
+    targets: [
+      { id: 1, name: 'File server', virtual_address: '10.241.1.90', network_uid: 7 },
+      { id: 2, name: 'Build machine', virtual_address: '10.242.0.15', network_uid: 7 },
+    ],
     gateways: [
       {
         peer_id: gateway,

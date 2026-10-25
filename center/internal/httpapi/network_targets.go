@@ -40,6 +40,7 @@ func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTa
 		}
 		var req struct {
 			Targets []struct {
+				Name           string                        `json:"name"`
 				RealPrefix     string                        `json:"real_prefix"`
 				AllowedUserIDs []uint64                      `json:"allowed_user_ids"`
 				Permissions    []overlayapi.TargetPermission `json:"permissions"`
@@ -86,6 +87,7 @@ func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTa
 				enabled = *entry.Enabled
 			}
 			specs = append(specs, overlayapi.TargetSpec{
+				Name:           entry.Name,
 				RealPrefix:     entry.RealPrefix,
 				AllowedUserIDs: append([]uint64(nil), entry.AllowedUserIDs...),
 				Permissions:    append([]overlayapi.TargetPermission(nil), entry.Permissions...),

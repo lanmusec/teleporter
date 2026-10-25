@@ -7,6 +7,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -38,6 +39,7 @@ type State struct {
 type TargetState struct {
 	ID             uint64             `json:"id"`
 	NetworkUID     uint64             `json:"network_uid"`
+	Name           string             `json:"name,omitempty"`
 	RealPrefix     string             `json:"real_prefix"`
 	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
 	Permissions    []TargetPermission `json:"permissions"`
@@ -163,6 +165,7 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 			state.Targets = append(state.Targets, TargetState{
 				ID:             entry.id,
 				NetworkUID:     entry.networkUID,
+				Name:           entry.name,
 				RealPrefix:     netip.PrefixFrom(entry.realAddr, 32).String(),
 				AllowedUserIDs: slices.Clone(entry.allowedUsers),
 				Permissions:    cloneTargetPermissions(entry.permissions),
@@ -415,7 +418,16 @@ func (c *Controller) Restore(data []byte) error {
 		if snapshot.NetworkUID == 0 {
 			return fail(fmt.Errorf("overlay state: target %d has no network_uid", i+1))
 		}
+		// Snapshots written before target names were introduced have no name.
+		// Keep them usable with a stable display name; new API writes require a
+		// non-empty name.
+		rawName := strings.TrimSpace(snapshot.Name)
+		nameForNormalize := rawName
+		if nameForNormalize == "" {
+			nameForNormalize = "target"
+		}
 		normalized, err := normalizeTarget(TargetSpec{
+			Name:           nameForNormalize,
 			RealPrefix:     snapshot.RealPrefix,
 			AllowedUserIDs: snapshot.AllowedUserIDs,
 			Permissions:    snapshot.Permissions,
@@ -452,8 +464,13 @@ func (c *Controller) Restore(data []byte) error {
 			}
 		}
 		seenTargetIDs[id] = struct{}{}
+		name := normalized.name
+		if rawName == "" {
+			name = fmt.Sprintf("Target #%d", id)
+		}
 		targets[snapshot.NetworkUID] = append(targets[snapshot.NetworkUID], &target{
 			id:           id,
+			name:         name,
 			networkUID:   snapshot.NetworkUID,
 			realAddr:     normalized.realAddr,
 			allowedUsers: slices.Clone(normalized.allowedUsers),

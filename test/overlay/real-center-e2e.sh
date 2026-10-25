@@ -446,7 +446,7 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
 TARGETS_BODY=$(python3 -c 'import json,sys
 real,user=sys.argv[1].split("/")[0],int(sys.argv[2])
 print(json.dumps({"targets":[
- {"real_prefix":real+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
+ {"name":"e2e-target","real_prefix":real+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
 ]}))' "$TARGET_REAL" "$ADMIN_USER_ID")
 TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
 TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
@@ -638,7 +638,8 @@ if [ "$RESTART_CHECK" = "1" ]; then
     if [ "$TARGETS_GET_CODE" = "200" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
 targets=d.get("targets",[])
-ok=(len(targets)==1 and targets[0].get("allowed_user_ids")==[int(sys.argv[2])]
+ok=(len(targets)==1 and targets[0].get("name")=="e2e-target"
+    and targets[0].get("allowed_user_ids")==[int(sys.argv[2])]
     and any(p.get("protocol")=="icmp" for p in targets[0].get("permissions",[]))
     and any(p.get("protocol")=="tcp" and p.get("ports")=="443" for p in targets[0].get("permissions",[])))
 sys.exit(0 if ok else 1)' "$TARGETS_AFTER" "$ADMIN_USER_ID" 2>/dev/null; then

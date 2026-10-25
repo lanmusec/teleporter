@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/netip"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -35,6 +36,7 @@ const (
 type centerSnapshot struct {
 	vip       netip.Addr
 	routes    []routeEntry
+	targets   []TargetView
 	endpoints []gatewayEndpoint
 	revision  uint64
 	renew     time.Duration
@@ -66,6 +68,10 @@ func (s *centerSnapshot) routeViews() []RouteView {
 		out = append(out, v)
 	}
 	return out
+}
+
+func (s *centerSnapshot) targetViews() []TargetView {
+	return append([]TargetView(nil), s.targets...)
 }
 
 func (s *centerSnapshot) gatewayViews() []GatewayView {
@@ -223,7 +229,7 @@ func (e *Engine) watchSession(s *session) {
 	e.centerAddr = ""
 	e.captureState = "disabled"
 	e.vip = netip.Addr{}
-	e.routes, e.gateways = nil, nil
+	e.routes, e.targets, e.gateways = nil, nil, nil
 	e.revision = 0
 	e.activeRelay = ""
 	state, msg := s.fatalState, s.fatalMsg
@@ -449,6 +455,7 @@ func (s *session) publish(snap *centerSnapshot) {
 	s.e.mu.Lock()
 	s.e.vip = snap.vip
 	s.e.routes = snap.routeViews()
+	s.e.targets = snap.targetViews()
 	s.e.gateways = snap.gatewayViews()
 	s.e.revision = snap.revision
 	s.e.captureState = captureState
@@ -513,8 +520,8 @@ func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetPolicyRevision(),
-		time.Duration(resp.GetRenewIntervalSec())*time.Second)
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetTargets(),
+		resp.GetPolicyRevision(), time.Duration(resp.GetRenewIntervalSec())*time.Second)
 }
 
 func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSnapshot, error) {
@@ -534,7 +541,8 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetPolicyRevision(), renew)
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetTargets(),
+		resp.GetPolicyRevision(), renew)
 }
 
 func (s *session) sendUpdate(snap *centerSnapshot) bool {
@@ -730,7 +738,7 @@ func overlayMessage(err error) string {
 }
 
 func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*proto.OverlayGatewayEndpoint,
-	revision uint64, renew time.Duration) (*centerSnapshot, error) {
+	targets []*proto.OverlayTarget, revision uint64, renew time.Duration) (*centerSnapshot, error) {
 	vip, err := netip.ParseAddr(vipStr)
 	if err != nil || !vip.Is4() {
 		return nil, fmt.Errorf("engine: center virtual IP %q is not IPv4", vipStr)
@@ -812,7 +820,54 @@ func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*prot
 	sort.Slice(snap.endpoints, func(i, j int) bool {
 		return snap.endpoints[i].ID.String() < snap.endpoints[j].ID.String()
 	})
+	snap.targets = buildTargetViews(targets, snap.routes)
 	return snap, nil
+}
+
+// buildTargetViews keeps only named target metadata that belongs to an
+// authorized route. Targets are display-only, so malformed or unreachable
+// entries are ignored rather than failing the whole overlay session.
+func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetView {
+	out := make([]TargetView, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+	for _, target := range raw {
+		if target == nil || target.GetNetworkUid() == 0 {
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.TrimSpace(target.GetVirtualAddress()))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		reachable := false
+		for _, route := range routes {
+			if route.NetworkUID == target.GetNetworkUid() && route.Prefix.Contains(addr) {
+				reachable = true
+				break
+			}
+		}
+		if !reachable {
+			continue
+		}
+		name := strings.TrimSpace(target.GetName())
+		if name == "" {
+			if target.GetId() == 0 {
+				continue
+			}
+			name = fmt.Sprintf("Target #%d", target.GetId())
+		}
+		key := fmt.Sprintf("%d/%s", target.GetNetworkUid(), addr)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, TargetView{
+			ID:             target.GetId(),
+			Name:           name,
+			VirtualAddress: addr.String(),
+			NetworkUID:     target.GetNetworkUid(),
+		})
+	}
+	return out
 }
 
 func mergeRelays(ep *gatewayEndpoint, relayAddrs []string, candidates []relaysel.Candidate) {
@@ -933,7 +988,19 @@ func sameDataTopology(a, b *centerSnapshot) bool {
 }
 
 func snapshotEqual(a, b *centerSnapshot) bool {
-	return sameDataTopology(a, b) && a.revision == b.revision && a.renew == b.renew
+	return sameDataTopology(a, b) && sameTargets(a, b) && a.revision == b.revision && a.renew == b.renew
+}
+
+func sameTargets(a, b *centerSnapshot) bool {
+	if a == nil || b == nil || len(a.targets) != len(b.targets) {
+		return false
+	}
+	for i := range a.targets {
+		if a.targets[i] != b.targets[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // verifyCenterCredential verifies the center-signed device credential against

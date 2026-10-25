@@ -19,6 +19,14 @@ const status: EngineStatus = {
       relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
     },
   ],
+  targets: [
+    {
+      id: 1,
+      name: 'File server',
+      virtual_address: '10.241.1.90',
+      network_uid: 7,
+    },
+  ],
   gateways: [
     {
       peer_id: '12D3KooWSGpuGgsQfXsgTkRwJ4FJvPzJz5FLpZQw7z6kKk4hM3nA',
@@ -51,14 +59,21 @@ function renderHome(helper: HelperState = { phase: 'ready' }, override: Partial<
 }
 
 describe('HomePage overlay view', () => {
-  it('shows the virtual IP, authorized prefix and relay-only gateway', () => {
+  it('shows the virtual IP, authorized target/prefix and relay-only gateway', () => {
     renderHome()
     expect(screen.getByText('Overlay connected')).toBeTruthy()
     expect(screen.getAllByText('10.240.0.9').length).toBeGreaterThan(0)
+    expect(screen.getByText('File server')).toBeTruthy()
+    expect(screen.getAllByText('10.241.1.90').length).toBeGreaterThan(0)
     expect(screen.getByText('10.241.1.0/24')).toBeTruthy()
     expect(screen.getAllByText('Office').length).toBeGreaterThan(0)
     expect(screen.getByText(/helper · tpovl0/)).toBeTruthy()
     expect(screen.getAllByText(/site-a/).length).toBeGreaterThan(0)
+  })
+
+  it('shows the empty target hint when no target is granted', () => {
+    renderHome({ phase: 'ready' }, { targets: [] })
+    expect(screen.getByText('The center has not granted any access targets yet.')).toBeTruthy()
   })
 
   it('surfaces a missing helper when capture is disabled', () => {

@@ -370,6 +370,10 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 		binding.networks = networks
 		c.bumpRevisionLocked()
 	}
+	if identity.UserID != 0 && binding.userID != identity.UserID {
+		binding.userID = identity.UserID
+		c.bumpRevisionLocked()
+	}
 	binding.lastSeen = c.now()
 	snapshot := c.snapshotLocked(binding)
 	return &protocol.OverlaySyncResponse{
@@ -380,6 +384,7 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 		Dns:             snapshot.Dns,
 		PolicyRevision:  snapshot.PolicyRevision,
 		CenterPublicKey: snapshot.CenterPublicKey,
+		Targets:         snapshot.Targets,
 	}, nil
 }
 
@@ -983,6 +988,7 @@ func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoi
 		}
 	}
 	resp.Acl = c.aclLocked(binding)
+	resp.Targets = c.clientTargetsLocked(binding)
 	return resp
 }
 

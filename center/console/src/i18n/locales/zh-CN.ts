@@ -251,7 +251,7 @@ const zhCN = {
   },
 
   targets: {
-    hint: '每个目标对应一个真实 LAN /32 主机，虚拟 /32 由中心按网关映射自动生成；仅 allowed users 的已加入设备可访问，其他目标默认拒绝。',
+    hint: '每个目标对应一个带名称的真实 LAN /32 主机，虚拟 /32 由中心按网关映射自动生成；仅 allowed users 的已加入设备可访问，其他目标默认拒绝。',
     revision: '当前 revision {{revision}}',
     dirty: '有未保存的目标变更，点击保存后生效。',
     empty: '暂无访问目标；所有 LAN 目标默认拒绝。',
@@ -261,6 +261,11 @@ const zhCN = {
     add: '添加目标',
     apply: '应用目标',
     deleteConfirm: '删除这个访问目标？保存后生效。',
+    name: '名称',
+    nameExtra: '客户端会显示这个名称与中心分配的虚拟地址。',
+    namePlaceholder: '例如：文件服务器',
+    nameRequired: '请填写目标名称',
+    nameTooLong: '名称不能超过 64 个字符',
     realAddress: '真实地址（/32）',
     realAddressExtra: '填写 LAN 主机 IPv4；虚拟地址由中心自动映射。',
     realRequired: '真实地址必填',
@@ -277,6 +282,7 @@ const zhCN = {
     enabledLabel: '启用此目标',
     columns: {
       enabled: '状态',
+      name: '名称',
       real: '真实地址',
       virtual: '虚拟地址',
       users: '允许用户',

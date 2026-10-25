@@ -26,6 +26,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const online = status.state === 'online'
   const networks = status.networks ?? []
   const routes = status.routes ?? []
+  const targets = status.targets ?? []
   const gateways = status.gateways ?? []
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
@@ -146,6 +147,39 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
           <div className="kicker">{t('home.credentialHint')}</div>
         </article>
       </div>
+
+      <section className="panel">
+        <div className="panel-head">
+          <div>
+            <div className="eyebrow">Access targets</div>
+            <h2>{t('home.targetsTitle')}</h2>
+          </div>
+        </div>
+        {targets.length === 0 ? (
+          <div className="empty-state">{t('home.targetsEmpty')}</div>
+        ) : (
+          <div className="gateway-list">
+            {targets.map((target) => (
+              <div
+                className="gateway-row"
+                key={`${target.network_uid}:${target.virtual_address}`}
+              >
+                <div className="gateway-row__id">
+                  <LinkOutlined className="signal-icon" />
+                  <div>
+                    <div>{target.name}</div>
+                    <span className="kicker">{networkName(target.network_uid)}</span>
+                  </div>
+                </div>
+                <div className="gateway-row__egress">
+                  <Tag className="mono">{target.virtual_address}</Tag>
+                </div>
+                <CopyValue value={target.virtual_address} label={t('common.copyAddress')} />
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <section className="panel">
         <div className="panel-head">

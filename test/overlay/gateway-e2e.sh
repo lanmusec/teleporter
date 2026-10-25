@@ -415,8 +415,8 @@ TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
 TARGETS_BODY=$(python3 -c 'import json,sys
 target,dns,user=sys.argv[1],sys.argv[2],int(sys.argv[3])
 print(json.dumps({"targets":[
- {"real_prefix":target+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
- {"real_prefix":dns+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
+ {"name":"e2e-target","real_prefix":target+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
+ {"name":"e2e-dns","real_prefix":dns+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
 ]}))' "$TARGET_REAL" "$DNS_REAL" "$ADMIN_USER_ID")
 TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \

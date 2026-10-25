@@ -67,6 +67,7 @@ export interface OverlayTargetPermission {
 
 export interface OverlayTarget {
   id?: number
+  name: string
   real_prefix: string
   virtual_prefix?: string
   allowed_user_ids: number[]

@@ -250,7 +250,7 @@ const zhTW = {
   },
 
   targets: {
-    hint: '每個目標對應一個真實 LAN /32 主機，虛擬 /32 由中心依閘道映射自動產生；僅 allowed users 的已加入裝置可存取，其他目標預設拒絕。',
+    hint: '每個具名目標對應一個真實 LAN /32 主機，虛擬 /32 由中心依閘道映射自動產生；僅 allowed users 的已加入裝置可存取，其他目標預設拒絕。',
     revision: '目前 revision {{revision}}',
     dirty: '有尚未儲存的目標變更，點擊儲存後生效。',
     empty: '尚無存取目標；所有 LAN 目標預設拒絕。',
@@ -260,6 +260,11 @@ const zhTW = {
     add: '新增目標',
     apply: '套用目標',
     deleteConfirm: '刪除這個存取目標？儲存後生效。',
+    name: '名稱',
+    nameExtra: '用戶端會顯示這個名稱與中心指派的虛擬位址。',
+    namePlaceholder: '例如：檔案伺服器',
+    nameRequired: '請填寫目標名稱',
+    nameTooLong: '名稱不能超過 64 個字元',
     realAddress: '真實位址（/32）',
     realAddressExtra: '填寫 LAN 主機 IPv4；虛擬位址由中心自動映射。',
     realRequired: '真實位址必填',
@@ -276,6 +281,7 @@ const zhTW = {
     enabledLabel: '啟用此目標',
     columns: {
       enabled: '狀態',
+      name: '名稱',
       real: '真實位址',
       virtual: '虛擬位址',
       users: '允許使用者',

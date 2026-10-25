@@ -56,6 +56,8 @@ message OverlayJoinResponse {
   uint64 policy_revision = 6;
   uint32 renew_interval_sec = 7;
   bytes center_public_key = 8;
+  // 当前用户被授权访问的目标主机（仅虚拟地址，不含真实 LAN 地址）。
+  repeated OverlayTarget targets = 9;
 }
 
 message OverlaySyncRequest {
@@ -71,6 +73,7 @@ message OverlaySyncResponse {
   OverlayDnsConfig dns = 5;
   uint64 policy_revision = 6;
   bytes center_public_key = 7;
+  repeated OverlayTarget targets = 8;
 }
 
 message OverlayHeartbeatRequest {
@@ -123,6 +126,15 @@ message OverlayGatewayRegisterResponse {
 message OverlayPrefixMapping {
   string real_prefix = 1;
   string virtual_prefix = 2;
+}
+
+// 管理员命名、当前用户可访问的单主机目标。客户端只看到名称和虚拟地址；
+// 真实 LAN 地址仅由中心与网关保存。
+message OverlayTarget {
+  uint64 id = 1;
+  uint64 network_uid = 2;
+  string name = 3;
+  string virtual_address = 4;
 }
 
 message OverlayGatewaySyncRequest {

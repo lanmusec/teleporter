@@ -7,13 +7,18 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/overlayacl"
 )
 
-const maxNetworkTargets = 1024
+const (
+	maxNetworkTargets = 1024
+	maxTargetNameLen  = 64
+)
 
 // ErrTargetMappingUnavailable means a target cannot be mapped because no
 // gateway real prefix currently covers it.
@@ -29,6 +34,7 @@ type TargetPermission struct {
 // target. Allowed users are expanded to their currently joined devices by the
 // center when generating gateway ACL rules.
 type TargetSpec struct {
+	Name           string             `json:"name"`
 	RealPrefix     string             `json:"real_prefix"`
 	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
 	Permissions    []TargetPermission `json:"permissions"`
@@ -38,6 +44,7 @@ type TargetSpec struct {
 // TargetView is the read model returned to the management API.
 type TargetView struct {
 	ID             uint64             `json:"id"`
+	Name           string             `json:"name"`
 	RealPrefix     string             `json:"real_prefix"`
 	VirtualPrefix  string             `json:"virtual_prefix,omitempty"`
 	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
@@ -47,6 +54,7 @@ type TargetView struct {
 
 type target struct {
 	id           uint64
+	name         string
 	networkUID   uint64
 	realAddr     netip.Addr
 	allowedUsers []uint64
@@ -55,6 +63,7 @@ type target struct {
 }
 
 type normalizedTarget struct {
+	name         string
 	realAddr     netip.Addr
 	allowedUsers []uint64
 	permissions  []TargetPermission
@@ -120,6 +129,7 @@ func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec
 	for _, nt := range normalized {
 		replacement = append(replacement, &target{
 			id:           nextID,
+			name:         nt.name,
 			networkUID:   networkUID,
 			realAddr:     nt.realAddr,
 			allowedUsers: slices.Clone(nt.allowedUsers),
@@ -145,6 +155,10 @@ func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec
 }
 
 func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
+	name, err := normalizeTargetName(spec.Name)
+	if err != nil {
+		return normalizedTarget{}, err
+	}
 	prefix, err := overlayacl.ParseIPv4Prefix(spec.RealPrefix, "real_prefix")
 	if err != nil {
 		return normalizedTarget{}, err
@@ -200,6 +214,7 @@ func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
 		return normalizedTarget{}, errors.New("at least one permission is required")
 	}
 	return normalizedTarget{
+		name:         name,
 		realAddr:     prefix.Addr(),
 		allowedUsers: users,
 		permissions:  permissions,
@@ -207,9 +222,26 @@ func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
 	}, nil
 }
 
+func normalizeTargetName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" {
+		return "", errors.New("name is required")
+	}
+	if utf8.RuneCountInString(name) > maxTargetNameLen {
+		return "", fmt.Errorf("name must be at most %d characters", maxTargetNameLen)
+	}
+	for _, r := range name {
+		if unicode.IsControl(r) {
+			return "", errors.New("name must not contain control characters")
+		}
+	}
+	return name, nil
+}
+
 func targetView(t *target, virtual string) TargetView {
 	return TargetView{
 		ID:             t.id,
+		Name:           t.name,
 		RealPrefix:     netip.PrefixFrom(t.realAddr, 32).String(),
 		VirtualPrefix:  virtual,
 		AllowedUserIDs: slices.Clone(t.allowedUsers),
@@ -224,6 +256,44 @@ func cloneTargetPermissions(in []TargetPermission) []TargetPermission {
 	}
 	out := make([]TargetPermission, len(in))
 	copy(out, in)
+	return out
+}
+
+// clientTargetsLocked returns the enabled targets the binding's user may
+// access. Clients only receive the display name and derived virtual address;
+// the real LAN address and user list stay on the center.
+func (c *Controller) clientTargetsLocked(binding *clientBinding) []*protocol.OverlayTarget {
+	if binding == nil || binding.userID == 0 {
+		return nil
+	}
+	var out []*protocol.OverlayTarget
+	for _, network := range binding.networks {
+		gw := c.gateways[network]
+		if gw == nil {
+			continue
+		}
+		for _, target := range c.targets[network] {
+			if !target.enabled || !slices.Contains(target.allowedUsers, binding.userID) {
+				continue
+			}
+			virtual, ok := c.targetVirtualAddrLocked(network, target.realAddr)
+			if !ok {
+				continue
+			}
+			out = append(out, &protocol.OverlayTarget{
+				Id:             target.id,
+				NetworkUid:     network,
+				Name:           target.name,
+				VirtualAddress: virtual.String(),
+			})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].GetNetworkUid() != out[j].GetNetworkUid() {
+			return out[i].GetNetworkUid() < out[j].GetNetworkUid()
+		}
+		return out[i].GetId() < out[j].GetId()
+	})
 	return out
 }
 

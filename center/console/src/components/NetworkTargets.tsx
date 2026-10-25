@@ -33,6 +33,7 @@ interface PermissionFields {
 }
 
 interface TargetFields {
+  name: string
   real_ip: string
   allowed_user_ids: number[]
   permissions: PermissionFields[]
@@ -125,6 +126,7 @@ export default function NetworkTargets({ network, writable }: Props) {
     setEditIndex(null)
     form.resetFields()
     form.setFieldsValue({
+      name: '',
       real_ip: '',
       allowed_user_ids: [],
       permissions: [{ protocol: 'any', ports: 'any' }],
@@ -137,6 +139,7 @@ export default function NetworkTargets({ network, writable }: Props) {
     const target = targets[index]
     setEditIndex(index)
     form.setFieldsValue({
+      name: target.name ?? '',
       real_ip: target.real_prefix.replace(/\/32$/, ''),
       allowed_user_ids: [...target.allowed_user_ids],
       permissions:
@@ -153,6 +156,11 @@ export default function NetworkTargets({ network, writable }: Props) {
 
   const applyTarget = async () => {
     const value = await form.validateFields()
+    const name = (value.name ?? '').trim()
+    if (!name) {
+      message.error(t('targets.nameRequired'))
+      return
+    }
     const realPrefix = normalizeHostInput(value.real_ip)
     if (!realPrefix) {
       message.error(t('targets.invalidIp'))
@@ -174,6 +182,7 @@ export default function NetworkTargets({ network, writable }: Props) {
     })
     const next: OverlayTarget = {
       id: editIndex === null ? undefined : targets[editIndex]?.id,
+      name,
       real_prefix: realPrefix,
       allowed_user_ids: [...value.allowed_user_ids].sort((a, b) => a - b),
       permissions,
@@ -201,6 +210,7 @@ export default function NetworkTargets({ network, writable }: Props) {
         method: 'PUT',
         body: JSON.stringify({
           targets: targets.map((target) => ({
+            name: target.name,
             real_prefix: target.real_prefix,
             allowed_user_ids: target.allowed_user_ids,
             permissions: target.permissions,
@@ -244,7 +254,7 @@ export default function NetworkTargets({ network, writable }: Props) {
         />
       )}
       <Table<OverlayTarget>
-        scroll={{ x: 980 }}
+        scroll={{ x: 1160 }}
         rowKey={(target, index) => (target.id ? String(target.id) : `new-${index}`)}
         size="small"
         pagination={false}
@@ -261,6 +271,14 @@ export default function NetworkTargets({ network, writable }: Props) {
               ) : (
                 <Tag>{t('targets.disabled')}</Tag>
               ),
+          },
+          {
+            title: t('targets.columns.name'),
+            dataIndex: 'name',
+            width: 180,
+            ellipsis: true,
+            render: (value?: string) =>
+              value ? <span>{value}</span> : <span className="kicker">—</span>,
           },
           {
             title: t('targets.columns.real'),
@@ -345,6 +363,17 @@ export default function NetworkTargets({ network, writable }: Props) {
         cancelText={t('common.cancel')}
       >
         <Form form={form} layout="vertical" requiredMark={false}>
+          <Form.Item
+            label={t('targets.name')}
+            name="name"
+            extra={t('targets.nameExtra')}
+            rules={[
+              { required: true, whitespace: true, message: t('targets.nameRequired') },
+              { max: 64, message: t('targets.nameTooLong') },
+            ]}
+          >
+            <Input placeholder={t('targets.namePlaceholder')} maxLength={64} />
+          </Form.Item>
           <Form.Item
             label={t('targets.realAddress')}
             name="real_ip"

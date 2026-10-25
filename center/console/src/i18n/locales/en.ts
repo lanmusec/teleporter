@@ -265,7 +265,7 @@ const en = {
   },
 
   targets: {
-    hint: 'Each target is one real LAN /32 host; the virtual /32 is derived from the gateway mapping. Only joined devices of allowed users can reach it; all other targets are denied.',
+    hint: 'Each named target is one real LAN /32 host; the virtual /32 is derived from the gateway mapping. Only joined devices of allowed users can reach it; all other targets are denied.',
     revision: 'Current revision {{revision}}',
     dirty: 'You have unsaved target changes. Save to apply them.',
     empty: 'No access targets yet; every LAN target is denied by default.',
@@ -275,6 +275,11 @@ const en = {
     add: 'Add target',
     apply: 'Apply target',
     deleteConfirm: 'Delete this access target? It takes effect after saving.',
+    name: 'Name',
+    nameExtra: 'The client shows this name together with the virtual address assigned by the center.',
+    namePlaceholder: 'e.g. File server',
+    nameRequired: 'Enter a target name',
+    nameTooLong: 'The name must be at most 64 characters',
     realAddress: 'Real address (/32)',
     realAddressExtra: 'Enter a single LAN IPv4 host; the center derives the virtual address.',
     realRequired: 'Real address is required',
@@ -291,6 +296,7 @@ const en = {
     enabledLabel: 'Enable this target',
     columns: {
       enabled: 'Status',
+      name: 'Name',
       real: 'Real address',
       virtual: 'Virtual address',
       users: 'Allowed users',

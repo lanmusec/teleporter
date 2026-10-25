@@ -25,6 +25,13 @@ export interface RouteView {
   relay_addrs?: string[]
 }
 
+export interface TargetView {
+  id?: number
+  name: string
+  virtual_address: string
+  network_uid: number
+}
+
 export interface GatewayView {
   peer_id: string
   network_uid: number
@@ -43,6 +50,7 @@ export interface EngineStatus {
   virtual_ip?: string
   networks?: NetworkView[]
   routes?: RouteView[]
+  targets?: TargetView[]
   gateways?: GatewayView[]
   policy_revision?: number
   active_relay?: string

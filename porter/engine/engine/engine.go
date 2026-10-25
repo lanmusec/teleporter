@@ -85,6 +85,15 @@ type RouteView struct {
 	RelayAddrs    []string `json:"relay_addrs,omitempty"`
 }
 
+// TargetView is an administrator-named access target visible to this device.
+// The center never sends the real LAN address to clients.
+type TargetView struct {
+	ID             uint64 `json:"id,omitempty"`
+	Name           string `json:"name"`
+	VirtualAddress string `json:"virtual_address"`
+	NetworkUID     uint64 `json:"network_uid"`
+}
+
 type GatewayView struct {
 	PeerID      string   `json:"peer_id"`
 	NetworkUID  uint64   `json:"network_uid"`
@@ -103,6 +112,7 @@ type Status struct {
 	VirtualIP           string        `json:"virtual_ip,omitempty"`
 	Networks            []NetworkView `json:"networks,omitempty"`
 	Routes              []RouteView   `json:"routes,omitempty"`
+	Targets             []TargetView  `json:"targets,omitempty"`
 	Gateways            []GatewayView `json:"gateways,omitempty"`
 	PolicyRevision      uint64        `json:"policy_revision,omitempty"`
 	ActiveRelay         string        `json:"active_relay,omitempty"`
@@ -150,6 +160,7 @@ type Engine struct {
 	nets           []*proto.NetworkInfo
 	vip            netip.Addr
 	routes         []RouteView
+	targets        []TargetView
 	gateways       []GatewayView
 	revision       uint64
 	activeRelay    string
@@ -247,6 +258,7 @@ func (e *Engine) Status() Status {
 		TrafficDown:    e.trafficDown.Load(),
 		Networks:       append([]NetworkView(nil), networkViews(e.nets)...),
 		Routes:         append([]RouteView(nil), e.routes...),
+		Targets:        append([]TargetView(nil), e.targets...),
 		Gateways:       append([]GatewayView(nil), e.gateways...),
 	}
 	if e.vip == (netip.Addr{}) {
@@ -495,7 +507,7 @@ func (e *Engine) teardown(keepIdentity bool, finalState string) {
 	e.tr, e.center, e.overlay, e.gater = nil, nil, nil, nil
 	e.centerAddr = ""
 	e.vip = netip.Addr{}
-	e.routes, e.gateways = nil, nil
+	e.routes, e.targets, e.gateways = nil, nil, nil
 	e.revision, e.policyRevision = 0, 0
 	e.activeRelay = ""
 	e.captureState = "disabled"

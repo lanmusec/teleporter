@@ -53,7 +53,7 @@ func TestBuildSnapshot(t *testing.T) {
 	ep := testEndpoint(t, ra, rb)
 	snap, err := buildSnapshot("10.240.0.9",
 		[]*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
-		[]*proto.OverlayGatewayEndpoint{ep}, 42, 30*time.Second)
+		[]*proto.OverlayGatewayEndpoint{ep}, nil, 42, 30*time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,13 +79,47 @@ func TestBuildSnapshot(t *testing.T) {
 	}
 }
 
+func TestBuildSnapshotTargets(t *testing.T) {
+	ra := relayAddr("203.0.113.7", testRelayA)
+	ep := testEndpoint(t, ra)
+	targets := []*proto.OverlayTarget{
+		{Id: 3, NetworkUid: 7, Name: "  NAS  ", VirtualAddress: "10.241.1.90"},
+		{Id: 4, NetworkUid: 7, Name: "", VirtualAddress: "10.241.1.91"},
+		{Id: 5, NetworkUid: 7, Name: "duplicate", VirtualAddress: "10.241.1.90"},
+		{Id: 6, NetworkUid: 7, Name: "outside", VirtualAddress: "10.242.0.10"},
+		{Id: 7, NetworkUid: 8, Name: "other network", VirtualAddress: "10.241.1.92"},
+		{Id: 8, NetworkUid: 7, Name: "bad address", VirtualAddress: "not-an-ip"},
+		{Id: 9, NetworkUid: 7, Name: "v6", VirtualAddress: "fd00::1"},
+	}
+	snap, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
+		[]*proto.OverlayGatewayEndpoint{ep}, targets, 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []TargetView{
+		{ID: 3, Name: "NAS", VirtualAddress: "10.241.1.90", NetworkUID: 7},
+		{ID: 4, Name: "Target #4", VirtualAddress: "10.241.1.91", NetworkUID: 7},
+	}
+	if len(snap.targets) != len(want) {
+		t.Fatalf("targets = %+v, want %+v", snap.targets, want)
+	}
+	for i := range want {
+		if snap.targets[i] != want[i] {
+			t.Fatalf("targets[%d] = %+v, want %+v", i, snap.targets[i], want[i])
+		}
+	}
+	if views := snap.targetViews(); len(views) != len(want) || views[0] != want[0] {
+		t.Fatalf("target views = %+v", views)
+	}
+}
+
 func TestBuildSnapshotFallsBackToGatewayRelays(t *testing.T) {
 	ra := relayAddr("203.0.113.7", testRelayA)
 	cand := testEndpoint(t)
 	cand.RelayAddrs = nil
 	full := testEndpoint(t, ra)
 	snap, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", cand)},
-		[]*proto.OverlayGatewayEndpoint{full}, 1, 0)
+		[]*proto.OverlayGatewayEndpoint{full}, nil, 1, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -129,7 +163,7 @@ func TestBuildSnapshotRejects(t *testing.T) {
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := buildSnapshot(tt.vip, tt.rts, tt.gws, 0, time.Second)
+			_, err := buildSnapshot(tt.vip, tt.rts, tt.gws, nil, 0, time.Second)
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("buildSnapshot = %v, want %q", err, tt.want)
 			}
@@ -142,7 +176,7 @@ func TestSnapshotCompare(t *testing.T) {
 	ep := testEndpoint(t, ra)
 	mk := func(rev uint64) *centerSnapshot {
 		s, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
-			[]*proto.OverlayGatewayEndpoint{ep}, rev, 30*time.Second)
+			[]*proto.OverlayGatewayEndpoint{ep}, nil, rev, 30*time.Second)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -154,6 +188,11 @@ func TestSnapshotCompare(t *testing.T) {
 	}
 	if snapshotEqual(a, b) {
 		t.Fatal("revision change should not compare equal")
+	}
+	c := mk(1)
+	c.targets = []TargetView{{ID: 1, Name: "NAS", VirtualAddress: "10.241.1.90", NetworkUID: 7}}
+	if snapshotEqual(a, c) {
+		t.Fatal("target change should not compare equal")
 	}
 	b.routes[0].Prefix = mustPrefix(t, "10.242.0.0/16")
 	if sameDataTopology(a, b) {
@@ -210,7 +249,7 @@ func TestRelayCandidateBuilder(t *testing.T) {
 	ra := relayAddr("203.0.113.7", testRelayA)
 	ep := testEndpoint(t, ra)
 	snap, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
-		[]*proto.OverlayGatewayEndpoint{ep}, 0, time.Second)
+		[]*proto.OverlayGatewayEndpoint{ep}, nil, 0, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -57,10 +57,12 @@ sudo deploy/up.sh
 ### Overlay 访问目标
 
 控制台网络详情使用 `GET/PUT /v1/networks/{network}/targets`：
-每条 target 是一个真实 LAN `/32` 主机，中心按网关映射自动推导唯一虚拟 `/32`，
-并配置 allowed users 以及多组 protocol/ports。只有允许用户的已加入设备能访问，
-其他目标默认拒绝。中心在 gateway sync 时把用户展开为当前设备并生成虚拟目的 ACL。
-原按网络手工编辑 Overlay ACL 的 API/UI 已移除；底层 ACL 编译器和默认拒绝不变。
+每条 target 带一个必填名称，对应一个真实 LAN `/32` 主机；中心按网关映射自动推导
+唯一虚拟 `/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户的
+已加入设备能访问，其他目标默认拒绝。中心在 gateway sync 时把用户展开为当前设备
+并生成虚拟目的 ACL；同时把允许用户可访问目标的名称与虚拟地址下发到客户端首页。
+客户端不会收到真实 LAN 地址。原按网络手工编辑 Overlay ACL 的 API/UI 已移除；
+底层 ACL 编译器和默认拒绝不变。
 
 ### 网关与客户端
 

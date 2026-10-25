@@ -94,6 +94,7 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	url := srv.URL + "/v1/networks/target-net/targets"
 
 	body := fmt.Sprintf(`{"targets":[{
+		"name":"file-server",
 		"real_prefix":"192.168.31.90/32",
 		"allowed_user_ids":[%d],
 		"permissions":[{"protocol":"tcp","ports":"443"},{"protocol":"icmp"}],
@@ -109,7 +110,7 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	}
 	view := targets[0].(map[string]any)
 	virtual := view["virtual_prefix"].(string)
-	if virtual != expectedVirtual || view["id"].(float64) == 0 {
+	if virtual != expectedVirtual || view["id"].(float64) == 0 || view["name"] != "file-server" {
 		t.Fatalf("saved target view = %v, want virtual %s", view, expectedVirtual)
 	}
 	revision := resp["revision"].(float64)
@@ -153,7 +154,7 @@ func TestOverlayTargetRoutes(t *testing.T) {
 
 	before := controller.Revision()
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"real_prefix":"192.168.31.90/32","allowed_user_ids":[999],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[999],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_user" {
 		t.Fatalf("invalid user target = %d %v", code, resp)
 	}
@@ -161,7 +162,12 @@ func TestOverlayTargetRoutes(t *testing.T) {
 		t.Fatal("invalid target bumped revision")
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"real_prefix":"192.168.31.0/24","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+		`{"targets":[{"real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+	if code != http.StatusBadRequest || resp["error"] != "invalid_target" {
+		t.Fatalf("target without name = %d %v", code, resp)
+	}
+	code, resp = doJSON(t, admin, http.MethodPut, url,
+		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.0/24","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_target" {
 		t.Fatalf("cidr target = %d %v", code, resp)
 	}
