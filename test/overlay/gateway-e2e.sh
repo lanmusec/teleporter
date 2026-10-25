@@ -98,7 +98,7 @@ HELPER2_STATE=$TMP/helper2-state
 HELPER2_TOKEN=$TMP/helper2.token
 COOKIE=$TMP/cookies.txt
 TOKEN_JSON=$TMP/token.json
-ACL_JSON=$TMP/acl.json
+TARGETS_JSON=$TMP/targets.json
 HEALTH=$TMP/health.json
 OLD_FORWARD=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)
 CENTER_PID=
@@ -293,6 +293,9 @@ TOKEN_CODE=$(curl -sS -o "$TOKEN_JSON" -w '%{http_code}' -b "$COOKIE" \
   -d "{\"network\":\"$NETWORK_ID\",\"ttl_sec\":300,\"uses\":2}" "$ADMIN_BASE/v1/tokens")
 if [ "$TOKEN_CODE" != "200" ]; then echo "token create failed: $TOKEN_CODE"; cat "$TOKEN_JSON"; exit 1; fi
 ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$TOKEN_JSON")
+NETWORK_DETAIL=$(curl -sS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID")
+ADMIN_USER_ID=$(printf '%s' "$NETWORK_DETAIL" | python3 -c 'import json,sys;print(json.load(sys.stdin)["network"]["owner_user_id"])')
+if [ -z "$ADMIN_USER_ID" ]; then echo "admin user id missing"; exit 1; fi
 
 cat > "$RELAY_CONFIG" <<EOF
 trelay:
@@ -408,26 +411,24 @@ DNS_VIRTUAL=$(python3 -c 'import ipaddress,sys
 real=ipaddress.ip_address(sys.argv[1]); rp=ipaddress.ip_network(sys.argv[2],strict=False); vp=ipaddress.ip_network(sys.argv[3],strict=False)
 if real not in rp: raise SystemExit("DNS_REAL is outside REAL_PREFIX")
 print(vp.network_address + int(real) - int(rp.network_address))' "$DNS_REAL" "$REAL_PREFIX" "$ROUTE") || exit 1
-ACL_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/overlay-acl"
-ACL_BODY=$(python3 -c 'import json,sys
-src,target,deny,dns=sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
-print(json.dumps({"rules":[
- {"dest_prefix":target+"/32","src_prefix":src,"protocol":"icmp","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":src,"protocol":"tcp","ports":"443","action":"allow","priority":20},
- {"dest_prefix":dns+"/32","src_prefix":src,"protocol":"udp","ports":"53","action":"allow","priority":20},
- {"dest_prefix":deny+"/32","src_prefix":src,"protocol":"icmp","action":"deny","priority":10}
-]}))' "$SRC_PREFIX" "$TARGET" "$DENY_TARGET" "$DNS_VIRTUAL")
-ACL_CODE=$(curl -sS -o "$ACL_JSON" -w '%{http_code}' -b "$COOKIE" \
+TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
+TARGETS_BODY=$(python3 -c 'import json,sys
+target,dns,user=sys.argv[1],sys.argv[2],int(sys.argv[3])
+print(json.dumps({"targets":[
+ {"real_prefix":target+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
+ {"real_prefix":dns+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
+]}))' "$TARGET_REAL" "$DNS_REAL" "$ADMIN_USER_ID")
+TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$ACL_BODY" "$ACL_URL")
-if [ "$ACL_CODE" != "200" ]; then echo "overlay ACL update failed: $ACL_CODE"; cat "$ACL_JSON"; exit 1; fi
+  -X PUT -d "$TARGETS_BODY" "$TARGETS_URL")
+if [ "$TARGETS_CODE" != "200" ]; then echo "overlay targets update failed: $TARGETS_CODE"; cat "$TARGETS_JSON"; exit 1; fi
 
-ACL_APPLIED=0
+TARGETS_APPLIED=0
 for _ in $(seq 1 200); do
-  if grep -q '"acl_allow":3' "$GW_LOG" && grep -q 'gateway policy applied' "$GW_LOG"; then ACL_APPLIED=1; break; fi
+  if grep -q '"acl_allow":3' "$GW_LOG" && grep -q 'datapath policy applied' "$GW_LOG"; then TARGETS_APPLIED=1; break; fi
   sleep 0.1
 done
-if [ "$ACL_APPLIED" -ne 1 ]; then echo "gateway did not apply ACL"; tail -80 "$GW_LOG"; exit 1; fi
+if [ "$TARGETS_APPLIED" -ne 1 ]; then echo "gateway did not apply target ACL"; tail -80 "$GW_LOG"; exit 1; fi
 CLIENTS_OK=0
 for _ in $(seq 1 200); do
   if grep -q '"clients":2' "$GW_LOG"; then CLIENTS_OK=1; break; fi
@@ -475,10 +476,9 @@ DEFAULT_TARGET=$(python3 -c 'import ipaddress,sys;print(ipaddress.ip_network(sys
 ip netns exec "$NS" ping -c 1 -W 1 -I "$VIP" "$DENY_TARGET" >/dev/null 2>&1 && { echo "denied target was reachable"; exit 1; }
 ip netns exec "$NS" ping -c 1 -W 1 -I "$VIP" "$DEFAULT_TARGET" >/dev/null 2>&1 && { echo "default-drop target was reachable"; exit 1; }
 sleep 0.3
-DENY_HIT=$(nft list table ip tpgw | awk '/comment "acl-deny-[0-9]+"/{for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}')
 DEFAULT_HIT=$(nft list table ip tpgw | awk '/comment "acl-default"/{for(i=1;i<=NF;i++) if($i=="packets") print $(i+1)}')
-if [ "${DENY_HIT:-0}" -eq 0 ] || [ "${DEFAULT_HIT:-0}" -eq 0 ]; then
-  echo "ACL deny/default counters did not increment: deny=$DENY_HIT default=$DEFAULT_HIT"; nft -a list table ip tpgw; exit 1
+if [ "${DEFAULT_HIT:-0}" -eq 0 ]; then
+  echo "target default-drop counter did not increment: default=$DEFAULT_HIT"; nft -a list table ip tpgw; exit 1
 fi
 for ns in "$NS" "$NS2"; do
   if ip netns exec "$ns" ip route show | grep -q '^0.0.0.0/0 dev tpovl0'; then
@@ -486,7 +486,7 @@ for ns in "$NS" "$NS2"; do
   fi
 done
 
-# Graceful gateway restart: identity/mappings/ACL are retained and the test
+# Graceful gateway restart: identity/mappings/target ACL are retained and the test
 # client reconnects through the relay.
 PEER_BEFORE=$(curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status" | python3 -c 'import json,sys;print(json.load(sys.stdin)["peer_id"])')
 kill "$GW_PID"; wait "$GW_PID" 2>/dev/null; GW_PID=
@@ -649,7 +649,7 @@ echo "== client 2 log =="; tail -20 "$CLIENT2_LOG"
 echo "== helper log =="; tail -20 "$HELPER_LOG"
 echo "== helper 2 log =="; tail -20 "$HELPER2_LOG"
 echo "== gateway tail =="; tail -20 "$GW_LOG"
-echo "gateway_e2e_ok vip=$VIP vip2=$VIP2 target=$TARGET udp=$UDP_OK curl=$CURL_CODE curl2=$CURL_CODE2 acl_deny_hits=$DENY_HIT acl_default_hits=$DEFAULT_HIT"
+echo "gateway_e2e_ok vip=$VIP vip2=$VIP2 target=$TARGET udp=$UDP_OK curl=$CURL_CODE curl2=$CURL_CODE2 target_default_hits=$DEFAULT_HIT"
 
 cleanup
 trap - EXIT

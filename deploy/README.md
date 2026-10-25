@@ -49,16 +49,18 @@ sudo deploy/up.sh
 ## 账号、网络与设备
 
 - 全局角色：`admin`（系统管理员）、`user`（可创建网络并成为 owner）。
-- 网络 owner 管理成员、令牌、节点/overlay ACL 和网络删除；只读成员仅可查看。
+- 网络 owner 管理成员、令牌、节点/访问目标（target）和网络删除；只读成员仅可查看。
 - 至少保留一个启用管理员；禁止禁用/降级最后一个管理员。
 - 全局审计在控制台“审计”页查看/导出，仅系统管理员可见。
 - 设备页（仅管理员）管理 PC 设备绑定/吊销；吊销会释放 overlay 绑定。
 
-### Overlay ACL
+### Overlay 访问目标
 
-控制台网络详情的 ACL 页使用 `GET/PUT /v1/networks/{network}/overlay-acl`：
-规则包含设备/源/目的/协议/端口、allow/deny、优先级和时间窗；默认拒绝。
-旧代理 ACL（目标 CIDR + tcp/udp + 端口）不会自动转换。
+控制台网络详情使用 `GET/PUT /v1/networks/{network}/targets`：
+每条 target 是一个真实 LAN `/32` 主机，中心按网关映射自动推导唯一虚拟 `/32`，
+并配置 allowed users 以及多组 protocol/ports。只有允许用户的已加入设备能访问，
+其他目标默认拒绝。中心在 gateway sync 时把用户展开为当前设备并生成虚拟目的 ACL。
+原按网络手工编辑 Overlay ACL 的 API/UI 已移除；底层 ACL 编译器和默认拒绝不变。
 
 ### 网关与客户端
 

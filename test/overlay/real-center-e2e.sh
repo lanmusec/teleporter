@@ -103,12 +103,8 @@ COOKIE=$TMP/cookies.txt
 LOGIN=$TMP/login.json
 NETWORK_JSON=$TMP/network.json
 TOKEN_JSON=$TMP/token.json
-ACL_JSON=$TMP/overlay-acl.json
-WINDOW_JSON=$TMP/overlay-acl-window.json
-WINDOW_RESTORE_JSON=$TMP/overlay-acl-window-restore.json
-WINDOW_DENY=$TMP/window-deny.txt
-WINDOW_ALLOW=$TMP/window-allow.txt
-ACL_AFTER=$TMP/overlay-acl-after.json
+TARGETS_JSON=$TMP/overlay-targets.json
+TARGETS_AFTER=$TMP/overlay-targets-after.json
 REVOKE_JSON=$TMP/revoke.json
 GW_STATE=$TMP/gateway.json
 GW_BINDINGS=$TMP/gateway-bindings.json
@@ -161,13 +157,6 @@ RELAY_READD_PING_RC=1
 GW_READY_EPOCH=0
 GW_PEER=
 NODE_KEEPALIVE=0
-WINDOW_PUT_CODE=0
-WINDOW_ACTIVATED=0
-WINDOW_DENY_RC=0
-WINDOW_EXPIRED=0
-WINDOW_ALLOW_RC=1
-WINDOW_RESTORE_CODE=0
-WINDOW_RESTORED=0
 
 cleanup() {
   set +e
@@ -195,8 +184,7 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
-  "$NETWORK_JSON" "$TOKEN_JSON" "$ACL_JSON" "$ACL_AFTER" "$REVOKE_JSON" \
-  "$WINDOW_JSON" "$WINDOW_RESTORE_JSON" "$WINDOW_DENY" "$WINDOW_ALLOW" "$RELAYS_JSON" "$NODES_JSON" \
+  "$NETWORK_JSON" "$TOKEN_JSON" "$TARGETS_JSON" "$TARGETS_AFTER" "$REVOKE_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
   "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
@@ -273,6 +261,9 @@ if [ "$TOKEN_CODE" != "200" ]; then
 fi
 ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$TOKEN_JSON")
 echo "tcenter ready peer=$PEER_ID network=$NETWORK_ID"
+NETWORK_DETAIL=$(curl -sS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID")
+ADMIN_USER_ID=$(printf '%s' "$NETWORK_DETAIL" | python3 -c 'import json,sys;print(json.load(sys.stdin)["network"]["owner_user_id"])')
+if [ -z "$ADMIN_USER_ID" ]; then echo "admin user id missing"; exit 1; fi
 
 ip netns add "$NS" || { echo "ip netns add failed"; exit 1; }
 ip link add "$HOST_VETH" type veth peer name "$CLIENT_VETH" || { echo "veth add failed"; exit 1; }
@@ -449,33 +440,32 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
   echo "gateway did not sync client binding $VIP" >&2; cat "$GLOG" >&2; exit 1
 }
 
-# Management overlay ACL: allow TCP/443 + ICMP from this VIP, deny TCP/22.
-# The gateway must replace its default any/any target allow on the next sync.
-ACL_BODY=$(python3 -c 'import json,sys
-vip,target=sys.argv[1],sys.argv[2]
-print(json.dumps({"rules":[
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny","priority":10}
-]}))' "$VIP" "$TARGET")
-ACL_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/overlay-acl"
-ACL_CODE=$(curl -sS -o "$ACL_JSON" -w '%{http_code}' -b "$COOKIE" \
+# Center access target: one real /32 host with a derived virtual /32.
+# Only the admin user's joined devices may use ICMP and TCP/443. TCP/22 and
+# every other unmapped target stay default-denied.
+TARGETS_BODY=$(python3 -c 'import json,sys
+real,user=sys.argv[1].split("/")[0],int(sys.argv[2])
+print(json.dumps({"targets":[
+ {"real_prefix":real+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
+]}))' "$TARGET_REAL" "$ADMIN_USER_ID")
+TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
+TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$ACL_BODY" "$ACL_URL")
-ACL_RULES=$(python3 -c 'import json,sys
+  -X PUT -d "$TARGETS_BODY" "$TARGETS_URL")
+TARGETS_COUNT=$(python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-print(len(d.get("rules",[])))' "$ACL_JSON" 2>/dev/null)
-ACL_REVISION=$(python3 -c 'import json,sys
+print(len(d.get("targets",[])))' "$TARGETS_JSON" 2>/dev/null)
+TARGETS_REVISION=$(python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-print(d.get("revision",0))' "$ACL_JSON" 2>/dev/null)
-ACL_APPLIED=0
+print(d.get("revision",0))' "$TARGETS_JSON" 2>/dev/null)
+TARGETS_APPLIED=0
 for _ in $(seq 1 100); do
-  if grep -q 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG"; then ACL_APPLIED=1; break; fi
+  if grep -q 'gateway ACL: 2 allow rules, 0 deny rules' "$GLOG"; then TARGETS_APPLIED=1; break; fi
   sleep 0.1
 done
-if [ "$ACL_CODE" != "200" ] || [ "$ACL_RULES" != "3" ] || [ "$ACL_APPLIED" -ne 1 ]; then
-  echo "overlay ACL setup failed: code=$ACL_CODE rules=$ACL_RULES applied=$ACL_APPLIED"
-  cat "$ACL_JSON"; tail -30 "$GLOG"; exit 1
+if [ "$TARGETS_CODE" != "200" ] || [ "$TARGETS_COUNT" != "1" ] || [ "$TARGETS_APPLIED" -ne 1 ]; then
+  echo "overlay targets setup failed: code=$TARGETS_CODE count=$TARGETS_COUNT applied=$TARGETS_APPLIED"
+  cat "$TARGETS_JSON"; tail -30 "$GLOG"; exit 1
 fi
 
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
@@ -499,8 +489,8 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
-# ACL L4 dimensions via the management API: TCP/22 deny counter and TCP/4443
-# default drop counter (neither port is allowed by the rules above).
+# Target L4 dimensions: TCP/22 and TCP/4443 have no permission and must
+# hit the gateway default drop.
 ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/22" > "$PORT_DENY" 2>&1
 PORT_DENY_RC=$?
 ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/4443" > "$PORT_DEFAULT" 2>&1
@@ -589,54 +579,6 @@ sys.exit(0 if len(d.get("relays") or []) == 2 else 1)' "$GW_STATE" 2>/dev/null; 
   fi
 fi
 
-# Scheduled ACL: add a temporary high-priority deny for TCP/443 inside a
-# future time window. The gateway must ignore it before not_before, block
-# traffic while active, and restore access after not_after.
-WINDOW_START=$(($(date +%s) + 4))
-WINDOW_END=$((WINDOW_START + 6))
-WINDOW_BODY=$(python3 -c 'import json,sys
-vip,target,before,after=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
-print(json.dumps({"rules":[
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"icmp","action":"allow","priority":20},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"22","action":"deny","priority":10},
- {"dest_prefix":target+"/32","src_prefix":vip+"/32","protocol":"tcp","ports":"443","action":"deny","priority":30,"not_before":before,"not_after":after}
-]}))' "$VIP" "$TARGET" "$WINDOW_START" "$WINDOW_END")
-WINDOW_PUT_CODE=$(curl -sS -o "$WINDOW_JSON" -w '%{http_code}' -b "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$WINDOW_BODY" "$ACL_URL")
-WINDOW_RULES=$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1])).get("rules",[])))' "$WINDOW_JSON" 2>/dev/null)
-DENY_LOGS_BEFORE=$(grep -c 'gateway ACL: 2 allow rules, 2 deny rules' "$GLOG")
-THREE_LOGS_BEFORE=$(grep -c 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG")
-for _ in $(seq 1 200); do
-  if [ "$(grep -c 'gateway ACL: 2 allow rules, 2 deny rules' "$GLOG")" -gt "$DENY_LOGS_BEFORE" ]; then
-    WINDOW_ACTIVATED=1
-    break
-  fi
-  sleep 0.1
-done
-ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 5 \
-  -o /dev/null -w 'window_deny=%{http_code}\n' "https://$TARGET/" > "$WINDOW_DENY" 2>&1
-WINDOW_DENY_RC=$?
-for _ in $(seq 1 200); do
-  if [ "$(grep -c 'gateway ACL: 2 allow rules, 1 deny rules' "$GLOG")" -gt "$THREE_LOGS_BEFORE" ]; then
-    WINDOW_EXPIRED=1
-    break
-  fi
-  sleep 0.1
-done
-ip netns exec "$NS" curl -k -sS --interface "$VIP" --max-time 15 \
-  -o /dev/null -w 'window_allow=%{http_code}\n' "https://$TARGET/" > "$WINDOW_ALLOW" 2>&1
-WINDOW_ALLOW_RC=$?
-WINDOW_RESTORE_CODE=$(curl -sS -o "$WINDOW_RESTORE_JSON" -w '%{http_code}' -b "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$ACL_BODY" "$ACL_URL")
-if [ "$WINDOW_RESTORE_CODE" = "200" ] && python3 -c 'import json,sys;sys.exit(0 if len(json.load(open(sys.argv[1])).get("rules",[]))==3 else 1)' "$WINDOW_RESTORE_JSON" 2>/dev/null; then
-  WINDOW_RESTORED=1
-fi
-echo "== ACL time window (put=$WINDOW_PUT_CODE/$WINDOW_RULES activated=$WINDOW_ACTIVATED deny_rc=$WINDOW_DENY_RC expired=$WINDOW_EXPIRED allow_rc=$WINDOW_ALLOW_RC restore=$WINDOW_RESTORE_CODE/$WINDOW_RESTORED) =="
-cat "$WINDOW_DENY" "$WINDOW_ALLOW" 2>/dev/null
-
 # Real-center lease sweeper + signed re-join: pause heartbeats, wait for the
 # TTL expiry and gateway unbind, verify traffic fails, then resume and verify
 # the client re-joins with its DeviceAuth and keeps the same VIP.
@@ -671,7 +613,7 @@ RESTART_CHECK=0
 RESTORED=0
 SYNC_RESUMED=0
 HEARTBEAT_RECOVERED=0
-ACL_RESTORED=0
+TARGETS_RESTORED=0
 RESTART_PING_RC=0
 if [ "$RESTART_CHECK" = "1" ]; then
   sleep 1.5 # let the saver persist the re-joined binding
@@ -691,14 +633,16 @@ if [ "$RESTART_CHECK" = "1" ]; then
     sleep 0.1
   done
   for _ in $(seq 1 100); do
-    ACL_GET_CODE=$(curl -sS -o "$ACL_AFTER" -w '%{http_code}' -b "$COOKIE" \
-      -H "Origin: $ADMIN_BASE" "$ACL_URL")
-    if [ "$ACL_GET_CODE" = "200" ] && python3 -c 'import json,sys
+    TARGETS_GET_CODE=$(curl -sS -o "$TARGETS_AFTER" -w '%{http_code}' -b "$COOKIE" \
+      -H "Origin: $ADMIN_BASE" "$TARGETS_URL")
+    if [ "$TARGETS_GET_CODE" = "200" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-rules=d.get("rules",[])
-ok=len(rules)==3 and any(r.get("priority")==20 and r.get("action")=="allow" for r in rules) and any(r.get("priority")==10 and r.get("action")=="deny" for r in rules)
-sys.exit(0 if ok else 1)' "$ACL_AFTER" 2>/dev/null; then
-      ACL_RESTORED=1
+targets=d.get("targets",[])
+ok=(len(targets)==1 and targets[0].get("allowed_user_ids")==[int(sys.argv[2])]
+    and any(p.get("protocol")=="icmp" for p in targets[0].get("permissions",[]))
+    and any(p.get("protocol")=="tcp" and p.get("ports")=="443" for p in targets[0].get("permissions",[])))
+sys.exit(0 if ok else 1)' "$TARGETS_AFTER" "$ADMIN_USER_ID" 2>/dev/null; then
+      TARGETS_RESTORED=1
       break
     fi
     sleep 0.1
@@ -796,12 +740,12 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; head -5 "$BODY" 2>/dev/null
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
-echo "== overlay ACL (code=$ACL_CODE rules=$ACL_RULES revision=$ACL_REVISION applied=$ACL_APPLIED) =="
-echo "== ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
+echo "== overlay targets (code=$TARGETS_CODE count=$TARGETS_COUNT revision=$TARGETS_REVISION applied=$TARGETS_APPLIED) =="
+echo "== target ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
 grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP swept=$LEASE_SWEPT paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC) =="
 cat "$PAUSED_PING"; cat "$REJOIN_PING"
-echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED acl_restored=$ACL_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
+echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED targets_restored=$TARGETS_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
 cat "$RESTART_PING" 2>/dev/null
 echo "== revoke (code=$REVOKE_CODE released=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP revoked_log=$DEVICE_REVOKED_LOG heartbeat_ok=$HEARTBEAT_OK rejoin=$REJOIN_COUNT ping_rc=$REVOKED_RC) =="
 cat "$REVOKED_PING"
@@ -810,13 +754,11 @@ echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0
 if grep 'deny-virt-dst' "$NFT" | grep -Eq 'packets [1-9]'; then DENY_HIT=1; fi
-ACL_DENY_HIT=0
-if grep 'acl-deny' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DENY_HIT=1; fi
-ACL_DEFAULT_HIT=0
-if grep 'acl-default' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then ACL_DEFAULT_HIT=1; fi
+NFT_DEFAULT_HIT=0
+if grep 'acl-default' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then NFT_DEFAULT_HIT=1; fi
 SPOOF_HIT=0
 if grep -q 'drop spoofed source' "$GLOG"; then SPOOF_HIT=1; fi
-echo "== negative checks: deny_hit=$DENY_HIT acl_deny=$ACL_DENY_HIT acl_default=$ACL_DEFAULT_HIT spoof_hit=$SPOOF_HIT =="
+echo "== negative checks: deny_hit=$DENY_HIT acl_default=$NFT_DEFAULT_HIT spoof_hit=$SPOOF_HIT =="
 
 cleanup
 trap - EXIT
@@ -835,11 +777,10 @@ FAIL=0
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
 [ "$DENY_HIT" -ne 1 ] && FAIL=1
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
-[ "$ACL_CODE" != "200" ] && FAIL=1
-[ "$ACL_RULES" != "3" ] && FAIL=1
-[ "$ACL_APPLIED" -ne 1 ] && FAIL=1
-[ "$ACL_DENY_HIT" -ne 1 ] && FAIL=1
-[ "$ACL_DEFAULT_HIT" -ne 1 ] && FAIL=1
+[ "$TARGETS_CODE" != "200" ] && FAIL=1
+[ "$TARGETS_COUNT" != "1" ] && FAIL=1
+[ "$TARGETS_APPLIED" -ne 1 ] && FAIL=1
+[ "$NFT_DEFAULT_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
 [ "$PAUSED" -ne 1 ] && FAIL=1
@@ -874,17 +815,9 @@ if [ "$RELAY_COUNT" -gt 1 ]; then
   [ "$RELAY_READDED_STATE" -ne 1 ] && FAIL=1
   [ "$RELAY_READD_PING_RC" -ne 0 ] && FAIL=1
 fi
-[ "$WINDOW_PUT_CODE" != "200" ] && FAIL=1
-[ "$WINDOW_RULES" != "4" ] && FAIL=1
-[ "$WINDOW_ACTIVATED" -ne 1 ] && FAIL=1
-[ "$WINDOW_DENY_RC" -eq 0 ] && FAIL=1
-[ "$WINDOW_EXPIRED" -ne 1 ] && FAIL=1
-[ "$WINDOW_ALLOW_RC" -ne 0 ] && FAIL=1
-[ "$WINDOW_RESTORE_CODE" != "200" ] && FAIL=1
-[ "$WINDOW_RESTORED" -ne 1 ] && FAIL=1
 if [ "$RESTART_CHECK" = "1" ]; then
   [ "$RESTORED" -ne 1 ] && FAIL=1
-  [ "$ACL_RESTORED" -ne 1 ] && FAIL=1
+  [ "$TARGETS_RESTORED" -ne 1 ] && FAIL=1
   [ "$SYNC_RESUMED" -ne 1 ] && FAIL=1
   [ "$HEARTBEAT_RECOVERED" -ne 1 ] && FAIL=1
   [ "$RESTART_PING_RC" -ne 0 ] && FAIL=1

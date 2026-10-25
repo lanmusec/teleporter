@@ -7,7 +7,7 @@ import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import PageHeader from '../components/PageHeader'
 import SignalTopology from '../components/SignalTopology'
-import type { GwNode, Healthz, Network, OverlayRule, Relay } from '../types'
+import type { GwNode, Healthz, Network, OverlayTarget, Relay } from '../types'
 import { fmtTime, isOnline } from '../utils'
 
 function ownerText(n: Network): string {
@@ -46,7 +46,7 @@ export default function Overview() {
   const [networks, setNetworks] = useState<Network[]>([])
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [relays, setRelays] = useState<Relay[]>([])
-  const [aclCount, setAclCount] = useState(0)
+  const [targetCount, setTargetCount] = useState(0)
   const [pendingCount, setPendingCount] = useState(0)
   const [health, setHealth] = useState<Healthz | null>(null)
   const [err, setErr] = useState('')
@@ -67,20 +67,20 @@ export default function Overview() {
       setRelays(rl.relays ?? [])
       const agg = await Promise.all(
         list.map(async (n) => {
-          const [nd, ac, pd] = await Promise.all([
+          const [nd, tg, pd] = await Promise.all([
             api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
-            api<{ rules: OverlayRule[] }>(`/v1/networks/${enc(n.id)}/overlay-acl`),
+            api<{ targets: OverlayTarget[] }>(`/v1/networks/${enc(n.id)}/targets`),
             api<{ pending: { peer_id: string }[] }>(`/v1/networks/${enc(n.id)}/pending`),
           ])
           return {
             nodes: nd.nodes ?? [],
-            rules: ac.rules ?? [],
+            targets: tg.targets ?? [],
             pending: pd.pending ?? [],
           }
         }),
       )
       setNodes(agg.flatMap((a) => a.nodes))
-      setAclCount(agg.reduce((s, a) => s + a.rules.length, 0))
+      setTargetCount(agg.reduce((s, a) => s + a.targets.length, 0))
       setPendingCount(agg.reduce((s, a) => s + a.pending.length, 0))
       setErr('')
     } catch (e) {
@@ -174,9 +174,9 @@ export default function Overview() {
             warn={pendingCount > 0}
           />
           <Metric
-            label={t('overview.aclLabel')}
-            value={aclCount}
-            note={t('overview.aclNote')}
+            label={t('overview.targetsLabel')}
+            value={targetCount}
+            note={t('overview.targetsNote')}
           />
         </div>
 

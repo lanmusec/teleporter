@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"time"
 
@@ -22,12 +23,25 @@ const stateVersion = 1
 // excludes transport/audit buffers: gateways and clients re-sync, while audit
 // retention is owned by the central audit store.
 type State struct {
-	Version   int            `json:"version"`
-	Revision  uint64         `json:"revision"`
-	Gateways  []GatewayState `json:"gateways"`
-	Clients   []ClientState  `json:"clients"`
-	ACL       []ACLState     `json:"acl,omitempty"`
-	NextACLID uint64         `json:"next_acl_id,omitempty"`
+	Version      int            `json:"version"`
+	Revision     uint64         `json:"revision"`
+	Gateways     []GatewayState `json:"gateways"`
+	Clients      []ClientState  `json:"clients"`
+	ACL          []ACLState     `json:"acl,omitempty"`
+	NextACLID    uint64         `json:"next_acl_id,omitempty"`
+	Targets      []TargetState  `json:"targets,omitempty"`
+	NextTargetID uint64         `json:"next_target_id,omitempty"`
+}
+
+// TargetState is the persisted administrator target mapping. Virtual
+// addresses are derived from the restored gateway mappings, not persisted.
+type TargetState struct {
+	ID             uint64             `json:"id"`
+	NetworkUID     uint64             `json:"network_uid"`
+	RealPrefix     string             `json:"real_prefix"`
+	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
+	Permissions    []TargetPermission `json:"permissions"`
+	Enabled        bool               `json:"enabled"`
 }
 
 // ACLState is the persisted form of protocol.OverlayAclRule. The network UID is
@@ -68,6 +82,7 @@ type PrefixState struct {
 
 type ClientState struct {
 	DeviceID     uint64   `json:"device_id"`
+	UserID       uint64   `json:"user_id,omitempty"`
 	PeerID       string   `json:"peer_id"`
 	VirtualIP    string   `json:"virtual_ip"`
 	Networks     []uint64 `json:"networks"`
@@ -123,6 +138,7 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 		binding := c.clients[deviceID]
 		snapshot := ClientState{
 			DeviceID:     binding.deviceID,
+			UserID:       binding.userID,
 			PeerID:       binding.peerID.String(),
 			VirtualIP:    binding.virtualIP.String(),
 			Networks:     append([]uint64(nil), binding.networks...),
@@ -134,6 +150,27 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 		}
 		state.Clients = append(state.Clients, snapshot)
 	}
+
+	targetNetworks := make([]uint64, 0, len(c.targets))
+	for networkUID := range c.targets {
+		targetNetworks = append(targetNetworks, networkUID)
+	}
+	sort.Slice(targetNetworks, func(i, j int) bool { return targetNetworks[i] < targetNetworks[j] })
+	for _, networkUID := range targetNetworks {
+		targets := append([]*target(nil), c.targets[networkUID]...)
+		sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
+		for _, entry := range targets {
+			state.Targets = append(state.Targets, TargetState{
+				ID:             entry.id,
+				NetworkUID:     entry.networkUID,
+				RealPrefix:     netip.PrefixFrom(entry.realAddr, 32).String(),
+				AllowedUserIDs: slices.Clone(entry.allowedUsers),
+				Permissions:    cloneTargetPermissions(entry.permissions),
+				Enabled:        entry.enabled,
+			})
+		}
+	}
+	state.NextTargetID = c.nextTargetID
 
 	aclRules := append([]*protocol.OverlayAclRule(nil), c.baseACL...)
 	sort.Slice(aclRules, func(i, j int) bool {
@@ -307,6 +344,7 @@ func (c *Controller) Restore(data []byte) error {
 		}
 		binding := &clientBinding{
 			deviceID:   snapshot.DeviceID,
+			userID:     snapshot.UserID,
 			peerID:     peerID,
 			virtualIP:  vip.Unmap(),
 			networks:   normalizeNetworks(snapshot.Networks),
@@ -366,10 +404,75 @@ func (c *Controller) Restore(data []byte) error {
 		acl = append(acl, rule)
 	}
 
+	nextTargetID := state.NextTargetID
+	if nextTargetID == 0 {
+		nextTargetID = 1
+	}
+	seenTargetIDs := make(map[uint64]struct{}, len(state.Targets))
+	seenTargetReal := make(map[uint64]map[netip.Addr]struct{})
+	targets := make(map[uint64][]*target)
+	for i, snapshot := range state.Targets {
+		if snapshot.NetworkUID == 0 {
+			return fail(fmt.Errorf("overlay state: target %d has no network_uid", i+1))
+		}
+		normalized, err := normalizeTarget(TargetSpec{
+			RealPrefix:     snapshot.RealPrefix,
+			AllowedUserIDs: snapshot.AllowedUserIDs,
+			Permissions:    snapshot.Permissions,
+			Enabled:        snapshot.Enabled,
+		})
+		if err != nil {
+			return fail(fmt.Errorf("overlay state: target %d: %w", i+1, err))
+		}
+		reals := seenTargetReal[snapshot.NetworkUID]
+		if reals == nil {
+			reals = make(map[netip.Addr]struct{})
+			seenTargetReal[snapshot.NetworkUID] = reals
+		}
+		if _, exists := reals[normalized.realAddr]; exists {
+			return fail(fmt.Errorf("overlay state: target %d duplicates %s", i+1, normalized.realAddr))
+		}
+		reals[normalized.realAddr] = struct{}{}
+		id := snapshot.ID
+		if id == 0 {
+			for {
+				if _, used := seenTargetIDs[nextTargetID]; !used {
+					break
+				}
+				nextTargetID++
+			}
+			id = nextTargetID
+			nextTargetID++
+		} else {
+			if _, used := seenTargetIDs[id]; used {
+				return fail(fmt.Errorf("overlay state: duplicate target id %d", id))
+			}
+			if id >= nextTargetID {
+				nextTargetID = id + 1
+			}
+		}
+		seenTargetIDs[id] = struct{}{}
+		targets[snapshot.NetworkUID] = append(targets[snapshot.NetworkUID], &target{
+			id:           id,
+			networkUID:   snapshot.NetworkUID,
+			realAddr:     normalized.realAddr,
+			allowedUsers: slices.Clone(normalized.allowedUsers),
+			permissions:  cloneTargetPermissions(normalized.permissions),
+			enabled:      normalized.enabled,
+		})
+	}
+	for networkUID := range targets {
+		sort.Slice(targets[networkUID], func(i, j int) bool {
+			return targets[networkUID][i].id < targets[networkUID][j].id
+		})
+	}
+
 	c.gateways = gateways
 	c.clients = clients
 	c.baseACL = acl
 	c.nextACLID = nextACLID
+	c.targets = targets
+	c.nextTargetID = nextTargetID
 	c.revision = state.Revision
 	if c.revision == 0 {
 		c.revision = 1

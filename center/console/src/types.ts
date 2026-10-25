@@ -58,21 +58,20 @@ export interface NetworkOverlay {
   online_clients: number
 }
 
-// Overlay ACL rule. IDs/revisions are assigned by the center on PUT.
-export interface OverlayRule {
-  id?: number
-  revision?: number
-  network_uid?: number
-  device_ids?: number[]
-  src_prefix?: string
-  dest_prefix: string
+// One LAN target. The virtual /32 is derived by the center from the gateway
+// real-prefix mapping. The center compiles allowed users into ACL device IDs.
+export interface OverlayTargetPermission {
   protocol?: string
   ports?: string
-  action: 'allow' | 'deny'
+}
+
+export interface OverlayTarget {
+  id?: number
+  real_prefix: string
+  virtual_prefix?: string
+  allowed_user_ids: number[]
+  permissions: OverlayTargetPermission[]
   enabled: boolean
-  priority?: number
-  not_before?: number
-  not_after?: number
 }
 
 export interface Relay {

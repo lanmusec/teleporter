@@ -30,6 +30,7 @@ import (
 // Networks are the networks the device credential is allowed to use.
 type Identity struct {
 	DeviceID uint64
+	UserID   uint64
 	PeerID   peer.ID
 	Networks []uint64
 }
@@ -78,6 +79,7 @@ type gateway struct {
 
 type clientBinding struct {
 	deviceID    uint64
+	userID      uint64
 	peerID      peer.ID
 	virtualIP   netip.Addr
 	networks    []uint64
@@ -100,6 +102,9 @@ type Controller struct {
 	baseACL   []*protocol.OverlayAclRule
 	nextACLID uint64
 	maxAudit  int
+
+	targets      map[uint64][]*target
+	nextTargetID uint64
 
 	revision   uint64
 	revisionCh chan struct{}
@@ -150,17 +155,19 @@ func New(opts Options) (*Controller, error) {
 		}
 	}
 	return &Controller{
-		pools:      opts.Pools,
-		renew:      renew,
-		now:        now,
-		centerKey:  slices.Clone(opts.CenterPublicKey),
-		baseACL:    acl,
-		nextACLID:  nextACLID,
-		maxAudit:   maxAudit,
-		revision:   1,
-		revisionCh: make(chan struct{}),
-		gateways:   make(map[uint64]*gateway),
-		clients:    make(map[uint64]*clientBinding),
+		pools:        opts.Pools,
+		renew:        renew,
+		now:          now,
+		centerKey:    slices.Clone(opts.CenterPublicKey),
+		baseACL:      acl,
+		nextACLID:    nextACLID,
+		maxAudit:     maxAudit,
+		targets:      make(map[uint64][]*target),
+		nextTargetID: 1,
+		revision:     1,
+		revisionCh:   make(chan struct{}),
+		gateways:     make(map[uint64]*gateway),
+		clients:      make(map[uint64]*clientBinding),
 	}, nil
 }
 
@@ -315,10 +322,15 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 		}
 		binding = &clientBinding{
 			deviceID:  identity.DeviceID,
+			userID:    identity.UserID,
 			peerID:    identity.PeerID,
 			virtualIP: addr,
 		}
 		c.clients[identity.DeviceID] = binding
+		changed = true
+	}
+	if identity.UserID != 0 && binding.userID != identity.UserID {
+		binding.userID = identity.UserID
 		changed = true
 	}
 	if !slices.Equal(binding.networks, networks) {
@@ -385,6 +397,10 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	// update their per-stream source policy on the next sync.
 	if identity.PeerID != "" && binding.peerID != identity.PeerID {
 		binding.peerID = identity.PeerID
+		c.bumpRevisionLocked()
+	}
+	if identity.UserID != 0 && binding.userID != identity.UserID {
+		binding.userID = identity.UserID
 		c.bumpRevisionLocked()
 	}
 	// The authenticator supplies the current network membership; drop networks
@@ -774,7 +790,8 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			// Administrative rules for this destination replace the gateway's
 			// default any/any allow. The gateway then enforces an allowlist:
 			// traffic that matches no admin rule is dropped.
-			if c.adminACLGovernsLocked(req.GetNetworkUid(), mapped) {
+			if c.adminACLGovernsLocked(req.GetNetworkUid(), mapped) ||
+				c.targetGovernsLocked(req.GetNetworkUid(), mapped) {
 				break
 			}
 			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
@@ -800,6 +817,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		clone.Revision = c.revision
 		resp.Acl = append(resp.Acl, clone)
 	}
+	c.appendTargetACLLocked(req.GetNetworkUid(), resp)
 	return resp, nil
 }
 

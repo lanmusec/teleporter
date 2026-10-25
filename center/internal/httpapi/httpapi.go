@@ -12,8 +12,8 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/lanmusec/teleporter/center/internal/overlayapi"
 	"github.com/lanmusec/teleporter/center/internal/store"
-	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
@@ -23,11 +23,11 @@ type OverlayRevoker interface {
 	ReleaseDevice(deviceID uint64) bool
 }
 
-// OverlayACLManager exposes the overlay administrator ACL for one network.
-type OverlayACLManager interface {
-	ListNetworkACL(networkUID uint64) []*protocol.OverlayAclRule
-	ReplaceNetworkACL(networkUID uint64, rules []*protocol.OverlayAclRule) ([]*protocol.OverlayAclRule, uint64, error)
-	Revision() uint64
+// OverlayTargetManager stores per-network LAN targets and derives their
+// user-based access rules for gateway sync.
+type OverlayTargetManager interface {
+	ListNetworkTargets(networkUID uint64) ([]overlayapi.TargetView, uint64)
+	ReplaceNetworkTargets(networkUID uint64, targets []overlayapi.TargetSpec) ([]overlayapi.TargetView, uint64, error)
 }
 
 // OverlayMembership drops overlay state when network membership or a gateway
@@ -52,10 +52,10 @@ type Options struct {
 	Auth              AuthConfig
 	PeerID            string
 	EnrollEndpoints   []string
-	OverlayRevoker    OverlayRevoker    // optional
-	OverlayACL        OverlayACLManager // optional
-	OverlayMembership OverlayMembership // optional
-	OverlayInspector  OverlayInspector  // optional
+	OverlayRevoker    OverlayRevoker       // optional
+	OverlayTargets    OverlayTargetManager // optional
+	OverlayMembership OverlayMembership    // optional
+	OverlayInspector  OverlayInspector     // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -114,7 +114,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerNetworkRoutes(mux, authState, opts.OverlayMembership, opts.OverlayInspector, log)
 	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
-	registerOverlayACLRoutes(mux, authState, opts.OverlayACL, log)
+	registerNetworkTargetRoutes(mux, authState, opts.OverlayTargets, log)
 	registerAuditRoutes(mux, authState, log)
 
 	// —— 中继（列表登录可见；配置仅管理员）——

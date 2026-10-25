@@ -9,7 +9,7 @@ import PageHeader from '../components/PageHeader'
 import EnrollCommandModal from '../components/EnrollCommandModal'
 import NetworkMembers from '../components/NetworkMembers'
 import NetworkOverlay from '../components/NetworkOverlay'
-import OverlayACL from '../components/OverlayACL'
+import NetworkTargets from '../components/NetworkTargets'
 import type { GwNode, KnownPeer, Network, NetworkAccess } from '../types'
 import { relTime, shortId } from '../utils'
 
@@ -170,7 +170,7 @@ export default function NetworkDetail() {
     </>
   )
 
-  const aclTable = <OverlayACL network={id} writable={writable} />
+  const targetsTable = <NetworkTargets network={network} writable={writable} />
 
   const pendingTable = (
     <>
@@ -266,7 +266,7 @@ export default function NetworkDetail() {
               label: t('networkDetail.tabs.overlay'),
               children: <NetworkOverlay network={id} />,
             },
-            { key: 'acl', label: t('networkDetail.tabs.acl'), children: aclTable },
+            { key: 'targets', label: t('networkDetail.tabs.targets'), children: targetsTable },
             { key: 'pending', label: t('networkDetail.tabs.pending'), children: pendingTable },
             {
               key: 'members',

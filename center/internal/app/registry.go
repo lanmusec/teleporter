@@ -337,7 +337,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		PeerID:            node.Host.ID().String(),
 		EnrollEndpoints:   cfg.EnrollEndpoints,
 		OverlayRevoker:    overlayController,
-		OverlayACL:        overlayController,
+		OverlayTargets:    overlayController,
 		OverlayMembership: overlayController,
 		OverlayInspector:  overlayController,
 	})
@@ -426,7 +426,7 @@ func overlayClientAuth(clientSrv *clientapi.Server, st store.Store) overlayapi.C
 				Message: "device has no overlay network membership",
 			}
 		}
-		return overlayapi.Identity{DeviceID: device.ID, PeerID: remote, Networks: ids}, nil
+		return overlayapi.Identity{DeviceID: device.ID, UserID: user.ID, PeerID: remote, Networks: ids}, nil
 	}
 }
 
