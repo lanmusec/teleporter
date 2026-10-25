@@ -49,8 +49,10 @@ function log(level: 'info' | 'warn' | 'error', message: string): void {
   if (level === 'error') console.error(line)
   else if (level === 'warn') console.warn(line)
   else console.log(line)
-  fileLog.write(level, message)
-  manager?.addAppLog(level, message)
+  // Once the manager exists it owns both the in-memory log and the file sink;
+  // writing here as well would duplicate every app entry in app.log.
+  if (manager) manager.addAppLog(level, message)
+  else fileLog.write(level, message)
 }
 
 function resolveEnginePath(): string {
@@ -337,7 +339,7 @@ async function bootstrap(): Promise<void> {
       if (event.event === 'helper.changed') return
     },
     onLog: (entry) => {
-      if (entry.source === 'engine') fileLog.write(entry.level, entry.message, entry.at)
+      fileLog.write(entry.level, entry.message, entry.at)
     },
   })
   manager.setHelper(helper.connection())

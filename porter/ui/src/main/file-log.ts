@@ -5,8 +5,9 @@ const MAX_BYTES = 2 * 1024 * 1024
 
 /**
  * Small append-only main-process log for postmortem diagnostics. The renderer
- * Logs page remains in-memory; this file survives restarts and captures helper
- * startup failures that otherwise only reach /dev/null for GUI launches.
+ * Logs page remains in-memory; this file survives restarts and captures app,
+ * engine and helper startup failures that otherwise only reach /dev/null for
+ * GUI launches.
  *
  * Never write credentials, device keys or helper tokens here.
  */
