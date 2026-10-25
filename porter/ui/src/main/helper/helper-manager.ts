@@ -38,20 +38,24 @@ export class HelperManager {
   private readonly endpoint: string
   private readonly conduit: string
   private readonly stateDir: string
+  private readonly external: boolean
 
   constructor(private readonly opts: Options) {
-    this.tokenFile = path.join(opts.userDataDir, 'nethelper.token')
+    const externalEndpoint = process.env.TPORTER_NETHELPER_ENDPOINT
+    const externalToken = process.env.TPORTER_NETHELPER_TOKEN_FILE
+    this.external = Boolean(externalEndpoint && externalToken)
     const uid = typeof process.getuid === 'function' ? process.getuid() : 0
     this.runtimeDir = path.join(os.tmpdir(), `tporter-nethelper-${uid}`)
-    this.endpoint = path.join(this.runtimeDir, 'control.sock')
+    this.endpoint = this.external ? String(externalEndpoint) : path.join(this.runtimeDir, 'control.sock')
     this.conduit = path.join(this.runtimeDir, 'conduit.sock')
+    this.tokenFile = this.external ? String(externalToken) : path.join(opts.userDataDir, 'nethelper.token')
     this.stateDir =
       process.platform === 'darwin'
         ? `/var/db/tporter-nethelper-${uid}`
         : `/var/lib/tporter-nethelper-${uid}`
     if (process.env.TPORTER_DISABLE_HELPER === '1') {
       this.state = { phase: 'unsupported', message: 'net-helper disabled by TPORTER_DISABLE_HELPER' }
-    } else if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    } else if (!this.external && process.platform !== 'linux' && process.platform !== 'darwin') {
       this.state = { phase: 'unsupported', message: 'net-helper is not implemented on this platform yet' }
     }
   }
@@ -102,6 +106,14 @@ export class HelperManager {
   private async startLocked(): Promise<HelperState> {
     if (await this.probe()) {
       this.setState({ phase: 'ready', endpoint: this.endpoint })
+      return this.getState()
+    }
+    if (this.external) {
+      this.setState({
+        phase: 'error',
+        endpoint: this.endpoint,
+        message: 'external net-helper is not reachable (TPORTER_NETHELPER_ENDPOINT)',
+      })
       return this.getState()
     }
     const token = this.ensureToken()

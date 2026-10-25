@@ -29,7 +29,10 @@ macOS lab pass. Windows helpers/service installation are not implemented yet.
 
 For UI/platform tests that should not prompt for helper privileges, set
 `TPORTER_DISABLE_HELPER=1`; the engine still joins the overlay and reports
-routes/gateways, but capture stays disabled.
+routes/gateways, but capture stays disabled. If a privileged helper is already
+running (service, launchd, or a manual test start), set both
+`TPORTER_NETHELPER_ENDPOINT` and `TPORTER_NETHELPER_TOKEN_FILE` to reuse it
+without spawning a second helper.
 
 `renderer/preview.html` renders a mocked overlay session for UI work:
 

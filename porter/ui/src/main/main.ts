@@ -170,6 +170,8 @@ function applyAutoStart(enabled: boolean): void {
     return
   }
   if (!app.isPackaged) return
+  const current = app.getLoginItemSettings()
+  if (current.openAtLogin === enabled) return
   app.setLoginItemSettings({ openAtLogin: enabled })
 }
 
