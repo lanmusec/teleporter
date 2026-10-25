@@ -262,6 +262,14 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 		_ = s.store.clear()
 		return nil, &rpc.Error{Code: "start_failed", Message: err.Error()}
 	}
+	// The kernel may choose a different utunN name than requested; record the
+	// actual interface before installing the routes' active journal state.
+	j.Interface = capture.Name()
+	if err := s.store.save(j); err != nil {
+		_ = capture.Close()
+		_ = s.store.clear()
+		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
+	}
 	ln, err := net.Listen("unix", conduitPath)
 	if err != nil {
 		_ = capture.Close()

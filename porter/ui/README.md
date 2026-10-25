@@ -24,8 +24,8 @@ On Linux, the main process starts the helper through `pkexec` with a token file
 in the app userData directory. The runtime sockets live under
 `/tmp/tporter-nethelper-<uid>`, while the helper journal is root-only under
 `/var/lib/tporter-nethelper-<uid>`. macOS uses the equivalent `osascript`
-authorization path; the privileged utun backend is still pending, and Windows
-helpers/service installation are not implemented yet.
+authorization path and the utun backend is implemented, but needs a privileged
+macOS lab pass. Windows helpers/service installation are not implemented yet.
 
 `renderer/preview.html` renders a mocked overlay session for UI work:
 

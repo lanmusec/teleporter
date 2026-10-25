@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package helper
 
@@ -8,7 +8,7 @@ import (
 )
 
 func RequirePrivileges() error {
-	return errors.New("net-helper: TUN capture is only implemented on Linux in this build")
+	return errors.New("net-helper: TUN capture is not implemented on this platform in this build")
 }
 
 func createCapture(cfg *captureConfig) (*capture, error) {

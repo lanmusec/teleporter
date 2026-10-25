@@ -59,7 +59,12 @@ tporter-engine --helper-socket /run/teleporter-nethelper/control.sock \
 
 ## 当前范围
 
-- Phase 2：Linux TUN 后端（`capture_linux.go`）。
-- macOS utun、Windows Wintun、安装/服务化和签名在后续阶段实现；非 Linux 构建
-  目前会在 `start` 时明确返回不支持，而不是静默降级。
+- Linux：raw TUN（`capture_linux.go`），已在隔离主机通过完整 E2E。
+- macOS：utun 后端（`capture_darwin.go`，基于 wireguard-go tun），使用
+  `ifconfig`/`route` 配置 VIP 与授权前缀；已通过编译与 framing 单测，仍需在
+  有管理员权限的 macOS 实验机做实际 utun/路由/睡眠恢复验证。
+- Windows：Wintun、命名管道和 LocalSystem 服务尚未实现；会明确返回不支持，
+  不静默降级。
+- 安装/服务化/签名：Linux 目前由 Electron 通过 `pkexec` 启动，macOS 通过
+  `osascript` 提权启动；正式 launchd/systemd/Windows 服务与签名在平台阶段补齐。
 - 不实现 DNS 虚拟命名、IPv6、代理或默认路由。
