@@ -5,3 +5,6 @@ deploy/data/
 TESTENV.md
 deploy/certs/
 /overlay-gateway-poc
+
+# Electron packaged artifacts (electron-builder output)
+/porter/dist/
