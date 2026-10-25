@@ -53,7 +53,17 @@ npm run build
 
 ## Packaging
 
-`npm run package:linux` stages the engine/helper from `<repo>/bin` and builds
-AppImage/deb/rpm. macOS/Windows packaging configs are retained, but producing a
-functional package requires the platform helper backend and signing/notarization
-work tracked in the platform phases. A packaged app never bundles a proxy helper.
+For one-shot host-platform builds use the scripts in `porter/`:
+
+```bash
+./porter/build-linux-macos.sh        # Linux AppImage/deb/rpm or macOS dmg/zip
+porter\build-windows.cmd             # Windows NSIS/MSI (PowerShell wrapper)
+```
+
+They compile the engine and net-helper into `<repo>/bin`, run the UI checks, stage
+both binaries and invoke electron-builder. `npm run package:linux` /
+`npm run package:mac` / `npm run package:win` remain available if the binaries
+are already staged or `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN` are set.
+macOS/Windows packaging still needs signing/notarization for distribution, and
+the Windows capture/service backend is not implemented yet. A packaged app never
+bundles a proxy helper.
