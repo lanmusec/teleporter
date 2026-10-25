@@ -22,7 +22,7 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 | `two-region-e2e.sh` | 双区域重叠 LAN |
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
 | `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：ACL 时间窗、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
-| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter/trelay + PoC 测试客户端：前缀 NAT、ACL、无目标白名单、网关重启/SIGKILL journal 恢复 |
+| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter/trelay + 生产 engine 无头客户端：前缀 NAT、ACL、无目标白名单、网关重启/SIGKILL journal 恢复 |
 
 `real-center-e2e.sh` 的 `BIN`/`TCENTER_BIN` 指向从当前仓库构建的 Linux 二进制；
 可选 `TRELAY_BIN`、`STORE_DSN`、`RELAY_COUNT` 等见脚本头注释。凭据通过环境变量
@@ -31,16 +31,20 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 不会被 `/v1/networks/{id}/nodes` 摘除。
 
 `gateway-e2e.sh` 需要 `TGATEWAY_BIN`（生产网关）、`TCENTER_BIN`、`TRELAY_BIN`
-和 `BIN`（overlay PoC 测试客户端）。默认使用内存 center；设置 `STORE_DSN`
-可使用隔离 Postgres。它会临时修改 `ip_forward`、创建 TUN/netns/nft，
-退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（之后必须手工清理）。
+和 `CLIENT_BIN`（`make client-driver` 构建的生产 engine 无头客户端）。默认使用
+内存 center；设置 `STORE_DSN` 可使用隔离 Postgres。它会临时修改 `ip_forward`、
+创建 TUN/netns/nft，退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（之后必须
+手工清理）。该脚本要求 Linux root 与一次性 netns，不会接触线上中心。
 
 执行前构建：
 
 ```bash
 make build-all
-make overlay-poc
+make gateway
+make client-driver
 ```
 
-注意：生产 overlay 网关在 `gateway/`（`make gateway`）；客户端 app 仍在迁移，
-`gateway-e2e.sh` 暂用 `spikes/overlay-gateway-poc` 的 client 模式做测试驱动。
+生产 overlay 网关在 `gateway/`（`make gateway`）；`make client-driver` 构建
+`test/overlay/client-driver`，直接驱动生产 `porter/engine`（enroll/unlock、
+join/sync/heartbeat、relay-only 数据流、内置 Linux TUN），仅用于隔离 E2E。
+Electron 客户端后续通过 privileged net-helper 接管 TUN，不走内置 capture。

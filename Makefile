@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all gateway vet test check-layout web clean control-pkg gw-pkg overlay-poc
+.PHONY: build build-all gateway client-driver vet test check-layout web clean control-pkg gw-pkg overlay-poc
 
 build:
 	@mkdir -p bin
@@ -34,6 +34,11 @@ gateway:
 overlay-poc:
 	@mkdir -p bin
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/overlay-gateway-poc ./spikes/overlay-gateway-poc
+
+# Headless production-engine client for isolated Linux E2E (not shipped).
+client-driver:
+	@mkdir -p bin
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags '$(LDFLAGS)' -o bin/tporter-client-driver ./test/overlay/client-driver
 
 vet:
 	go vet ./...

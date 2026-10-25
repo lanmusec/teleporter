@@ -1,0 +1,888 @@
+package engine
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/netip"
+	"sort"
+	"sync"
+	"time"
+
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+
+	"github.com/lanmusec/teleporter/porter/engine/center"
+	"github.com/lanmusec/teleporter/porter/engine/transport"
+	proto "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/devicecred"
+	"github.com/lanmusec/teleporter/shared/overlayclient"
+	"github.com/lanmusec/teleporter/shared/relaysel"
+	"github.com/lanmusec/teleporter/shared/version"
+)
+
+const (
+	heartbeatCallTimeout = 10 * time.Second
+	syncInterval         = 30 * time.Second
+	refreshCheckInterval = 30 * time.Second
+	refreshLead          = 10 * time.Minute
+	startupTimeout       = 30 * time.Second
+	updateQueueSize      = 8
+)
+
+// centerSnapshot is the validated client view of the center's join/sync reply.
+type centerSnapshot struct {
+	vip       netip.Addr
+	routes    []routeEntry
+	endpoints []gatewayEndpoint
+	revision  uint64
+	renew     time.Duration
+}
+
+func (s *centerSnapshot) prefixes() []netip.Prefix {
+	out := make([]netip.Prefix, 0, len(s.routes))
+	for _, r := range s.routes {
+		out = append(out, r.Prefix)
+	}
+	return out
+}
+
+func (s *centerSnapshot) routeViews() []RouteView {
+	out := make([]RouteView, 0, len(s.routes))
+	for _, r := range s.routes {
+		v := RouteView{VirtualPrefix: r.Prefix.String(), NetworkUID: r.NetworkUID, GatewayPeer: r.Gateway.String()}
+		if ep := s.endpoint(r.Gateway); ep != nil {
+			v.RelayAddrs = append([]string(nil), ep.RelayAddrs...)
+		}
+		out = append(out, v)
+	}
+	return out
+}
+
+func (s *centerSnapshot) gatewayViews() []GatewayView {
+	out := make([]GatewayView, 0, len(s.endpoints))
+	for _, ep := range s.endpoints {
+		addrs := make([]string, 0, len(ep.Candidates))
+		for _, c := range ep.Candidates {
+			addrs = append(addrs, c.Circuit)
+		}
+		out = append(out, GatewayView{
+			PeerID: ep.ID.String(), NetworkUID: ep.NetworkUID, Region: ep.Region,
+			RelayAddrs: append([]string(nil), ep.RelayAddrs...), Addrs: addrs,
+			ForwardMode: ep.ForwardMode,
+		})
+	}
+	return out
+}
+
+func (s *centerSnapshot) endpoint(id peer.ID) *gatewayEndpoint {
+	for i := range s.endpoints {
+		if s.endpoints[i].ID == id {
+			return &s.endpoints[i]
+		}
+	}
+	return nil
+}
+
+func (s *centerSnapshot) primaryGateway() (peer.ID, string) {
+	if len(s.endpoints) == 0 {
+		return "", ""
+	}
+	ep := s.endpoints[0]
+	relay := ""
+	if len(ep.Candidates) > 0 {
+		relay = ep.Candidates[0].Relay
+	}
+	return ep.ID, relay
+}
+
+type session struct {
+	e       *Engine
+	log     *slog.Logger
+	ctx     context.Context
+	cancel  context.CancelFunc
+	ready   chan error
+	done    chan struct{}
+	updates chan *centerSnapshot
+	tr      *transport.Client
+	overlay *overlayclient.Client
+
+	stateMu      sync.RWMutex
+	current      *centerSnapshot
+	dp           *dataPlane
+	captureState string
+	renew        time.Duration
+
+	fatalOnce  sync.Once
+	fatalState string
+	fatalMsg   string
+
+	loops sync.WaitGroup
+}
+
+func newSession(e *Engine, tr *transport.Client, overlay *overlayclient.Client, renew time.Duration) *session {
+	ctx, cancel := context.WithCancel(context.Background())
+	if renew <= 0 {
+		renew = 30 * time.Second
+	}
+	return &session{
+		e: e, log: e.log, ctx: ctx, cancel: cancel,
+		ready:   make(chan error, 1),
+		done:    make(chan struct{}),
+		updates: make(chan *centerSnapshot, updateQueueSize),
+		tr:      tr, overlay: overlay,
+		renew: renew,
+	}
+}
+
+// startSession joins the overlay and blocks until the capture and data plane
+// have been initialized. Heartbeats and reconnects continue in the background.
+func (e *Engine) startSession(ctx context.Context) error {
+	e.mu.Lock()
+	tr, oc, gater := e.tr, e.overlay, e.gater
+	renew := 30 * time.Second
+	e.mu.Unlock()
+	if tr == nil || oc == nil {
+		return errors.New("engine: transport is not initialized")
+	}
+
+	s := newSession(e, tr, oc, renew)
+	joinCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	snap, err := s.join(joinCtx)
+	cancel()
+	if err != nil {
+		s.cancel()
+		return err
+	}
+	s.renew = snap.renew
+	if snap.renew > 0 {
+		// Keep the renewal cadence from the center for heartbeat scheduling.
+		s.stateMu.Lock()
+		s.renew = snap.renew
+		s.stateMu.Unlock()
+	}
+
+	e.mu.Lock()
+	if e.tr != tr || e.overlay != oc {
+		e.mu.Unlock()
+		s.cancel()
+		return errors.New("engine: session superseded during startup")
+	}
+	e.session = s
+	e.cancel = s.cancel
+	e.done = s.done
+	e.state = StateConnecting
+	e.lastErr = ""
+	if gater != nil {
+		ids := make([]peer.ID, 0, len(snap.endpoints))
+		for _, ep := range snap.endpoints {
+			ids = append(ids, ep.ID)
+		}
+		gater.SetGateways(ids)
+	}
+	e.mu.Unlock()
+
+	go e.watchSession(s)
+	go s.run(snap)
+
+	select {
+	case err := <-s.ready:
+		if err != nil {
+			return err
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(startupTimeout):
+		return errors.New("engine: overlay session startup timed out")
+	}
+}
+
+func (e *Engine) watchSession(s *session) {
+	<-s.done
+	e.mu.Lock()
+	if e.session != s {
+		e.mu.Unlock()
+		return
+	}
+	tr := e.tr
+	e.session = nil
+	e.cancel, e.done = nil, nil
+	e.tr, e.center, e.overlay, e.gater = nil, nil, nil, nil
+	e.centerAddr = ""
+	e.captureState = "disabled"
+	e.vip = netip.Addr{}
+	e.routes, e.gateways = nil, nil
+	e.revision = 0
+	e.activeRelay = ""
+	state, msg := s.fatalState, s.fatalMsg
+	if state == "" {
+		state = StateError
+		if msg == "" {
+			msg = "overlay session ended unexpectedly"
+		}
+	}
+	e.state = state
+	e.lastErr = msg
+	e.mu.Unlock()
+	if tr != nil {
+		_ = tr.Close()
+	}
+	e.emitEvent("status.changed", e.Status())
+	if msg != "" {
+		e.emitEvent("error", map[string]string{"message": msg})
+	}
+}
+
+func (s *session) run(initial *centerSnapshot) {
+	defer func() {
+		s.cancel()
+		s.stopDataPlane()
+		s.loops.Wait()
+		close(s.done)
+	}()
+	if err := s.apply(initial); err != nil {
+		s.reportFatal(StateError, err.Error())
+		s.ready <- err
+		return
+	}
+	s.ready <- nil
+	s.startLoops()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case snap := <-s.updates:
+			if err := s.apply(snap); err != nil {
+				s.log.Error("apply overlay snapshot", "err", err)
+				s.reportFatal(StateError, err.Error())
+				return
+			}
+		}
+	}
+}
+
+func (s *session) reportFatal(state, msg string) {
+	s.fatalOnce.Do(func() {
+		s.fatalState, s.fatalMsg = state, msg
+		s.cancel()
+	})
+}
+
+func (s *session) apply(snap *centerSnapshot) error {
+	s.stateMu.Lock()
+	prev, oldDP := s.current, s.dp
+	s.stateMu.Unlock()
+
+	if prev != nil && snapshotEqual(prev, snap) {
+		return nil
+	}
+	topologyChanged := !sameTopology(prev, snap)
+	if topologyChanged || oldDP == nil {
+		s.stopDataPlane()
+		var capture packetCapture
+		captureState := "disabled"
+		if s.e.settings.EnableCapture {
+			if len(snap.routes) == 0 {
+				return errors.New("engine: center returned no overlay routes; cannot install capture")
+			}
+			var err error
+			capture, err = createCapture(s.e.settings.TunName, snap.vip, snap.prefixes(), s.e.settings.MTU)
+			if err != nil {
+				return err
+			}
+			captureState = "tun:" + capture.Name()
+		}
+		s.orderEndpoints(snap)
+		dp := newDataPlane(s.ctx, s.log, s.tr, capture, snap.vip, snap.routes, snap.endpoints,
+			&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
+		dp.Start()
+		s.stateMu.Lock()
+		s.dp = dp
+		s.current = snap
+		s.captureState = captureState
+		s.renew = snap.renew
+		s.stateMu.Unlock()
+		go s.watchDataPlane(dp)
+	} else {
+		s.stateMu.Lock()
+		s.current = snap
+		s.renew = snap.renew
+		s.stateMu.Unlock()
+	}
+	s.publish(snap)
+	return nil
+}
+
+func (s *session) watchDataPlane(dp *dataPlane) {
+	select {
+	case err := <-dp.Fatal():
+		s.reportFatal(StateError, err.Error())
+	case <-dp.ctx.Done():
+	case <-s.ctx.Done():
+	}
+}
+
+func (s *session) stopDataPlane() {
+	s.stateMu.Lock()
+	dp := s.dp
+	s.dp = nil
+	s.stateMu.Unlock()
+	if dp != nil {
+		dp.Stop()
+	}
+}
+
+func (s *session) publish(snap *centerSnapshot) {
+	s.stateMu.RLock()
+	captureState := s.captureState
+	s.stateMu.RUnlock()
+	s.e.mu.Lock()
+	s.e.vip = snap.vip
+	s.e.routes = snap.routeViews()
+	s.e.gateways = snap.gatewayViews()
+	s.e.revision = snap.revision
+	s.e.captureState = captureState
+	s.e.state = StateOnline
+	s.e.lastErr = ""
+	s.e.policyRevision = snap.revision
+	s.e.mu.Unlock()
+	s.e.emitEvent("status.changed", s.e.Status())
+}
+
+func (s *session) onRelay(gateway peer.ID, relay string) {
+	s.e.mu.Lock()
+	s.e.activeRelay = relay
+	s.e.mu.Unlock()
+	s.e.emitEvent("status.changed", s.e.Status())
+}
+
+func (s *session) startLoops() {
+	s.loops.Add(3)
+	go func() { defer s.loops.Done(); s.heartbeatLoop() }()
+	go func() { defer s.loops.Done(); s.syncLoop() }()
+	go func() { defer s.loops.Done(); s.refreshLoop() }()
+}
+
+func (s *session) snapshot() *centerSnapshot {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.current
+}
+
+func (s *session) renewInterval() time.Duration {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.renew > 0 {
+		return heartbeatInterval(uint32(s.renew / time.Second))
+	}
+	return 15 * time.Second
+}
+
+func heartbeatInterval(seconds uint32) time.Duration {
+	if seconds == 0 {
+		seconds = 30
+	}
+	d := time.Duration(seconds) * time.Second / 2
+	if d < 500*time.Millisecond {
+		return 500 * time.Millisecond
+	}
+	return d
+}
+
+func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
+	auth, err := s.e.auth(devicecred.ActionOverlayJoin)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.overlay.Join(ctx, &proto.OverlayJoinRequest{
+		Auth: auth, Platform: platformName(), AppVersion: version.Version,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("overlay join: %w", err)
+	}
+	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
+		return nil, err
+	}
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetPolicyRevision(),
+		time.Duration(resp.GetRenewIntervalSec())*time.Second)
+}
+
+func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSnapshot, error) {
+	cur := s.snapshot()
+	rev := uint64(0)
+	if cur != nil {
+		rev = cur.revision
+	}
+	auth, err := s.e.auth(devicecred.ActionOverlaySync)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := s.overlay.Sync(ctx, &proto.OverlaySyncRequest{Auth: auth, SinceRevision: rev})
+	if err != nil {
+		return nil, fmt.Errorf("overlay sync: %w", err)
+	}
+	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
+		return nil, err
+	}
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetPolicyRevision(), renew)
+}
+
+func (s *session) sendUpdate(snap *centerSnapshot) bool {
+	select {
+	case s.updates <- snap:
+		return true
+	case <-s.ctx.Done():
+		return false
+	}
+}
+
+func (s *session) heartbeatLoop() {
+	interval := s.renewInterval()
+	failing := false
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-time.After(interval):
+		}
+		cur := s.snapshot()
+		revision := uint64(0)
+		var gwID []byte
+		relay := ""
+		if cur != nil {
+			revision = cur.revision
+			if id, r := cur.primaryGateway(); id != "" {
+				gwID = []byte(id)
+				relay = r
+			}
+		}
+		auth, err := s.e.auth(devicecred.ActionOverlayHeartbeat)
+		if err != nil {
+			s.reportFatal(StateError, err.Error())
+			return
+		}
+		ctx, cancel := context.WithTimeout(s.ctx, heartbeatCallTimeout)
+		resp, err := s.overlay.Heartbeat(ctx, &proto.OverlayHeartbeatRequest{
+			Auth: auth, PolicyRevision: revision, GatewayPeerId: gwID, Relay: relay,
+		})
+		cancel()
+		if err != nil {
+			code := overlayCode(err)
+			switch code {
+			case proto.OverlayError_CODE_LEASE_EXPIRED:
+				if rerr := s.rejoin(); rerr != nil {
+					if fatal, state, msg := classifyFatal(rerr); fatal {
+						s.reportFatal(state, msg)
+						return
+					}
+					s.log.Warn("overlay re-join failed", "err", rerr)
+					failing = true
+				} else {
+					failing = false
+				}
+			case proto.OverlayError_CODE_CREDENTIAL_EXPIRED:
+				s.reportFatal(StateUnauthorized, "设备凭据已过期，请重新绑定")
+				return
+			case proto.OverlayError_CODE_UNAUTHENTICATED, proto.OverlayError_CODE_DEVICE_REVOKED,
+				proto.OverlayError_CODE_NETWORK_FORBIDDEN:
+				msg := overlayMessage(err)
+				s.reportFatal(StateUnauthorized, msg)
+				return
+			default:
+				if !failing {
+					s.log.Warn("overlay heartbeat failed", "err", err)
+					failing = true
+				}
+			}
+			continue
+		}
+		hb := resp
+		if renew := hb.GetRenewIntervalSec(); renew > 0 {
+			interval = heartbeatInterval(renew)
+		}
+		if failing {
+			s.log.Info("overlay heartbeat recovered")
+			failing = false
+		}
+		if hb.GetPolicyRevision() > revision {
+			snap, serr := s.fetchSync(s.ctx, s.renewInterval())
+			if serr != nil {
+				if fatal, state, msg := classifyFatal(serr); fatal {
+					s.reportFatal(state, msg)
+					return
+				}
+				s.log.Warn("overlay sync after revision change failed", "err", serr)
+				continue
+			}
+			if !s.sendUpdate(snap) {
+				return
+			}
+		}
+	}
+}
+
+func (s *session) rejoin() error {
+	ctx, cancel := context.WithTimeout(s.ctx, heartbeatCallTimeout)
+	defer cancel()
+	snap, err := s.join(ctx)
+	if err != nil {
+		return err
+	}
+	if !s.sendUpdate(snap) {
+		return s.ctx.Err()
+	}
+	return nil
+}
+
+func (s *session) syncLoop() {
+	t := time.NewTicker(syncInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+			snap, err := s.fetchSync(s.ctx, s.renewInterval())
+			if err != nil {
+				if fatal, state, msg := classifyFatal(err); fatal {
+					s.reportFatal(state, msg)
+					return
+				}
+				s.log.Warn("periodic overlay sync failed", "err", err)
+				continue
+			}
+			if !s.sendUpdate(snap) {
+				return
+			}
+		}
+	}
+}
+
+func (s *session) refreshLoop() {
+	t := time.NewTicker(refreshCheckInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+			if !s.e.credentialNeedsRefresh(refreshLead) {
+				continue
+			}
+			if err := s.e.refreshCredential(s.ctx); err != nil {
+				if fatal, state, msg := classifyFatal(err); fatal {
+					s.reportFatal(state, msg)
+					return
+				}
+				s.log.Warn("device credential refresh failed", "err", err)
+			}
+		}
+	}
+}
+
+func classifyFatal(err error) (fatal bool, state, message string) {
+	var ce *center.Error
+	if errors.As(err, &ce) {
+		switch ce.Code {
+		case "CODE_CREDENTIAL_EXPIRED", "CODE_DEVICE_REVOKED", "CODE_UNAUTHORIZED":
+			_, msg := mapCenterError(err)
+			return true, StateUnauthorized, msg
+		}
+	}
+	code := overlayCode(err)
+	switch code {
+	case proto.OverlayError_CODE_UNAUTHENTICATED, proto.OverlayError_CODE_DEVICE_REVOKED,
+		proto.OverlayError_CODE_NETWORK_FORBIDDEN, proto.OverlayError_CODE_CREDENTIAL_EXPIRED:
+		return true, StateUnauthorized, overlayMessage(err)
+	case proto.OverlayError_CODE_INVALID_REQUEST, proto.OverlayError_CODE_PROTOCOL_MISMATCH,
+		proto.OverlayError_CODE_NO_CAPACITY:
+		return true, StateError, overlayMessage(err)
+	}
+	return false, "", ""
+}
+
+func overlayCode(err error) proto.OverlayError_Code {
+	var pe *overlayclient.ProtocolError
+	if errors.As(err, &pe) {
+		return pe.Code
+	}
+	return proto.OverlayError_CODE_UNSPECIFIED
+}
+
+func overlayMessage(err error) string {
+	var pe *overlayclient.ProtocolError
+	if errors.As(err, &pe) {
+		return pe.Message
+	}
+	return err.Error()
+}
+
+func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*proto.OverlayGatewayEndpoint,
+	revision uint64, renew time.Duration) (*centerSnapshot, error) {
+	vip, err := netip.ParseAddr(vipStr)
+	if err != nil || !vip.Is4() {
+		return nil, fmt.Errorf("engine: center virtual IP %q is not IPv4", vipStr)
+	}
+	fallback := make(map[peer.ID]*proto.OverlayGatewayEndpoint, len(gateways))
+	for _, gw := range gateways {
+		if gw == nil || len(gw.GetPeerId()) == 0 {
+			continue
+		}
+		fallback[peer.ID(gw.GetPeerId())] = gw
+	}
+
+	snap := &centerSnapshot{vip: vip, revision: revision, renew: renew}
+	if snap.renew <= 0 {
+		snap.renew = 30 * time.Second
+	}
+	byPeer := make(map[peer.ID]*gatewayEndpoint)
+	for _, route := range routes {
+		if route == nil {
+			continue
+		}
+		prefix, err := netip.ParsePrefix(route.GetVirtualPrefix())
+		if err != nil || !prefix.Addr().Is4() {
+			return nil, fmt.Errorf("engine: center route %q is not an IPv4 prefix", route.GetVirtualPrefix())
+		}
+		prefix = prefix.Masked()
+		for _, existing := range snap.routes {
+			if prefix.Overlaps(existing.Prefix) {
+				return nil, fmt.Errorf("engine: overlay routes %s and %s overlap", prefix, existing.Prefix)
+			}
+		}
+		var chosen *gatewayEndpoint
+		for _, cand := range route.GetCandidates() {
+			if cand == nil || len(cand.GetPeerId()) == 0 || !cand.GetOverlayEnabled() {
+				continue
+			}
+			if mode := cand.GetForwardMode(); mode != "" && mode != "nat" {
+				return nil, fmt.Errorf("engine: gateway %s uses unsupported forward mode %q", peer.ID(cand.GetPeerId()), mode)
+			}
+			gwID := peer.ID(cand.GetPeerId())
+			relayAddrs := append([]string(nil), cand.GetRelayAddrs()...)
+			if len(relayAddrs) == 0 {
+				if fb := fallback[gwID]; fb != nil {
+					relayAddrs = append(relayAddrs, fb.GetRelayAddrs()...)
+				}
+			}
+			if len(relayAddrs) == 0 {
+				continue
+			}
+			candidates, err := relaysel.Build(gwID, relayAddrs)
+			if err != nil {
+				return nil, fmt.Errorf("engine: gateway %s relay addresses: %w", gwID, err)
+			}
+			ep := byPeer[gwID]
+			if ep == nil {
+				ep = &gatewayEndpoint{
+					ID: gwID, NetworkUID: route.GetNetworkUid(), Region: cand.GetRegion(),
+					ForwardMode: "nat",
+				}
+				if mode := cand.GetForwardMode(); mode != "" {
+					ep.ForwardMode = mode
+				}
+				byPeer[gwID] = ep
+			}
+			mergeRelays(ep, relayAddrs, candidates)
+			chosen = ep
+			break
+		}
+		if chosen == nil {
+			return nil, fmt.Errorf("engine: route %s has no relay-only gateway candidate", prefix)
+		}
+		snap.routes = append(snap.routes, routeEntry{
+			Prefix: prefix, NetworkUID: route.GetNetworkUid(), Gateway: chosen.ID,
+		})
+	}
+	for _, ep := range byPeer {
+		snap.endpoints = append(snap.endpoints, *ep)
+	}
+	sort.Slice(snap.endpoints, func(i, j int) bool {
+		return snap.endpoints[i].ID.String() < snap.endpoints[j].ID.String()
+	})
+	return snap, nil
+}
+
+func mergeRelays(ep *gatewayEndpoint, relayAddrs []string, candidates []relaysel.Candidate) {
+	seenRelay := make(map[string]struct{}, len(ep.RelayAddrs))
+	for _, raw := range ep.RelayAddrs {
+		seenRelay[raw] = struct{}{}
+	}
+	for _, raw := range relayAddrs {
+		if _, ok := seenRelay[raw]; ok {
+			continue
+		}
+		seenRelay[raw] = struct{}{}
+		ep.RelayAddrs = append(ep.RelayAddrs, raw)
+	}
+	seenCircuit := make(map[string]struct{}, len(ep.Candidates))
+	for _, c := range ep.Candidates {
+		seenCircuit[c.Circuit] = struct{}{}
+	}
+	for _, c := range candidates {
+		if _, ok := seenCircuit[c.Circuit]; ok {
+			continue
+		}
+		seenCircuit[c.Circuit] = struct{}{}
+		ep.Candidates = append(ep.Candidates, c)
+	}
+}
+
+// orderEndpoints probes relay RTTs and orders candidates nearest-first. Probes
+// run concurrently and are advisory: failures stay last.
+func (s *session) orderEndpoints(snap *centerSnapshot) {
+	for i := range snap.endpoints {
+		ep := &snap.endpoints[i]
+		if len(ep.Candidates) < 2 {
+			continue
+		}
+		type probe struct {
+			idx int
+			rtt time.Duration
+			ok  bool
+		}
+		results := make(chan probe, len(ep.Candidates))
+		for idx, cand := range ep.Candidates {
+			go func(idx int, cand relaysel.Candidate) {
+				ctx, cancel := context.WithTimeout(s.ctx, 2*time.Second)
+				defer cancel()
+				if err := s.tr.Host().Connect(ctx, cand.RelayInfo); err != nil {
+					results <- probe{idx: idx}
+					return
+				}
+				rtt, err := s.tr.Ping(ctx, cand.RelayInfo.ID, 1500*time.Millisecond)
+				results <- probe{idx: idx, rtt: rtt, ok: err == nil}
+			}(idx, cand)
+		}
+		probes := make([]probe, len(ep.Candidates))
+		for range ep.Candidates {
+			p := <-results
+			probes[p.idx] = p
+		}
+		sort.SliceStable(probes, func(i, j int) bool {
+			if probes[i].ok != probes[j].ok {
+				return probes[i].ok
+			}
+			if probes[i].ok && probes[i].rtt != probes[j].rtt {
+				return probes[i].rtt < probes[j].rtt
+			}
+			return probes[i].idx < probes[j].idx
+		})
+		ordered := make([]relaysel.Candidate, 0, len(ep.Candidates))
+		for _, p := range probes {
+			ordered = append(ordered, ep.Candidates[p.idx])
+		}
+		ep.Candidates = ordered
+	}
+}
+
+func sameTopology(a, b *centerSnapshot) bool {
+	if a == nil || b == nil || a.vip != b.vip {
+		return false
+	}
+	if len(a.routes) != len(b.routes) || len(a.endpoints) != len(b.endpoints) {
+		return false
+	}
+	for i := range a.routes {
+		if a.routes[i] != b.routes[i] {
+			return false
+		}
+	}
+	for i := range a.endpoints {
+		x, y := a.endpoints[i], b.endpoints[i]
+		if x.ID != y.ID || x.NetworkUID != y.NetworkUID || x.ForwardMode != y.ForwardMode ||
+			len(x.RelayAddrs) != len(y.RelayAddrs) || len(x.Candidates) != len(y.Candidates) {
+			return false
+		}
+		for j := range x.RelayAddrs {
+			if x.RelayAddrs[j] != y.RelayAddrs[j] {
+				return false
+			}
+		}
+		for j := range x.Candidates {
+			if x.Candidates[j].Circuit != y.Candidates[j].Circuit {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func snapshotEqual(a, b *centerSnapshot) bool {
+	return sameTopology(a, b) && a.revision == b.revision && a.renew == b.renew
+}
+
+// verifyCenterCredential verifies the center-signed device credential against
+// the session's libp2p peer and pins the center public key for the session.
+func (e *Engine) verifyCenterCredential(rawKey []byte) error {
+	if len(rawKey) == 0 {
+		return errors.New("engine: center did not provide its public key")
+	}
+	pub, err := crypto.UnmarshalPublicKey(rawKey)
+	if err != nil {
+		return fmt.Errorf("engine: invalid center public key: %w", err)
+	}
+	e.mu.Lock()
+	cred, tr, stored := e.cred, e.tr, e.centerPub
+	e.mu.Unlock()
+	if cred == nil || tr == nil {
+		return errors.New("engine: no credential for overlay verification")
+	}
+	if stored != nil && !stored.Equals(pub) {
+		return errors.New("engine: center public key changed")
+	}
+	if err := devicecred.VerifyForPeer(pub, cred, tr.PeerID(), time.Now()); err != nil {
+		return fmt.Errorf("engine: device credential verification failed: %w", err)
+	}
+	e.mu.Lock()
+	e.centerPub = pub
+	e.mu.Unlock()
+	return nil
+}
+
+func (e *Engine) credentialNeedsRefresh(lead time.Duration) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.cred == nil {
+		return false
+	}
+	return time.Until(time.Unix(e.cred.GetExpiresAt(), 0)) <= lead
+}
+
+func (e *Engine) refreshCredential(ctx context.Context) error {
+	e.mu.Lock()
+	cli, priv, cred, centerPub := e.center, e.priv, e.cred, e.centerPub
+	e.mu.Unlock()
+	if cli == nil || priv == nil || cred == nil {
+		return errors.New("engine: no active credential")
+	}
+	resp, err := cli.Refresh(ctx, priv, cred)
+	if err != nil {
+		return err
+	}
+	if resp.GetCredential() == nil {
+		return errors.New("engine: center returned no refreshed credential")
+	}
+	if centerPub != nil {
+		peerID, err := transportPeerID(priv)
+		if err != nil {
+			return err
+		}
+		if err := devicecred.VerifyForPeer(centerPub, resp.GetCredential(), peerID, time.Now()); err != nil {
+			return fmt.Errorf("engine: refreshed credential verification failed: %w", err)
+		}
+	}
+	e.mu.Lock()
+	e.cred = resp.GetCredential()
+	e.nets = resp.GetNetworks()
+	e.mu.Unlock()
+	e.emitCredential(resp.GetCredential())
+	e.emitEvent("device.changed", e.Status())
+	return nil
+}
+
+func transportPeerID(priv crypto.PrivKey) (peer.ID, error) {
+	return peer.IDFromPrivateKey(priv)
+}

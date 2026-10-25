@@ -1,17 +1,18 @@
 #!/bin/bash
-# Production tgateway + real tcenter/trelay + PoC test client E2E.
+# Production tgateway + real tcenter/trelay + production engine client E2E.
 #
-# Requires root, TCENTER_BIN, TGATEWAY_BIN, TRELAY_BIN, BIN (the overlay PoC
-# client), TP_CENTER_PASS (test admin password; never commit it), and a
-# reachable LAN target at TARGET_REAL. STORE_DSN is optional; empty selects the
-# in-memory center store (use a fresh Postgres DB for restart tests).
+# Requires root, TCENTER_BIN, TGATEWAY_BIN, TRELAY_BIN, CLIENT_BIN (headless
+# tporter engine driver from make client-driver), TP_CENTER_PASS (test admin
+# password; never commit it), and a reachable LAN target at TARGET_REAL.
+# STORE_DSN is optional; empty selects the in-memory center store (use a fresh
+# Postgres DB for restart tests).
 #
 # This script owns only its temporary TUN/netns/veth/nft table/ports and
 # restores host state on exit. It never stops or modifies an existing
 # production tgateway.
 set +e
 
-BIN=${BIN:-}
+CLIENT_BIN=${CLIENT_BIN:-${BIN:-}}
 TCENTER_BIN=${TCENTER_BIN:-}
 TGATEWAY_BIN=${TGATEWAY_BIN:-}
 TRELAY_BIN=${TRELAY_BIN:-}
@@ -39,7 +40,7 @@ TARGET_OFFSET=${TARGET_OFFSET:-80}
 TIMEOUT=${TIMEOUT:-180}
 DEBUG_HOLD=${DEBUG_HOLD:-0}
 
-for pair in "BIN:$BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
+for pair in "CLIENT_BIN:$CLIENT_BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
   name=${pair%%:*}; value=${pair#*:}
   if [ -z "$value" ] || [ ! -x "$value" ]; then
     echo "$name must point to an executable" >&2
@@ -216,12 +217,11 @@ ip netns exec "$NS" ip link set "$CLIENT_VETH" up
 ip netns exec "$NS" ip addr add "$VETH_PREFIX.2/24" dev "$CLIENT_VETH"
 ip netns exec "$NS" ip route add default via "$VETH_PREFIX.1" dev "$CLIENT_VETH"
 
-ip netns exec "$NS" "$BIN" -mode client \
-  -center-state "$CENTER_STATE" \
-  -enroll-user "$ADMIN_USER" -enroll-password "$TP_CENTER_PASS" \
-  -enroll-device "gateway-e2e-client" \
-  -state-file "$CLIENT_STATE" -ready-file "$CLIENT_READY" \
-  -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" > "$CLIENT_LOG" 2>&1 &
+ip netns exec "$NS" env TP_CENTER_PASS="$TP_CENTER_PASS" "$CLIENT_BIN" \
+  -center "/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID" \
+  -user "$ADMIN_USER" -device-name "gateway-e2e-client" \
+  -state "$CLIENT_STATE" -ready "$CLIENT_READY" \
+  -tun tpovl0 -mtu "$MTU" -timeout "${TIMEOUT}s" -log-level debug > "$CLIENT_LOG" 2>&1 &
 CLIENT_PID=$!
 CLIENT_OK=0
 for _ in $(seq 1 300); do [ -f "$CLIENT_READY" ] && { CLIENT_OK=1; break; }; sleep 0.1; done
@@ -299,7 +299,7 @@ PEER_AFTER=$(curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status" | python3 -c 'i
 if [ "$PEER_BEFORE" != "$PEER_AFTER" ]; then echo "gateway PeerID changed across restart"; exit 1; fi
 STREAM_OK=0
 for _ in $(seq 1 300); do
-  if [ "$(grep -c 'client stream ready #' "$CLIENT_LOG")" -ge 2 ]; then STREAM_OK=1; break; fi
+  if [ "$(grep -c 'overlay data stream ready' "$CLIENT_LOG")" -ge 2 ]; then STREAM_OK=1; break; fi
   sleep 0.1
 done
 if [ "$STREAM_OK" -ne 1 ]; then echo "client did not reconnect after graceful restart"; tail -40 "$CLIENT_LOG"; exit 1; fi
@@ -321,7 +321,7 @@ done
 if [ "$GW_READY" -ne 1 ]; then echo "gateway after SIGKILL was not ready"; tail -80 "$GW_LOG"; exit 1; fi
 STREAM_OK=0
 for _ in $(seq 1 300); do
-  if [ "$(grep -c 'client stream ready #' "$CLIENT_LOG")" -ge 3 ]; then STREAM_OK=1; break; fi
+  if [ "$(grep -c 'overlay data stream ready' "$CLIENT_LOG")" -ge 3 ]; then STREAM_OK=1; break; fi
   sleep 0.1
 done
 if [ "$STREAM_OK" -ne 1 ]; then echo "client did not reconnect after SIGKILL restart"; tail -40 "$CLIENT_LOG"; exit 1; fi

@@ -47,3 +47,10 @@ jobs:
         run: make gateway
       - name: Build overlay PoC
         run: make overlay-poc
+      - name: Build headless engine client driver
+        run: make client-driver
+      - name: Cross-build client engine (macOS/Windows/Linux)
+        run: |
+          for target in darwin/amd64 darwin/arm64 windows/amd64 linux/amd64 linux/arm64; do
+            GOOS=${target%/*} GOARCH=${target#*/} CGO_ENABLED=0 go build ./porter/engine/...
+          done
