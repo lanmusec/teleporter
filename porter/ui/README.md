@@ -27,6 +27,10 @@ in the app userData directory. The runtime sockets live under
 authorization path and the utun backend is implemented, but needs a privileged
 macOS lab pass. Windows helpers/service installation are not implemented yet.
 
+For UI/platform tests that should not prompt for helper privileges, set
+`TPORTER_DISABLE_HELPER=1`; the engine still joins the overlay and reports
+routes/gateways, but capture stays disabled.
+
 `renderer/preview.html` renders a mocked overlay session for UI work:
 
 ```text

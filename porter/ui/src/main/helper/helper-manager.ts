@@ -49,7 +49,9 @@ export class HelperManager {
       process.platform === 'darwin'
         ? `/var/db/tporter-nethelper-${uid}`
         : `/var/lib/tporter-nethelper-${uid}`
-    if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    if (process.env.TPORTER_DISABLE_HELPER === '1') {
+      this.state = { phase: 'unsupported', message: 'net-helper disabled by TPORTER_DISABLE_HELPER' }
+    } else if (process.platform !== 'linux' && process.platform !== 'darwin') {
       this.state = { phase: 'unsupported', message: 'net-helper is not implemented on this platform yet' }
     }
   }

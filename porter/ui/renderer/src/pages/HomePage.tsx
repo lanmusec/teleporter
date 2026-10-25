@@ -29,6 +29,9 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const gateways = status.gateways ?? []
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
+  const captureOn = Boolean(
+    status.capture_state && status.capture_state !== 'disabled' && status.capture_state !== 'restarting',
+  )
   const helperProblem =
     online &&
     helper.phase !== 'ready' &&
@@ -82,7 +85,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
           <div className="eyebrow">{t('home.noDefaultRoute')}</div>
           <div className="mode-strip__title">
             <span>{status.virtual_ip || '—'}</span>
-            <span className="status-pill is-ok">
+            <span className={`status-pill is-${captureOn ? 'ok' : 'idle'}`}>
               <span className="status-pill__dot" />
               {capture}
             </span>
