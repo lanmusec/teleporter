@@ -44,6 +44,35 @@ interface EnrollResponse {
 const MAX_LOGS = 500
 const MAX_RESTARTS = 5
 const SLOG_LINE = /^time=\S+ level=(DEBUG|INFO|WARN|ERROR) msg=/
+const AUTO_UNLOCK_BASE_DELAY_MS = 2000
+const AUTO_UNLOCK_MAX_DELAY_MS = 30000
+const NON_RETRYABLE_UNLOCK_CODES = new Set([
+  'not_bound',
+  'unauthorized',
+  'credential_expired',
+  'device_revoked',
+  'invalid_credentials',
+  'account_locked',
+  'device_conflict',
+  'password_change_required',
+  'invalid_center',
+  'invalid_params',
+  'invalid_request',
+  'engine_not_running',
+  'engine_closed',
+])
+
+/** Delay before the next automatic unlock attempt (2s, 4s, ... capped at 30s). */
+export function autoUnlockDelayMs(attempt: number): number {
+  const step = Math.max(1, Math.min(10, Math.floor(attempt)))
+  return Math.min(AUTO_UNLOCK_MAX_DELAY_MS, AUTO_UNLOCK_BASE_DELAY_MS * 2 ** (step - 1))
+}
+
+/** Transient unlock failures are retried; credential/identity failures are not. */
+export function unlockRetryable(err: unknown): boolean {
+  if (!(err instanceof EngineRPCError)) return true
+  return !NON_RETRYABLE_UNLOCK_CODES.has(err.code)
+}
 
 export class EngineManager {
   private child: ChildProcess | null = null
@@ -59,6 +88,9 @@ export class EngineManager {
   private settings: AppSettings
   private helper: HelperConnection | null = null
   private storedIdentity: StoredIdentity | null
+  private autoUnlockTimer: NodeJS.Timeout | null = null
+  private autoUnlockAttempts = 0
+  private unlockInFlight: Promise<UnlockResponse> | null = null
 
   onStatus?: (status: EngineStatus) => void
   onEvent?: (event: EngineEvent) => void
@@ -216,35 +248,110 @@ export class EngineManager {
 
   private async unlockWithIdentity(identity: StoredIdentity): Promise<void> {
     this.storedIdentity = identity
+    this.autoUnlockAttempts = 0
     try {
-      const result = await this.request<UnlockResponse>(
-        'unlock',
-        {
-          center: identity.center,
-          device_key: identity.deviceKey,
-          credential: identity.credential,
-        },
-        60000,
-      )
-      this.opts.secure.updateCredential(result.credential)
-      this.storedIdentity = { ...identity, credential: result.credential }
-      if (this.settings.center !== identity.center) {
-        const current = this.opts.settings.load()
-        this.settings = { ...current, center: identity.center }
-        this.opts.settings.save(this.settings)
-      }
-      this.setStatus(result.status)
+      await this.applyUnlock(identity)
     } catch (err) {
-      const code = err instanceof EngineRPCError ? err.code : ''
-      const state = ['credential_expired', 'device_revoked', 'unauthorized'].includes(code)
-        ? 'unauthorized'
-        : 'error'
-      this.setStatus({ ...this.status, state, last_error: messageOf(err) })
-      this.onEvent?.({ event: 'error', data: { code, message: messageOf(err) } })
+      this.handleUnlockFailure(err)
     }
   }
 
+  private async applyUnlock(identity: StoredIdentity): Promise<UnlockResponse> {
+    const result = await this.requestUnlock(identity)
+    try {
+      this.opts.secure.updateCredential(result.credential)
+    } catch (err) {
+      this.addLog('app', 'error', `failed to persist refreshed credential: ${messageOf(err)}`)
+    }
+    this.storedIdentity = { ...identity, credential: result.credential }
+    if (this.settings.center !== identity.center) {
+      const current = this.opts.settings.load()
+      this.settings = { ...current, center: identity.center }
+      try {
+        this.opts.settings.save(this.settings)
+      } catch (err) {
+        this.addLog('app', 'warn', `failed to persist center setting: ${messageOf(err)}`)
+      }
+    }
+    this.autoUnlockAttempts = 0
+    this.clearAutoUnlockTimer()
+    this.setStatus(result.status)
+    return result
+  }
+
+  private requestUnlock(identity: StoredIdentity): Promise<UnlockResponse> {
+    if (this.unlockInFlight) return this.unlockInFlight
+    const pending = this.request<UnlockResponse>(
+      'unlock',
+      { center: identity.center, device_key: identity.deviceKey, credential: identity.credential },
+      60000,
+    )
+    this.unlockInFlight = pending.finally(() => {
+      this.unlockInFlight = null
+    })
+    return this.unlockInFlight
+  }
+
+  private handleUnlockFailure(err: unknown, notify = true): void {
+    const code = err instanceof EngineRPCError ? err.code : ''
+    const unauthorized = ['credential_expired', 'device_revoked', 'unauthorized', 'not_bound'].includes(
+      code,
+    )
+    const retryable = unlockRetryable(err) && !this.stopping && this.storedIdentity !== null
+    this.setStatus({
+      ...this.status,
+      state: unauthorized ? 'unauthorized' : 'error',
+      last_error: messageOf(err),
+    })
+    this.addLog(
+      'app',
+      retryable ? 'warn' : 'error',
+      `unlock failed${code ? ` (${code})` : ''}: ${messageOf(err)}`,
+    )
+    if (notify) this.onEvent?.({ event: 'error', data: { code, message: messageOf(err) } })
+    if (retryable) this.scheduleAutoUnlock()
+    else this.clearAutoUnlockTimer()
+  }
+
+  private scheduleAutoUnlock(): void {
+    if (this.stopping || !this.storedIdentity || this.autoUnlockTimer) return
+    this.autoUnlockAttempts = Math.min(10, this.autoUnlockAttempts + 1)
+    const delay = autoUnlockDelayMs(this.autoUnlockAttempts)
+    this.addLog(
+      'app',
+      'info',
+      `automatic reconnect scheduled in ${Math.round(delay / 1000)}s (attempt ${this.autoUnlockAttempts})`,
+    )
+    const timer = setTimeout(() => {
+      this.autoUnlockTimer = null
+      void this.retryAutoUnlock()
+    }, delay)
+    this.autoUnlockTimer = timer
+    if (typeof timer.unref === 'function') timer.unref()
+  }
+
+  private async retryAutoUnlock(): Promise<void> {
+    if (this.stopping) return
+    const identity = this.storedIdentity
+    if (!identity || !this.rpc?.connected) return
+    const attempts = this.autoUnlockAttempts
+    try {
+      await this.applyUnlock(identity)
+      this.addLog('app', 'info', `automatic reconnect succeeded after ${attempts} attempt(s)`)
+    } catch (err) {
+      this.handleUnlockFailure(err, false)
+    }
+  }
+
+  private clearAutoUnlockTimer(): void {
+    if (!this.autoUnlockTimer) return
+    clearTimeout(this.autoUnlockTimer)
+    this.autoUnlockTimer = null
+  }
+
   async enroll(input: EnrollInput): Promise<EngineStatus> {
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
     await this.start()
     const result = await this.request<EnrollResponse>(
       'enroll',
@@ -268,6 +375,8 @@ export class EngineManager {
     }
     this.opts.secure.save(identity)
     this.storedIdentity = identity
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
     const current = this.opts.settings.load()
     this.settings = { ...current, center: input.center, deviceName: input.deviceName }
     this.opts.settings.save(this.settings)
@@ -287,18 +396,22 @@ export class EngineManager {
       this.helper = helper
       await this.restart()
     }
-    const result = await this.request<UnlockResponse>(
-      'unlock',
-      { center: identity.center, device_key: identity.deviceKey, credential: identity.credential },
-      60000,
-    )
-    this.opts.secure.updateCredential(result.credential)
-    this.storedIdentity = { ...identity, credential: result.credential }
-    this.setStatus(result.status)
-    return this.status
+    const current = this.opts.secure.load() ?? identity
+    this.storedIdentity = current
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
+    try {
+      const result = await this.applyUnlock(current)
+      return result.status
+    } catch (err) {
+      this.handleUnlockFailure(err)
+      throw err
+    }
   }
 
   async lock(): Promise<EngineStatus> {
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
     if (!this.rpc?.connected) {
       this.setStatus({ ...this.status, state: 'locked' })
       return this.status
@@ -329,6 +442,8 @@ export class EngineManager {
 
   async stop(): Promise<void> {
     this.stopping = true
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
     const rpc = this.rpc
     if (rpc?.connected) {
       try {
