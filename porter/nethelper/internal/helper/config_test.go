@@ -2,8 +2,11 @@ package helper
 
 import (
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
+
+	"github.com/lanmusec/teleporter/shared/helperapi"
 )
 
 func TestParseCaptureConfig(t *testing.T) {
@@ -50,10 +53,54 @@ func TestParseCaptureConfigRejects(t *testing.T) {
 	}
 }
 
+func TestParseCaptureConfigTargets(t *testing.T) {
+	cfg, err := parseCaptureConfigTargets("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
+		[]helperapi.TargetRoutePlan{{
+			TargetID: 3, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Targets) != 1 || cfg.Targets[0].id != 3 || !cfg.Targets[0].hasReal {
+		t.Fatalf("targets = %+v", cfg.Targets)
+	}
+	if _, err := parseCaptureConfigTargets("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
+		[]helperapi.TargetRoutePlan{{
+			TargetID: 3, NetworkUID: 7, VirtualAddress: "10.242.1.90",
+		}}); err == nil {
+		t.Fatal("out-of-route target accepted")
+	}
+}
+
+func TestAllowedAddrIncludesSelectedTargets(t *testing.T) {
+	cfg, err := parseCaptureConfig("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &activeCapture{cfg: cfg}
+	a.setTargetAccess([]helperapi.TargetRouteResult{
+		{TargetID: 1, NetworkUID: 7, AccessAddress: "192.168.1.10",
+			AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
+		{TargetID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91",
+			AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateFallback},
+	})
+	for _, raw := range []string{"192.168.1.10", "10.241.1.91", "10.241.1.99"} {
+		if !a.allowedAddr(mustAddr(t, raw)) {
+			t.Fatalf("%s rejected", raw)
+		}
+	}
+	if a.allowedAddr(mustAddr(t, "192.168.2.10")) {
+		t.Fatal("unselected real target address admitted")
+	}
+}
+
 func TestJournalRoundTrip(t *testing.T) {
 	dir := t.TempDir()
 	store := newJournalStore(dir)
-	j := &journal{State: "applying", Interface: "tporter0", VirtualIP: "10.240.0.7", Routes: []string{"10.241.0.0/24"}}
+	j := &journal{
+		State: "applying", Interface: "tporter0", VirtualIP: "10.240.0.7",
+		Routes: []string{"10.241.0.0/24"}, TargetRoutes: []string{"192.168.1.10/32", "192.168.2.10/32"},
+	}
 	if err := store.save(j); err != nil {
 		t.Fatal(err)
 	}
@@ -61,7 +108,8 @@ func TestJournalRoundTrip(t *testing.T) {
 	if err != nil || got == nil {
 		t.Fatalf("load = %+v, %v", got, err)
 	}
-	if got.State != "applying" || got.VirtualIP != "10.240.0.7" {
+	if got.State != "applying" || got.VirtualIP != "10.240.0.7" ||
+		len(got.TargetRoutes) != 2 || got.TargetRoutes[0] != "192.168.1.10/32" {
 		t.Fatalf("journal = %+v", got)
 	}
 	if err := store.clear(); err != nil {
@@ -70,6 +118,39 @@ func TestJournalRoundTrip(t *testing.T) {
 	got, err = store.load()
 	if err != nil || got != nil {
 		t.Fatalf("load after clear = %+v, %v", got, err)
+	}
+}
+
+func TestJournalLoadsLegacyVersion(t *testing.T) {
+	dir := t.TempDir()
+	store := newJournalStore(dir)
+	legacy := `{"version":1,"state":"active","interface":"tporter0","virtual_ip":"10.240.0.7","routes":["10.241.0.0/24"]}`
+	if err := os.WriteFile(store.path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.load()
+	if err != nil || got == nil || len(got.TargetRoutes) != 0 {
+		t.Fatalf("legacy journal = %+v, %v", got, err)
+	}
+}
+
+func TestJournalRejectsInvalidTargetRoutes(t *testing.T) {
+	store := newJournalStore(t.TempDir())
+	base := journal{
+		State: "active", Interface: "tporter0", VirtualIP: "10.240.0.7",
+		Routes: []string{"10.241.0.0/24"},
+	}
+	for _, raw := range []string{"192.168.1.0/24", "192.168.1.10", "fd00::1/128", "bad"} {
+		item := base
+		item.TargetRoutes = []string{raw}
+		if err := store.save(&item); err == nil {
+			t.Fatalf("target route %q accepted", raw)
+		}
+	}
+	item := base
+	item.TargetRoutes = []string{"192.168.1.10/32", "192.168.1.10/32"}
+	if err := store.save(&item); err == nil {
+		t.Fatal("duplicate target route accepted")
 	}
 }
 

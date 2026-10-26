@@ -10,9 +10,9 @@ import (
 )
 
 // registerNetworkTargetRoutes manages per-network LAN targets. A target maps
-// one real /32 to a derived virtual /32 and carries the users allowed to reach
-// it. The controller expands these grants into virtual-destination ACL rules
-// before every gateway sync.
+// one real /32 to a derived virtual /32, is owned by one gateway/site, and
+// carries the users allowed to reach it. The controller expands these grants
+// into virtual-destination ACL rules before every gateway sync.
 func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTargetManager, log *slog.Logger) {
 	if mgr == nil {
 		return
@@ -42,6 +42,7 @@ func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTa
 			Targets []struct {
 				Name           string                        `json:"name"`
 				RealPrefix     string                        `json:"real_prefix"`
+				GatewayPeerID  string                        `json:"gateway_peer_id"`
 				AllowedUserIDs []uint64                      `json:"allowed_user_ids"`
 				Permissions    []overlayapi.TargetPermission `json:"permissions"`
 				Enabled        *bool                         `json:"enabled,omitempty"`
@@ -89,6 +90,7 @@ func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTa
 			specs = append(specs, overlayapi.TargetSpec{
 				Name:           entry.Name,
 				RealPrefix:     entry.RealPrefix,
+				GatewayPeerID:  entry.GatewayPeerID,
 				AllowedUserIDs: append([]uint64(nil), entry.AllowedUserIDs...),
 				Permissions:    append([]overlayapi.TargetPermission(nil), entry.Permissions...),
 				Enabled:        enabled,
@@ -97,18 +99,26 @@ func registerNetworkTargetRoutes(mux *http.ServeMux, a *authState, mgr OverlayTa
 
 		saved, revision, err := mgr.ReplaceNetworkTargets(net.UID, specs)
 		if err != nil {
-			if errors.Is(err, overlayapi.ErrTargetMappingUnavailable) {
+			switch {
+			case errors.Is(err, overlayapi.ErrTargetGatewayAmbiguous):
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error":   "target_gateway_ambiguous",
+					"message": err.Error(),
+				})
+				return
+			case errors.Is(err, overlayapi.ErrTargetMappingUnavailable):
 				writeJSON(w, http.StatusConflict, map[string]string{
 					"error":   "gateway_mapping_unavailable",
 					"message": err.Error(),
 				})
 				return
+			default:
+				writeJSON(w, http.StatusBadRequest, map[string]string{
+					"error":   "invalid_target",
+					"message": err.Error(),
+				})
+				return
 			}
-			writeJSON(w, http.StatusBadRequest, map[string]string{
-				"error":   "invalid_target",
-				"message": err.Error(),
-			})
-			return
 		}
 		if saved == nil {
 			saved = []overlayapi.TargetView{}

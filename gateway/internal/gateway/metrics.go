@@ -1,22 +1,56 @@
 package gateway
 
-import "github.com/prometheus/client_golang/prometheus"
+import (
+	"sync"
+
+	"github.com/prometheus/client_golang/prometheus"
+
+	"github.com/lanmusec/teleporter/gateway/internal/datapath"
+)
 
 type gatewayMetrics struct {
 	registry *prometheus.Registry
 
-	ready      prometheus.Gauge
-	syncTotal  prometheus.Counter
-	syncErrors prometheus.Counter
-	sessions   prometheus.Gauge
-	revision   prometheus.Gauge
-	relays     prometheus.Gauge
-	aclRules   prometheus.Gauge
-	packetsIn  prometheus.Counter
-	packetsOut prometheus.Counter
-	bytesIn    prometheus.Counter
-	bytesOut   prometheus.Counter
-	drops      *prometheus.CounterVec
+	ready       prometheus.Gauge
+	syncTotal   prometheus.Counter
+	syncErrors  prometheus.Counter
+	sessions    prometheus.Gauge
+	revision    prometheus.Gauge
+	relays      prometheus.Gauge
+	aclRules    prometheus.Gauge
+	realTargets prometheus.Gauge
+	packetsIn   prometheus.Counter
+	packetsOut  prometheus.Counter
+	bytesIn     prometheus.Counter
+	bytesOut    prometheus.Counter
+	drops       *prometheus.CounterVec
+
+	sites             prometheus.Gauge
+	siteRoutes        prometheus.Gauge
+	siteSessions      prometheus.Gauge
+	siteInbound       prometheus.Gauge
+	siteQueueDepth    prometheus.Gauge
+	siteConnects      prometheus.Counter
+	siteReconnects    prometheus.Counter
+	siteConnectErrors prometheus.Counter
+	sitePacketsIn     prometheus.Counter
+	sitePacketsOut    prometheus.Counter
+	siteBytesIn       prometheus.Counter
+	siteBytesOut      prometheus.Counter
+	siteDrops         *prometheus.CounterVec
+
+	sitePrefixes          *prometheus.GaugeVec
+	siteVirtualPacketsIn  prometheus.Counter
+	siteVirtualPacketsOut prometheus.Counter
+	datapathApplyErrors   *prometheus.CounterVec
+	targetACLHits         *prometheus.CounterVec
+	targetACLReadErrors   prometheus.Counter
+	syncApplyDuration     prometheus.Histogram
+
+	// target ACL counters are read from nftables and converted to cumulative
+	// deltas. The nft counter restarts whenever the dynamic chain is rebuilt.
+	aclMu             sync.Mutex
+	lastTargetACLHits map[[2]string]uint64
 }
 
 func newGatewayMetrics() *gatewayMetrics {
@@ -44,6 +78,9 @@ func newGatewayMetrics() *gatewayMetrics {
 		aclRules: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "tgateway_acl_rules", Help: "Compiled ACL rules in the dynamic chain.",
 		}),
+		realTargets: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_real_targets", Help: "Enabled real target /32s owned by this gateway.",
+		}),
 		packetsIn: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tgateway_packets_in_total", Help: "Overlay packets accepted from clients.",
 		}),
@@ -59,11 +96,98 @@ func newGatewayMetrics() *gatewayMetrics {
 		drops: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "tgateway_drops_total", Help: "Dropped packets by reason.",
 		}, []string{"reason"}),
+		sites: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_sites", Help: "Remote sites with at least one accepted wire prefix.",
+		}),
+		siteRoutes: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_site_routes", Help: "Remote site wire prefixes installed as TUN routes (real or virtual by endpoint mode).",
+		}),
+		siteSessions: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_site_sessions", Help: "Active outbound site data streams.",
+		}),
+		siteInbound: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_site_inbound_streams", Help: "Active inbound site data streams.",
+		}),
+		siteQueueDepth: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_site_queue_depth", Help: "Packets queued across outbound site streams.",
+		}),
+		siteConnects: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_connects_total", Help: "Successful outbound site stream connections.",
+		}),
+		siteReconnects: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_reconnects_total", Help: "Successful site stream reconnections.",
+		}),
+		siteConnectErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_connect_errors_total", Help: "Failed outbound site stream connections.",
+		}),
+		sitePacketsIn: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_packets_in_total", Help: "Packets accepted from remote site streams.",
+		}),
+		sitePacketsOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_packets_out_total", Help: "Packets delivered to remote site streams.",
+		}),
+		siteBytesIn: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_bytes_in_total", Help: "Bytes received from remote site streams.",
+		}),
+		siteBytesOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_bytes_out_total", Help: "Bytes delivered to remote site streams.",
+		}),
+		siteDrops: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_site_drops_total", Help: "Dropped site packets by reason.",
+		}, []string{"reason"}),
+		sitePrefixes: prometheus.NewGaugeVec(prometheus.GaugeOpts{
+			Name: "tgateway_site_prefixes",
+			Help: "Site prefixes by side (local or remote) and endpoint mode.",
+		}, []string{"side", "mode"}),
+		siteVirtualPacketsIn: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_virtual_packets_in_total",
+			Help: "Accepted site packets that carry a virtual endpoint and are translated by the local kernel.",
+		}),
+		siteVirtualPacketsOut: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_site_virtual_packets_out_total",
+			Help: "Sent site packets whose source was SNATed to the local virtual prefix.",
+		}),
+		datapathApplyErrors: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_datapath_apply_errors_total",
+			Help: "Failed datapath policy installations by failing stage (validation, nft or route).",
+		}, []string{"stage"}),
+		targetACLHits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_target_acl_hits_total",
+			Help: "Packets matched by ACL rules whose destination is a target address, by address mode and action.",
+		}, []string{"mode", "action"}),
+		targetACLReadErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_target_acl_counter_read_errors_total",
+			Help: "Failed reads of target ACL counters from nftables.",
+		}),
+		syncApplyDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
+			Name:    "tgateway_sync_apply_seconds",
+			Help:    "Time from a received gateway snapshot to a completed datapath apply.",
+			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
+		}),
+		lastTargetACLHits: make(map[[2]string]uint64),
 	}
 	reg.MustRegister(
 		m.ready, m.syncTotal, m.syncErrors, m.sessions, m.revision, m.relays, m.aclRules,
-		m.packetsIn, m.packetsOut, m.bytesIn, m.bytesOut, m.drops,
+		m.realTargets, m.packetsIn, m.packetsOut, m.bytesIn, m.bytesOut, m.drops,
+		m.sites, m.siteRoutes, m.siteSessions, m.siteInbound, m.siteQueueDepth,
+		m.siteConnects, m.siteReconnects, m.siteConnectErrors,
+		m.sitePacketsIn, m.sitePacketsOut, m.siteBytesIn, m.siteBytesOut, m.siteDrops,
+		m.sitePrefixes, m.siteVirtualPacketsIn, m.siteVirtualPacketsOut, m.datapathApplyErrors,
+		m.targetACLHits, m.targetACLReadErrors, m.syncApplyDuration,
 	)
+	for _, side := range []string{"local", "remote"} {
+		for _, mode := range []string{"real", "virtual"} {
+			m.sitePrefixes.WithLabelValues(side, mode).Set(0)
+		}
+	}
+	for _, stage := range []string{string(datapath.StageValidation), string(datapath.StageNft), string(datapath.StageRoute), "other"} {
+		m.datapathApplyErrors.WithLabelValues(stage).Add(0)
+	}
+	for _, mode := range []string{datapath.SiteModeReal, datapath.SiteModeVirtual} {
+		for _, action := range []string{"allow", "deny"} {
+			m.targetACLHits.WithLabelValues(mode, action).Add(0)
+		}
+	}
 	return m
 }
 
@@ -76,3 +200,65 @@ func (m *gatewayMetrics) setReady(v bool) {
 }
 
 func (m *gatewayMetrics) drop(reason string) { m.drops.WithLabelValues(reason).Inc() }
+
+func (m *gatewayMetrics) siteDrop(reason string) { m.siteDrops.WithLabelValues(reason).Inc() }
+
+// datapathApplyError counts a failed Apply by its reported stage.
+func (m *gatewayMetrics) datapathApplyError(err error) {
+	stage := datapath.ErrorStage(err)
+	switch stage {
+	case string(datapath.StageValidation), string(datapath.StageNft), string(datapath.StageRoute):
+	default:
+		stage = "other"
+	}
+	m.datapathApplyErrors.WithLabelValues(stage).Inc()
+}
+
+// observeTargetACLHits converts the absolute nftables counters into cumulative
+// deltas. A decrease means the dynamic ACL chain was rebuilt, so the new value
+// is added as a fresh counter. Classes missing from a read start over at zero.
+func (m *gatewayMetrics) observeTargetACLHits(hits []datapath.TargetACLHit) {
+	m.aclMu.Lock()
+	defer m.aclMu.Unlock()
+
+	seen := make(map[[2]string]struct{}, len(hits))
+	for _, hit := range hits {
+		if hit.Mode != datapath.SiteModeReal && hit.Mode != datapath.SiteModeVirtual {
+			continue
+		}
+		if hit.Action != "allow" && hit.Action != "deny" {
+			continue
+		}
+		key := [2]string{hit.Mode, hit.Action}
+		previous := m.lastTargetACLHits[key]
+		if hit.Packets >= previous {
+			m.targetACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets - previous))
+		} else {
+			m.targetACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets))
+		}
+		m.lastTargetACLHits[key] = hit.Packets
+		seen[key] = struct{}{}
+	}
+	for key := range m.lastTargetACLHits {
+		if _, ok := seen[key]; !ok {
+			m.lastTargetACLHits[key] = 0
+		}
+	}
+}
+
+func (m *gatewayMetrics) setSitePrefixCounts(local []sitePrefixConfig, sites []remoteSiteConfig) {
+	counts := make(map[[2]string]float64, 4)
+	for _, prefix := range local {
+		counts[[2]string{"local", prefix.Mode}]++
+	}
+	for _, site := range sites {
+		for _, prefix := range site.prefixes {
+			counts[[2]string{"remote", prefix.Mode}]++
+		}
+	}
+	for _, side := range []string{"local", "remote"} {
+		for _, mode := range []string{"real", "virtual"} {
+			m.sitePrefixes.WithLabelValues(side, mode).Set(counts[[2]string{side, mode}])
+		}
+	}
+}

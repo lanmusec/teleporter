@@ -10,6 +10,7 @@ import (
 
 	"github.com/lanmusec/teleporter/porter/engine/center"
 	proto "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/helperapi"
 	"github.com/lanmusec/teleporter/shared/overlayclient"
 )
 
@@ -97,8 +98,12 @@ func TestBuildSnapshotTargets(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []TargetView{
-		{ID: 3, Name: "NAS", VirtualAddress: "10.241.1.90", NetworkUID: 7},
-		{ID: 4, Name: "Target #4", VirtualAddress: "10.241.1.91", NetworkUID: 7},
+		{ID: 3, Name: "NAS", VirtualAddress: "10.241.1.90", AccessAddress: "10.241.1.90",
+			AccessMode: helperapi.AccessModeVirtual, NetworkUID: 7, GatewayPeer: testGateway,
+			RouteState: "pending"},
+		{ID: 4, Name: "Target #4", VirtualAddress: "10.241.1.91", AccessAddress: "10.241.1.91",
+			AccessMode: helperapi.AccessModeVirtual, NetworkUID: 7, GatewayPeer: testGateway,
+			RouteState: "pending"},
 	}
 	if len(snap.targets) != len(want) {
 		t.Fatalf("targets = %+v, want %+v", snap.targets, want)

@@ -45,6 +45,11 @@ type OverlayInspector interface {
 	Snapshot() ([]byte, uint64, error)
 }
 
+// OverlayStatus exposes aggregate overlay state for the public health view.
+type OverlayStatus interface {
+	Stats(onlineSince time.Time) overlayapi.Stats
+}
+
 // Options 是管理 API 的构造参数。
 type Options struct {
 	Store             store.Store
@@ -52,6 +57,8 @@ type Options struct {
 	Auth              AuthConfig
 	PeerID            string
 	EnrollEndpoints   []string
+	OverlayStatus     OverlayStatus        // optional
+	OverlayGatewayTTL time.Duration        // site online cutoff for healthz
 	OverlayRevoker    OverlayRevoker       // optional
 	OverlayTargets    OverlayTargetManager // optional
 	OverlayMembership OverlayMembership    // optional
@@ -95,13 +102,21 @@ func Handler(opts Options) (http.Handler, error) {
 			storeErr(w, log, "healthz revision", err)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{
+		body := map[string]any{
 			"status":           "ok",
 			"version":          version.Version,
 			"revision":         rev,
 			"peer_id":          opts.PeerID,
 			"enroll_endpoints": enrollEndpoints,
-		})
+		}
+		if opts.OverlayStatus != nil {
+			ttl := opts.OverlayGatewayTTL
+			if ttl <= 0 {
+				ttl = 90 * time.Second
+			}
+			body["overlay"] = opts.OverlayStatus.Stats(time.Now().Add(-ttl))
+		}
+		writeJSON(w, http.StatusOK, body)
 	})
 
 	// —— 认证（公开 + 会话管理）——

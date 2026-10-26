@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Alert, Button, Descriptions, Table, Tag, Typography } from 'antd'
+import { Alert, Button, Descriptions, Space, Table, Tag, Typography } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
-import type { NetworkOverlay, OverlayClient, OverlayGateway, OverlayMapping } from '../types'
+import { buildSiteRows } from '../multisite'
+import type { SiteRow } from '../multisite'
+import type { NetworkOverlay, OverlayClient } from '../types'
 import { relTime, shortId } from '../utils'
 
 interface Props {
   network: string
-}
-
-interface MappingRow {
-  gateway: OverlayGateway
-  mapping?: OverlayMapping
 }
 
 export default function NetworkOverlayView({ network }: Props) {
@@ -37,18 +34,10 @@ export default function NetworkOverlayView({ network }: Props) {
     void load()
   }, [load])
 
-  const mappingRows = useMemo<MappingRow[]>(() => {
-    if (!data) return []
-    const rows: MappingRow[] = []
-    for (const gateway of data.gateways) {
-      if (gateway.mappings.length === 0) {
-        rows.push({ gateway })
-        continue
-      }
-      for (const mapping of gateway.mappings) rows.push({ gateway, mapping })
-    }
-    return rows
-  }, [data])
+  const siteRows = useMemo<SiteRow[]>(
+    () => (data ? buildSiteRows(data.gateways) : []),
+    [data],
+  )
 
   return (
     <div>
@@ -98,18 +87,30 @@ export default function NetworkOverlayView({ network }: Props) {
           <div className="kicker" style={{ marginBottom: 8 }}>
             {t('networkDetail.overlay.gatewayMappings')} · {t('networkDetail.overlay.gatewayHint')}
           </div>
-          <Table<MappingRow>
-            scroll={{ x: 860 }}
-            rowKey={(row) => `${row.gateway.peer_id}:${row.mapping?.real_prefix ?? 'none'}`}
+          <Table<SiteRow>
+            scroll={{ x: 1320 }}
+            rowKey={(row) => row.gateway.peer_id}
             size="small"
             pagination={false}
             loading={loading}
-            dataSource={mappingRows}
+            dataSource={siteRows}
             locale={{ emptyText: <div className="kicker">{t('networkDetail.overlay.gatewayEmpty')}</div> }}
             columns={[
               {
+                title: t('networkDetail.overlay.region'),
+                key: 'region',
+                width: 130,
+                render: (_, row) =>
+                  row.gateway.region ? (
+                    <Tag className="mono">{row.gateway.region}</Tag>
+                  ) : (
+                    <span className="kicker">—</span>
+                  ),
+              },
+              {
                 title: t('networkDetail.overlay.gatewayPeer'),
                 key: 'gateway',
+                width: 210,
                 render: (_, row) => (
                   <Typography.Text
                     className="mono"
@@ -122,34 +123,112 @@ export default function NetworkOverlayView({ network }: Props) {
               {
                 title: t('networkDetail.overlay.realPrefix'),
                 key: 'real',
-                render: (_, row) => (
-                  <span className="mono">{row.mapping?.real_prefix ?? '—'}</span>
-                ),
+                render: (_, row) =>
+                  row.mappings.length === 0 ? (
+                    <span className="kicker">—</span>
+                  ) : (
+                    <Space direction="vertical" size={2}>
+                      {row.mappings.map(({ mapping }) => (
+                        <Tag key={mapping.real_prefix} className="mono">
+                          {mapping.real_prefix}
+                        </Tag>
+                      ))}
+                    </Space>
+                  ),
               },
               {
                 title: t('networkDetail.overlay.virtualPrefix'),
                 key: 'virtual',
                 render: (_, row) =>
-                  row.mapping?.virtual_prefix ? (
-                    <Typography.Text
-                      className="mono"
-                      copyable={{ text: row.mapping.virtual_prefix }}
-                    >
-                      {row.mapping.virtual_prefix}
-                    </Typography.Text>
+                  row.mappings.length === 0 ? (
+                    <span className="kicker">—</span>
+                  ) : (
+                    <Space direction="vertical" size={2}>
+                      {row.mappings.map(({ mapping }) => (
+                        <Typography.Text
+                          key={mapping.virtual_prefix}
+                          className="mono"
+                          copyable={{ text: mapping.virtual_prefix }}
+                        >
+                          {mapping.virtual_prefix}
+                        </Typography.Text>
+                      ))}
+                    </Space>
+                  ),
+              },
+              {
+                title: t('networkDetail.overlay.mode'),
+                key: 'mode',
+                width: 190,
+                render: (_, row) =>
+                  row.mappings.length === 0 ? (
+                    <span className="kicker">—</span>
+                  ) : (
+                    <Space direction="vertical" size={2}>
+                      {row.mappings.map(({ mapping, mode }) => (
+                        <Space key={mapping.real_prefix} size={4} wrap>
+                          <Tag color={mode === 'virtual' ? 'orange' : 'blue'}>
+                            {mode === 'virtual'
+                              ? t('networkDetail.overlay.modeVirtual')
+                              : t('networkDetail.overlay.modeReal')}
+                          </Tag>
+                          {mapping.conflict_group && (
+                            <Tag
+                              color="red"
+                              className="mono"
+                              title={t('networkDetail.overlay.conflictHint')}
+                            >
+                              {mapping.conflict_group}
+                            </Tag>
+                          )}
+                        </Space>
+                      ))}
+                    </Space>
+                  ),
+              },
+              {
+                title: t('networkDetail.overlay.capabilities'),
+                key: 'capabilities',
+                width: 210,
+                render: (_, row) =>
+                  row.gateway.capabilities && row.gateway.capabilities.length > 0 ? (
+                    <Space size={[4, 4]} wrap>
+                      {row.gateway.capabilities.map((capability) => (
+                        <Tag key={capability} className="mono">
+                          {capability}
+                        </Tag>
+                      ))}
+                    </Space>
                   ) : (
                     <span className="kicker">—</span>
                   ),
               },
               {
-                title: t('networkDetail.overlay.region'),
-                key: 'region',
+                title: t('networkDetail.overlay.relay'),
+                key: 'relay',
+                width: 250,
                 render: (_, row) =>
-                  row.gateway.region ? <Tag className="mono">{row.gateway.region}</Tag> : <span className="kicker">—</span>,
+                  row.gateway.relay_addrs && row.gateway.relay_addrs.length > 0 ? (
+                    <Space direction="vertical" size={2} style={{ maxWidth: 240 }}>
+                      {row.gateway.relay_addrs.map((addr) => (
+                        <Typography.Text
+                          key={addr}
+                          className="mono"
+                          ellipsis={{ tooltip: addr }}
+                          style={{ maxWidth: 240, display: 'block' }}
+                        >
+                          {addr}
+                        </Typography.Text>
+                      ))}
+                    </Space>
+                  ) : (
+                    <span className="kicker">—</span>
+                  ),
               },
               {
                 title: t('networkDetail.overlay.lastSeen'),
                 key: 'seen',
+                width: 120,
                 render: (_, row) => (
                   <span className="kicker">{row.gateway.last_seen ? relTime(row.gateway.last_seen) : '—'}</span>
                 ),

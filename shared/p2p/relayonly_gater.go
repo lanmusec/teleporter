@@ -55,8 +55,25 @@ func (g *RelayOnlyGater) InterceptAddrDial(id peer.ID, addr ma.Multiaddr) bool {
 
 func (g *RelayOnlyGater) InterceptAccept(network.ConnMultiaddrs) bool { return true }
 
-func (g *RelayOnlyGater) InterceptSecured(network.Direction, peer.ID, network.ConnMultiaddrs) bool {
-	return true
+// InterceptSecured also rejects direct connections with overlay gateways, so a
+// peer that learned our LAN addresses cannot bypass the relay on a dial we did
+// not initiate.
+func (g *RelayOnlyGater) InterceptSecured(_ network.Direction, id peer.ID, addrs network.ConnMultiaddrs) bool {
+	if !g.isGateway(id) {
+		return true
+	}
+	if addrs == nil {
+		return false
+	}
+	return isCircuitAddr(addrs.RemoteMultiaddr())
+}
+
+func isCircuitAddr(addr ma.Multiaddr) bool {
+	if addr == nil {
+		return false
+	}
+	_, err := addr.ValueForProtocol(ma.P_CIRCUIT)
+	return err == nil
 }
 
 func (g *RelayOnlyGater) InterceptUpgraded(network.Conn) (bool, control.DisconnectReason) {

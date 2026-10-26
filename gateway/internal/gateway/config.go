@@ -29,10 +29,11 @@ type Config struct {
 	LanIface    string `yaml:"lan_iface"`
 	SnatAddress string `yaml:"snat_address"`
 
-	TUN    TUNConfig    `yaml:"tun"`
-	Relay  RelayConfig  `yaml:"relay"`
-	Sync   SyncConfig   `yaml:"sync"`
-	Policy PolicyConfig `yaml:"policy"`
+	TUN      TUNConfig      `yaml:"tun"`
+	Relay    RelayConfig    `yaml:"relay"`
+	Sync     SyncConfig     `yaml:"sync"`
+	Policy   PolicyConfig   `yaml:"policy"`
+	SiteMesh SiteMeshConfig `yaml:"site_mesh"`
 
 	StateCache    string     `yaml:"state_cache"`
 	MetricsListen string     `yaml:"metrics_listen"`
@@ -66,6 +67,17 @@ type PolicyConfig struct {
 	MaxStale config.Duration `yaml:"max_stale"`
 }
 
+// SiteMeshConfig controls transparent LAN-to-LAN routing between gateways of
+// the same network. It is Linux-only and disabled by default so a gateway can
+// be upgraded without joining the site mesh.
+type SiteMeshConfig struct {
+	Enabled        bool            `yaml:"enabled"`
+	ConnectTimeout config.Duration `yaml:"connect_timeout"`
+	MinBackoff     config.Duration `yaml:"min_backoff"`
+	MaxBackoff     config.Duration `yaml:"max_backoff"`
+	QueueSize      int             `yaml:"queue_size"`
+}
+
 type file struct {
 	Tgateway Config `yaml:"tgateway"`
 }
@@ -85,6 +97,12 @@ func DefaultConfig() *Config {
 		Sync: SyncConfig{
 			Wait:          config.Duration(5 * time.Second),
 			RetryInterval: config.Duration(time.Second),
+		},
+		SiteMesh: SiteMeshConfig{
+			ConnectTimeout: config.Duration(10 * time.Second),
+			MinBackoff:     config.Duration(time.Second),
+			MaxBackoff:     config.Duration(30 * time.Second),
+			QueueSize:      256,
 		},
 		StateCache:    "/var/lib/teleporter/tgateway-state.json",
 		MetricsListen: "127.0.0.1:9102",
@@ -161,6 +179,20 @@ func (c *Config) Validate() error {
 	}
 	if c.Policy.MaxStale.D() < 0 {
 		return errors.New("policy.max_stale: must be >= 0")
+	}
+	if c.SiteMesh.Enabled {
+		if c.SiteMesh.ConnectTimeout.D() <= 0 {
+			return errors.New("site_mesh.connect_timeout: must be positive")
+		}
+		if c.SiteMesh.MinBackoff.D() <= 0 {
+			return errors.New("site_mesh.min_backoff: must be positive")
+		}
+		if c.SiteMesh.MaxBackoff.D() < c.SiteMesh.MinBackoff.D() {
+			return errors.New("site_mesh.max_backoff: must be >= min_backoff")
+		}
+		if c.SiteMesh.QueueSize <= 0 || c.SiteMesh.QueueSize > 4096 {
+			return errors.New("site_mesh.queue_size: must be within [1,4096]")
+		}
 	}
 	if strings.TrimSpace(c.StateCache) == "" {
 		return errors.New("state_cache: required")

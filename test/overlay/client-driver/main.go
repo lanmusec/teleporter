@@ -37,14 +37,16 @@ type savedState struct {
 }
 
 type readyState struct {
-	VirtualIP   string   `json:"virtual_ip"`
-	PeerID      string   `json:"peer_id"`
-	Routes      []string `json:"routes"`
-	Gateway     string   `json:"gateway,omitempty"`
-	RelayAddrs  []string `json:"relay_addrs,omitempty"`
-	ActiveRelay string   `json:"active_relay,omitempty"`
-	Capture     string   `json:"capture_state,omitempty"`
-	Networks    []uint64 `json:"networks,omitempty"`
+	VirtualIP   string               `json:"virtual_ip"`
+	PeerID      string               `json:"peer_id"`
+	Routes      []string             `json:"routes"`
+	Gateway     string               `json:"gateway,omitempty"`
+	RelayAddrs  []string             `json:"relay_addrs,omitempty"`
+	ActiveRelay string               `json:"active_relay,omitempty"`
+	Capture     string               `json:"capture_state,omitempty"`
+	Networks    []uint64             `json:"networks,omitempty"`
+	Targets     []engine.TargetView  `json:"targets,omitempty"`
+	Gateways    []engine.GatewayView `json:"gateways,omitempty"`
 }
 
 type driver struct {
@@ -257,6 +259,8 @@ func writeReady(path string, st engine.Status) error {
 	for _, n := range st.Networks {
 		ready.Networks = append(ready.Networks, n.UID)
 	}
+	ready.Targets = append([]engine.TargetView(nil), st.Targets...)
+	ready.Gateways = append([]engine.GatewayView(nil), st.Gateways...)
 	body, err := json.MarshalIndent(ready, "", "  ")
 	if err != nil {
 		return err

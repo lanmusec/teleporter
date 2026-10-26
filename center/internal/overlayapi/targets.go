@@ -10,6 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/libp2p/go-libp2p/core/peer"
+
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/overlayacl"
@@ -24,6 +26,18 @@ const (
 // gateway real prefix currently covers it.
 var ErrTargetMappingUnavailable = errors.New("overlayapi: target is not covered by a registered gateway prefix")
 
+// ErrTargetGatewayAmbiguous means a request omitted gateway_peer_id and more
+// than one site covers the target address. The administrator must choose a
+// site.
+var ErrTargetGatewayAmbiguous = errors.New("overlayapi: target address is covered by multiple gateways")
+
+// ErrTargetGatewayNotFound means the requested owner site is not registered.
+var ErrTargetGatewayNotFound = errors.New("overlayapi: target gateway is not registered for this network")
+
+// ErrTargetGatewayMismatch means the target address is not inside any real
+// prefix of the requested owner site.
+var ErrTargetGatewayMismatch = errors.New("overlayapi: target address is outside the owner gateway prefixes")
+
 // TargetPermission is one allowed L4 service for a target.
 type TargetPermission struct {
 	Protocol string `json:"protocol,omitempty"`
@@ -31,31 +45,45 @@ type TargetPermission struct {
 }
 
 // TargetSpec is the administrator input for one real /32 -> virtual /32
-// target. Allowed users are expanded to their currently joined devices by the
-// center when generating gateway ACL rules.
+// target. GatewayPeerID selects the owning site. It may be omitted when
+// exactly one registered site covers the real address. Allowed users are
+// expanded to their currently joined devices by the center when generating
+// gateway ACL rules.
 type TargetSpec struct {
 	Name           string             `json:"name"`
 	RealPrefix     string             `json:"real_prefix"`
+	GatewayPeerID  string             `json:"gateway_peer_id,omitempty"`
 	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
 	Permissions    []TargetPermission `json:"permissions"`
 	Enabled        bool               `json:"enabled"`
 }
 
-// TargetView is the read model returned to the management API.
+// TargetView is the read model returned to the management API. The
+// recommended fields describe the center's choice before client-local route
+// conflicts are considered.
 type TargetView struct {
-	ID             uint64             `json:"id"`
-	Name           string             `json:"name"`
-	RealPrefix     string             `json:"real_prefix"`
-	VirtualPrefix  string             `json:"virtual_prefix,omitempty"`
-	AllowedUserIDs []uint64           `json:"allowed_user_ids"`
-	Permissions    []TargetPermission `json:"permissions"`
-	Enabled        bool               `json:"enabled"`
+	ID                 uint64             `json:"id"`
+	Name               string             `json:"name"`
+	RealPrefix         string             `json:"real_prefix"`
+	VirtualPrefix      string             `json:"virtual_prefix,omitempty"`
+	GatewayPeerID      string             `json:"gateway_peer_id,omitempty"`
+	Region             string             `json:"region,omitempty"`
+	SiteOnline         bool               `json:"site_online"`
+	Conflict           bool               `json:"conflict"`
+	ConflictGroup      string             `json:"conflict_group,omitempty"`
+	RecommendedMode    string             `json:"recommended_mode,omitempty"`
+	RecommendedAddress string             `json:"recommended_address,omitempty"`
+	UnavailableReason  string             `json:"unavailable_reason,omitempty"`
+	AllowedUserIDs     []uint64           `json:"allowed_user_ids"`
+	Permissions        []TargetPermission `json:"permissions"`
+	Enabled            bool               `json:"enabled"`
 }
 
 type target struct {
 	id           uint64
 	name         string
 	networkUID   uint64
+	gatewayPeer  peer.ID
 	realAddr     netip.Addr
 	allowedUsers []uint64
 	permissions  []TargetPermission
@@ -64,34 +92,38 @@ type target struct {
 
 type normalizedTarget struct {
 	name         string
+	gatewayPeer  peer.ID
 	realAddr     netip.Addr
 	allowedUsers []uint64
 	permissions  []TargetPermission
 	enabled      bool
 }
 
+type targetKey struct {
+	gatewayPeer peer.ID
+	addr        netip.Addr
+}
+
 // ListNetworkTargets returns a copy of one network's targets. Virtual
-// addresses are derived from the current gateway mappings; they are empty when
-// no mapping is currently available.
+// addresses and site metadata are derived from the current gateway mappings;
+// they are unavailable when the owner site has no current mapping.
 func (c *Controller) ListNetworkTargets(networkUID uint64) ([]TargetView, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	targets := append([]*target(nil), c.targets[networkUID]...)
 	sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
+	conflicts := c.conflictingTargetIDsLocked(networkUID, targets)
 	out := make([]TargetView, 0, len(targets))
 	for _, t := range targets {
-		virtual := ""
-		if addr, ok := c.targetVirtualAddrLocked(networkUID, t.realAddr); ok {
-			virtual = netip.PrefixFrom(addr, 32).String()
-		}
-		out = append(out, targetView(t, virtual))
+		out = append(out, c.targetViewLocked(networkUID, t, conflicts[t.id]))
 	}
 	return out, c.revision
 }
 
 // ReplaceNetworkTargets atomically replaces all targets of one network. Each
-// enabled target must be a /32 covered by a currently registered gateway real
-// prefix. Rule IDs are assigned by the center.
+// target must be a /32 covered by the real prefixes of its owner site. A
+// request may omit gateway_peer_id when exactly one registered site covers the
+// address. Rule IDs are assigned by the center.
 func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec) ([]TargetView, uint64, error) {
 	if networkUID == 0 {
 		return nil, 0, errors.New("network_uid is required")
@@ -100,24 +132,31 @@ func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec
 		return nil, 0, fmt.Errorf("too many targets (%d > %d)", len(specs), maxNetworkTargets)
 	}
 	normalized := make([]normalizedTarget, 0, len(specs))
-	seen := make(map[netip.Addr]struct{}, len(specs))
 	for i, spec := range specs {
 		nt, err := normalizeTarget(spec)
 		if err != nil {
 			return nil, 0, fmt.Errorf("target %d: %w", i+1, err)
 		}
-		if _, ok := seen[nt.realAddr]; ok {
-			return nil, 0, fmt.Errorf("target %d: duplicate real address %s", i+1, nt.realAddr)
-		}
-		seen[nt.realAddr] = struct{}{}
 		normalized = append(normalized, nt)
 	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	for i, nt := range normalized {
-		if _, ok := c.targetVirtualAddrLocked(networkUID, nt.realAddr); !ok {
-			return nil, 0, fmt.Errorf("%w (target %d: %s)", ErrTargetMappingUnavailable, i+1, nt.realAddr)
+	seen := make(map[targetKey]struct{}, len(normalized))
+	for i := range normalized {
+		owner, err := c.resolveTargetOwnerLocked(networkUID, normalized[i].gatewayPeer, normalized[i].realAddr)
+		if err != nil {
+			return nil, 0, fmt.Errorf("target %d: %w", i+1, err)
+		}
+		normalized[i].gatewayPeer = owner.peerID
+		key := targetKey{gatewayPeer: owner.peerID, addr: normalized[i].realAddr}
+		if _, ok := seen[key]; ok {
+			return nil, 0, fmt.Errorf("target %d: duplicate real address %s for gateway %s",
+				i+1, normalized[i].realAddr, owner.peerID)
+		}
+		seen[key] = struct{}{}
+		if _, ok := c.targetVirtualAddrLocked(networkUID, owner.peerID, normalized[i].realAddr); !ok {
+			return nil, 0, fmt.Errorf("%w (target %d: %s)", ErrTargetMappingUnavailable, i+1, normalized[i].realAddr)
 		}
 	}
 
@@ -131,6 +170,7 @@ func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec
 			id:           nextID,
 			name:         nt.name,
 			networkUID:   networkUID,
+			gatewayPeer:  nt.gatewayPeer,
 			realAddr:     nt.realAddr,
 			allowedUsers: slices.Clone(nt.allowedUsers),
 			permissions:  cloneTargetPermissions(nt.permissions),
@@ -143,15 +183,37 @@ func (c *Controller) ReplaceNetworkTargets(networkUID uint64, specs []TargetSpec
 	c.revision++
 	c.notifyRevisionLocked()
 
+	conflicts := c.conflictingTargetIDsLocked(networkUID, replacement)
 	out := make([]TargetView, 0, len(replacement))
 	for _, t := range replacement {
-		virtual := ""
-		if addr, ok := c.targetVirtualAddrLocked(networkUID, t.realAddr); ok {
-			virtual = netip.PrefixFrom(addr, 32).String()
-		}
-		out = append(out, targetView(t, virtual))
+		out = append(out, c.targetViewLocked(networkUID, t, conflicts[t.id]))
 	}
 	return out, c.revision, nil
+}
+
+// resolveTargetOwnerLocked selects the owner site for a target. An explicit
+// owner must exist and cover the address. Without an explicit owner exactly
+// one covering site is required.
+func (c *Controller) resolveTargetOwnerLocked(networkUID uint64, ownerPeer peer.ID, real netip.Addr) (*gateway, error) {
+	if ownerPeer != "" {
+		gw := c.gatewayLocked(networkUID, ownerPeer)
+		if gw == nil {
+			return nil, fmt.Errorf("%w: %s", ErrTargetGatewayNotFound, ownerPeer)
+		}
+		if _, _, ok := gatewayPrefixForAddr(gw, real); !ok {
+			return nil, fmt.Errorf("%w: %s is outside gateway %s", ErrTargetGatewayMismatch, real, ownerPeer)
+		}
+		return gw, nil
+	}
+	covering := c.gatewaysCoveringLocked(networkUID, real)
+	switch len(covering) {
+	case 0:
+		return nil, fmt.Errorf("%w: %s", ErrTargetMappingUnavailable, real)
+	case 1:
+		return covering[0], nil
+	default:
+		return nil, fmt.Errorf("%w: %s", ErrTargetGatewayAmbiguous, real)
+	}
 }
 
 func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
@@ -165,6 +227,14 @@ func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
 	}
 	if prefix.Bits() != 32 {
 		return normalizedTarget{}, fmt.Errorf("real_prefix %q must be a single host (/32)", spec.RealPrefix)
+	}
+	var gatewayPeer peer.ID
+	if value := strings.TrimSpace(spec.GatewayPeerID); value != "" {
+		decoded, err := peer.Decode(value)
+		if err != nil {
+			return normalizedTarget{}, fmt.Errorf("gateway_peer_id %q: %w", value, err)
+		}
+		gatewayPeer = decoded
 	}
 	users := make([]uint64, 0, len(spec.AllowedUserIDs))
 	seenUsers := make(map[uint64]struct{}, len(spec.AllowedUserIDs))
@@ -215,6 +285,7 @@ func normalizeTarget(spec TargetSpec) (normalizedTarget, error) {
 	}
 	return normalizedTarget{
 		name:         name,
+		gatewayPeer:  gatewayPeer,
 		realAddr:     prefix.Addr(),
 		allowedUsers: users,
 		permissions:  permissions,
@@ -238,16 +309,100 @@ func normalizeTargetName(raw string) (string, error) {
 	return name, nil
 }
 
-func targetView(t *target, virtual string) TargetView {
-	return TargetView{
+// conflictingTargetIDsLocked marks enabled, currently usable targets that
+// share a real /32 with another target in the same network. Targets whose
+// owner site has no mapping are not accessible, so they neither conflict nor
+// force a peer target into virtual mode. The key is the target ID; the value
+// is a stable diagnostic group name.
+func (c *Controller) conflictingTargetIDsLocked(networkUID uint64, targets []*target) map[uint64]string {
+	byAddr := make(map[netip.Addr][]*target)
+	for _, t := range targets {
+		if !t.enabled {
+			continue
+		}
+		if _, reason := c.targetAvailabilityLocked(networkUID, t); reason != "" {
+			continue
+		}
+		byAddr[t.realAddr] = append(byAddr[t.realAddr], t)
+	}
+	out := make(map[uint64]string)
+	for addr, group := range byAddr {
+		if len(group) < 2 {
+			continue
+		}
+		name := "same-address:" + netip.PrefixFrom(addr, 32).String()
+		for _, t := range group {
+			out[t.id] = name
+		}
+	}
+	return out
+}
+
+func (c *Controller) targetViewLocked(networkUID uint64, t *target, conflictGroup string) TargetView {
+	view := TargetView{
 		ID:             t.id,
 		Name:           t.name,
 		RealPrefix:     netip.PrefixFrom(t.realAddr, 32).String(),
-		VirtualPrefix:  virtual,
+		GatewayPeerID:  t.gatewayPeer.String(),
+		Conflict:       conflictGroup != "",
+		ConflictGroup:  conflictGroup,
 		AllowedUserIDs: slices.Clone(t.allowedUsers),
 		Permissions:    cloneTargetPermissions(t.permissions),
 		Enabled:        t.enabled,
 	}
+	gw := c.gatewayLocked(networkUID, t.gatewayPeer)
+	if gw != nil {
+		view.Region = gw.region
+		view.SiteOnline = true
+	}
+	virtual, reason := c.targetAvailabilityLocked(networkUID, t)
+	if reason != "" {
+		view.RecommendedMode = "unavailable"
+		view.UnavailableReason = reason
+		return view
+	}
+	view.VirtualPrefix = netip.PrefixFrom(virtual, 32).String()
+	// Real access needs both the global switch and the owner's target-real-v1
+	// capability. Conflicts always force virtual.
+	switch {
+	case conflictGroup != "" || !c.targetRealAllowedLocked(gw):
+		view.RecommendedMode = siteModeVirtual
+		view.RecommendedAddress = virtual.String()
+	default:
+		view.RecommendedMode = siteModeReal
+		view.RecommendedAddress = t.realAddr.String()
+	}
+	return view
+}
+
+// targetRealAllowedLocked reports whether the controller policy and the owner
+// site both permit real-address target access. Callers must hold c.mu.
+func (c *Controller) targetRealAllowedLocked(gw *gateway) bool {
+	return c.targetReal && gw != nil &&
+		slices.Contains(gw.capabilities, protocol.CapabilityTargetRealV1)
+}
+
+// targetAvailabilityLocked derives a target's virtual address from its owner
+// site mapping, or explains why the target is currently unusable. An owner
+// written to the state but no longer registered keeps the target configured
+// but unavailable; it must not be silently re-homed to another site.
+func (c *Controller) targetAvailabilityLocked(networkUID uint64, t *target) (netip.Addr, string) {
+	if t.gatewayPeer == "" {
+		return netip.Addr{}, "target has no owner site"
+	}
+	gw := c.gatewayLocked(networkUID, t.gatewayPeer)
+	if gw == nil {
+		return netip.Addr{}, "owner site is not registered"
+	}
+	realPrefix, virtualPrefix, ok := gatewayPrefixForAddr(gw, t.realAddr)
+	if !ok {
+		return netip.Addr{}, "target address is outside the owner site prefixes"
+	}
+	virtual, err := overlay.MapAddr(t.realAddr, realPrefix, virtualPrefix)
+	if err != nil {
+		return netip.Addr{}, "target mapping failed"
+	}
+	return virtual, ""
 }
 
 func cloneTargetPermissions(in []TargetPermission) []TargetPermission {
@@ -259,34 +414,69 @@ func cloneTargetPermissions(in []TargetPermission) []TargetPermission {
 	return out
 }
 
+type accessibleTarget struct {
+	network uint64
+	target  *target
+	virtual netip.Addr
+	gateway *gateway
+}
+
 // clientTargetsLocked returns the enabled targets the binding's user may
-// access. Clients only receive the display name and derived virtual address;
-// the real LAN address and user list stay on the center.
+// access across all of the device's networks. Same-address targets on one
+// device are all forced to virtual; otherwise the owner's target-real-v1
+// capability and the controller switch select real access.
 func (c *Controller) clientTargetsLocked(binding *clientBinding) []*protocol.OverlayTarget {
 	if binding == nil || binding.userID == 0 {
 		return nil
 	}
-	var out []*protocol.OverlayTarget
+	var accessible []accessibleTarget
 	for _, network := range binding.networks {
-		gw := c.gateways[network]
-		if gw == nil {
-			continue
-		}
-		for _, target := range c.targets[network] {
-			if !target.enabled || !slices.Contains(target.allowedUsers, binding.userID) {
+		for _, t := range c.targets[network] {
+			if !t.enabled || !slices.Contains(t.allowedUsers, binding.userID) {
 				continue
 			}
-			virtual, ok := c.targetVirtualAddrLocked(network, target.realAddr)
+			gw := c.gatewayLocked(network, t.gatewayPeer)
+			if gw == nil {
+				continue
+			}
+			virtual, ok := c.targetVirtualAddrLocked(network, t.gatewayPeer, t.realAddr)
 			if !ok {
 				continue
 			}
-			out = append(out, &protocol.OverlayTarget{
-				Id:             target.id,
-				NetworkUid:     network,
-				Name:           target.name,
-				VirtualAddress: virtual.String(),
+			accessible = append(accessible, accessibleTarget{
+				network: network,
+				target:  t,
+				virtual: virtual,
+				gateway: gw,
 			})
 		}
+	}
+	counts := make(map[netip.Addr]int, len(accessible))
+	for _, entry := range accessible {
+		counts[entry.target.realAddr]++
+	}
+	out := make([]*protocol.OverlayTarget, 0, len(accessible))
+	for _, entry := range accessible {
+		t := entry.target
+		virtual := entry.virtual.String()
+		conflict := counts[t.realAddr] > 1
+		mode, access := siteModeVirtual, virtual
+		if !conflict && c.targetRealAllowedLocked(entry.gateway) {
+			mode, access = siteModeReal, t.realAddr.String()
+		}
+		out = append(out, &protocol.OverlayTarget{
+			Id:             t.id,
+			NetworkUid:     entry.network,
+			Name:           t.name,
+			VirtualAddress: virtual,
+			RealAddress:    t.realAddr.String(),
+			AccessAddress:  access,
+			AccessMode:     mode,
+			GatewayPeerId:  []byte(entry.gateway.peerID),
+			Region:         entry.gateway.region,
+			Conflict:       conflict,
+			Permissions:    targetProtocolPermissions(t.permissions),
+		})
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].GetNetworkUid() != out[j].GetNetworkUid() {
@@ -297,32 +487,48 @@ func (c *Controller) clientTargetsLocked(binding *clientBinding) []*protocol.Ove
 	return out
 }
 
-// targetVirtualAddrLocked maps a real target through the gateway registered
-// for the network. Callers must hold c.mu.
-func (c *Controller) targetVirtualAddrLocked(networkUID uint64, real netip.Addr) (netip.Addr, bool) {
-	gw := c.gateways[networkUID]
+func targetProtocolPermissions(in []TargetPermission) []*protocol.OverlayTargetPermission {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]*protocol.OverlayTargetPermission, 0, len(in))
+	for _, permission := range in {
+		out = append(out, &protocol.OverlayTargetPermission{
+			Protocol: permission.Protocol,
+			Ports:    permission.Ports,
+		})
+	}
+	return out
+}
+
+// targetVirtualAddrLocked maps a real target through the prefixes of its
+// owner site. Callers must hold c.mu.
+func (c *Controller) targetVirtualAddrLocked(networkUID uint64, owner peer.ID, real netip.Addr) (netip.Addr, bool) {
+	gw := c.gatewayLocked(networkUID, owner)
 	if gw == nil {
 		return netip.Addr{}, false
 	}
-	for realPrefix, virtualPrefix := range gw.prefixes {
-		if !realPrefix.Contains(real) {
-			continue
-		}
-		mapped, err := overlay.MapAddr(real, realPrefix, virtualPrefix)
-		if err != nil {
-			continue
-		}
-		return mapped, true
+	realPrefix, virtualPrefix, ok := gatewayPrefixForAddr(gw, real)
+	if !ok {
+		return netip.Addr{}, false
 	}
-	return netip.Addr{}, false
+	mapped, err := overlay.MapAddr(real, realPrefix, virtualPrefix)
+	if err != nil {
+		return netip.Addr{}, false
+	}
+	return mapped, true
 }
 
-// targetGovernsLocked reports whether an administrator target mapping covers a
-// virtual destination. Such destinations must not fall back to the legacy
-// gateway-provided any/any target allow.
-func (c *Controller) targetGovernsLocked(networkUID uint64, dest netip.Addr) bool {
-	for _, target := range c.targets[networkUID] {
-		virtual, ok := c.targetVirtualAddrLocked(networkUID, target.realAddr)
+// targetGovernsLocked reports whether an administrator target mapping owned by
+// owner covers a virtual destination. Such destinations must not fall back to
+// the legacy gateway-provided any/any target allow. Disabled targets still
+// govern so disabling a target cannot reopen the legacy allow.
+func (c *Controller) targetGovernsLocked(networkUID uint64, owner peer.ID, dest netip.Addr) bool {
+	for _, t := range c.targets[networkUID] {
+		if t.gatewayPeer != owner {
+			continue
+		}
+		virtual, ok := c.targetVirtualAddrLocked(networkUID, owner, t.realAddr)
 		if ok && virtual == dest {
 			return true
 		}
@@ -331,11 +537,16 @@ func (c *Controller) targetGovernsLocked(networkUID uint64, dest netip.Addr) boo
 }
 
 // appendTargetACLLocked expands allowed users to the devices currently joined
-// to the network and appends the resulting allow rules to a gateway sync
-// response. Callers must hold c.mu.
-func (c *Controller) appendTargetACLLocked(networkUID uint64, resp *protocol.OverlayGatewaySyncResponse) {
+// to the network and appends the rules for targets owned by owner. It emits the
+// virtual destination always and the real /32 when the owner advertises
+// target-real-v1 and the real-target switch allows it.
+func (c *Controller) appendTargetACLLocked(networkUID uint64, owner peer.ID, resp *protocol.OverlayGatewaySyncResponse) {
 	targets := c.targets[networkUID]
 	if len(targets) == 0 {
+		return
+	}
+	ownerGateway := c.gatewayLocked(networkUID, owner)
+	if ownerGateway == nil {
 		return
 	}
 	devicesByUser := make(map[uint64][]uint64)
@@ -345,16 +556,17 @@ func (c *Controller) appendTargetACLLocked(networkUID uint64, resp *protocol.Ove
 		}
 		devicesByUser[binding.userID] = append(devicesByUser[binding.userID], binding.deviceID)
 	}
-	for _, target := range targets {
-		if !target.enabled {
+	realAccess := c.targetRealAllowedLocked(ownerGateway)
+	for _, t := range targets {
+		if !t.enabled || t.gatewayPeer != owner {
 			continue
 		}
-		virtual, ok := c.targetVirtualAddrLocked(networkUID, target.realAddr)
+		virtual, ok := c.targetVirtualAddrLocked(networkUID, owner, t.realAddr)
 		if !ok {
 			continue
 		}
 		devices := make([]uint64, 0)
-		for _, userID := range target.allowedUsers {
+		for _, userID := range t.allowedUsers {
 			devices = append(devices, devicesByUser[userID]...)
 		}
 		sort.Slice(devices, func(i, j int) bool { return devices[i] < devices[j] })
@@ -363,18 +575,48 @@ func (c *Controller) appendTargetACLLocked(networkUID uint64, resp *protocol.Ove
 			// A target with no currently joined authorized device is denied.
 			continue
 		}
-		dest := netip.PrefixFrom(virtual, 32).String()
-		for _, permission := range target.permissions {
-			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
-				NetworkUid: networkUID,
-				DeviceIds:  slices.Clone(devices),
-				DestPrefix: dest,
-				Protocol:   permission.Protocol,
-				Ports:      permission.Ports,
-				Action:     string(overlayacl.ActionAllow),
-				Enabled:    true,
-				Revision:   c.revision,
-			})
+		dests := []string{netip.PrefixFrom(virtual, 32).String()}
+		if realAccess {
+			dests = append(dests, netip.PrefixFrom(t.realAddr, 32).String())
+		}
+		for _, dest := range dests {
+			for _, permission := range t.permissions {
+				resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
+					NetworkUid: networkUID,
+					DeviceIds:  slices.Clone(devices),
+					DestPrefix: dest,
+					Protocol:   permission.Protocol,
+					Ports:      permission.Ports,
+					Action:     string(overlayacl.ActionAllow),
+					Enabled:    true,
+					Revision:   c.revision,
+				})
+			}
 		}
 	}
+}
+
+// gatewayTargetsLocked returns the enabled target digest owned by one site.
+// The gateway uses it for session-level destination admission; nftables
+// remains the enforcement point.
+func (c *Controller) gatewayTargetsLocked(networkUID uint64, owner peer.ID) []*protocol.OverlayGatewayTarget {
+	targets := append([]*target(nil), c.targets[networkUID]...)
+	sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
+	var out []*protocol.OverlayGatewayTarget
+	for _, t := range targets {
+		if !t.enabled || t.gatewayPeer != owner {
+			continue
+		}
+		virtual, ok := c.targetVirtualAddrLocked(networkUID, owner, t.realAddr)
+		if !ok {
+			continue
+		}
+		out = append(out, &protocol.OverlayGatewayTarget{
+			Id:             t.id,
+			RealAddress:    t.realAddr.String(),
+			VirtualAddress: virtual.String(),
+			Enabled:        true,
+		})
+	}
+	return out
 }

@@ -7,7 +7,10 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
+
+	"github.com/lanmusec/teleporter/shared/helperapi"
 )
 
 func shortSocketPath(t *testing.T) string {
@@ -30,12 +33,18 @@ func TestHelloProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw, _ := json.Marshal(map[string]string{"protocol_version": "2.0"})
-	if rerr := srv.handleHello(raw); rerr == nil || rerr.Code != "protocol_mismatch" {
+	if _, rerr := srv.handleHello(raw); rerr == nil || rerr.Code != "protocol_mismatch" {
 		t.Fatalf("mismatch = %+v", rerr)
 	}
 	raw, _ = json.Marshal(map[string]string{"protocol_version": "1.0"})
-	if rerr := srv.handleHello(raw); rerr != nil {
-		t.Fatalf("hello = %+v", rerr)
+	hello, rerr := srv.handleHello(raw)
+	if rerr != nil || hello.ProtocolVersion != "1.0" || len(hello.Capabilities) != 0 {
+		t.Fatalf("legacy hello = %+v, %+v", hello, rerr)
+	}
+	raw, _ = json.Marshal(map[string]string{"protocol_version": helperapi.ProtocolVersion})
+	hello, rerr = srv.handleHello(raw)
+	if rerr != nil || hello.ProtocolVersion != helperapi.ProtocolVersion || !slices.Contains(hello.Capabilities, helperapi.CapabilityTargetRoutesV1) {
+		t.Fatalf("current hello = %+v, %+v", hello, rerr)
 	}
 	if !srv.verifyToken("token") {
 		t.Fatal("valid token rejected")

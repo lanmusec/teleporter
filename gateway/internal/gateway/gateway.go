@@ -20,6 +20,7 @@ import (
 	"github.com/lanmusec/teleporter/gateway/internal/datapath"
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/metrics"
+	"github.com/lanmusec/teleporter/shared/overlayaddr"
 	"github.com/lanmusec/teleporter/shared/overlayclient"
 	"github.com/lanmusec/teleporter/shared/p2p"
 	"github.com/lanmusec/teleporter/shared/regclient"
@@ -34,9 +35,13 @@ type Gateway struct {
 	registry *regclient.Client
 	dp       datapath.DataPlane
 	sessions *sessionManager
+	sites    *siteManager
 	metrics  *gatewayMetrics
 	relays   *relayManager
 	ready    atomic.Bool
+	// siteMeshVirtual records that the startup prefix-NAT preflight passed, so
+	// the gateway may advertise site-mesh-virtual-v1.
+	siteMeshVirtual bool
 
 	mu           sync.RWMutex
 	networkUID   uint64
@@ -44,7 +49,9 @@ type Gateway struct {
 	revision     uint64
 	mappings     []*proto.OverlayPrefixMapping
 	lastClients  []*proto.OverlayClientBinding
+	lastTargets  []*proto.OverlayGatewayTarget
 	lastACL      []*proto.OverlayAclRule
+	lastSites    []*proto.OverlaySite
 	lastApplyKey string
 	lastSync     time.Time
 	lastError    string
@@ -77,12 +84,23 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer lock.Close()
 
+	siteMeshVirtual := false
+	if cfg.SiteMesh.Enabled {
+		if err := datapath.PreflightPrefixNAT(ctx); err != nil {
+			return fmt.Errorf("site mesh virtual prefix NAT preflight failed: %w", err)
+		}
+		siteMeshVirtual = true
+		log.Info("site mesh virtual prefix NAT preflight passed")
+	}
+
+	gater := p2p.NewRelayOnlyGater()
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:      cfg.IdentityKey,
 		ListenAddrs:          cfg.Listen,
 		PrivateNetworkKey:    cfg.PrivateNetworkKey,
 		Logger:               log,
 		EnableRelayTransport: true,
+		ConnectionGater:      gater,
 	})
 	if err != nil {
 		return fmt.Errorf("start libp2p: %w", err)
@@ -103,12 +121,13 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 
 	g := &Gateway{
-		cfg:      cfg,
-		log:      log,
-		node:     node,
-		overlay:  overlay,
-		registry: registry,
-		metrics:  newGatewayMetrics(),
+		cfg:             cfg,
+		log:             log,
+		node:            node,
+		overlay:         overlay,
+		registry:        registry,
+		metrics:         newGatewayMetrics(),
+		siteMeshVirtual: siteMeshVirtual,
 	}
 	g.relays = newRelayManager(cfg, node, registry, log)
 
@@ -148,11 +167,19 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	defer g.dp.Close()
 	g.sessions = newSessionManager(log, g.metrics, g.dp.Write)
 	defer g.sessions.Close()
+	if cfg.SiteMesh.Enabled {
+		g.sites = newSiteManager(ctx, log, g.metrics, node.Host, g.dp.Write, cfg.SiteMesh,
+			node.Host.ID(), cfg.TUN.MTU, gater)
+		defer g.sites.Close()
+		node.Host.SetStreamHandler(proto.SiteDataID, g.sites.OpenInbound)
+		defer node.Host.RemoveStreamHandler(proto.SiteDataID)
+	}
 	go serveHealth(ctx, cfg.HealthListen, &g.ready, g.status, log)
 
-	if err := g.applySnapshot(ctx, mappings, nil, nil); err != nil {
+	if err := g.applySnapshot(ctx, mappings, nil, nil, nil, nil); err != nil {
 		return fmt.Errorf("install initial datapath: %w", err)
 	}
+	go g.aclMetricsLoop(ctx)
 	node.Host.SetStreamHandler(proto.OverlayDataID, func(stream network.Stream) {
 		g.sessions.Open(stream)
 	})
@@ -173,6 +200,9 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	g.ready.Store(false)
 	g.metrics.setReady(false)
 	log.Info("tgateway stopping")
+	if g.sites != nil {
+		g.sites.Close()
+	}
 	g.sessions.Close()
 	_ = g.dp.Close()
 	return nil
@@ -188,7 +218,13 @@ func (g *Gateway) tunReader(ctx context.Context) {
 			}
 			return
 		}
-		g.sessions.RouteTUN(buf[:n])
+		packet := buf[:n]
+		// Site destinations take precedence; anything else is either a client
+		// VIP (session path) or dropped by the session manager.
+		if g.sites != nil && g.sites.RouteTUN(packet) {
+			continue
+		}
+		g.sessions.RouteTUN(packet)
 	}
 }
 
@@ -208,21 +244,38 @@ func (g *Gateway) status() any {
 	g.mu.RLock()
 	revision, network, networkUID, lastSync, lastErr := g.revision, g.network, g.networkUID, g.lastSync, g.lastError
 	mappings := mappingStrings(g.mappings)
+	targets := targetStrings(g.lastTargets)
 	g.mu.RUnlock()
+	sites := g.sites.Snapshot()
+	localPrefixes := g.sites.LocalPrefixes()
+	siteRoutes := 0
+	for _, site := range sites {
+		siteRoutes += len(site.Prefixes)
+	}
+	translation := "disabled"
+	if g.cfg.SiteMesh.Enabled && g.siteMeshVirtual {
+		translation = "nft-prefix"
+	}
 	return map[string]any{
-		"peer_id":       g.node.Host.ID().String(),
-		"network":       network,
-		"network_uid":   networkUID,
-		"revision":      revision,
-		"ready":         g.ready.Load(),
-		"relays":        g.relays.Active(),
-		"sessions":      g.sessions.Count(),
-		"mappings":      mappings,
-		"last_sync":     lastSync,
-		"last_error":    lastErr,
-		"tun":           g.cfg.TUN.Name,
-		"lan_iface":     g.cfg.LanIface,
-		"real_prefixes": g.cfg.RealPrefixes,
+		"peer_id":          g.node.Host.ID().String(),
+		"network":          network,
+		"network_uid":      networkUID,
+		"revision":         revision,
+		"ready":            g.ready.Load(),
+		"relays":           g.relays.Active(),
+		"sessions":         g.sessions.Count(),
+		"mappings":         mappings,
+		"targets":          targets,
+		"site_mesh":        g.cfg.SiteMesh.Enabled,
+		"site_translation": translation,
+		"local_prefixes":   localPrefixes,
+		"sites":            sites,
+		"site_routes":      siteRoutes,
+		"last_sync":        lastSync,
+		"last_error":       lastErr,
+		"tun":              g.cfg.TUN.Name,
+		"lan_iface":        g.cfg.LanIface,
+		"real_prefixes":    g.cfg.RealPrefixes,
 	}
 }
 
@@ -313,14 +366,20 @@ func isAuthError(err error) bool {
 		perr.Code == proto.OverlayError_CODE_NETWORK_FORBIDDEN
 }
 
-func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, acl []*proto.OverlayAclRule) error {
-	return g.applySnapshot(ctx, mappings, clients, acl)
+func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
+	return g.applySnapshot(ctx, mappings, clients, targets, acl, sites)
 }
 
-func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, acl []*proto.OverlayAclRule) error {
-	reals, virtuals, err := parseMappings(mappings)
+func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
+	pairs, err := parseMappingPairs(mappings)
 	if err != nil {
 		return err
+	}
+	reals := make([]netip.Prefix, len(pairs))
+	virtuals := make([]netip.Prefix, len(pairs))
+	for i, pair := range pairs {
+		reals[i] = pair.real
+		virtuals[i] = pair.virtual
 	}
 	want, err := g.cfg.ParsedRealPrefixes()
 	if err != nil {
@@ -335,29 +394,115 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 			return fmt.Errorf("center mapping real prefix %s does not match config %s", reals[i], want[i])
 		}
 	}
-	key := snapshotKey(mappings, clients, acl)
+
+	var localPrefixes []sitePrefixConfig
+	var siteConfigs []remoteSiteConfig
+	var siteIssues []siteParseIssue
+	if g.cfg.SiteMesh.Enabled {
+		var localOK bool
+		var localIssues []siteParseIssue
+		localPrefixes, localIssues, localOK = parseLocalSite(sites, g.node.Host.ID(), pairs)
+		siteIssues = append(siteIssues, localIssues...)
+		if localOK {
+			var remoteIssues []siteParseIssue
+			siteConfigs, remoteIssues = parseRemoteSites(sites, g.node.Host.ID(), reals, virtuals, clientVirtualAddrs(clients))
+			siteIssues = append(siteIssues, remoteIssues...)
+		} else {
+			// Fail closed: the local endpoint modes are missing or inconsistent,
+			// so publish no remote site plan. tporter local DNAT still works.
+			localPrefixes = nil
+			g.log.Warn("site mesh isolated: local site mode unavailable",
+				"issues", len(localIssues))
+		}
+	}
+	sitePrefixes := make([]datapath.SitePrefix, 0, len(siteConfigs))
+	for _, site := range siteConfigs {
+		for _, prefix := range site.prefixes {
+			sitePrefixes = append(sitePrefixes, datapath.SitePrefix{
+				PeerID: site.peerID.String(),
+				Prefix: prefix.WirePrefix(),
+				Mode:   prefix.Mode,
+			})
+		}
+	}
+	datapathLocal := make([]datapath.LocalPrefix, 0, len(localPrefixes))
+	for _, prefix := range localPrefixes {
+		datapathLocal = append(datapathLocal, datapath.LocalPrefix{
+			Real: prefix.Real, Virtual: prefix.Virtual, Mode: prefix.Mode,
+		})
+	}
+
+	key := snapshotKey(mappings, clients, targets, acl, localPrefixes, siteConfigs, siteIssues)
 	if key == g.lastApplyKey {
+		g.mu.Lock()
+		g.lastSites = cloneSites(sites)
+		g.mu.Unlock()
 		g.metrics.revision.Set(float64(g.policyRevision()))
 		g.metrics.relays.Set(float64(len(g.relays.Active())))
+		g.metrics.realTargets.Set(float64(len(targets)))
+		g.metrics.setSitePrefixCounts(localPrefixes, siteConfigs)
 		g.setLastError(nil)
 		return nil
 	}
-	if err := g.dp.Apply(ctx, mappings, clients, acl); err != nil {
+	policy := datapath.Policy{
+		Mappings:      mappings,
+		Clients:       clients,
+		Targets:       targets,
+		LocalPrefixes: datapathLocal,
+		Sites:         sitePrefixes,
+		ACL:           acl,
+	}
+	if err := g.dp.Apply(ctx, policy); err != nil {
+		g.metrics.datapathApplyError(err)
 		return err
 	}
-	g.sessions.SetState(virtuals, clients)
+	if g.sites != nil {
+		g.sites.SetSites(localPrefixes, siteConfigs)
+	}
+	g.sessions.SetState(virtuals, clients, targets)
 	g.mu.Lock()
 	g.mappings = cloneMappings(mappings)
+	g.lastSites = cloneSites(sites)
 	g.lastApplyKey = key
 	g.mu.Unlock()
+	for _, issue := range siteIssues {
+		g.log.Warn("site prefix excluded from site mesh", "peer", issue.peer, "reason", issue.reason)
+	}
 	g.metrics.aclRules.Set(float64(len(acl)))
 	g.metrics.revision.Set(float64(g.policyRevision()))
 	g.metrics.relays.Set(float64(len(g.relays.Active())))
+	g.metrics.realTargets.Set(float64(len(targets)))
+	g.metrics.setSitePrefixCounts(localPrefixes, siteConfigs)
+	g.log.Info("site mesh applied", "enabled", g.cfg.SiteMesh.Enabled,
+		"local_prefixes", len(localPrefixes), "sites", len(siteConfigs),
+		"site_wire_prefixes", len(sitePrefixes), "excluded", len(siteIssues))
 	g.setLastError(nil)
 	return nil
 }
 
-func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, rules []*proto.OverlayAclRule) string {
+func clientVirtualAddrs(clients []*proto.OverlayClientBinding) []netip.Addr {
+	seen := make(map[netip.Addr]struct{}, len(clients))
+	out := make([]netip.Addr, 0, len(clients))
+	for _, c := range clients {
+		if c == nil {
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.TrimSpace(c.GetVirtualIp()))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		addr = addr.Unmap()
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Less(out[j]) })
+	return out
+}
+
+func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, rules []*proto.OverlayAclRule, local []sitePrefixConfig, sites []remoteSiteConfig, siteIssues []siteParseIssue) string {
 	var b strings.Builder
 	for _, m := range mappings {
 		if m != nil {
@@ -369,6 +514,11 @@ func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.Overla
 			fmt.Fprintf(&b, "c=%d:%s:%x:%v;", c.GetDeviceId(), c.GetVirtualIp(), c.GetPeerId(), c.GetNetworks())
 		}
 	}
+	for _, t := range targets {
+		if t != nil {
+			fmt.Fprintf(&b, "t=%d:%s>%s:%t;", t.GetId(), t.GetRealAddress(), t.GetVirtualAddress(), t.GetEnabled())
+		}
+	}
 	for _, r := range rules {
 		if r == nil {
 			continue
@@ -376,6 +526,28 @@ func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.Overla
 		fmt.Fprintf(&b, "a=%s|%s|%s|%s|%s|%t|%d|%d|%d|%v;",
 			r.GetDestPrefix(), r.GetSrcPrefix(), r.GetProtocol(), r.GetPorts(), r.GetAction(),
 			r.GetEnabled(), r.GetPriority(), r.GetNotBefore(), r.GetNotAfter(), r.GetDeviceIds())
+	}
+	for _, prefix := range local {
+		fmt.Fprintf(&b, "l=%s>%s|%s|%s;", prefix.Real, prefix.Virtual, prefix.Mode, prefix.ConflictGroup)
+	}
+	for _, site := range sites {
+		fmt.Fprintf(&b, "s=%s|%s|%s|", site.peerID, site.region, strings.Join(site.relayAddrs, ","))
+		for _, prefix := range site.prefixes {
+			fmt.Fprintf(&b, "m=%s>%s|%s|%s|%s;",
+				prefix.Real, prefix.Virtual, prefix.Mode, prefix.ConflictGroup, prefix.WirePrefix())
+		}
+	}
+	if len(siteIssues) > 0 {
+		sorted := append([]siteParseIssue(nil), siteIssues...)
+		sort.Slice(sorted, func(i, j int) bool {
+			if sorted[i].peer != sorted[j].peer {
+				return sorted[i].peer < sorted[j].peer
+			}
+			return sorted[i].reason < sorted[j].reason
+		})
+		for _, issue := range sorted {
+			fmt.Fprintf(&b, "i=%s|%s;", issue.peer, issue.reason)
+		}
 	}
 	return b.String()
 }
@@ -398,25 +570,75 @@ func mappingStrings(mappings []*proto.OverlayPrefixMapping) []string {
 	return out
 }
 
-func parseMappings(mappings []*proto.OverlayPrefixMapping) ([]netip.Prefix, []netip.Prefix, error) {
-	var reals, virtuals []netip.Prefix
+func targetStrings(targets []*proto.OverlayGatewayTarget) []string {
+	out := make([]string, 0, len(targets))
+	for _, t := range targets {
+		if t == nil || !t.GetEnabled() {
+			continue
+		}
+		out = append(out, t.GetRealAddress()+" ("+t.GetVirtualAddress()+")")
+	}
+	sort.Strings(out)
+	return out
+}
+
+type prefixPair struct {
+	real    netip.Prefix
+	virtual netip.Prefix
+}
+
+func parseMappingPairs(mappings []*proto.OverlayPrefixMapping) ([]prefixPair, error) {
+	pairs := make([]prefixPair, 0, len(mappings))
+	seenReal := make(map[netip.Prefix]struct{}, len(mappings))
+	seenVirtual := make(map[netip.Prefix]struct{}, len(mappings))
 	for _, m := range mappings {
 		if m == nil {
 			continue
 		}
 		real, err := netip.ParsePrefix(strings.TrimSpace(m.GetRealPrefix()))
 		if err != nil {
-			return nil, nil, fmt.Errorf("real prefix %q: %w", m.GetRealPrefix(), err)
+			return nil, fmt.Errorf("real prefix %q: %w", m.GetRealPrefix(), err)
 		}
 		virtual, err := netip.ParsePrefix(strings.TrimSpace(m.GetVirtualPrefix()))
 		if err != nil {
-			return nil, nil, fmt.Errorf("virtual prefix %q: %w", m.GetVirtualPrefix(), err)
+			return nil, fmt.Errorf("virtual prefix %q: %w", m.GetVirtualPrefix(), err)
 		}
-		reals = append(reals, real.Masked())
-		virtuals = append(virtuals, virtual.Masked())
+		real, err = overlayaddr.NormalizeReal("real prefix", real)
+		if err != nil {
+			return nil, err
+		}
+		virtual, err = overlayaddr.NormalizeVirtual("virtual prefix", virtual)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := overlayaddr.MapPrefix(real, virtual); err != nil {
+			return nil, err
+		}
+		if _, ok := seenReal[real]; ok {
+			return nil, fmt.Errorf("duplicate real prefix %s", real)
+		}
+		if _, ok := seenVirtual[virtual]; ok {
+			return nil, fmt.Errorf("duplicate virtual prefix %s", virtual)
+		}
+		seenReal[real] = struct{}{}
+		seenVirtual[virtual] = struct{}{}
+		pairs = append(pairs, prefixPair{real: real, virtual: virtual})
 	}
-	sort.Slice(reals, func(i, j int) bool { return reals[i].String() < reals[j].String() })
-	sort.Slice(virtuals, func(i, j int) bool { return virtuals[i].String() < virtuals[j].String() })
+	sort.Slice(pairs, func(i, j int) bool { return pairs[i].real.String() < pairs[j].real.String() })
+	return pairs, nil
+}
+
+func parseMappings(mappings []*proto.OverlayPrefixMapping) ([]netip.Prefix, []netip.Prefix, error) {
+	pairs, err := parseMappingPairs(mappings)
+	if err != nil {
+		return nil, nil, err
+	}
+	reals := make([]netip.Prefix, len(pairs))
+	virtuals := make([]netip.Prefix, len(pairs))
+	for i, pair := range pairs {
+		reals[i] = pair.real
+		virtuals[i] = pair.virtual
+	}
 	return reals, virtuals, nil
 }
 

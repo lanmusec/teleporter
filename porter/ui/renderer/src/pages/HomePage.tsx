@@ -159,24 +159,58 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
           <div className="empty-state">{t('home.targetsEmpty')}</div>
         ) : (
           <div className="gateway-list">
-            {targets.map((target) => (
-              <div
-                className="gateway-row"
-                key={`${target.network_uid}:${target.virtual_address}`}
-              >
-                <div className="gateway-row__id">
-                  <LinkOutlined className="signal-icon" />
-                  <div>
-                    <div>{target.name}</div>
-                    <span className="kicker">{networkName(target.network_uid)}</span>
+            {targets.map((target) => {
+              const access = target.access_address || target.virtual_address
+              const mode =
+                target.access_mode === 'real'
+                  ? t('home.targetModeReal')
+                  : target.access_mode === 'virtual'
+                    ? t('home.targetModeVirtual')
+                    : t('home.targetPending')
+              return (
+                <div
+                  className="gateway-row"
+                  key={`${target.network_uid}:${target.id ?? target.virtual_address}`}
+                >
+                  <div className="gateway-row__id">
+                    <LinkOutlined className="signal-icon" />
+                    <div>
+                      <div>{target.name}</div>
+                      <span className="kicker">
+                        {networkName(target.network_uid)}
+                        {target.region ? ` · ${target.region}` : ''}
+                      </span>
+                    </div>
                   </div>
+                  <div className="gateway-row__egress">
+                    <Tag className="mono">{access}</Tag>
+                    <Tag color={target.access_mode === 'real' ? 'green' : undefined}>{mode}</Tag>
+                    {target.route_state === 'fallback' && (
+                      <Tag color="orange" title={target.reason}>
+                        {t('home.targetFallback')}
+                      </Tag>
+                    )}
+                    {target.route_state === 'unavailable' && (
+                      <Tag color="red" title={target.reason}>
+                        {t('home.targetUnavailable')}
+                      </Tag>
+                    )}
+                    {target.conflict && <Tag color="red">{t('home.targetConflict')}</Tag>}
+                    {target.virtual_address !== access && (
+                      <span className="kicker">
+                        {t('home.targetVirtual', { address: target.virtual_address })}
+                      </span>
+                    )}
+                    {target.real_address && target.real_address !== access && (
+                      <span className="kicker">
+                        {t('home.targetReal', { address: target.real_address })}
+                      </span>
+                    )}
+                  </div>
+                  <CopyValue value={access} label={t('common.copyAddress')} />
                 </div>
-                <div className="gateway-row__egress">
-                  <Tag className="mono">{target.virtual_address}</Tag>
-                </div>
-                <CopyValue value={target.virtual_address} label={t('common.copyAddress')} />
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </section>

@@ -46,7 +46,29 @@ tgateway:
   policy:
     max_stale: 0s
 
+  # Optional LAN-to-LAN routing between gateways of the same network.
+  # Linux-only (kernel >= 5.8 for prefix NAT) and relay-only. Every LAN host's
+  # default gateway must point at its local tgateway, or its router must have a
+  # static route for the other sites' real/virtual wire prefixes. Overlapping
+  # real prefixes are marked virtual by the center: applications use the
+  # assigned same-mask virtual address, and the gateway translates per host
+  # without a separate source pool. Mixed real/virtual destinations are
+  # supported. A real<->virtual mode switch drops in-flight connections.
+  site_mesh:
+    enabled: false
+    connect_timeout: 10s
+    min_backoff: 1s
+    max_backoff: 30s
+    queue_size: 256
+
   state_cache: /var/lib/teleporter/tgateway-state.json
+  # Prometheus metrics; keep these on loopback or firewall them.
+  # Site streams: tgateway_sites, tgateway_site_routes, tgateway_site_sessions,
+  # tgateway_site_reconnects_total, tgateway_site_queue_depth.
+  # Traffic: tgateway_site_virtual_packets_{in,out}_total,
+  # tgateway_target_acl_hits_total{mode,action}.
+  # Datapath: tgateway_datapath_apply_errors_total{stage},
+  # tgateway_sync_apply_seconds.
   metrics_listen: 127.0.0.1:9102
   health_listen: 127.0.0.1:9103
   log:

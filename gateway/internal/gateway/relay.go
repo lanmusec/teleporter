@@ -24,6 +24,10 @@ type relayEndpoint struct {
 	info     peer.AddrInfo
 	region   string
 	reserved *circuit.Reservation
+	// connIDs identifies the relay connections that existed when the
+	// reservation was granted. A relay restart drops them even when libp2p
+	// reconnects, so the cached reservation must be renewed.
+	connIDs []string
 }
 
 // reservationRefreshBefore renews the relay-v2 reservation before its TTL
@@ -151,8 +155,12 @@ func (r *relayManager) check(ctx context.Context) {
 		if ep != nil {
 			now := time.Now()
 			pingOK := relayPing(ctx, r.node, ep.info)
-			if pingOK && !reservationNeedsRefresh(ep.reserved, now) {
+			connOK := reservationConnAlive(r.node, ep)
+			if pingOK && connOK && !reservationNeedsRefresh(ep.reserved, now) {
 				continue
+			}
+			if pingOK && !connOK {
+				r.log.Warn("relay connection changed; refreshing reservation", "relay", full)
 			}
 			// Refresh near TTL expiry even if the relay connection is healthy.
 			// Close the relay connection first so the relay can replace the
@@ -294,7 +302,42 @@ func (r *relayManager) reserve(ctx context.Context, ep *relayEndpoint) error {
 		return err
 	}
 	ep.reserved = res
+	ep.connIDs = relayConnIDs(r.node, ep.info.ID)
 	return nil
+}
+
+// relayConnIDs snapshots the live connections to a relay. A restart of the
+// relay process invalidates its reservation table even if libp2p reconnects
+// immediately, so the reservation must be tagged with the connection set it
+// was created on.
+func relayConnIDs(node *p2p.Node, id peer.ID) []string {
+	conns := node.Host.Network().ConnsToPeer(id)
+	out := make([]string, 0, len(conns))
+	for _, conn := range conns {
+		if conn != nil && !conn.IsClosed() {
+			out = append(out, conn.ID())
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func reservationConnAlive(node *p2p.Node, ep *relayEndpoint) bool {
+	if ep == nil || len(ep.connIDs) == 0 {
+		return false
+	}
+	live := make(map[string]struct{})
+	for _, conn := range node.Host.Network().ConnsToPeer(ep.info.ID) {
+		if conn != nil && !conn.IsClosed() {
+			live[conn.ID()] = struct{}{}
+		}
+	}
+	for _, id := range ep.connIDs {
+		if _, ok := live[id]; ok {
+			return true
+		}
+	}
+	return false
 }
 
 func relayPing(ctx context.Context, node *p2p.Node, info peer.AddrInfo) bool {

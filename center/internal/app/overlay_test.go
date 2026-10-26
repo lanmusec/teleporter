@@ -14,6 +14,7 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/overlayapi"
 	"github.com/lanmusec/teleporter/center/internal/store"
 	protocol "github.com/lanmusec/teleporter/proto"
+	"github.com/lanmusec/teleporter/shared/config"
 )
 
 func testPeerID(t *testing.T) peer.ID {
@@ -94,5 +95,43 @@ func TestNewOverlayPoolsDefaults(t *testing.T) {
 	}
 	if _, err := newOverlayPools(OverlayConfig{Pool: "not-a-prefix"}); err == nil {
 		t.Fatal("invalid overlay pool was accepted")
+	}
+}
+
+func TestOverlayGatewayLeaseDefaultsAndValidation(t *testing.T) {
+	cfg := DefaultConfig()
+	if got := cfg.Overlay.GatewayLeaseTTL.D(); got != 90*time.Second {
+		t.Fatalf("default gateway_lease_ttl = %s, want 90s", got)
+	}
+	if err := cfg.validateOverlay(); err != nil {
+		t.Fatalf("default overlay validation: %v", err)
+	}
+
+	invalid := DefaultConfig()
+	invalid.Overlay.GatewayLeaseTTL = 0
+	if err := invalid.validateOverlay(); err == nil {
+		t.Fatal("zero gateway_lease_ttl was accepted")
+	}
+	invalid = DefaultConfig()
+	invalid.Overlay.GatewayLeaseTTL = config.Duration(time.Second)
+	if err := invalid.validateOverlay(); err == nil {
+		t.Fatal("gateway_lease_ttl below renew_interval was accepted")
+	}
+}
+
+func TestLeaseSweepInterval(t *testing.T) {
+	cases := []struct {
+		ttl  time.Duration
+		want time.Duration
+	}{
+		{90 * time.Second, 10 * time.Second},
+		{30 * time.Second, 10 * time.Second},
+		{6 * time.Second, 2 * time.Second},
+		{900 * time.Millisecond, time.Second},
+	}
+	for _, tc := range cases {
+		if got := leaseSweepInterval(tc.ttl); got != tc.want {
+			t.Fatalf("leaseSweepInterval(%s) = %s, want %s", tc.ttl, got, tc.want)
+		}
 	}
 }

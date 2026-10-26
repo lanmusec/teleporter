@@ -4,6 +4,12 @@
 TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/隔离环境运行，
 禁止对线上注册中心（例如 152.32.234.225）或生产网关执行。**
 
+> 例外记录：2026-10-26 的 Phase B/C 验证在明确授权下于线上中心主机完成了本轮验收
+> （主多站点场景 113 项 PASS，含隔离 Postgres tcenter 重启；B-2 同址冲突 32 项
+> PASS）。相关运行均使用独立 bridge/netns 与唯一端口；需要持久化的运行使用隔离
+> DB/role 并在运行后删除。所有运行前后均比对生产监听与 DNS 快照；详见
+> `evidence/README.md`。该次授权不放宽上述规则，后续仍需一次性主机或新的明确例外。
+
 ## 前提
 
 - Linux root，`iproute2`、nftables、python3；真实中心 E2E 还需要 Postgres 与
@@ -23,6 +29,52 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
 | `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：target 用户授权/协议端口、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
 | `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个生产 engine 客户端 + 特权 net-helper：TCP/UDP/ICMP、target 用户授权、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
+| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；使用 `uses=10` 多用途 token；真实/虚拟 target、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
+| `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个 target 均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、ACL 默认拒绝、DNS 不变与清理 |
+| `multi-site-conflict-e2e.sh` | E2E-D：三站点隔离拓扑，site1/site3 共享 `192.168.121.0/24`、site2 为 `192.168.122.0/24`；验证中心冲突组/虚拟前缀主机位、virtual/virtual 与 real/virtual 混合互访、源/目的 nft prefix NAT、目标端可见性、安全边界、tporter 冲突 target、撤销后回到 real、DNS 与宿主机清理 |
+| `phase-d-nat-spike.sh` | D0 阻塞门禁：隔离 netns/TUN 中验证内核 nft prefix SNAT/DNAT（TCP/UDP/ICMP、checksum、conntrack、主机偏移、MSS、并发、2 MiB、DF/分片、ICMP error），并断言宿主机路由/nft 不变 |
+
+`phase-d-nat-spike.sh` 只应在一次性 Linux root 环境运行；除专用 bridge/netns/
+TUN 和专用 nft 表外不修改宿主机。`TUN_MTU` 可覆盖（默认 1400），`KEEP_LOGS=1`
+保留 `/tmp/tp-phase-d0.*` 现场。2026-10-26 在 Ubuntu 24.04 / Linux
+`6.8.0-147-generic` / nftables `1.0.9` 上 29 项 PASS，结论为采用内核
+nft prefix NAT；生产目标 CentOS Stream 9 / Linux 5.14 的正式验收仍需单独授权，
+见 `evidence/README.md`。
+
+
+`multi-site-e2e.sh` 设置 `STORE_DSN` 时使用隔离 Postgres，并默认执行 tcenter
+重启恢复（稳定 PeerID、overlay state restore、gateway/client 重新同步）；
+`RUN_CENTER_RESTART=0/1` 可显式覆盖。三个网关和客户端共用一个 `uses=10` 的入网
+token，因此中心 token 必须在所有重连/重新注册场景中仍有余量；若手工缩短 `uses`，
+租约到期后的重新注册会失败。`RUN_FAILURE=1`（默认）执行 gateway 租约 6 秒到期、
+站点移除/虚拟前缀释放/target 保留不可用/revision bump、gateway 与 relay 重启以及
+net-helper SIGKILL 后的恢复检查；`RUN_RELAY_RESTART` 可单独关闭 relay 重启。
+冻结的 gateway 进程会保留 relayed 站点流，因此该场景以中心租约为存活兜底：先断言
+数据立即 fail-closed，再验证租约到期后的站点/路由清理和恢复；对端立即撤销站点流
+在正常停止场景验证。结束时客户端通过 `SIGTERM` 正常退出，并断言 TUN、target
+路由、conduit 和 helper journal 均被清理、helper 保持 inactive。测试结束后必须
+删除测试 DB/role 与 staging。两个脚本都会断言客户端/宿主机 resolver 文件逐字节
+不变，且无 overlay nameserver/search 或默认路由。
+脚本头注释列出全部环境变量；测试凭据只通过环境变量传入，不要写入仓库或日志。
+2026-10-26 在一次性 Multipass Ubuntu 24.04 / Linux `6.8.0-147-generic` VM 上
+121 项 PASS、0 FAIL；追加 relay 吞吐/延迟基线（2 MiB TCP 323 ms、约
+51.94 Mbit/s，ICMP RTT 2.190 ms）和客户端正常断开清理断言后重跑为
+123 项 PASS、0 FAIL；日志见 `evidence/multi-site-e2e-phase-e-2026-10-26.log`
+与 `evidence/multi-site-e2e-phase-e-2026-10-26-rerun.log`。
+
+`multi-site-conflict-e2e.sh` 需要 root、Linux 内核 ≥ 5.8（prefix NAT）、
+`iproute2`、nftables 和 python3；必需环境变量 `TP_CENTER_PASS` 以及
+`TCENTER_BIN`、`TRELAY_BIN`、`TGATEWAY_BIN`、`CLIENT_BIN`、`NETHELPER_BIN`
+（arm64 主机需用 `GOOS=linux GOARCH=arm64` 重新构建）。脚本使用专用
+bridge/netns/TUN/nft 和唯一端口，内存中心不接触生产 DB；退出时删除全部测试
+资源并比对生产监听、DNS 快照。`KEEP_LOGS=1` 保留 `/tmp/tp-conflict-e2e.*`
+现场，排障后必须手工清理。成功标志为 `MULTI_SITE_CONFLICT_E2E_OK`。
+2026-10-26 在一次性 Multipass Ubuntu 24.04 / Linux `6.8.0-147-generic` /
+nftables `1.0.9` VM 上 97 项 PASS、0 FAIL；Phase E 变更后在同类 VM 上重跑
+仍为 97 项 PASS、0 FAIL，结果见 `evidence/README.md`。
+新建/重配站点时 gateway 可能收到尚未应用站点快照的对端流，脚本允许
+`inbound_unknown_site` 出现，但要求所有已知站点入站流已建立且该计数在收敛后
+不再增长。
 
 `real-center-e2e.sh` 的 `BIN`/`TCENTER_BIN` 指向从当前仓库构建的 Linux 二进制；
 可选 `TRELAY_BIN`、`STORE_DSN`、`RELAY_COUNT` 等见脚本头注释。凭据通过环境变量

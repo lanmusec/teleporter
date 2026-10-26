@@ -86,12 +86,21 @@ type RouteView struct {
 }
 
 // TargetView is an administrator-named access target visible to this device.
-// The center never sends the real LAN address to clients.
+// AccessAddress is the center recommendation until the local helper reports its
+// final choice; RouteState then becomes active or fallback.
 type TargetView struct {
 	ID             uint64 `json:"id,omitempty"`
 	Name           string `json:"name"`
 	VirtualAddress string `json:"virtual_address"`
+	RealAddress    string `json:"real_address,omitempty"`
+	AccessAddress  string `json:"access_address,omitempty"`
+	AccessMode     string `json:"access_mode,omitempty"`
 	NetworkUID     uint64 `json:"network_uid"`
+	GatewayPeer    string `json:"gateway_peer,omitempty"`
+	Region         string `json:"region,omitempty"`
+	Conflict       bool   `json:"conflict,omitempty"`
+	RouteState     string `json:"route_state,omitempty"`
+	Reason         string `json:"reason,omitempty"`
 }
 
 type GatewayView struct {
@@ -120,6 +129,15 @@ type Status struct {
 	LastError           string        `json:"last_error,omitempty"`
 	TrafficUp           uint64        `json:"traffic_up"`
 	TrafficDown         uint64        `json:"traffic_down"`
+	// Target route counts describe the effective access mode: real /32 routes
+	// installed by the helper, targets reached through a virtual address,
+	// helper fallbacks and unavailable targets. Conflicts counts targets whose
+	// real /32 is duplicated or conflicting on this device.
+	TargetRoutesReal     int `json:"target_routes_real"`
+	TargetRoutesVirtual  int `json:"target_routes_virtual"`
+	TargetRouteFallbacks int `json:"target_route_fallbacks"`
+	TargetRouteFailures  int `json:"target_route_failures"`
+	TargetConflicts      int `json:"target_conflicts"`
 }
 
 type UnlockResult struct {
@@ -274,6 +292,8 @@ func (e *Engine) Status() Status {
 		st.UserID = e.cred.UserId
 		st.CredentialExpiresAt = e.cred.ExpiresAt
 	}
+	st.TargetRoutesReal, st.TargetRoutesVirtual, st.TargetRouteFallbacks,
+		st.TargetRouteFailures, st.TargetConflicts = targetRouteCounts(e.targets)
 	return st
 }
 

@@ -10,16 +10,17 @@ import (
 	"time"
 )
 
-const journalVersion = 1
+const journalVersion = 2
 
 type journal struct {
-	Version   int      `json:"version"`
-	State     string   `json:"state"`
-	Interface string   `json:"interface"`
-	VirtualIP string   `json:"virtual_ip"`
-	Routes    []string `json:"routes"`
-	Conduit   string   `json:"conduit,omitempty"`
-	UpdatedAt int64    `json:"updated_at"`
+	Version      int      `json:"version"`
+	State        string   `json:"state"`
+	Interface    string   `json:"interface"`
+	VirtualIP    string   `json:"virtual_ip"`
+	Routes       []string `json:"routes"`
+	TargetRoutes []string `json:"target_routes,omitempty"`
+	Conduit      string   `json:"conduit,omitempty"`
+	UpdatedAt    int64    `json:"updated_at"`
 }
 
 type journalStore struct {
@@ -42,7 +43,7 @@ func (s *journalStore) load() (*journal, error) {
 	if err := json.Unmarshal(raw, &j); err != nil {
 		return nil, fmt.Errorf("net-helper: parse journal: %w", err)
 	}
-	if j.Version != journalVersion {
+	if j.Version != 1 && j.Version != journalVersion {
 		return nil, fmt.Errorf("net-helper: unsupported journal version %d", j.Version)
 	}
 	if err := validateJournal(&j); err != nil {
@@ -66,6 +67,17 @@ func validateJournal(j *journal) error {
 		if err != nil || !p.Addr().Is4() || p.Bits() == 0 || p != p.Masked() {
 			return fmt.Errorf("net-helper: invalid journal route %q", raw)
 		}
+	}
+	seenTargets := make(map[netip.Prefix]struct{}, len(j.TargetRoutes))
+	for _, raw := range j.TargetRoutes {
+		p, err := netip.ParsePrefix(raw)
+		if err != nil || !p.Addr().Is4() || p.Bits() != 32 {
+			return fmt.Errorf("net-helper: invalid journal target route %q", raw)
+		}
+		if _, ok := seenTargets[p]; ok {
+			return fmt.Errorf("net-helper: duplicate journal target route %q", raw)
+		}
+		seenTargets[p] = struct{}{}
 	}
 	if addr, err := netip.ParseAddr(j.VirtualIP); err != nil || !addr.Is4() {
 		return fmt.Errorf("net-helper: journal virtual IP %q is invalid", j.VirtualIP)

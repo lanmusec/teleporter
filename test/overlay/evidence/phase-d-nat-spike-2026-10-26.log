@@ -1,0 +1,146 @@
+== preflight ==
+Linux version 6.8.0-147-generic (buildd@bos03-arm64-084) (aarch64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #147-Ubuntu SMP PREEMPT_DYNAMIC Thu Sep 24 11:39:52 UTC 2026
+nftables v1.0.9 (Old Doc Yak #3)
+ip utility, iproute2-6.1.0, libbpf 1.3.0
+Python 3.12.3
+NOTE: TUN_MTU=1400 real=192.168.121.0/24 site1-virtual=10.241.0.0/24 site2-virtual=10.241.1.0/24
+INFO: host ip_forward=0 (unchanged; forwarding is enabled only in gateway netns)
+== creating isolated namespaces and LAN links ==
+PASS: namespaces, veth LAN links and per-netns forwarding ready
+== starting TUN bridge and checksum validator ==
+PASS: TUNs at MTU 1400 and remote virtual routes installed
+== validating and installing prefix NAT rules ==
+PASS: nft -c accepted both prefix SNAT/DNAT maps
+PASS: prefix NAT rules installed in both gateways
+== starting LAN echo servers ==
+PASS: LAN echo servers ready on TCP 18080/18081 and UDP 19090/19091
+== testing ICMP echo through prefix NAT ==
+PASS: LAN1 192.168.121.2 -> LAN2 10.241.1.4 ICMP
+PING 10.241.1.4 (10.241.1.4) from 192.168.121.2 : 56(84) bytes of data.
+64 bytes from 10.241.1.4: icmp_seq=1 ttl=62 time=6.40 ms
+64 bytes from 10.241.1.4: icmp_seq=2 ttl=62 time=0.573 ms
+64 bytes from 10.241.1.4: icmp_seq=3 ttl=62 time=1.40 ms
+
+--- 10.241.1.4 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2164ms
+rtt min/avg/max/mdev = 0.573/2.788/6.395/2.572 ms
+PASS: LAN2 192.168.121.4 -> LAN1 10.241.0.2 ICMP
+PING 10.241.0.2 (10.241.0.2) from 192.168.121.4 : 56(84) bytes of data.
+64 bytes from 10.241.0.2: icmp_seq=1 ttl=62 time=2.31 ms
+64 bytes from 10.241.0.2: icmp_seq=2 ttl=62 time=3.01 ms
+64 bytes from 10.241.0.2: icmp_seq=3 ttl=62 time=0.650 ms
+
+--- 10.241.0.2 ping statistics ---
+3 packets transmitted, 3 received, 0% packet loss, time 2221ms
+rtt min/avg/max/mdev = 0.650/1.988/3.008/0.988 ms
+== testing TCP with host-bit-preserving SNAT/DNAT ==
+PASS: LAN1 .2 -> LAN2 virtual .4 TCP (MSS clamped)
+tcp-ok src=192.168.121.2 dst=10.241.1.4:18080 peer=10.241.0.2 local=192.168.121.4 mss=1348/1348 bytes=131072
+PASS: LAN2 .4 -> LAN1 virtual .2 TCP (MSS clamped)
+tcp-ok src=192.168.121.4 dst=10.241.0.2:18081 peer=10.241.1.4 local=192.168.121.2 mss=1348/1348 bytes=131072
+PASS: LAN1 .10 -> LAN2 virtual .20 TCP (offset preserved)
+tcp-ok src=192.168.121.10 dst=10.241.1.20:18080 peer=10.241.0.10 local=192.168.121.20 mss=1348/1348 bytes=4096
+PASS: LAN2 .20 -> LAN1 virtual .10 TCP (offset preserved)
+tcp-ok src=192.168.121.20 dst=10.241.0.10:18081 peer=10.241.1.20 local=192.168.121.10 mss=1348/1348 bytes=4096
+== testing UDP ==
+PASS: LAN1 .2 -> LAN2 virtual .4 UDP
+udp-ok src=192.168.121.2 dst=10.241.1.4:19090 peer=10.241.0.2 local=192.168.121.4 wire_udp=548
+PASS: LAN2 .4 -> LAN1 virtual .2 UDP
+udp-ok src=192.168.121.4 dst=10.241.0.2:19091 peer=10.241.1.4 local=192.168.121.2 wire_udp=548
+PASS: LAN1 .10 -> LAN2 virtual .20 UDP (offset preserved)
+udp-ok src=192.168.121.10 dst=10.241.1.20:19090 peer=10.241.0.10 local=192.168.121.20 wire_udp=550
+PASS: LAN2 .20 -> LAN1 virtual .10 UDP (offset preserved)
+udp-ok src=192.168.121.20 dst=10.241.0.10:19091 peer=10.241.1.20 local=192.168.121.10 wire_udp=550
+== testing concurrency and bulk transfers ==
+PASS: 16 concurrent LAN1 -> LAN2 TCP streams
+parallel-ok src=192.168.121.2 dst=10.241.1.4:18080 streams=16 bytes=65536
+PASS: 16 concurrent LAN2 -> LAN1 TCP streams
+parallel-ok src=192.168.121.4 dst=10.241.0.2:18081 streams=16 bytes=65536
+PASS: 2 MiB TCP LAN1 -> LAN2 through prefix NAT
+tcp-ok src=192.168.121.2 dst=10.241.1.4:18080 peer=10.241.0.2 local=192.168.121.4 mss=1348/1348 bytes=2097152
+PASS: 2 MiB TCP LAN2 -> LAN1 through prefix NAT
+tcp-ok src=192.168.121.4 dst=10.241.0.2:18081 peer=10.241.1.4 local=192.168.121.2 mss=1348/1348 bytes=2097152
+== testing near-MTU DF, IP fragments, ICMP errors ==
+PASS: near-MTU DF UDP LAN1 -> LAN2
+udp-ok src=192.168.121.2 dst=10.241.1.4:19090 peer=10.241.0.2 local=192.168.121.4 wire_udp=1236
+PASS: near-MTU DF UDP LAN2 -> LAN1
+udp-ok src=192.168.121.4 dst=10.241.0.2:19091 peer=10.241.1.4 local=192.168.121.2 wire_udp=1236
+PASS: non-DF 3000-byte UDP traverses the nft prefix maps (fragment characterization)
+udp-ok src=192.168.121.2 dst=10.241.1.4:19090 peer=10.241.0.2 local=192.168.121.4 wire_udp=3036
+PASS: ICMP port-unreachable is translated back to LAN1
+udp-closed-ok src=192.168.121.2 dst=10.241.1.4:19999 icmp-unreachable-delivered
+PASS: ICMP port-unreachable is translated back to LAN2
+udp-closed-ok src=192.168.121.4 dst=10.241.0.2:19999 icmp-unreachable-delivered
+INFO: oversize DF ping LAN1->LAN2 rc=1: PING 10.241.1.4 (10.241.1.4) from 192.168.121.2 : 1400(1428) bytes of data. From 192.168.121.1 icmp_seq=1 Frag needed and DF set (mtu = 1400)  --- 10.241.1.4 ping statistics --- 1 packets transmitted, 0 received, +1 errors, 100% packet loss, time 0ms
+PASS: gateway-local DF oversize returned a translated ICMP frag-needed error
+== checking target LAN source visibility and no double NAT ==
+-- lan1.log --
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=131072
+tcp peer=10.241.1.20 local=192.168.121.10 port=18081 mss=1348 bytes=4096
+udp peer=10.241.1.4 local=192.168.121.2 port=19091 bytes=512
+udp peer=10.241.1.20 local=192.168.121.10 port=19091 bytes=512
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=65536
+tcp peer=10.241.1.4 local=192.168.121.2 port=18081 mss=1348 bytes=2097152
+udp peer=10.241.1.4 local=192.168.121.2 port=19091 bytes=1200
+-- lan2.log --
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=131072
+tcp peer=10.241.0.10 local=192.168.121.20 port=18080 mss=1348 bytes=4096
+udp peer=10.241.0.2 local=192.168.121.4 port=19090 bytes=512
+udp peer=10.241.0.10 local=192.168.121.20 port=19090 bytes=512
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=65536
+tcp peer=10.241.0.2 local=192.168.121.4 port=18080 mss=1348 bytes=2097152
+udp peer=10.241.0.2 local=192.168.121.4 port=19090 bytes=1200
+udp peer=10.241.0.2 local=192.168.121.4 port=19090 bytes=3000
+PASS: targets observed virtual sources with host-bit offsets preserved; no real source leaked
+== checking wire samples, conntrack and nft counters ==
+relay stats: packets={'gw1_to_gw2': 7651, 'gw2_to_gw1': 7569} fragments={'gw1_to_gw2': 3, 'gw2_to_gw1': 3} non_ipv4={'gw1_to_gw2': 0, 'gw2_to_gw1': 0} bad=0 udp_zero_csum=0 max_len={'gw1_to_gw2': 1400, 'gw2_to_gw1': 1400}
+ICMP types: {'gw1_to_gw2': {'0/0': 3, '3/3': 1, '8/0': 3}, 'gw2_to_gw1': {'0/0': 3, '3/3': 1, '8/0': 3}}
+PASS: wire uses only virtual addresses, host offsets are correct, IPv4/L4 checksums are valid
+INFO: tpd0-gw1 nft SNAT=25 DNAT=24 established=11125 conntrack=49 entries
+  tcp      6 118 TIME_WAIT src=10.241.1.4 dst=10.241.0.2 sport=51715 dport=18081 src=192.168.121.2 dst=10.241.1.4 sport=18081 dport=51715 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=192.168.121.2 dst=10.241.1.4 sport=34717 dport=18080 src=10.241.1.4 dst=10.241.0.2 sport=18080 dport=34717 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=192.168.121.2 dst=10.241.1.4 sport=40737 dport=18080 src=10.241.1.4 dst=10.241.0.2 sport=18080 dport=40737 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=10.241.1.4 dst=10.241.0.2 sport=50087 dport=18081 src=192.168.121.2 dst=10.241.1.4 sport=18081 dport=50087 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=10.241.1.4 dst=10.241.0.2 sport=53519 dport=18081 src=192.168.121.2 dst=10.241.1.4 sport=18081 dport=53519 [ASSURED] mark=0 use=1
+INFO: tpd0-gw2 nft SNAT=24 DNAT=25 established=11094 conntrack=49 entries
+  tcp      6 118 TIME_WAIT src=10.241.0.2 dst=10.241.1.4 sport=35975 dport=18080 src=192.168.121.4 dst=10.241.0.2 sport=18080 dport=35975 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=192.168.121.4 dst=10.241.0.2 sport=51395 dport=18081 src=10.241.0.2 dst=10.241.1.4 sport=18081 dport=51395 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=192.168.121.4 dst=10.241.0.2 sport=55271 dport=18081 src=10.241.0.2 dst=10.241.1.4 sport=18081 dport=55271 [ASSURED] mark=0 use=1
+  tcp      6 118 TIME_WAIT src=10.241.0.2 dst=10.241.1.4 sport=43535 dport=18080 src=192.168.121.4 dst=10.241.0.2 sport=18080 dport=43535 [ASSURED] mark=0 use=1
+  udp      17 28 src=192.168.121.20 dst=10.241.0.10 sport=44664 dport=19091 src=10.241.0.10 dst=10.241.1.20 sport=19091 dport=44664 mark=0 use=1
+PASS: nft SNAT/DNAT counters and conntrack established state incremented
+kept logs in /tmp/tp-phase-d0.eblnmz
+== verifying cleanup and host isolation ==
+PASS: namespaces/links removed; host routes and nft tables unchanged
+== Phase D0 nft prefix-NAT spike complete (29 PASS) ==
+PHASE_D_NAT_SPIKE_OK

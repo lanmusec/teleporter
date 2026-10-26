@@ -98,7 +98,8 @@ message OverlayAuditResponse {
 }
 
 // 网关向中心注册一个网络的真实前缀，中心分配同掩码虚拟前缀。
-// v1 一个网络一个网关；重复注册是幂等的，用来续期/上报新地址。
+// 从多站点版本开始，一个网络允许多个网关；重复注册是幂等的，
+// 用来续期/上报新地址。
 message OverlayGatewayRegisterRequest {
   // 必须等于当前 libp2p 连接的对端 peer id。
   bytes peer_id = 1;
@@ -114,6 +115,9 @@ message OverlayGatewayRegisterRequest {
   // 网关允许转发的真实目标（必须落在 real_prefixes 内）。中心会映射成
   // 虚拟目标并通过 gateway_sync 的 ACL 返回，网关据此生成 nft allowlist。
   repeated string allowed_real_targets = 9;
+  // 站点能力，例如 target-real-v1、site-mesh-v1、
+  // site-mesh-virtual-v1。中心按能力启用真实目标/站点数据面。
+  repeated string capabilities = 10;
 }
 
 message OverlayGatewayRegisterResponse {
@@ -128,13 +132,55 @@ message OverlayPrefixMapping {
   string virtual_prefix = 2;
 }
 
-// 管理员命名、当前用户可访问的单主机目标。客户端只看到名称和虚拟地址；
-// 真实 LAN 地址仅由中心与网关保存。
+// 管理员命名、当前用户可访问的单主机目标。客户端可以看到名称、真实地址、
+// 虚拟地址和中心推荐的访问地址；ACL 仍由网关强制。
 message OverlayTarget {
   uint64 id = 1;
   uint64 network_uid = 2;
   string name = 3;
   string virtual_address = 4;
+  // 真实 LAN 地址；授权客户端可见，但只有中心推荐 real 模式时才应使用。
+  string real_address = 5;
+  // 中心推荐的访问地址（real 或 virtual）。客户端可能因本机路由冲突
+  // 改用 virtual_address，实际值以客户端上报为准。
+  string access_address = 6;
+  string access_mode = 7; // "real" | "virtual"
+  bytes gateway_peer_id = 8;
+  string region = 9;
+  bool conflict = 10; // 同一设备可访问目标中存在相同真实 /32
+  repeated OverlayTargetPermission permissions = 11;
+  string unavailable_reason = 12;
+}
+
+message OverlayTargetPermission {
+  string protocol = 1;
+  string ports = 2;
+}
+
+// 中心下发给站点的前缀视图。mode 由中心根据同网络真实前缀冲突计算：
+// real 可用于透明站点互访；virtual 必须经过地址转换。
+message OverlaySitePrefix {
+  string real_prefix = 1;
+  string virtual_prefix = 2;
+  string mode = 3;           // "real" | "virtual"
+  string conflict_group = 4; // 与 mode=virtual 一起用于诊断/展示
+}
+
+message OverlaySite {
+  bytes peer_id = 1;
+  string region = 2;
+  repeated string relay_addrs = 3;
+  repeated OverlaySitePrefix prefixes = 4;
+  int64 last_seen_unix = 5;
+  repeated string capabilities = 6;
+}
+
+// 网关同步的所属 target 摘要（不含其他站点的 target）。
+message OverlayGatewayTarget {
+  uint64 id = 1;
+  string real_address = 2;
+  string virtual_address = 3;
+  bool enabled = 4;
 }
 
 message OverlayGatewaySyncRequest {
@@ -153,6 +199,10 @@ message OverlayGatewaySyncResponse {
   repeated OverlayAclRule acl = 3;
   repeated OverlayPrefixMapping prefixes = 4;
   uint32 renew_interval_sec = 5;
+  // 同 network 的所有在线站点（含调用者）；gateway 过滤自身。
+  repeated OverlaySite sites = 6;
+  // 仅属于调用 gateway 的 target 摘要。
+  repeated OverlayGatewayTarget targets = 7;
 }
 
 message OverlayClientBinding {
@@ -179,6 +229,9 @@ message OverlayGatewayEndpoint {
   bool overlay_enabled = 7;
   // v1 固定 nat；transparent 保留给后续部署模式。
   string forward_mode = 8;
+  // 站点能力（target-real-v1/site-mesh-v1/site-mesh-virtual-v1）。
+  // 旧客户端忽略该字段。
+  repeated string capabilities = 9;
 }
 
 message OverlayAclRule {

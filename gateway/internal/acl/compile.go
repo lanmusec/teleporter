@@ -18,6 +18,9 @@ type Rule struct {
 	Line  string
 	Deny  bool
 	Label string
+	// Dest is the rule's destination prefix. It lets the datapath classify
+	// target /32 rules for hit counters without parsing nft output text.
+	Dest netip.Prefix
 }
 
 // Result is the compiled dynamic ACL chain content.
@@ -38,13 +41,15 @@ type match struct {
 }
 
 // Compile expands rule principals against the current VIP bindings and skips
-// rules that cannot match a registered virtual destination. The base nft
-// chain owns the final default drop; this package only emits ordered rules.
-func Compile(table string, rules []*proto.OverlayAclRule, clients []*proto.OverlayClientBinding, virtualPrefixes []netip.Prefix, now time.Time) (*Result, error) {
+// rules that cannot match an allowed destination. allowedDestinations contains
+// the mapped virtual prefixes plus enabled real target /32s owned by this
+// gateway. The base nft chain owns the final default drop; this package only
+// emits ordered rules.
+func Compile(table string, rules []*proto.OverlayAclRule, clients []*proto.OverlayClientBinding, allowedDestinations []netip.Prefix, now time.Time) (*Result, error) {
 	if table == "" {
 		return nil, fmt.Errorf("empty nft table")
 	}
-	if len(virtualPrefixes) == 0 {
+	if len(allowedDestinations) == 0 {
 		return &Result{}, nil
 	}
 	devices := make(map[uint64]netip.Addr, len(clients))
@@ -81,7 +86,7 @@ func Compile(table string, rules []*proto.OverlayAclRule, clients []*proto.Overl
 		if err != nil {
 			return nil, fmt.Errorf("acl rule %d: %w", ruleNo, err)
 		}
-		if !overlapsAny(dest, virtualPrefixes) {
+		if !overlapsAny(dest, allowedDestinations) {
 			continue
 		}
 		var srcFilter netip.Prefix
@@ -142,7 +147,7 @@ func Compile(table string, rules []*proto.OverlayAclRule, clients []*proto.Overl
 	out := &Result{Rules: make([]Rule, 0, len(matches))}
 	for _, m := range matches {
 		line := render(table, m)
-		out.Rules = append(out.Rules, Rule{Line: line, Deny: m.drop, Label: m.label})
+		out.Rules = append(out.Rules, Rule{Line: line, Deny: m.drop, Label: m.label, Dest: m.dst})
 		if m.drop {
 			out.DenyRules++
 		} else {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"time"
 
 	protobuf "google.golang.org/protobuf/proto"
@@ -89,6 +90,7 @@ func (g *Gateway) registerOverlay(ctx context.Context, relays []string) ([]*prot
 		RealPrefixes:   realStrings,
 		OverlayEnabled: true,
 		ForwardMode:    "nat",
+		Capabilities:   g.capabilities(),
 	}
 	resp, err := g.overlay.GatewayRegister(ctx, req)
 	if err != nil {
@@ -120,13 +122,25 @@ func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
 	if err != nil {
 		return err
 	}
-	// A relay change bumps the center revision. Pull the fresh client/ACL
+	// A relay change bumps the center revision. Pull the fresh client/target/ACL
 	// snapshot immediately instead of waiting for the long-poll to expire.
-	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentACL())
+	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentTargets(), g.currentACL(), g.currentSites())
 }
 
-// currentClients/currentACL are populated by syncOnce; they let relay changes
-// reapply the last known policy without a center round trip.
+func (g *Gateway) capabilities() []string {
+	caps := []string{proto.CapabilityTargetRealV1}
+	if g.cfg.SiteMesh.Enabled {
+		caps = append(caps, proto.CapabilitySiteMeshV1)
+		if g.siteMeshVirtual {
+			caps = append(caps, proto.CapabilitySiteMeshVirtualV1)
+		}
+	}
+	return caps
+}
+
+// currentClients/currentTargets/currentACL/currentSites are populated by
+// syncOnce; they let relay changes reapply the last known policy without a
+// center round trip.
 func (g *Gateway) currentClients() []*proto.OverlayClientBinding {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
@@ -134,6 +148,24 @@ func (g *Gateway) currentClients() []*proto.OverlayClientBinding {
 	for _, c := range g.lastClients {
 		if c != nil {
 			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (g *Gateway) currentSites() []*proto.OverlaySite {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return cloneSites(g.lastSites)
+}
+
+func (g *Gateway) currentTargets() []*proto.OverlayGatewayTarget {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	out := make([]*proto.OverlayGatewayTarget, 0, len(g.lastTargets))
+	for _, t := range g.lastTargets {
+		if t != nil {
+			out = append(out, t)
 		}
 	}
 	return out
@@ -168,13 +200,17 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 		g.metrics.syncErrors.Inc()
 		return err
 	}
-	if err := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAcl()); err != nil {
+	applyStart := time.Now()
+	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetTargets(), resp.GetAcl(), resp.GetSites())
+	g.metrics.syncApplyDuration.Observe(time.Since(applyStart).Seconds())
+	if applyErr != nil {
 		g.metrics.syncErrors.Inc()
-		return err
+		return applyErr
 	}
 	g.mu.Lock()
 	g.revision = resp.GetPolicyRevision()
 	g.lastClients = cloneBindings(resp.GetClients())
+	g.lastTargets = cloneTargets(resp.GetTargets())
 	g.lastACL = cloneACL(resp.GetAcl())
 	g.lastSync = time.Now().UTC()
 	g.mu.Unlock()
@@ -187,7 +223,9 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 	g.log.Debug("gateway policy applied",
 		"revision", resp.GetPolicyRevision(),
 		"clients", len(resp.GetClients()),
+		"targets", len(resp.GetTargets()),
 		"acl", len(resp.GetAcl()),
+		"sites", len(resp.GetSites()),
 		"sessions", g.sessions.Count())
 	return nil
 }
@@ -213,13 +251,59 @@ func (g *Gateway) saveState() {
 		Region:         g.cfg.Region,
 		RealPrefixes:   append([]string(nil), g.cfg.RealPrefixes...),
 		Mappings:       mappingStrings(g.mappings),
+		Targets:        targetStrings(g.lastTargets),
 		Relays:         g.relays.Active(),
+		Capabilities:   g.capabilities(),
+		SiteMesh:       g.cfg.SiteMesh.Enabled,
 		PolicyRevision: g.revision,
 	}
 	g.mu.RUnlock()
+	st.Sites = siteStrings(g.sites.Snapshot())
 	if err := saveStateCache(g.cfg.StateCache, st); err != nil {
 		g.log.Warn("save state cache failed", "err", err)
 	}
+}
+
+func siteStrings(in []siteStatus) []string {
+	out := make([]string, 0, len(in))
+	for _, site := range in {
+		state := "disconnected"
+		if site.Connected {
+			state = "connected"
+		}
+		out = append(out, fmt.Sprintf("%s (%s) %v %s", site.PeerID, site.Region, site.RealPrefixes, state))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func cloneSites(in []*proto.OverlaySite) []*proto.OverlaySite {
+	out := make([]*proto.OverlaySite, 0, len(in))
+	for _, site := range in {
+		if site == nil {
+			continue
+		}
+		clone := &proto.OverlaySite{
+			PeerId:       append([]byte(nil), site.GetPeerId()...),
+			Region:       site.GetRegion(),
+			RelayAddrs:   append([]string(nil), site.GetRelayAddrs()...),
+			LastSeenUnix: site.GetLastSeenUnix(),
+			Capabilities: append([]string(nil), site.GetCapabilities()...),
+		}
+		for _, prefix := range site.GetPrefixes() {
+			if prefix == nil {
+				continue
+			}
+			clone.Prefixes = append(clone.Prefixes, &proto.OverlaySitePrefix{
+				RealPrefix:    prefix.GetRealPrefix(),
+				VirtualPrefix: prefix.GetVirtualPrefix(),
+				Mode:          prefix.GetMode(),
+				ConflictGroup: prefix.GetConflictGroup(),
+			})
+		}
+		out = append(out, clone)
+	}
+	return out
 }
 
 func cloneBindings(in []*proto.OverlayClientBinding) []*proto.OverlayClientBinding {
@@ -234,6 +318,22 @@ func cloneBindings(in []*proto.OverlayClientBinding) []*proto.OverlayClientBindi
 			Networks:     append([]uint64(nil), c.GetNetworks()...),
 			VirtualIp:    c.GetVirtualIp(),
 			LastSeenUnix: c.GetLastSeenUnix(),
+		})
+	}
+	return out
+}
+
+func cloneTargets(in []*proto.OverlayGatewayTarget) []*proto.OverlayGatewayTarget {
+	out := make([]*proto.OverlayGatewayTarget, 0, len(in))
+	for _, t := range in {
+		if t == nil {
+			continue
+		}
+		out = append(out, &proto.OverlayGatewayTarget{
+			Id:             t.GetId(),
+			RealAddress:    t.GetRealAddress(),
+			VirtualAddress: t.GetVirtualAddress(),
+			Enabled:        t.GetEnabled(),
 		})
 	}
 	return out

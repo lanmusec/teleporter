@@ -91,7 +91,7 @@ func (x OverlayError_Code) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use OverlayError_Code.Descriptor instead.
 func (OverlayError_Code) EnumDescriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{23, 0}
+	return file_overlay_proto_rawDescGZIP(), []int{27, 0}
 }
 
 type OverlayRequest struct {
@@ -959,7 +959,8 @@ func (x *OverlayAuditResponse) GetAccepted() uint32 {
 }
 
 // 网关向中心注册一个网络的真实前缀，中心分配同掩码虚拟前缀。
-// v1 一个网络一个网关；重复注册是幂等的，用来续期/上报新地址。
+// 从多站点版本开始，一个网络允许多个网关；重复注册是幂等的，
+// 用来续期/上报新地址。
 type OverlayGatewayRegisterRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// 必须等于当前 libp2p 连接的对端 peer id。
@@ -976,8 +977,11 @@ type OverlayGatewayRegisterRequest struct {
 	// 网关允许转发的真实目标（必须落在 real_prefixes 内）。中心会映射成
 	// 虚拟目标并通过 gateway_sync 的 ACL 返回，网关据此生成 nft allowlist。
 	AllowedRealTargets []string `protobuf:"bytes,9,rep,name=allowed_real_targets,json=allowedRealTargets,proto3" json:"allowed_real_targets,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
+	// 站点能力，例如 target-real-v1、site-mesh-v1、
+	// site-mesh-virtual-v1。中心按能力启用真实目标/站点数据面。
+	Capabilities  []string `protobuf:"bytes,10,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OverlayGatewayRegisterRequest) Reset() {
@@ -1069,6 +1073,13 @@ func (x *OverlayGatewayRegisterRequest) GetForwardMode() string {
 func (x *OverlayGatewayRegisterRequest) GetAllowedRealTargets() []string {
 	if x != nil {
 		return x.AllowedRealTargets
+	}
+	return nil
+}
+
+func (x *OverlayGatewayRegisterRequest) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
 	}
 	return nil
 }
@@ -1193,16 +1204,27 @@ func (x *OverlayPrefixMapping) GetVirtualPrefix() string {
 	return ""
 }
 
-// 管理员命名、当前用户可访问的单主机目标。客户端只看到名称和虚拟地址；
-// 真实 LAN 地址仅由中心与网关保存。
+// 管理员命名、当前用户可访问的单主机目标。客户端可以看到名称、真实地址、
+// 虚拟地址和中心推荐的访问地址；ACL 仍由网关强制。
 type OverlayTarget struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
 	Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
 	NetworkUid     uint64                 `protobuf:"varint,2,opt,name=network_uid,json=networkUid,proto3" json:"network_uid,omitempty"`
 	Name           string                 `protobuf:"bytes,3,opt,name=name,proto3" json:"name,omitempty"`
 	VirtualAddress string                 `protobuf:"bytes,4,opt,name=virtual_address,json=virtualAddress,proto3" json:"virtual_address,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// 真实 LAN 地址；授权客户端可见，但只有中心推荐 real 模式时才应使用。
+	RealAddress string `protobuf:"bytes,5,opt,name=real_address,json=realAddress,proto3" json:"real_address,omitempty"`
+	// 中心推荐的访问地址（real 或 virtual）。客户端可能因本机路由冲突
+	// 改用 virtual_address，实际值以客户端上报为准。
+	AccessAddress     string                     `protobuf:"bytes,6,opt,name=access_address,json=accessAddress,proto3" json:"access_address,omitempty"`
+	AccessMode        string                     `protobuf:"bytes,7,opt,name=access_mode,json=accessMode,proto3" json:"access_mode,omitempty"` // "real" | "virtual"
+	GatewayPeerId     []byte                     `protobuf:"bytes,8,opt,name=gateway_peer_id,json=gatewayPeerId,proto3" json:"gateway_peer_id,omitempty"`
+	Region            string                     `protobuf:"bytes,9,opt,name=region,proto3" json:"region,omitempty"`
+	Conflict          bool                       `protobuf:"varint,10,opt,name=conflict,proto3" json:"conflict,omitempty"` // 同一设备可访问目标中存在相同真实 /32
+	Permissions       []*OverlayTargetPermission `protobuf:"bytes,11,rep,name=permissions,proto3" json:"permissions,omitempty"`
+	UnavailableReason string                     `protobuf:"bytes,12,opt,name=unavailable_reason,json=unavailableReason,proto3" json:"unavailable_reason,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *OverlayTarget) Reset() {
@@ -1263,6 +1285,337 @@ func (x *OverlayTarget) GetVirtualAddress() string {
 	return ""
 }
 
+func (x *OverlayTarget) GetRealAddress() string {
+	if x != nil {
+		return x.RealAddress
+	}
+	return ""
+}
+
+func (x *OverlayTarget) GetAccessAddress() string {
+	if x != nil {
+		return x.AccessAddress
+	}
+	return ""
+}
+
+func (x *OverlayTarget) GetAccessMode() string {
+	if x != nil {
+		return x.AccessMode
+	}
+	return ""
+}
+
+func (x *OverlayTarget) GetGatewayPeerId() []byte {
+	if x != nil {
+		return x.GatewayPeerId
+	}
+	return nil
+}
+
+func (x *OverlayTarget) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *OverlayTarget) GetConflict() bool {
+	if x != nil {
+		return x.Conflict
+	}
+	return false
+}
+
+func (x *OverlayTarget) GetPermissions() []*OverlayTargetPermission {
+	if x != nil {
+		return x.Permissions
+	}
+	return nil
+}
+
+func (x *OverlayTarget) GetUnavailableReason() string {
+	if x != nil {
+		return x.UnavailableReason
+	}
+	return ""
+}
+
+type OverlayTargetPermission struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Protocol      string                 `protobuf:"bytes,1,opt,name=protocol,proto3" json:"protocol,omitempty"`
+	Ports         string                 `protobuf:"bytes,2,opt,name=ports,proto3" json:"ports,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OverlayTargetPermission) Reset() {
+	*x = OverlayTargetPermission{}
+	mi := &file_overlay_proto_msgTypes[14]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OverlayTargetPermission) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OverlayTargetPermission) ProtoMessage() {}
+
+func (x *OverlayTargetPermission) ProtoReflect() protoreflect.Message {
+	mi := &file_overlay_proto_msgTypes[14]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OverlayTargetPermission.ProtoReflect.Descriptor instead.
+func (*OverlayTargetPermission) Descriptor() ([]byte, []int) {
+	return file_overlay_proto_rawDescGZIP(), []int{14}
+}
+
+func (x *OverlayTargetPermission) GetProtocol() string {
+	if x != nil {
+		return x.Protocol
+	}
+	return ""
+}
+
+func (x *OverlayTargetPermission) GetPorts() string {
+	if x != nil {
+		return x.Ports
+	}
+	return ""
+}
+
+// 中心下发给站点的前缀视图。mode 由中心根据同网络真实前缀冲突计算：
+// real 可用于透明站点互访；virtual 必须经过地址转换。
+type OverlaySitePrefix struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	RealPrefix    string                 `protobuf:"bytes,1,opt,name=real_prefix,json=realPrefix,proto3" json:"real_prefix,omitempty"`
+	VirtualPrefix string                 `protobuf:"bytes,2,opt,name=virtual_prefix,json=virtualPrefix,proto3" json:"virtual_prefix,omitempty"`
+	Mode          string                 `protobuf:"bytes,3,opt,name=mode,proto3" json:"mode,omitempty"`                                        // "real" | "virtual"
+	ConflictGroup string                 `protobuf:"bytes,4,opt,name=conflict_group,json=conflictGroup,proto3" json:"conflict_group,omitempty"` // 与 mode=virtual 一起用于诊断/展示
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OverlaySitePrefix) Reset() {
+	*x = OverlaySitePrefix{}
+	mi := &file_overlay_proto_msgTypes[15]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OverlaySitePrefix) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OverlaySitePrefix) ProtoMessage() {}
+
+func (x *OverlaySitePrefix) ProtoReflect() protoreflect.Message {
+	mi := &file_overlay_proto_msgTypes[15]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OverlaySitePrefix.ProtoReflect.Descriptor instead.
+func (*OverlaySitePrefix) Descriptor() ([]byte, []int) {
+	return file_overlay_proto_rawDescGZIP(), []int{15}
+}
+
+func (x *OverlaySitePrefix) GetRealPrefix() string {
+	if x != nil {
+		return x.RealPrefix
+	}
+	return ""
+}
+
+func (x *OverlaySitePrefix) GetVirtualPrefix() string {
+	if x != nil {
+		return x.VirtualPrefix
+	}
+	return ""
+}
+
+func (x *OverlaySitePrefix) GetMode() string {
+	if x != nil {
+		return x.Mode
+	}
+	return ""
+}
+
+func (x *OverlaySitePrefix) GetConflictGroup() string {
+	if x != nil {
+		return x.ConflictGroup
+	}
+	return ""
+}
+
+type OverlaySite struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	PeerId        []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
+	Region        string                 `protobuf:"bytes,2,opt,name=region,proto3" json:"region,omitempty"`
+	RelayAddrs    []string               `protobuf:"bytes,3,rep,name=relay_addrs,json=relayAddrs,proto3" json:"relay_addrs,omitempty"`
+	Prefixes      []*OverlaySitePrefix   `protobuf:"bytes,4,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
+	LastSeenUnix  int64                  `protobuf:"varint,5,opt,name=last_seen_unix,json=lastSeenUnix,proto3" json:"last_seen_unix,omitempty"`
+	Capabilities  []string               `protobuf:"bytes,6,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *OverlaySite) Reset() {
+	*x = OverlaySite{}
+	mi := &file_overlay_proto_msgTypes[16]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OverlaySite) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OverlaySite) ProtoMessage() {}
+
+func (x *OverlaySite) ProtoReflect() protoreflect.Message {
+	mi := &file_overlay_proto_msgTypes[16]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OverlaySite.ProtoReflect.Descriptor instead.
+func (*OverlaySite) Descriptor() ([]byte, []int) {
+	return file_overlay_proto_rawDescGZIP(), []int{16}
+}
+
+func (x *OverlaySite) GetPeerId() []byte {
+	if x != nil {
+		return x.PeerId
+	}
+	return nil
+}
+
+func (x *OverlaySite) GetRegion() string {
+	if x != nil {
+		return x.Region
+	}
+	return ""
+}
+
+func (x *OverlaySite) GetRelayAddrs() []string {
+	if x != nil {
+		return x.RelayAddrs
+	}
+	return nil
+}
+
+func (x *OverlaySite) GetPrefixes() []*OverlaySitePrefix {
+	if x != nil {
+		return x.Prefixes
+	}
+	return nil
+}
+
+func (x *OverlaySite) GetLastSeenUnix() int64 {
+	if x != nil {
+		return x.LastSeenUnix
+	}
+	return 0
+}
+
+func (x *OverlaySite) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+// 网关同步的所属 target 摘要（不含其他站点的 target）。
+type OverlayGatewayTarget struct {
+	state          protoimpl.MessageState `protogen:"open.v1"`
+	Id             uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
+	RealAddress    string                 `protobuf:"bytes,2,opt,name=real_address,json=realAddress,proto3" json:"real_address,omitempty"`
+	VirtualAddress string                 `protobuf:"bytes,3,opt,name=virtual_address,json=virtualAddress,proto3" json:"virtual_address,omitempty"`
+	Enabled        bool                   `protobuf:"varint,4,opt,name=enabled,proto3" json:"enabled,omitempty"`
+	unknownFields  protoimpl.UnknownFields
+	sizeCache      protoimpl.SizeCache
+}
+
+func (x *OverlayGatewayTarget) Reset() {
+	*x = OverlayGatewayTarget{}
+	mi := &file_overlay_proto_msgTypes[17]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *OverlayGatewayTarget) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*OverlayGatewayTarget) ProtoMessage() {}
+
+func (x *OverlayGatewayTarget) ProtoReflect() protoreflect.Message {
+	mi := &file_overlay_proto_msgTypes[17]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use OverlayGatewayTarget.ProtoReflect.Descriptor instead.
+func (*OverlayGatewayTarget) Descriptor() ([]byte, []int) {
+	return file_overlay_proto_rawDescGZIP(), []int{17}
+}
+
+func (x *OverlayGatewayTarget) GetId() uint64 {
+	if x != nil {
+		return x.Id
+	}
+	return 0
+}
+
+func (x *OverlayGatewayTarget) GetRealAddress() string {
+	if x != nil {
+		return x.RealAddress
+	}
+	return ""
+}
+
+func (x *OverlayGatewayTarget) GetVirtualAddress() string {
+	if x != nil {
+		return x.VirtualAddress
+	}
+	return ""
+}
+
+func (x *OverlayGatewayTarget) GetEnabled() bool {
+	if x != nil {
+		return x.Enabled
+	}
+	return false
+}
+
 type OverlayGatewaySyncRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	PeerId        []byte                 `protobuf:"bytes,1,opt,name=peer_id,json=peerId,proto3" json:"peer_id,omitempty"`
@@ -1276,7 +1629,7 @@ type OverlayGatewaySyncRequest struct {
 
 func (x *OverlayGatewaySyncRequest) Reset() {
 	*x = OverlayGatewaySyncRequest{}
-	mi := &file_overlay_proto_msgTypes[14]
+	mi := &file_overlay_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1288,7 +1641,7 @@ func (x *OverlayGatewaySyncRequest) String() string {
 func (*OverlayGatewaySyncRequest) ProtoMessage() {}
 
 func (x *OverlayGatewaySyncRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[14]
+	mi := &file_overlay_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1301,7 +1654,7 @@ func (x *OverlayGatewaySyncRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayGatewaySyncRequest.ProtoReflect.Descriptor instead.
 func (*OverlayGatewaySyncRequest) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{14}
+	return file_overlay_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *OverlayGatewaySyncRequest) GetPeerId() []byte {
@@ -1341,13 +1694,17 @@ type OverlayGatewaySyncResponse struct {
 	Acl              []*OverlayAclRule       `protobuf:"bytes,3,rep,name=acl,proto3" json:"acl,omitempty"`
 	Prefixes         []*OverlayPrefixMapping `protobuf:"bytes,4,rep,name=prefixes,proto3" json:"prefixes,omitempty"`
 	RenewIntervalSec uint32                  `protobuf:"varint,5,opt,name=renew_interval_sec,json=renewIntervalSec,proto3" json:"renew_interval_sec,omitempty"`
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
+	// 同 network 的所有在线站点（含调用者）；gateway 过滤自身。
+	Sites []*OverlaySite `protobuf:"bytes,6,rep,name=sites,proto3" json:"sites,omitempty"`
+	// 仅属于调用 gateway 的 target 摘要。
+	Targets       []*OverlayGatewayTarget `protobuf:"bytes,7,rep,name=targets,proto3" json:"targets,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OverlayGatewaySyncResponse) Reset() {
 	*x = OverlayGatewaySyncResponse{}
-	mi := &file_overlay_proto_msgTypes[15]
+	mi := &file_overlay_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1359,7 +1716,7 @@ func (x *OverlayGatewaySyncResponse) String() string {
 func (*OverlayGatewaySyncResponse) ProtoMessage() {}
 
 func (x *OverlayGatewaySyncResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[15]
+	mi := &file_overlay_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1372,7 +1729,7 @@ func (x *OverlayGatewaySyncResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayGatewaySyncResponse.ProtoReflect.Descriptor instead.
 func (*OverlayGatewaySyncResponse) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{15}
+	return file_overlay_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *OverlayGatewaySyncResponse) GetPolicyRevision() uint64 {
@@ -1410,6 +1767,20 @@ func (x *OverlayGatewaySyncResponse) GetRenewIntervalSec() uint32 {
 	return 0
 }
 
+func (x *OverlayGatewaySyncResponse) GetSites() []*OverlaySite {
+	if x != nil {
+		return x.Sites
+	}
+	return nil
+}
+
+func (x *OverlayGatewaySyncResponse) GetTargets() []*OverlayGatewayTarget {
+	if x != nil {
+		return x.Targets
+	}
+	return nil
+}
+
 type OverlayClientBinding struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	DeviceId      uint64                 `protobuf:"varint,1,opt,name=device_id,json=deviceId,proto3" json:"device_id,omitempty"`
@@ -1423,7 +1794,7 @@ type OverlayClientBinding struct {
 
 func (x *OverlayClientBinding) Reset() {
 	*x = OverlayClientBinding{}
-	mi := &file_overlay_proto_msgTypes[16]
+	mi := &file_overlay_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1435,7 +1806,7 @@ func (x *OverlayClientBinding) String() string {
 func (*OverlayClientBinding) ProtoMessage() {}
 
 func (x *OverlayClientBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[16]
+	mi := &file_overlay_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1448,7 +1819,7 @@ func (x *OverlayClientBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayClientBinding.ProtoReflect.Descriptor instead.
 func (*OverlayClientBinding) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{16}
+	return file_overlay_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *OverlayClientBinding) GetDeviceId() uint64 {
@@ -1497,7 +1868,7 @@ type OverlayRoute struct {
 
 func (x *OverlayRoute) Reset() {
 	*x = OverlayRoute{}
-	mi := &file_overlay_proto_msgTypes[17]
+	mi := &file_overlay_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1509,7 +1880,7 @@ func (x *OverlayRoute) String() string {
 func (*OverlayRoute) ProtoMessage() {}
 
 func (x *OverlayRoute) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[17]
+	mi := &file_overlay_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1522,7 +1893,7 @@ func (x *OverlayRoute) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayRoute.ProtoReflect.Descriptor instead.
 func (*OverlayRoute) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{17}
+	return file_overlay_proto_rawDescGZIP(), []int{21}
 }
 
 func (x *OverlayRoute) GetVirtualPrefix() string {
@@ -1556,14 +1927,17 @@ type OverlayGatewayEndpoint struct {
 	LatencyMs      uint32                 `protobuf:"varint,6,opt,name=latency_ms,json=latencyMs,proto3" json:"latency_ms,omitempty"`
 	OverlayEnabled bool                   `protobuf:"varint,7,opt,name=overlay_enabled,json=overlayEnabled,proto3" json:"overlay_enabled,omitempty"`
 	// v1 固定 nat；transparent 保留给后续部署模式。
-	ForwardMode   string `protobuf:"bytes,8,opt,name=forward_mode,json=forwardMode,proto3" json:"forward_mode,omitempty"`
+	ForwardMode string `protobuf:"bytes,8,opt,name=forward_mode,json=forwardMode,proto3" json:"forward_mode,omitempty"`
+	// 站点能力（target-real-v1/site-mesh-v1/site-mesh-virtual-v1）。
+	// 旧客户端忽略该字段。
+	Capabilities  []string `protobuf:"bytes,9,rep,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *OverlayGatewayEndpoint) Reset() {
 	*x = OverlayGatewayEndpoint{}
-	mi := &file_overlay_proto_msgTypes[18]
+	mi := &file_overlay_proto_msgTypes[22]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1575,7 +1949,7 @@ func (x *OverlayGatewayEndpoint) String() string {
 func (*OverlayGatewayEndpoint) ProtoMessage() {}
 
 func (x *OverlayGatewayEndpoint) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[18]
+	mi := &file_overlay_proto_msgTypes[22]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1588,7 +1962,7 @@ func (x *OverlayGatewayEndpoint) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayGatewayEndpoint.ProtoReflect.Descriptor instead.
 func (*OverlayGatewayEndpoint) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{18}
+	return file_overlay_proto_rawDescGZIP(), []int{22}
 }
 
 func (x *OverlayGatewayEndpoint) GetPeerId() []byte {
@@ -1647,6 +2021,13 @@ func (x *OverlayGatewayEndpoint) GetForwardMode() string {
 	return ""
 }
 
+func (x *OverlayGatewayEndpoint) GetCapabilities() []string {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
 type OverlayAclRule struct {
 	state      protoimpl.MessageState `protogen:"open.v1"`
 	Id         uint64                 `protobuf:"varint,1,opt,name=id,proto3" json:"id,omitempty"`
@@ -1671,7 +2052,7 @@ type OverlayAclRule struct {
 
 func (x *OverlayAclRule) Reset() {
 	*x = OverlayAclRule{}
-	mi := &file_overlay_proto_msgTypes[19]
+	mi := &file_overlay_proto_msgTypes[23]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1683,7 +2064,7 @@ func (x *OverlayAclRule) String() string {
 func (*OverlayAclRule) ProtoMessage() {}
 
 func (x *OverlayAclRule) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[19]
+	mi := &file_overlay_proto_msgTypes[23]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1696,7 +2077,7 @@ func (x *OverlayAclRule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayAclRule.ProtoReflect.Descriptor instead.
 func (*OverlayAclRule) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{19}
+	return file_overlay_proto_rawDescGZIP(), []int{23}
 }
 
 func (x *OverlayAclRule) GetId() uint64 {
@@ -1804,7 +2185,7 @@ type OverlayPosture struct {
 
 func (x *OverlayPosture) Reset() {
 	*x = OverlayPosture{}
-	mi := &file_overlay_proto_msgTypes[20]
+	mi := &file_overlay_proto_msgTypes[24]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1816,7 +2197,7 @@ func (x *OverlayPosture) String() string {
 func (*OverlayPosture) ProtoMessage() {}
 
 func (x *OverlayPosture) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[20]
+	mi := &file_overlay_proto_msgTypes[24]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1829,7 +2210,7 @@ func (x *OverlayPosture) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayPosture.ProtoReflect.Descriptor instead.
 func (*OverlayPosture) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{20}
+	return file_overlay_proto_rawDescGZIP(), []int{24}
 }
 
 func (x *OverlayPosture) GetOs() string {
@@ -1884,7 +2265,7 @@ type OverlayDnsConfig struct {
 
 func (x *OverlayDnsConfig) Reset() {
 	*x = OverlayDnsConfig{}
-	mi := &file_overlay_proto_msgTypes[21]
+	mi := &file_overlay_proto_msgTypes[25]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1896,7 +2277,7 @@ func (x *OverlayDnsConfig) String() string {
 func (*OverlayDnsConfig) ProtoMessage() {}
 
 func (x *OverlayDnsConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[21]
+	mi := &file_overlay_proto_msgTypes[25]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1909,7 +2290,7 @@ func (x *OverlayDnsConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayDnsConfig.ProtoReflect.Descriptor instead.
 func (*OverlayDnsConfig) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{21}
+	return file_overlay_proto_rawDescGZIP(), []int{25}
 }
 
 func (x *OverlayDnsConfig) GetSuffixes() []string {
@@ -1948,7 +2329,7 @@ type OverlayAuditEvent struct {
 
 func (x *OverlayAuditEvent) Reset() {
 	*x = OverlayAuditEvent{}
-	mi := &file_overlay_proto_msgTypes[22]
+	mi := &file_overlay_proto_msgTypes[26]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1960,7 +2341,7 @@ func (x *OverlayAuditEvent) String() string {
 func (*OverlayAuditEvent) ProtoMessage() {}
 
 func (x *OverlayAuditEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[22]
+	mi := &file_overlay_proto_msgTypes[26]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1973,7 +2354,7 @@ func (x *OverlayAuditEvent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayAuditEvent.ProtoReflect.Descriptor instead.
 func (*OverlayAuditEvent) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{22}
+	return file_overlay_proto_rawDescGZIP(), []int{26}
 }
 
 func (x *OverlayAuditEvent) GetAction() string {
@@ -2084,7 +2465,7 @@ type OverlayError struct {
 
 func (x *OverlayError) Reset() {
 	*x = OverlayError{}
-	mi := &file_overlay_proto_msgTypes[23]
+	mi := &file_overlay_proto_msgTypes[27]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -2096,7 +2477,7 @@ func (x *OverlayError) String() string {
 func (*OverlayError) ProtoMessage() {}
 
 func (x *OverlayError) ProtoReflect() protoreflect.Message {
-	mi := &file_overlay_proto_msgTypes[23]
+	mi := &file_overlay_proto_msgTypes[27]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -2109,7 +2490,7 @@ func (x *OverlayError) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OverlayError.ProtoReflect.Descriptor instead.
 func (*OverlayError) Descriptor() ([]byte, []int) {
-	return file_overlay_proto_rawDescGZIP(), []int{23}
+	return file_overlay_proto_rawDescGZIP(), []int{27}
 }
 
 func (x *OverlayError) GetCode() OverlayError_Code {
@@ -2191,7 +2572,7 @@ const file_overlay_proto_rawDesc = "" +
 	"\x04auth\x18\x01 \x01(\v2 .teleporter.client.v1.DeviceAuthR\x04auth\x12@\n" +
 	"\x06events\x18\x02 \x03(\v2(.teleporter.overlay.v1.OverlayAuditEventR\x06events\"2\n" +
 	"\x14OverlayAuditResponse\x12\x1a\n" +
-	"\baccepted\x18\x01 \x01(\rR\baccepted\"\xcb\x02\n" +
+	"\baccepted\x18\x01 \x01(\rR\baccepted\"\xef\x02\n" +
 	"\x1dOverlayGatewayRegisterRequest\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
@@ -2203,7 +2584,9 @@ const file_overlay_proto_rawDesc = "" +
 	"\rreal_prefixes\x18\x06 \x03(\tR\frealPrefixes\x12'\n" +
 	"\x0foverlay_enabled\x18\a \x01(\bR\x0eoverlayEnabled\x12!\n" +
 	"\fforward_mode\x18\b \x01(\tR\vforwardMode\x120\n" +
-	"\x14allowed_real_targets\x18\t \x03(\tR\x12allowedRealTargets\"\xe1\x01\n" +
+	"\x14allowed_real_targets\x18\t \x03(\tR\x12allowedRealTargets\x12\"\n" +
+	"\fcapabilities\x18\n" +
+	" \x03(\tR\fcapabilities\"\xe1\x01\n" +
 	"\x1eOverlayGatewayRegisterResponse\x12\x1f\n" +
 	"\vnetwork_uid\x18\x01 \x01(\x04R\n" +
 	"networkUid\x12G\n" +
@@ -2213,25 +2596,59 @@ const file_overlay_proto_rawDesc = "" +
 	"\x14OverlayPrefixMapping\x12\x1f\n" +
 	"\vreal_prefix\x18\x01 \x01(\tR\n" +
 	"realPrefix\x12%\n" +
-	"\x0evirtual_prefix\x18\x02 \x01(\tR\rvirtualPrefix\"}\n" +
+	"\x0evirtual_prefix\x18\x02 \x01(\tR\rvirtualPrefix\"\xc5\x03\n" +
 	"\rOverlayTarget\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
 	"networkUid\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12'\n" +
-	"\x0fvirtual_address\x18\x04 \x01(\tR\x0evirtualAddress\"\x97\x01\n" +
+	"\x0fvirtual_address\x18\x04 \x01(\tR\x0evirtualAddress\x12!\n" +
+	"\freal_address\x18\x05 \x01(\tR\vrealAddress\x12%\n" +
+	"\x0eaccess_address\x18\x06 \x01(\tR\raccessAddress\x12\x1f\n" +
+	"\vaccess_mode\x18\a \x01(\tR\n" +
+	"accessMode\x12&\n" +
+	"\x0fgateway_peer_id\x18\b \x01(\fR\rgatewayPeerId\x12\x16\n" +
+	"\x06region\x18\t \x01(\tR\x06region\x12\x1a\n" +
+	"\bconflict\x18\n" +
+	" \x01(\bR\bconflict\x12P\n" +
+	"\vpermissions\x18\v \x03(\v2..teleporter.overlay.v1.OverlayTargetPermissionR\vpermissions\x12-\n" +
+	"\x12unavailable_reason\x18\f \x01(\tR\x11unavailableReason\"K\n" +
+	"\x17OverlayTargetPermission\x12\x1a\n" +
+	"\bprotocol\x18\x01 \x01(\tR\bprotocol\x12\x14\n" +
+	"\x05ports\x18\x02 \x01(\tR\x05ports\"\x96\x01\n" +
+	"\x11OverlaySitePrefix\x12\x1f\n" +
+	"\vreal_prefix\x18\x01 \x01(\tR\n" +
+	"realPrefix\x12%\n" +
+	"\x0evirtual_prefix\x18\x02 \x01(\tR\rvirtualPrefix\x12\x12\n" +
+	"\x04mode\x18\x03 \x01(\tR\x04mode\x12%\n" +
+	"\x0econflict_group\x18\x04 \x01(\tR\rconflictGroup\"\xef\x01\n" +
+	"\vOverlaySite\x12\x17\n" +
+	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x16\n" +
+	"\x06region\x18\x02 \x01(\tR\x06region\x12\x1f\n" +
+	"\vrelay_addrs\x18\x03 \x03(\tR\n" +
+	"relayAddrs\x12D\n" +
+	"\bprefixes\x18\x04 \x03(\v2(.teleporter.overlay.v1.OverlaySitePrefixR\bprefixes\x12$\n" +
+	"\x0elast_seen_unix\x18\x05 \x01(\x03R\flastSeenUnix\x12\"\n" +
+	"\fcapabilities\x18\x06 \x03(\tR\fcapabilities\"\x8c\x01\n" +
+	"\x14OverlayGatewayTarget\x12\x0e\n" +
+	"\x02id\x18\x01 \x01(\x04R\x02id\x12!\n" +
+	"\freal_address\x18\x02 \x01(\tR\vrealAddress\x12'\n" +
+	"\x0fvirtual_address\x18\x03 \x01(\tR\x0evirtualAddress\x12\x18\n" +
+	"\aenabled\x18\x04 \x01(\bR\aenabled\"\x97\x01\n" +
 	"\x19OverlayGatewaySyncRequest\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
 	"networkUid\x12%\n" +
 	"\x0esince_revision\x18\x03 \x01(\x04R\rsinceRevision\x12\x19\n" +
-	"\bwait_sec\x18\x04 \x01(\rR\awaitSec\"\xbc\x02\n" +
+	"\bwait_sec\x18\x04 \x01(\rR\awaitSec\"\xbd\x03\n" +
 	"\x1aOverlayGatewaySyncResponse\x12'\n" +
 	"\x0fpolicy_revision\x18\x01 \x01(\x04R\x0epolicyRevision\x12E\n" +
 	"\aclients\x18\x02 \x03(\v2+.teleporter.overlay.v1.OverlayClientBindingR\aclients\x127\n" +
 	"\x03acl\x18\x03 \x03(\v2%.teleporter.overlay.v1.OverlayAclRuleR\x03acl\x12G\n" +
 	"\bprefixes\x18\x04 \x03(\v2+.teleporter.overlay.v1.OverlayPrefixMappingR\bprefixes\x12,\n" +
-	"\x12renew_interval_sec\x18\x05 \x01(\rR\x10renewIntervalSec\"\xad\x01\n" +
+	"\x12renew_interval_sec\x18\x05 \x01(\rR\x10renewIntervalSec\x128\n" +
+	"\x05sites\x18\x06 \x03(\v2\".teleporter.overlay.v1.OverlaySiteR\x05sites\x12E\n" +
+	"\atargets\x18\a \x03(\v2+.teleporter.overlay.v1.OverlayGatewayTargetR\atargets\"\xad\x01\n" +
 	"\x14OverlayClientBinding\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\x04R\bdeviceId\x12\x17\n" +
 	"\apeer_id\x18\x02 \x01(\fR\x06peerId\x12\x1a\n" +
@@ -2245,7 +2662,7 @@ const file_overlay_proto_rawDesc = "" +
 	"networkUid\x12M\n" +
 	"\n" +
 	"candidates\x18\x03 \x03(\v2-.teleporter.overlay.v1.OverlayGatewayEndpointR\n" +
-	"candidates\"\x87\x02\n" +
+	"candidates\"\xab\x02\n" +
 	"\x16OverlayGatewayEndpoint\x12\x17\n" +
 	"\apeer_id\x18\x01 \x01(\fR\x06peerId\x12\x16\n" +
 	"\x06region\x18\x02 \x01(\tR\x06region\x12\x14\n" +
@@ -2256,7 +2673,8 @@ const file_overlay_proto_rawDesc = "" +
 	"\n" +
 	"latency_ms\x18\x06 \x01(\rR\tlatencyMs\x12'\n" +
 	"\x0foverlay_enabled\x18\a \x01(\bR\x0eoverlayEnabled\x12!\n" +
-	"\fforward_mode\x18\b \x01(\tR\vforwardMode\"\xf8\x02\n" +
+	"\fforward_mode\x18\b \x01(\tR\vforwardMode\x12\"\n" +
+	"\fcapabilities\x18\t \x03(\tR\fcapabilities\"\xf8\x02\n" +
 	"\x0eOverlayAclRule\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x04R\x02id\x12\x1f\n" +
 	"\vnetwork_uid\x18\x02 \x01(\x04R\n" +
@@ -2338,7 +2756,7 @@ func file_overlay_proto_rawDescGZIP() []byte {
 }
 
 var file_overlay_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_overlay_proto_msgTypes = make([]protoimpl.MessageInfo, 24)
+var file_overlay_proto_msgTypes = make([]protoimpl.MessageInfo, 28)
 var file_overlay_proto_goTypes = []any{
 	(OverlayError_Code)(0),                 // 0: teleporter.overlay.v1.OverlayError.Code
 	(*OverlayRequest)(nil),                 // 1: teleporter.overlay.v1.OverlayRequest
@@ -2355,17 +2773,21 @@ var file_overlay_proto_goTypes = []any{
 	(*OverlayGatewayRegisterResponse)(nil), // 12: teleporter.overlay.v1.OverlayGatewayRegisterResponse
 	(*OverlayPrefixMapping)(nil),           // 13: teleporter.overlay.v1.OverlayPrefixMapping
 	(*OverlayTarget)(nil),                  // 14: teleporter.overlay.v1.OverlayTarget
-	(*OverlayGatewaySyncRequest)(nil),      // 15: teleporter.overlay.v1.OverlayGatewaySyncRequest
-	(*OverlayGatewaySyncResponse)(nil),     // 16: teleporter.overlay.v1.OverlayGatewaySyncResponse
-	(*OverlayClientBinding)(nil),           // 17: teleporter.overlay.v1.OverlayClientBinding
-	(*OverlayRoute)(nil),                   // 18: teleporter.overlay.v1.OverlayRoute
-	(*OverlayGatewayEndpoint)(nil),         // 19: teleporter.overlay.v1.OverlayGatewayEndpoint
-	(*OverlayAclRule)(nil),                 // 20: teleporter.overlay.v1.OverlayAclRule
-	(*OverlayPosture)(nil),                 // 21: teleporter.overlay.v1.OverlayPosture
-	(*OverlayDnsConfig)(nil),               // 22: teleporter.overlay.v1.OverlayDnsConfig
-	(*OverlayAuditEvent)(nil),              // 23: teleporter.overlay.v1.OverlayAuditEvent
-	(*OverlayError)(nil),                   // 24: teleporter.overlay.v1.OverlayError
-	(*DeviceAuth)(nil),                     // 25: teleporter.client.v1.DeviceAuth
+	(*OverlayTargetPermission)(nil),        // 15: teleporter.overlay.v1.OverlayTargetPermission
+	(*OverlaySitePrefix)(nil),              // 16: teleporter.overlay.v1.OverlaySitePrefix
+	(*OverlaySite)(nil),                    // 17: teleporter.overlay.v1.OverlaySite
+	(*OverlayGatewayTarget)(nil),           // 18: teleporter.overlay.v1.OverlayGatewayTarget
+	(*OverlayGatewaySyncRequest)(nil),      // 19: teleporter.overlay.v1.OverlayGatewaySyncRequest
+	(*OverlayGatewaySyncResponse)(nil),     // 20: teleporter.overlay.v1.OverlayGatewaySyncResponse
+	(*OverlayClientBinding)(nil),           // 21: teleporter.overlay.v1.OverlayClientBinding
+	(*OverlayRoute)(nil),                   // 22: teleporter.overlay.v1.OverlayRoute
+	(*OverlayGatewayEndpoint)(nil),         // 23: teleporter.overlay.v1.OverlayGatewayEndpoint
+	(*OverlayAclRule)(nil),                 // 24: teleporter.overlay.v1.OverlayAclRule
+	(*OverlayPosture)(nil),                 // 25: teleporter.overlay.v1.OverlayPosture
+	(*OverlayDnsConfig)(nil),               // 26: teleporter.overlay.v1.OverlayDnsConfig
+	(*OverlayAuditEvent)(nil),              // 27: teleporter.overlay.v1.OverlayAuditEvent
+	(*OverlayError)(nil),                   // 28: teleporter.overlay.v1.OverlayError
+	(*DeviceAuth)(nil),                     // 29: teleporter.client.v1.DeviceAuth
 }
 var file_overlay_proto_depIdxs = []int32{
 	3,  // 0: teleporter.overlay.v1.OverlayRequest.join:type_name -> teleporter.overlay.v1.OverlayJoinRequest
@@ -2373,41 +2795,45 @@ var file_overlay_proto_depIdxs = []int32{
 	7,  // 2: teleporter.overlay.v1.OverlayRequest.heartbeat:type_name -> teleporter.overlay.v1.OverlayHeartbeatRequest
 	9,  // 3: teleporter.overlay.v1.OverlayRequest.report_audit:type_name -> teleporter.overlay.v1.OverlayAuditRequest
 	11, // 4: teleporter.overlay.v1.OverlayRequest.gateway_register:type_name -> teleporter.overlay.v1.OverlayGatewayRegisterRequest
-	15, // 5: teleporter.overlay.v1.OverlayRequest.gateway_sync:type_name -> teleporter.overlay.v1.OverlayGatewaySyncRequest
+	19, // 5: teleporter.overlay.v1.OverlayRequest.gateway_sync:type_name -> teleporter.overlay.v1.OverlayGatewaySyncRequest
 	4,  // 6: teleporter.overlay.v1.OverlayResponse.join:type_name -> teleporter.overlay.v1.OverlayJoinResponse
 	6,  // 7: teleporter.overlay.v1.OverlayResponse.sync:type_name -> teleporter.overlay.v1.OverlaySyncResponse
 	8,  // 8: teleporter.overlay.v1.OverlayResponse.heartbeat:type_name -> teleporter.overlay.v1.OverlayHeartbeatResponse
 	10, // 9: teleporter.overlay.v1.OverlayResponse.report_audit:type_name -> teleporter.overlay.v1.OverlayAuditResponse
 	12, // 10: teleporter.overlay.v1.OverlayResponse.gateway_register:type_name -> teleporter.overlay.v1.OverlayGatewayRegisterResponse
-	16, // 11: teleporter.overlay.v1.OverlayResponse.gateway_sync:type_name -> teleporter.overlay.v1.OverlayGatewaySyncResponse
-	24, // 12: teleporter.overlay.v1.OverlayResponse.error:type_name -> teleporter.overlay.v1.OverlayError
-	25, // 13: teleporter.overlay.v1.OverlayJoinRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
-	21, // 14: teleporter.overlay.v1.OverlayJoinRequest.posture:type_name -> teleporter.overlay.v1.OverlayPosture
-	18, // 15: teleporter.overlay.v1.OverlayJoinResponse.routes:type_name -> teleporter.overlay.v1.OverlayRoute
-	19, // 16: teleporter.overlay.v1.OverlayJoinResponse.gateways:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
-	20, // 17: teleporter.overlay.v1.OverlayJoinResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
-	22, // 18: teleporter.overlay.v1.OverlayJoinResponse.dns:type_name -> teleporter.overlay.v1.OverlayDnsConfig
+	20, // 11: teleporter.overlay.v1.OverlayResponse.gateway_sync:type_name -> teleporter.overlay.v1.OverlayGatewaySyncResponse
+	28, // 12: teleporter.overlay.v1.OverlayResponse.error:type_name -> teleporter.overlay.v1.OverlayError
+	29, // 13: teleporter.overlay.v1.OverlayJoinRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
+	25, // 14: teleporter.overlay.v1.OverlayJoinRequest.posture:type_name -> teleporter.overlay.v1.OverlayPosture
+	22, // 15: teleporter.overlay.v1.OverlayJoinResponse.routes:type_name -> teleporter.overlay.v1.OverlayRoute
+	23, // 16: teleporter.overlay.v1.OverlayJoinResponse.gateways:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
+	24, // 17: teleporter.overlay.v1.OverlayJoinResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
+	26, // 18: teleporter.overlay.v1.OverlayJoinResponse.dns:type_name -> teleporter.overlay.v1.OverlayDnsConfig
 	14, // 19: teleporter.overlay.v1.OverlayJoinResponse.targets:type_name -> teleporter.overlay.v1.OverlayTarget
-	25, // 20: teleporter.overlay.v1.OverlaySyncRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
-	18, // 21: teleporter.overlay.v1.OverlaySyncResponse.routes:type_name -> teleporter.overlay.v1.OverlayRoute
-	19, // 22: teleporter.overlay.v1.OverlaySyncResponse.gateways:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
-	20, // 23: teleporter.overlay.v1.OverlaySyncResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
-	22, // 24: teleporter.overlay.v1.OverlaySyncResponse.dns:type_name -> teleporter.overlay.v1.OverlayDnsConfig
+	29, // 20: teleporter.overlay.v1.OverlaySyncRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
+	22, // 21: teleporter.overlay.v1.OverlaySyncResponse.routes:type_name -> teleporter.overlay.v1.OverlayRoute
+	23, // 22: teleporter.overlay.v1.OverlaySyncResponse.gateways:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
+	24, // 23: teleporter.overlay.v1.OverlaySyncResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
+	26, // 24: teleporter.overlay.v1.OverlaySyncResponse.dns:type_name -> teleporter.overlay.v1.OverlayDnsConfig
 	14, // 25: teleporter.overlay.v1.OverlaySyncResponse.targets:type_name -> teleporter.overlay.v1.OverlayTarget
-	25, // 26: teleporter.overlay.v1.OverlayHeartbeatRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
-	25, // 27: teleporter.overlay.v1.OverlayAuditRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
-	23, // 28: teleporter.overlay.v1.OverlayAuditRequest.events:type_name -> teleporter.overlay.v1.OverlayAuditEvent
+	29, // 26: teleporter.overlay.v1.OverlayHeartbeatRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
+	29, // 27: teleporter.overlay.v1.OverlayAuditRequest.auth:type_name -> teleporter.client.v1.DeviceAuth
+	27, // 28: teleporter.overlay.v1.OverlayAuditRequest.events:type_name -> teleporter.overlay.v1.OverlayAuditEvent
 	13, // 29: teleporter.overlay.v1.OverlayGatewayRegisterResponse.prefixes:type_name -> teleporter.overlay.v1.OverlayPrefixMapping
-	17, // 30: teleporter.overlay.v1.OverlayGatewaySyncResponse.clients:type_name -> teleporter.overlay.v1.OverlayClientBinding
-	20, // 31: teleporter.overlay.v1.OverlayGatewaySyncResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
-	13, // 32: teleporter.overlay.v1.OverlayGatewaySyncResponse.prefixes:type_name -> teleporter.overlay.v1.OverlayPrefixMapping
-	19, // 33: teleporter.overlay.v1.OverlayRoute.candidates:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
-	0,  // 34: teleporter.overlay.v1.OverlayError.code:type_name -> teleporter.overlay.v1.OverlayError.Code
-	35, // [35:35] is the sub-list for method output_type
-	35, // [35:35] is the sub-list for method input_type
-	35, // [35:35] is the sub-list for extension type_name
-	35, // [35:35] is the sub-list for extension extendee
-	0,  // [0:35] is the sub-list for field type_name
+	15, // 30: teleporter.overlay.v1.OverlayTarget.permissions:type_name -> teleporter.overlay.v1.OverlayTargetPermission
+	16, // 31: teleporter.overlay.v1.OverlaySite.prefixes:type_name -> teleporter.overlay.v1.OverlaySitePrefix
+	21, // 32: teleporter.overlay.v1.OverlayGatewaySyncResponse.clients:type_name -> teleporter.overlay.v1.OverlayClientBinding
+	24, // 33: teleporter.overlay.v1.OverlayGatewaySyncResponse.acl:type_name -> teleporter.overlay.v1.OverlayAclRule
+	13, // 34: teleporter.overlay.v1.OverlayGatewaySyncResponse.prefixes:type_name -> teleporter.overlay.v1.OverlayPrefixMapping
+	17, // 35: teleporter.overlay.v1.OverlayGatewaySyncResponse.sites:type_name -> teleporter.overlay.v1.OverlaySite
+	18, // 36: teleporter.overlay.v1.OverlayGatewaySyncResponse.targets:type_name -> teleporter.overlay.v1.OverlayGatewayTarget
+	23, // 37: teleporter.overlay.v1.OverlayRoute.candidates:type_name -> teleporter.overlay.v1.OverlayGatewayEndpoint
+	0,  // 38: teleporter.overlay.v1.OverlayError.code:type_name -> teleporter.overlay.v1.OverlayError.Code
+	39, // [39:39] is the sub-list for method output_type
+	39, // [39:39] is the sub-list for method input_type
+	39, // [39:39] is the sub-list for extension type_name
+	39, // [39:39] is the sub-list for extension extendee
+	0,  // [0:39] is the sub-list for field type_name
 }
 
 func init() { file_overlay_proto_init() }
@@ -2439,7 +2865,7 @@ func file_overlay_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_overlay_proto_rawDesc), len(file_overlay_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   24,
+			NumMessages:   28,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

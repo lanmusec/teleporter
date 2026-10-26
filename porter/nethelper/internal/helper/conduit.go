@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lanmusec/teleporter/shared/helperapi"
 	"github.com/lanmusec/teleporter/shared/netconduit"
 	"github.com/lanmusec/teleporter/shared/overlaydata"
 )
@@ -29,10 +30,47 @@ type activeCapture struct {
 	connMu sync.Mutex
 	conn   *netconduit.Conn
 
+	targetMu      sync.RWMutex
+	targetAddrs   map[netip.Addr]struct{}
+	targetResults []helperapi.TargetRouteResult
+
 	bytesUp     atomic.Uint64
 	bytesDown   atomic.Uint64
 	packetsUp   atomic.Uint64
 	packetsDown atomic.Uint64
+}
+
+func (a *activeCapture) setTargetAccess(results []helperapi.TargetRouteResult) {
+	addrs := make(map[netip.Addr]struct{}, len(results))
+	for _, result := range results {
+		addr, err := netip.ParseAddr(result.AccessAddress)
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		addrs[addr.Unmap()] = struct{}{}
+	}
+	a.targetMu.Lock()
+	a.targetAddrs = addrs
+	a.targetResults = append([]helperapi.TargetRouteResult(nil), results...)
+	a.targetMu.Unlock()
+}
+
+func (a *activeCapture) targetResultsSnapshot() []helperapi.TargetRouteResult {
+	a.targetMu.RLock()
+	defer a.targetMu.RUnlock()
+	return append([]helperapi.TargetRouteResult(nil), a.targetResults...)
+}
+
+// allowedAddr accepts base overlay prefixes plus the exact access addresses
+// selected for targets. Target real /32s are only installed when selected.
+func (a *activeCapture) allowedAddr(addr netip.Addr) bool {
+	if a.cfg.dstAllowed(addr) {
+		return true
+	}
+	a.targetMu.RLock()
+	_, ok := a.targetAddrs[addr]
+	a.targetMu.RUnlock()
+	return ok
 }
 
 func (a *activeCapture) run() {
@@ -151,7 +189,7 @@ func (a *activeCapture) tunLoop() {
 		if err != nil {
 			continue
 		}
-		if src != a.cfg.VIP || !a.cfg.dstAllowed(dst) {
+		if src != a.cfg.VIP || !a.allowedAddr(dst) {
 			continue
 		}
 		a.sendPacket(packet)
@@ -168,7 +206,7 @@ func (a *activeCapture) readConduit(conn *netconduit.Conn) {
 			return
 		}
 		src, dst, err := tppacketEndpoints(packet)
-		if err != nil || dst != a.cfg.VIP || !a.cfg.dstAllowed(src) {
+		if err != nil || dst != a.cfg.VIP || !a.allowedAddr(src) {
 			continue
 		}
 		if _, err := a.capture.Write(packet); err != nil {

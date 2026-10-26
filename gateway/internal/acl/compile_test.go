@@ -49,6 +49,38 @@ func TestCompilePriorityAndDefault(t *testing.T) {
 	}
 }
 
+func TestCompileRealTargetDestination(t *testing.T) {
+	rule := &proto.OverlayAclRule{
+		DestPrefix: "192.168.1.10/32",
+		DeviceIds:  []uint64{7},
+		Protocol:   "tcp",
+		Ports:      "443",
+		Action:     "allow",
+		Enabled:    true,
+	}
+	virtualOnly := prefixes()
+	res, err := Compile("tpgw", []*proto.OverlayAclRule{rule}, clients(), virtualOnly, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Rules) != 0 {
+		t.Fatalf("real target compiled without an admitted destination: %+v", res.Rules)
+	}
+
+	allowed := append(virtualOnly, netip.MustParsePrefix("192.168.1.10/32"))
+	res, err = Compile("tpgw", []*proto.OverlayAclRule{rule}, clients(), allowed, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.AllowRules != 1 {
+		t.Fatalf("allow=%d, want 1: %+v", res.AllowRules, res.Rules)
+	}
+	want := "ip saddr 10.240.0.1/32 ip daddr 192.168.1.10/32 ip protocol tcp tcp dport { 443 } counter accept"
+	if !strings.Contains(res.Rules[0].Line, want) {
+		t.Fatalf("real target rule = %q, want substring %q", res.Rules[0].Line, want)
+	}
+}
+
 func TestCompileSkipsInactive(t *testing.T) {
 	now := time.Unix(1000, 0)
 	rules := []*proto.OverlayAclRule{

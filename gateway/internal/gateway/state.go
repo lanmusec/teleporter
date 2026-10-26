@@ -17,7 +17,11 @@ type cachedState struct {
 	Region         string    `json:"region"`
 	RealPrefixes   []string  `json:"real_prefixes"`
 	Mappings       []string  `json:"mappings"`
+	Targets        []string  `json:"targets,omitempty"`
 	Relays         []string  `json:"relays"`
+	Capabilities   []string  `json:"capabilities,omitempty"`
+	SiteMesh       bool      `json:"site_mesh,omitempty"`
+	Sites          []string  `json:"sites,omitempty"`
 	PolicyRevision uint64    `json:"policy_revision"`
 	UpdatedAt      time.Time `json:"updated_at"`
 }

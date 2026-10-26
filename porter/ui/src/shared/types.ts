@@ -29,7 +29,18 @@ export interface TargetView {
   id?: number
   name: string
   virtual_address: string
+  real_address?: string
+  /** Effective address reported by the local capture (real or virtual). */
+  access_address?: string
+  access_mode?: 'real' | 'virtual'
   network_uid: number
+  gateway_peer?: string
+  region?: string
+  /** Another authorized target exposes the same real /32 on this device. */
+  conflict?: boolean
+  route_state?: 'pending' | 'active' | 'fallback' | 'unavailable'
+  /** Local fallback reason, e.g. local_route_conflict or helper_unsupported. */
+  reason?: string
 }
 
 export interface GatewayView {
@@ -59,6 +70,16 @@ export interface EngineStatus {
   last_error?: string
   traffic_up: number
   traffic_down: number
+  /** Active target /32 routes installed by the local helper. */
+  target_routes_real?: number
+  /** Targets reached through their virtual address (base overlay route). */
+  target_routes_virtual?: number
+  /** Targets whose real route fell back to the virtual address. */
+  target_route_fallbacks?: number
+  /** Targets the local helper could not provide a route for. */
+  target_route_failures?: number
+  /** Targets whose real /32 conflicts on this device. */
+  target_conflicts?: number
 }
 
 export type HelperPhase = 'unsupported' | 'not_installed' | 'starting' | 'ready' | 'error'

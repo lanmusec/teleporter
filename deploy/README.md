@@ -128,6 +128,12 @@ make control-pkg    # dist/teleporter-control-<version>.tar.gz
 - 不要删除历史迁移及审计链；代理表/字段保持 dormant，未来删除需单独备份、
   导出和回滚演练。
 - 旧代理 ACL/egress 不是 overlay ACL/real_prefixes，必须人工按语义重建。
+- overlay 多站点升级前备份中心 DB/overlay state、中心身份、gateway
+  state/journal 和 relay 配置。旧 tcenter 不能恢复 v2 多站点状态；回滚必须
+  恢复部署前备份。只停止额外 gateway 会减少冲突，但不会把已写入的 v2 快照
+  降为 v1，不能替代备份。流程、桌面演练范围和未执行项见
+  [`docs/l3-overlay-multi-site-implementation-plan.md`](../docs/l3-overlay-multi-site-implementation-plan.md)
+  §10.4；真实部署回滚需单独授权。
 
 ## 离线恢复 CLI
 

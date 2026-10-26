@@ -59,6 +59,47 @@ func TestConfigRejectsInvalid(t *testing.T) {
 	}
 }
 
+func TestConfigValidateSiteMesh(t *testing.T) {
+	c := minimalConfig()
+	c.SiteMesh.Enabled = true
+	if err := c.Validate(); err != nil {
+		t.Fatalf("site mesh defaults rejected: %v", err)
+	}
+	c = minimalConfig()
+	c.SiteMesh.QueueSize = 0
+	if err := c.Validate(); err != nil {
+		t.Fatalf("disabled site mesh with queue size 0 rejected: %v", err)
+	}
+}
+
+func TestConfigRejectsInvalidSiteMesh(t *testing.T) {
+	tests := []struct {
+		name string
+		edit func(*Config)
+		want string
+	}{
+		{"zero connect timeout", func(c *Config) { c.SiteMesh.ConnectTimeout = 0 }, "site_mesh.connect_timeout"},
+		{"zero min backoff", func(c *Config) { c.SiteMesh.MinBackoff = 0 }, "site_mesh.min_backoff"},
+		{"max below min", func(c *Config) {
+			c.SiteMesh.MinBackoff = config.Duration(5 * time.Second)
+			c.SiteMesh.MaxBackoff = config.Duration(time.Second)
+		}, "site_mesh.max_backoff"},
+		{"zero queue", func(c *Config) { c.SiteMesh.QueueSize = 0 }, "site_mesh.queue_size"},
+		{"oversized queue", func(c *Config) { c.SiteMesh.QueueSize = 4097 }, "site_mesh.queue_size"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c := minimalConfig()
+			c.SiteMesh.Enabled = true
+			tt.edit(c)
+			err := c.Validate()
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("Validate = %v, want error containing %q", err, tt.want)
+			}
+		})
+	}
+}
+
 func TestLoadFileRejectsUnknownFields(t *testing.T) {
 	dir := t.TempDir()
 	path := dir + "/tgateway.yaml"

@@ -44,6 +44,12 @@ type OverlayConfig struct {
 	// LeaseTTL 是客户端 overlay 绑定无心跳后的回收时间；sweeper 每个
 	// min(TTL/3, 10s) 运行一次。默认 3 倍 renew。
 	LeaseTTL config.Duration `yaml:"lease_ttl"`
+	// GatewayLeaseTTL 是 gateway 站点无注册/同步后的回收时间；sweeper 每个
+	// min(TTL/3, 10s) 运行一次。默认 90s。
+	GatewayLeaseTTL config.Duration `yaml:"gateway_lease_ttl"`
+	// TargetRealAccess 允许中心推荐真实目标地址并下发真实目标 ACL。
+	// 默认 true；设为 false 时所有 target 强制回到虚拟地址路径。
+	TargetRealAccess bool `yaml:"target_real_access"`
 }
 
 type Config struct {
@@ -81,12 +87,14 @@ func DefaultConfig() *Config {
 		AdminUser:  "admin",
 		Log:        config.Log{Level: "info"},
 		Overlay: OverlayConfig{
-			Pool:          "10.240.0.0/12",
-			ClientPool:    "10.240.0.0/16",
-			NetworkPool:   "10.241.0.0/16",
-			Reserved:      []string{"10.240.255.0/24"},
-			RenewInterval: config.Duration(30 * time.Second),
-			LeaseTTL:      config.Duration(90 * time.Second),
+			Pool:             "10.240.0.0/12",
+			ClientPool:       "10.240.0.0/16",
+			NetworkPool:      "10.241.0.0/16",
+			Reserved:         []string{"10.240.255.0/24"},
+			RenewInterval:    config.Duration(30 * time.Second),
+			LeaseTTL:         config.Duration(90 * time.Second),
+			GatewayLeaseTTL:  config.Duration(90 * time.Second),
+			TargetRealAccess: true,
 		},
 	}
 }
@@ -154,11 +162,17 @@ func (c *Config) validateOverlay() error {
 	if c.Overlay.LeaseTTL.D() <= 0 {
 		return errors.New("overlay.lease_ttl: must be positive")
 	}
+	if c.Overlay.GatewayLeaseTTL.D() <= 0 {
+		return errors.New("overlay.gateway_lease_ttl: must be positive")
+	}
 	if c.Overlay.RenewInterval.D() <= 0 {
 		return errors.New("overlay.renew_interval: must be positive")
 	}
 	if c.Overlay.LeaseTTL.D() < c.Overlay.RenewInterval.D() {
 		return errors.New("overlay.lease_ttl: must be >= overlay.renew_interval")
+	}
+	if c.Overlay.GatewayLeaseTTL.D() < c.Overlay.RenewInterval.D() {
+		return errors.New("overlay.gateway_lease_ttl: must be >= overlay.renew_interval")
 	}
 	return nil
 }
@@ -287,9 +301,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return fmt.Errorf("overlay pools: %w", err)
 	}
 	overlayController, err := overlayapi.New(overlayapi.Options{
-		Pools:           overlayPools,
-		RenewInterval:   cfg.Overlay.RenewInterval.D(),
-		CenterPublicKey: clientSrv.CenterPublicKey(),
+		Pools:            overlayPools,
+		RenewInterval:    cfg.Overlay.RenewInterval.D(),
+		CenterPublicKey:  clientSrv.CenterPublicKey(),
+		TargetRealAccess: &cfg.Overlay.TargetRealAccess,
 	})
 	if err != nil {
 		return fmt.Errorf("overlay controller: %w", err)
@@ -304,7 +319,11 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	stopOverlayStateSaver := startOverlayStateSaver(ctx, st, overlayController, log)
 	defer stopOverlayStateSaver()
-	overlaySrv, err := overlayapi.NewServer(overlayapi.ServerOptions{
+	var overlayMetrics *overlayMetrics
+	if metricsReg != nil {
+		overlayMetrics = newOverlayMetrics(metricsReg, overlayController, cfg.Overlay.GatewayLeaseTTL.D())
+	}
+	overlayServerOpts := overlayapi.ServerOptions{
 		Host:                node.Host,
 		Controller:          overlayController,
 		AuthenticateClient:  overlayClientAuth(clientSrv, st),
@@ -313,13 +332,18 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 			return st.TouchNodeSeen(ctx, peerID.String(), time.Now())
 		},
 		Logger: log,
-	})
+	}
+	if metricsReg != nil {
+		overlayServerOpts.Metrics = metricsReg
+	}
+	overlaySrv, err := overlayapi.NewServer(overlayServerOpts)
 	if err != nil {
 		return fmt.Errorf("overlay api: %w", err)
 	}
 	overlaySrv.Start()
 	defer overlaySrv.Close()
-	go runOverlayLeaseSweeper(ctx, log, overlayController, cfg.Overlay.LeaseTTL.D())
+	go runOverlayLeaseSweeper(ctx, log, overlayController, cfg.Overlay.LeaseTTL.D(), overlayMetrics)
+	go runOverlayGatewayLeaseSweeper(ctx, log, overlayController, cfg.Overlay.GatewayLeaseTTL.D(), overlayMetrics)
 
 	log.Info("registry protocol serving", "lease_ttl", cfg.LeaseTTL.D().String())
 	log.Info("client protocol serving", "protocol", protocol.ClientID)
@@ -336,6 +360,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		},
 		PeerID:            node.Host.ID().String(),
 		EnrollEndpoints:   cfg.EnrollEndpoints,
+		OverlayStatus:     overlayController,
+		OverlayGatewayTTL: cfg.Overlay.GatewayLeaseTTL.D(),
 		OverlayRevoker:    overlayController,
 		OverlayTargets:    overlayController,
 		OverlayMembership: overlayController,
@@ -500,17 +526,11 @@ func startOverlayStateSaver(ctx context.Context, st store.Store, controller *ove
 // runOverlayLeaseSweeper expires overlay client bindings that stopped sending
 // heartbeats. Gateways remove the VIP/peer binding on their next sync; the
 // client receives CODE_LEASE_EXPIRED and can re-join.
-func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *overlayapi.Controller, ttl time.Duration) {
+func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *overlayapi.Controller, ttl time.Duration, metrics *overlayMetrics) {
 	if ttl <= 0 {
 		return
 	}
-	interval := ttl / 3
-	if interval < time.Second {
-		interval = time.Second
-	}
-	if interval > 10*time.Second {
-		interval = 10 * time.Second
-	}
+	interval := leaseSweepInterval(ttl)
 	log.Info("overlay lease sweeper running", "ttl", ttl.String(), "interval", interval.String())
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -521,11 +541,55 @@ func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *o
 		case now := <-ticker.C:
 			expired := controller.ExpireClients(now.Add(-ttl))
 			if len(expired) > 0 {
+				metrics.expired("client", len(expired))
 				log.Info("overlay client leases expired",
 					"devices", expired, "revision", controller.Revision())
 			}
 		}
 	}
+}
+
+// runOverlayGatewayLeaseSweeper removes sites that stopped registering and
+// syncing. Their virtual prefixes are released and targets remain configured
+// but unavailable, mirroring RemoveGateway.
+func runOverlayGatewayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *overlayapi.Controller, ttl time.Duration, metrics *overlayMetrics) {
+	if ttl <= 0 {
+		return
+	}
+	interval := leaseSweepInterval(ttl)
+	log.Info("overlay gateway lease sweeper running", "ttl", ttl.String(), "interval", interval.String())
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			expired := controller.ExpireGateways(now.Add(-ttl))
+			if len(expired) > 0 {
+				metrics.expired("gateway", len(expired))
+				peers := make([]string, len(expired))
+				for i, entry := range expired {
+					peers[i] = entry.PeerID.String()
+				}
+				log.Info("overlay gateway leases expired",
+					"peers", peers, "revision", controller.Revision())
+			}
+		}
+	}
+}
+
+// leaseSweepInterval keeps expiry checks at most 10s apart while still running
+// three times per TTL for short test configurations.
+func leaseSweepInterval(ttl time.Duration) time.Duration {
+	interval := ttl / 3
+	if interval < time.Second {
+		interval = time.Second
+	}
+	if interval > 10*time.Second {
+		interval = 10 * time.Second
+	}
+	return interval
 }
 
 func overlayAuthError(err error) error {

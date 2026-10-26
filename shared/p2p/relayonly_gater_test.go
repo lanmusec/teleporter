@@ -3,9 +3,19 @@ package p2p
 import (
 	"testing"
 
+	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 )
+
+type connAddrs struct {
+	local, remote ma.Multiaddr
+}
+
+func (c connAddrs) LocalMultiaddr() ma.Multiaddr  { return c.local }
+func (c connAddrs) RemoteMultiaddr() ma.Multiaddr { return c.remote }
+
+var _ network.ConnMultiaddrs = connAddrs{}
 
 func TestRelayOnlyGater(t *testing.T) {
 	gateway := peer.ID("gateway")
@@ -21,5 +31,14 @@ func TestRelayOnlyGater(t *testing.T) {
 	}
 	if !g.InterceptAddrDial(peer.ID("center"), direct) {
 		t.Fatal("non-gateway direct address should be allowed")
+	}
+	if g.InterceptSecured(network.DirInbound, gateway, connAddrs{local: direct, remote: direct}) {
+		t.Fatal("direct inbound connection from a gateway should be denied")
+	}
+	if !g.InterceptSecured(network.DirInbound, gateway, connAddrs{local: direct, remote: relayed}) {
+		t.Fatal("relayed inbound connection from a gateway should be allowed")
+	}
+	if !g.InterceptSecured(network.DirInbound, peer.ID("client"), connAddrs{local: direct, remote: direct}) {
+		t.Fatal("direct inbound connection from a non-gateway should be allowed")
 	}
 }

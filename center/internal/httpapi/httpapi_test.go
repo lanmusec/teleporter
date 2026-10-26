@@ -6,7 +6,9 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/lanmusec/teleporter/center/internal/overlayapi"
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
@@ -37,6 +39,53 @@ func TestHealthzEnrollEndpoints(t *testing.T) {
 	_, body = doJSON(t, newJarClient(t), http.MethodGet, srv2.URL+"/v1/healthz", "")
 	if len(body["enroll_endpoints"].([]any)) != 1 {
 		t.Fatalf("enroll_endpoints = %v", body["enroll_endpoints"])
+	}
+}
+
+type fakeOverlayStatus struct {
+	onlineSince time.Time
+	stats       overlayapi.Stats
+}
+
+func (f *fakeOverlayStatus) Stats(onlineSince time.Time) overlayapi.Stats {
+	f.onlineSince = onlineSince
+	return f.stats
+}
+
+func TestHealthzOverlaySummary(t *testing.T) {
+	status := &fakeOverlayStatus{stats: overlayapi.Stats{
+		Networks: 2, Clients: 5, Sites: 3, OnlineSites: 2,
+		ConflictGroups: 1, ConflictPrefixes: 2, Targets: 7,
+		UnmappableTargets: 1, Revision: 42,
+	}}
+	h, err := Handler(Options{
+		Store: store.NewMem(), Log: discardLogger(), PeerID: "peer-x",
+		OverlayStatus: status, OverlayGatewayTTL: 30 * time.Second,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := newHTTPTestServer(t, h)
+	before := time.Now()
+	code, body := doJSON(t, newJarClient(t), http.MethodGet, srv.URL+"/v1/healthz", "")
+	if code != http.StatusOK {
+		t.Fatalf("healthz = %d %v", code, body)
+	}
+	overlay, ok := body["overlay"].(map[string]any)
+	if !ok {
+		t.Fatalf("overlay summary missing: %v", body)
+	}
+	for key, want := range map[string]float64{
+		"networks": 2, "clients": 5, "sites": 3, "online_sites": 2,
+		"conflict_groups": 1, "conflict_prefixes": 2, "targets": 7,
+		"unmappable_targets": 1, "revision": 42,
+	} {
+		if got, _ := overlay[key].(float64); got != want {
+			t.Fatalf("overlay.%s = %v, want %v", key, overlay[key], want)
+		}
+	}
+	if status.onlineSince.Before(before.Add(-31*time.Second)) || status.onlineSince.After(time.Now()) {
+		t.Fatalf("onlineSince = %s, want approximately now-30s", status.onlineSince)
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/prometheus/client_golang/prometheus"
 
 	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/devicecred"
@@ -32,8 +33,11 @@ type ServerOptions struct {
 	// GatewaySeen is an optional liveness callback invoked after a successful
 	// gateway register/sync. It keeps the registry Node from expiring.
 	GatewaySeen func(ctx context.Context, peerID peer.ID) error
-	Logger      *slog.Logger
-	Timeout     time.Duration
+	// Metrics optionally registers overlay RPC counters and durations. The
+	// gateway_sync duration includes its long-poll wait.
+	Metrics prometheus.Registerer
+	Logger  *slog.Logger
+	Timeout time.Duration
 }
 
 // Server speaks /teleporter/overlay/1.0.0: one request/response per stream.
@@ -43,8 +47,59 @@ type Server struct {
 	authClient  ClientAuthFunc
 	authGW      GatewayAuthFunc
 	gatewaySeen func(ctx context.Context, peerID peer.ID) error
+	metrics     *overlayRPCMetrics
 	log         *slog.Logger
 	timeout     time.Duration
+}
+
+type overlayRPCMetrics struct {
+	requests    *prometheus.CounterVec
+	duration    *prometheus.HistogramVec
+	gatewaySync *prometheus.HistogramVec
+}
+
+func newOverlayRPCMetrics(reg prometheus.Registerer) *overlayRPCMetrics {
+	m := &overlayRPCMetrics{
+		requests: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tcenter_overlay_rpc_requests_total",
+			Help: "Overlay control RPC requests by method and result.",
+		}, []string{"method", "result"}),
+		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "tcenter_overlay_rpc_duration_seconds",
+			Help: "Overlay control RPC duration by method; gateway_sync includes its long-poll wait.",
+			Buckets: []float64{
+				0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 15,
+			},
+		}, []string{"method"}),
+		gatewaySync: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name: "tcenter_overlay_gateway_sync_duration_seconds",
+			Help: "Gateway sync authorization and snapshot construction time, excluding the long-poll wait.",
+			Buckets: []float64{
+				0.0001, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1,
+			},
+		}, []string{"result"}),
+	}
+	reg.MustRegister(m.requests, m.duration, m.gatewaySync)
+	for _, method := range []string{
+		"join", "sync", "heartbeat", "report_audit", "gateway_register", "gateway_sync", "unknown",
+	} {
+		m.requests.WithLabelValues(method, "ok").Add(0)
+		m.requests.WithLabelValues(method, "error").Add(0)
+	}
+	m.gatewaySync.WithLabelValues("ok")
+	m.gatewaySync.WithLabelValues("error")
+	return m
+}
+
+func (m *overlayRPCMetrics) observeGatewaySync(d time.Duration, ok bool) {
+	if m == nil {
+		return
+	}
+	result := "error"
+	if ok {
+		result = "ok"
+	}
+	m.gatewaySync.WithLabelValues(result).Observe(d.Seconds())
 }
 
 func NewServer(opts ServerOptions) (*Server, error) {
@@ -68,12 +123,17 @@ func NewServer(opts ServerOptions) (*Server, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	var metrics *overlayRPCMetrics
+	if opts.Metrics != nil {
+		metrics = newOverlayRPCMetrics(opts.Metrics)
+	}
 	return &Server{
 		host:        opts.Host,
 		controller:  opts.Controller,
 		authClient:  opts.AuthenticateClient,
 		authGW:      opts.AuthenticateGateway,
 		gatewaySeen: opts.GatewaySeen,
+		metrics:     metrics,
 		log:         logger,
 		timeout:     timeout,
 	}, nil
@@ -101,9 +161,38 @@ func (s *Server) handleStream(stream network.Stream) {
 	ctx, cancel := context.WithTimeout(context.Background(), s.timeout)
 	defer cancel()
 
+	start := time.Now()
 	resp := s.dispatch(ctx, stream.Conn().RemotePeer(), &req)
+	if s.metrics != nil {
+		result := "ok"
+		if resp.GetError() != nil {
+			result = "error"
+		}
+		method := overlayRequestMethod(&req)
+		s.metrics.requests.WithLabelValues(method, result).Inc()
+		s.metrics.duration.WithLabelValues(method).Observe(time.Since(start).Seconds())
+	}
 	if err := protocol.WriteMsg(stream, resp); err != nil {
 		s.log.Debug("overlay response write failed", "peer", stream.Conn().RemotePeer(), "err", err)
+	}
+}
+
+func overlayRequestMethod(req *protocol.OverlayRequest) string {
+	switch req.GetKind().(type) {
+	case *protocol.OverlayRequest_Join:
+		return "join"
+	case *protocol.OverlayRequest_Sync:
+		return "sync"
+	case *protocol.OverlayRequest_Heartbeat:
+		return "heartbeat"
+	case *protocol.OverlayRequest_ReportAudit:
+		return "report_audit"
+	case *protocol.OverlayRequest_GatewayRegister:
+		return "gateway_register"
+	case *protocol.OverlayRequest_GatewaySync:
+		return "gateway_sync"
+	default:
+		return "unknown"
 	}
 }
 
@@ -183,7 +272,9 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 			s.controller.WaitForRevision(waitCtx, kind.GatewaySync.GetSinceRevision())
 			cancel()
 		}
+		syncStart := time.Now()
 		resp, cErr := s.controller.GatewaySync(remote, kind.GatewaySync)
+		s.metrics.observeGatewaySync(time.Since(syncStart), cErr == nil)
 		if cErr != nil {
 			return errorFailure(cErr)
 		}

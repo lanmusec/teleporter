@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 	"sync"
 
 	"github.com/libp2p/go-libp2p/core/network"
@@ -36,24 +37,28 @@ type sessionManager struct {
 	byVIP    map[netip.Addr]*clientSession
 	bindings map[peer.ID]netip.Addr
 	prefixes []netip.Prefix
-	closed   bool
+	// targetReals are the enabled real target /32s owned by this gateway.
+	// They are admitted without DNAT; nftables still enforces the target ACL.
+	targetReals map[netip.Addr]struct{}
+	closed      bool
 }
 
 func newSessionManager(log *slog.Logger, metrics *gatewayMetrics, writeTUN func([]byte) error) *sessionManager {
 	return &sessionManager{
-		log:      log,
-		metrics:  metrics,
-		writeTUN: writeTUN,
-		byPeer:   make(map[peer.ID]*clientSession),
-		byVIP:    make(map[netip.Addr]*clientSession),
-		bindings: make(map[peer.ID]netip.Addr),
+		log:         log,
+		metrics:     metrics,
+		writeTUN:    writeTUN,
+		byPeer:      make(map[peer.ID]*clientSession),
+		byVIP:       make(map[netip.Addr]*clientSession),
+		bindings:    make(map[peer.ID]netip.Addr),
+		targetReals: make(map[netip.Addr]struct{}),
 	}
 }
 
-// SetState updates the allowed destination prefixes and the peer -> VIP
-// bindings from the latest center snapshot. Sessions for peers that are no
-// longer bound are closed immediately.
-func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.OverlayClientBinding) {
+// SetState updates the allowed destination prefixes, enabled real targets and
+// the peer -> VIP bindings from the latest center snapshot. Sessions for peers
+// that are no longer bound are closed immediately.
+func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget) {
 	bindings := make(map[peer.ID]netip.Addr, len(clients))
 	for _, c := range clients {
 		if c == nil || len(c.GetPeerId()) == 0 || c.GetVirtualIp() == "" {
@@ -65,10 +70,22 @@ func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.Over
 		}
 		bindings[peer.ID(c.GetPeerId())] = addr.Unmap()
 	}
+	targetReals := make(map[netip.Addr]struct{}, len(targets))
+	for _, target := range targets {
+		if target == nil || !target.GetEnabled() {
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.TrimSpace(target.GetRealAddress()))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		targetReals[addr.Unmap()] = struct{}{}
+	}
 
 	var stale []*clientSession
 	m.mu.Lock()
 	m.prefixes = append([]netip.Prefix(nil), prefixes...)
+	m.targetReals = targetReals
 	m.bindings = bindings
 	for pid, s := range m.byPeer {
 		vip, ok := bindings[pid]
@@ -110,15 +127,16 @@ func (m *sessionManager) binding(pid peer.ID) (netip.Addr, bool) {
 	return netip.Addr{}, false
 }
 
-func (m *sessionManager) prefixAllowed(dst netip.Addr) (netip.Prefix, bool) {
+func (m *sessionManager) destinationAllowed(dst netip.Addr) bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, p := range m.prefixes {
 		if p.Contains(dst) {
-			return p, true
+			return true
 		}
 	}
-	return netip.Prefix{}, false
+	_, ok := m.targetReals[dst]
+	return ok
 }
 
 // Open registers a new relayed data stream. An existing stream for the same
@@ -217,7 +235,7 @@ func (s *clientSession) readLoop() {
 			s.mgr.metrics.drop("source_spoof")
 			continue
 		}
-		if _, ok := s.mgr.prefixAllowed(dst); !ok {
+		if !s.mgr.destinationAllowed(dst) {
 			s.mgr.metrics.drop("destination_not_mapped")
 			continue
 		}
@@ -300,7 +318,7 @@ func packetEndpoints(packet []byte) (netip.Addr, netip.Addr, error) {
 
 func (m *sessionManager) String() string {
 	m.mu.RLock()
-	n, prefixes := len(m.byPeer), len(m.prefixes)
+	n, prefixes, targets := len(m.byPeer), len(m.prefixes), len(m.targetReals)
 	m.mu.RUnlock()
-	return fmt.Sprintf("sessions=%d prefixes=%d", n, prefixes)
+	return fmt.Sprintf("sessions=%d prefixes=%d real_targets=%d", n, prefixes, targets)
 }

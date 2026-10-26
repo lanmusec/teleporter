@@ -18,6 +18,7 @@ import (
 	"github.com/lanmusec/teleporter/porter/engine/transport"
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/devicecred"
+	"github.com/lanmusec/teleporter/shared/helperapi"
 	"github.com/lanmusec/teleporter/shared/overlayclient"
 	"github.com/lanmusec/teleporter/shared/relaysel"
 	"github.com/lanmusec/teleporter/shared/version"
@@ -128,6 +129,10 @@ type session struct {
 	dp           *dataPlane
 	captureState string
 	renew        time.Duration
+	// targetResults is the helper's final access decision for current.targets.
+	// It is kept separate from the center snapshot so a local fallback does not
+	// trigger a policy reapply.
+	targetResults []helperapi.TargetRouteResult
 
 	fatalOnce  sync.Once
 	fatalState string
@@ -320,15 +325,17 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 			return s.ctx.Err()
 		}
 		s.stopDataPlane()
-		capture, captureState, err := s.buildCapture(current)
+		bundle, err := s.buildCapture(current)
 		if err == nil {
 			s.orderEndpoints(current)
-			dp := newDataPlane(s.ctx, s.log, s.tr, capture, current.vip, current.routes, current.endpoints,
+			dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, current.vip, current.routes, current.endpoints,
+				activeTargetRoutes(current.targets, bundle.targets),
 				&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 			dp.Start()
 			s.stateMu.Lock()
 			s.dp = dp
-			s.captureState = captureState
+			s.captureState = bundle.state
+			s.targetResults = bundle.targets
 			s.stateMu.Unlock()
 			go s.watchDataPlane(dp)
 			s.publish(current)
@@ -351,28 +358,47 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 	}
 }
 
-func (s *session) buildCapture(snap *centerSnapshot) (packetCapture, string, error) {
+type captureBuild struct {
+	capture packetCapture
+	state   string
+	targets []helperapi.TargetRouteResult
+}
+
+func (s *session) buildCapture(snap *centerSnapshot) (*captureBuild, error) {
+	plans := targetRoutePlans(snap.targets)
 	switch {
 	case s.e.settings.HelperSocket != "":
 		if len(snap.routes) == 0 {
-			return nil, "", errors.New("engine: center returned no overlay routes; cannot start net-helper")
+			return nil, errors.New("engine: center returned no overlay routes; cannot start net-helper")
 		}
-		capture, err := createHelperCapture(s.ctx, s.e.settings, snap.vip.String(), prefixStrings(snap.prefixes()))
+		capture, err := createHelperCapture(s.ctx, s.e.settings, snap.vip.String(), prefixStrings(snap.prefixes()), plans)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		return capture, "helper:" + capture.Name(), nil
+		results := append([]helperapi.TargetRouteResult(nil), capture.targets...)
+		if !capture.targetRoutes {
+			results = synthesizeVirtualResults(snap.targets, "helper_unsupported")
+		}
+		return &captureBuild{capture: capture, state: "helper:" + capture.Name(), targets: results}, nil
 	case s.e.settings.EnableCapture:
 		if len(snap.routes) == 0 {
-			return nil, "", errors.New("engine: center returned no overlay routes; cannot install capture")
+			return nil, errors.New("engine: center returned no overlay routes; cannot install capture")
 		}
 		capture, err := createCapture(s.e.settings.TunName, snap.vip, snap.prefixes(), s.e.settings.MTU)
 		if err != nil {
-			return nil, "", err
+			return nil, err
 		}
-		return capture, "tun:" + capture.Name(), nil
+		// The headless capture does not install per-target routes; virtual
+		// access remains available through the base prefixes.
+		return &captureBuild{
+			capture: capture, state: "tun:" + capture.Name(),
+			targets: synthesizeVirtualResults(snap.targets, "capture_unsupported"),
+		}, nil
 	default:
-		return nil, "disabled", nil
+		return &captureBuild{
+			state:   "disabled",
+			targets: synthesizeVirtualResults(snap.targets, "capture_disabled"),
+		}, nil
 	}
 }
 
@@ -384,46 +410,83 @@ func (s *session) reportFatal(state, msg string) {
 }
 
 func (s *session) apply(snap *centerSnapshot) error {
-	s.stateMu.Lock()
-	prev, oldDP := s.current, s.dp
-	s.stateMu.Unlock()
+	s.stateMu.RLock()
+	prev, oldDP, prevResults := s.current, s.dp, s.targetResults
+	s.stateMu.RUnlock()
 
 	if prev != nil && snapshotEqual(prev, snap) {
 		return nil
 	}
 	captureChanged := oldDP == nil || !sameCaptureTopology(prev, snap)
 	dataChanged := !sameDataTopology(prev, snap)
+	targetChanged := !sameTargets(prev, snap)
 	if captureChanged {
 		s.stopDataPlane()
-		capture, captureState, err := s.buildCapture(snap)
+		bundle, err := s.buildCapture(snap)
 		if err != nil {
 			return err
 		}
 		s.orderEndpoints(snap)
-		dp := newDataPlane(s.ctx, s.log, s.tr, capture, snap.vip, snap.routes, snap.endpoints,
+		dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, snap.vip, snap.routes, snap.endpoints,
+			activeTargetRoutes(snap.targets, bundle.targets),
 			&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 		dp.Start()
 		s.stateMu.Lock()
 		s.dp = dp
 		s.current = snap
-		s.captureState = captureState
+		s.captureState = bundle.state
+		s.targetResults = bundle.targets
 		s.renew = snap.renew
 		s.stateMu.Unlock()
 		go s.watchDataPlane(dp)
-		s.log.Info("overlay capture ready", "vip", snap.vip.String(), "routes", len(snap.routes))
+		s.log.Info("overlay capture ready", "vip", snap.vip.String(), "routes", len(snap.routes),
+			"targets", len(snap.targets))
 	} else {
-		if dataChanged {
+		results := prevResults
+		if targetChanged {
+			updated, err := s.updateTargets(oldDP, snap)
+			if err != nil {
+				return err
+			}
+			results = updated
+		}
+		if dataChanged || targetChanged {
 			s.orderEndpoints(snap)
-			oldDP.Update(snap.routes, snap.endpoints)
-			s.log.Info("overlay data plane updated", "routes", len(snap.routes), "gateways", len(snap.endpoints))
+			oldDP.Update(snap.routes, snap.endpoints, activeTargetRoutes(snap.targets, results))
+			s.log.Info("overlay data plane updated", "routes", len(snap.routes),
+				"gateways", len(snap.endpoints), "targets", len(snap.targets))
 		}
 		s.stateMu.Lock()
 		s.current = snap
+		s.targetResults = results
 		s.renew = snap.renew
 		s.stateMu.Unlock()
 	}
 	s.publish(snap)
 	return nil
+}
+
+// updateTargets asks the active helper to replace its target /32 plan. The
+// helper's result is authoritative because only it can see local route
+// conflicts. A non-helper capture falls back to virtual access.
+func (s *session) updateTargets(dp *dataPlane, snap *centerSnapshot) ([]helperapi.TargetRouteResult, error) {
+	helper, ok := dp.cap.(*helperCapture)
+	if !ok || !helper.targetRoutes {
+		reason := "capture_unsupported"
+		if dp.cap == nil {
+			reason = "capture_disabled"
+		} else if hp, ok := dp.cap.(*helperCapture); ok && !hp.targetRoutes {
+			reason = "helper_unsupported"
+		}
+		return synthesizeVirtualResults(snap.targets, reason), nil
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, helperCallTimeout)
+	defer cancel()
+	results, err := helper.updateTargetRoutes(ctx, targetRoutePlans(snap.targets))
+	if err != nil {
+		return nil, fmt.Errorf("engine: update target routes: %w", err)
+	}
+	return results, nil
 }
 
 func (s *session) watchDataPlane(dp *dataPlane) {
@@ -451,11 +514,12 @@ func (s *session) stopDataPlane() {
 func (s *session) publish(snap *centerSnapshot) {
 	s.stateMu.RLock()
 	captureState := s.captureState
+	results := append([]helperapi.TargetRouteResult(nil), s.targetResults...)
 	s.stateMu.RUnlock()
 	s.e.mu.Lock()
 	s.e.vip = snap.vip
 	s.e.routes = snap.routeViews()
-	s.e.targets = snap.targetViews()
+	s.e.targets = overlayTargetViews(snap.targetViews(), results)
 	s.e.gateways = snap.gatewayViews()
 	s.e.revision = snap.revision
 	s.e.captureState = captureState
@@ -825,47 +889,99 @@ func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*prot
 }
 
 // buildTargetViews keeps only named target metadata that belongs to an
-// authorized route. Targets are display-only, so malformed or unreachable
-// entries are ignored rather than failing the whole overlay session.
+// authorized route. Malformed entries are ignored rather than failing the
+// whole overlay session. Center recommendations are validated again here; a
+// real target is used only when its owner matches the route carrying the
+// virtual address and no duplicate real /32 is visible to this device.
 func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetView {
-	out := make([]TargetView, 0, len(raw))
-	seen := make(map[string]struct{}, len(raw))
+	type candidate struct {
+		view      TargetView
+		real      netip.Addr
+		hasReal   bool
+		recommend bool
+	}
+	candidates := make([]candidate, 0, len(raw))
+	realCounts := make(map[netip.Addr]int, len(raw))
+	seen := make(map[targetAccessKey]struct{}, len(raw))
+	seenVirtual := make(map[netip.Addr]struct{}, len(raw))
 	for _, target := range raw {
-		if target == nil || target.GetNetworkUid() == 0 {
+		if target == nil || target.GetNetworkUid() == 0 || target.GetId() == 0 {
+			continue
+		}
+		key := targetAccessKey{networkUID: target.GetNetworkUid(), id: target.GetId()}
+		if _, exists := seen[key]; exists {
 			continue
 		}
 		addr, err := netip.ParseAddr(strings.TrimSpace(target.GetVirtualAddress()))
 		if err != nil || !addr.Is4() {
 			continue
 		}
-		reachable := false
-		for _, route := range routes {
-			if route.NetworkUID == target.GetNetworkUid() && route.Prefix.Contains(addr) {
-				reachable = true
+		addr = addr.Unmap()
+		if _, exists := seenVirtual[addr]; exists {
+			continue
+		}
+		var route *routeEntry
+		for i := range routes {
+			if routes[i].NetworkUID == target.GetNetworkUid() && routes[i].Prefix.Contains(addr) {
+				route = &routes[i]
 				break
 			}
 		}
-		if !reachable {
+		if route == nil {
 			continue
+		}
+		owner := route.Gateway
+		if rawOwner := target.GetGatewayPeerId(); len(rawOwner) > 0 {
+			decoded := peer.ID(rawOwner)
+			if err := decoded.Validate(); err != nil || decoded != route.Gateway {
+				continue
+			}
+			owner = decoded
 		}
 		name := strings.TrimSpace(target.GetName())
 		if name == "" {
-			if target.GetId() == 0 {
-				continue
-			}
 			name = fmt.Sprintf("Target #%d", target.GetId())
 		}
-		key := fmt.Sprintf("%d/%s", target.GetNetworkUid(), addr)
-		if _, exists := seen[key]; exists {
-			continue
+		view := TargetView{
+			ID: target.GetId(), Name: name, VirtualAddress: addr.String(),
+			NetworkUID: target.GetNetworkUid(), GatewayPeer: owner.String(),
+			Region: target.GetRegion(), Conflict: target.GetConflict(),
+			Reason:     strings.TrimSpace(target.GetUnavailableReason()),
+			RouteState: "pending",
 		}
+		item := candidate{view: view, recommend: target.GetAccessMode() == helperapi.AccessModeReal}
+		if rawReal := strings.TrimSpace(target.GetRealAddress()); rawReal != "" {
+			realAddr, err := netip.ParseAddr(rawReal)
+			if err == nil && realAddr.Is4() {
+				item.real, item.hasReal = realAddr.Unmap(), true
+				realCounts[item.real]++
+			}
+		}
+		if item.recommend && !item.hasReal {
+			item.recommend = false
+		}
+		candidates = append(candidates, item)
 		seen[key] = struct{}{}
-		out = append(out, TargetView{
-			ID:             target.GetId(),
-			Name:           name,
-			VirtualAddress: addr.String(),
-			NetworkUID:     target.GetNetworkUid(),
-		})
+		seenVirtual[addr] = struct{}{}
+	}
+	out := make([]TargetView, 0, len(candidates))
+	for _, item := range candidates {
+		view := item.view
+		if item.hasReal && realCounts[item.real] > 1 {
+			view.Conflict = true
+		}
+		if item.recommend && !view.Conflict && view.Reason == "" {
+			view.AccessMode = helperapi.AccessModeReal
+			view.AccessAddress = item.real.String()
+			view.RealAddress = item.real.String()
+		} else {
+			view.AccessMode = helperapi.AccessModeVirtual
+			view.AccessAddress = view.VirtualAddress
+			if item.hasReal {
+				view.RealAddress = item.real.String()
+			}
+		}
+		out = append(out, view)
 	}
 	return out
 }

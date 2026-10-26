@@ -733,7 +733,9 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 		OverlayEnabled: true,
 	}
 	_, oerr := controller.RegisterGateway(peer.ID("gateway-d"), req)
-	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
+	if oerr != nil {
+		t.Fatalf("second gateway registration: %v", oerr)
+	}
 
 	_, oerr = controller.RegisterGateway(peer.ID("gateway-b"), &protocol.OverlayGatewayRegisterRequest{
 		PeerId:         []byte("gateway-x"),

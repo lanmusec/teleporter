@@ -143,7 +143,7 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 		name  string
 		state State
 	}{
-		{"version", State{Version: 2}},
+		{"version", State{Version: 3}},
 		{"invalid gateway peer", State{Version: 1, Gateways: []GatewayState{{
 			NetworkUID: 100, PeerID: "not-a-peer", Prefixes: validGateway(100).Prefixes,
 		}}}},

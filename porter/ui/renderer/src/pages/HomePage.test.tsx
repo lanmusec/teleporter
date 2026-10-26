@@ -24,7 +24,25 @@ const status: EngineStatus = {
       id: 1,
       name: 'File server',
       virtual_address: '10.241.1.90',
+      real_address: '192.168.1.90',
+      access_address: '192.168.1.90',
+      access_mode: 'real',
       network_uid: 7,
+      region: 'site-a',
+      route_state: 'active',
+    },
+    {
+      id: 2,
+      name: 'Legacy NAS',
+      virtual_address: '10.241.1.91',
+      real_address: '192.168.1.91',
+      access_address: '10.241.1.91',
+      access_mode: 'virtual',
+      network_uid: 7,
+      region: 'site-a',
+      conflict: true,
+      route_state: 'fallback',
+      reason: 'local_route_conflict',
     },
   ],
   gateways: [
@@ -64,11 +82,23 @@ describe('HomePage overlay view', () => {
     expect(screen.getByText('Overlay connected')).toBeTruthy()
     expect(screen.getAllByText('10.240.0.9').length).toBeGreaterThan(0)
     expect(screen.getByText('File server')).toBeTruthy()
-    expect(screen.getAllByText('10.241.1.90').length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/10\.241\.1\.90/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText(/192\.168\.1\.90/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Real address').length).toBeGreaterThan(0)
+    expect(screen.getByText('Virtual 10.241.1.90')).toBeTruthy()
     expect(screen.getByText('10.241.1.0/24')).toBeTruthy()
     expect(screen.getAllByText('Office').length).toBeGreaterThan(0)
     expect(screen.getByText(/helper · tpovl0/)).toBeTruthy()
     expect(screen.getAllByText(/site-a/).length).toBeGreaterThan(0)
+  })
+
+  it('shows virtual fallback, real address and conflicts for affected targets', () => {
+    renderHome()
+    expect(screen.getAllByText('Virtual address').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('10.241.1.91').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Real 192.168.1.91').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Fell back to virtual').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Real address conflict').length).toBeGreaterThan(0)
   })
 
   it('shows the empty target hint when no target is granted', () => {

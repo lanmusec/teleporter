@@ -30,12 +30,17 @@ export interface GwNode {
 export interface OverlayMapping {
   real_prefix: string
   virtual_prefix: string
+  // real = shared directly between sites; virtual = center-derived mapping.
+  mode?: 'real' | 'virtual'
+  conflict_group?: string
 }
 
 export interface OverlayGateway {
   peer_id: string
   region?: string
   relay_addrs?: string[] | null
+  // target-real-v1 / site-mesh-v1 / site-mesh-virtual-v1.
+  capabilities?: string[]
   forward_mode?: string
   mappings: OverlayMapping[]
   last_seen?: string
@@ -70,6 +75,15 @@ export interface OverlayTarget {
   name: string
   real_prefix: string
   virtual_prefix?: string
+  // Owner gateway/site. Missing on a legacy target that could not be resolved.
+  gateway_peer_id?: string
+  region?: string
+  site_online?: boolean
+  conflict?: boolean
+  conflict_group?: string
+  recommended_mode?: 'real' | 'virtual' | 'unavailable'
+  recommended_address?: string
+  unavailable_reason?: string
   allowed_user_ids: number[]
   permissions: OverlayTargetPermission[]
   enabled: boolean

@@ -18,17 +18,20 @@ type networkOverlayView struct {
 }
 
 type overlayGatewayView struct {
-	PeerID      string               `json:"peer_id"`
-	Region      string               `json:"region,omitempty"`
-	RelayAddrs  []string             `json:"relay_addrs,omitempty"`
-	ForwardMode string               `json:"forward_mode,omitempty"`
-	Mappings    []overlayMappingView `json:"mappings"`
-	LastSeen    string               `json:"last_seen,omitempty"`
+	PeerID       string               `json:"peer_id"`
+	Region       string               `json:"region,omitempty"`
+	RelayAddrs   []string             `json:"relay_addrs,omitempty"`
+	Capabilities []string             `json:"capabilities,omitempty"`
+	ForwardMode  string               `json:"forward_mode,omitempty"`
+	Mappings     []overlayMappingView `json:"mappings"`
+	LastSeen     string               `json:"last_seen,omitempty"`
 }
 
 type overlayMappingView struct {
 	RealPrefix    string `json:"real_prefix"`
 	VirtualPrefix string `json:"virtual_prefix"`
+	Mode          string `json:"mode"`
+	ConflictGroup string `json:"conflict_group,omitempty"`
 }
 
 type overlayClientView struct {
@@ -47,13 +50,16 @@ type overlaySnapshot struct {
 }
 
 type overlayGatewayState struct {
-	NetworkUID  uint64          `json:"network_uid"`
-	PeerID      string          `json:"peer_id"`
-	Region      string          `json:"region,omitempty"`
-	RelayAddrs  []string        `json:"relay_addrs,omitempty"`
-	ForwardMode string          `json:"forward_mode,omitempty"`
-	Prefixes    []overlayPrefix `json:"prefixes"`
-	LastSeen    int64           `json:"last_seen_unix,omitempty"`
+	NetworkUID     uint64            `json:"network_uid"`
+	PeerID         string            `json:"peer_id"`
+	Region         string            `json:"region,omitempty"`
+	RelayAddrs     []string          `json:"relay_addrs,omitempty"`
+	Capabilities   []string          `json:"capabilities,omitempty"`
+	ForwardMode    string            `json:"forward_mode,omitempty"`
+	Prefixes       []overlayPrefix   `json:"prefixes"`
+	PrefixModes    map[string]string `json:"prefix_modes,omitempty"`
+	ConflictGroups map[string]string `json:"conflict_groups,omitempty"`
+	LastSeen       int64             `json:"last_seen_unix,omitempty"`
 }
 
 type overlayPrefix struct {
@@ -123,18 +129,25 @@ func buildNetworkOverlay(networkUID, revision uint64, data []byte) (networkOverl
 		}
 		mappings := make([]overlayMappingView, 0, len(gw.Prefixes))
 		for _, p := range gw.Prefixes {
+			mode := gw.PrefixModes[p.RealPrefix]
+			if mode == "" {
+				mode = "real"
+			}
 			mappings = append(mappings, overlayMappingView{
 				RealPrefix:    p.RealPrefix,
 				VirtualPrefix: p.VirtualPrefix,
+				Mode:          mode,
+				ConflictGroup: gw.ConflictGroups[p.RealPrefix],
 			})
 		}
 		view.Gateways = append(view.Gateways, overlayGatewayView{
-			PeerID:      gw.PeerID,
-			Region:      gw.Region,
-			RelayAddrs:  append([]string(nil), gw.RelayAddrs...),
-			ForwardMode: gw.ForwardMode,
-			Mappings:    mappings,
-			LastSeen:    unixTime(gw.LastSeen),
+			PeerID:       gw.PeerID,
+			Region:       gw.Region,
+			RelayAddrs:   append([]string(nil), gw.RelayAddrs...),
+			Capabilities: append([]string(nil), gw.Capabilities...),
+			ForwardMode:  gw.ForwardMode,
+			Mappings:     mappings,
+			LastSeen:     unixTime(gw.LastSeen),
 		})
 	}
 	for _, client := range snap.Clients {

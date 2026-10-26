@@ -9,4 +9,6 @@ import (
 
 func New(Config, *slog.Logger) (DataPlane, error) { return nil, ErrUnsupported }
 
+func PreflightPrefixNAT(context.Context) error { return ErrUnsupported }
+
 func CleanupJournal(context.Context, string, *slog.Logger) error { return nil }

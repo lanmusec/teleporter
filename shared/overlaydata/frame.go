@@ -27,6 +27,9 @@ var (
 	ErrBadType    = errors.New("overlaydata: unsupported frame type")
 	ErrBadLength  = errors.New("overlaydata: invalid frame length")
 	ErrBadPacket  = errors.New("overlaydata: invalid IPv4 packet")
+	// ErrFragmented marks a well-formed IPv4 header carrying a fragment. The v1
+	// data plane rejects fragments explicitly so callers can account for them.
+	ErrFragmented = fmt.Errorf("%w: fragmented packets are not supported", ErrBadPacket)
 )
 
 // WriteFrame writes one versioned IPv4 packet frame. It rejects malformed or
@@ -100,7 +103,7 @@ func ValidateIPv4(packet []byte) error {
 		return fmt.Errorf("%w: total length %d (header %d, buffer %d)", ErrBadPacket, total, ihl, len(packet))
 	}
 	if packet[6]&0x20 != 0 || packet[6]&0x1f != 0 || packet[7] != 0 {
-		return fmt.Errorf("%w: fragmented packets are not supported", ErrBadPacket)
+		return ErrFragmented
 	}
 	return nil
 }

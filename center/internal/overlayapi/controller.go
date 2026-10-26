@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -45,6 +46,9 @@ type Options struct {
 	// device). When empty, a per-route allow rule is generated.
 	ACL            []*protocol.OverlayAclRule
 	MaxAuditEvents int
+	// TargetRealAccess enables real-address target recommendations and ACLs.
+	// Nil defaults to true; false forces every target onto the virtual path.
+	TargetRealAccess *bool
 }
 
 // Error is a control-plane error with an OverlayError code.
@@ -70,6 +74,7 @@ type gateway struct {
 	region         string
 	addrs          []string
 	relayAddrs     []string
+	capabilities   []string
 	overlayEnabled bool
 	forwardMode    string
 	prefixes       map[netip.Prefix]netip.Prefix
@@ -102,13 +107,15 @@ type Controller struct {
 	baseACL   []*protocol.OverlayAclRule
 	nextACLID uint64
 	maxAudit  int
+	// targetReal permits real target recommendations and ACLs.
+	targetReal bool
 
 	targets      map[uint64][]*target
 	nextTargetID uint64
 
 	revision   uint64
 	revisionCh chan struct{}
-	gateways   map[uint64]*gateway
+	gateways   map[uint64]map[peer.ID]*gateway
 	clients    map[uint64]*clientBinding
 	audit      []*protocol.OverlayAuditEvent
 }
@@ -130,6 +137,10 @@ func New(opts Options) (*Controller, error) {
 	maxAudit := opts.MaxAuditEvents
 	if maxAudit <= 0 {
 		maxAudit = 4096
+	}
+	targetReal := true
+	if opts.TargetRealAccess != nil {
+		targetReal = *opts.TargetRealAccess
 	}
 	acl := make([]*protocol.OverlayAclRule, 0, len(opts.ACL))
 	for i, rule := range opts.ACL {
@@ -162,16 +173,19 @@ func New(opts Options) (*Controller, error) {
 		baseACL:      acl,
 		nextACLID:    nextACLID,
 		maxAudit:     maxAudit,
+		targetReal:   targetReal,
 		targets:      make(map[uint64][]*target),
 		nextTargetID: 1,
 		revision:     1,
 		revisionCh:   make(chan struct{}),
-		gateways:     make(map[uint64]*gateway),
+		gateways:     make(map[uint64]map[peer.ID]*gateway),
 		clients:      make(map[uint64]*clientBinding),
 	}, nil
 }
 
-// RegisterGateway registers or renews the single gateway of a network. It is
+// RegisterGateway registers or renews one gateway/site of a network. A network
+// may have multiple gateways; their real prefixes may overlap across sites,
+// while one gateway may not register overlapping prefixes itself. It is
 // idempotent when the prefix set and metadata are unchanged.
 func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewayRegisterRequest) (*protocol.OverlayGatewayRegisterResponse, *Error) {
 	if remote == "" {
@@ -203,10 +217,19 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "at least one real prefix is required")
 	}
 	for _, real := range reals {
-		if real.Overlaps(c.pools.Overlay()) {
+		if err := validateSiteRealPrefix(real); err != nil {
+			return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
+		}
+		if real.Overlaps(c.pools.Overlay()) ||
+			real.Overlaps(c.pools.Clients()) ||
+			real.Overlaps(c.pools.Networks()) {
 			return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST,
 				"real prefix %s overlaps the center overlay pool %s", real, c.pools.Overlay())
 		}
+	}
+	capabilities, err := normalizeCapabilities(req.GetCapabilities())
+	if err != nil {
+		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
 	}
 	allowedTargets, err := parseAllowedTargets(req.GetAllowedRealTargets(), reals)
 	if err != nil {
@@ -224,15 +247,16 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	gw := c.gateways[req.GetNetworkUid()]
-	if gw != nil && gw.peerID != remote {
-		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST,
-			"network %d already has gateway %s", req.GetNetworkUid(), gw.peerID)
+	networkUID := req.GetNetworkUid()
+	byPeer := c.gateways[networkUID]
+	if byPeer == nil {
+		byPeer = make(map[peer.ID]*gateway)
 	}
+	gw := byPeer[remote]
 	changed := false
 	if gw == nil {
 		gw = &gateway{
-			networkUID: req.GetNetworkUid(),
+			networkUID: networkUID,
 			peerID:     remote,
 			prefixes:   make(map[netip.Prefix]netip.Prefix),
 		}
@@ -269,6 +293,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	if gw.region != req.GetRegion() ||
 		!slices.Equal(gw.addrs, req.GetAddrs()) ||
 		!slices.Equal(gw.relayAddrs, req.GetRelayAddrs()) ||
+		!slices.Equal(gw.capabilities, capabilities) ||
 		!slices.Equal(gw.allowedTargets, allowedTargets) ||
 		gw.overlayEnabled != true ||
 		gw.forwardMode != forward {
@@ -277,12 +302,14 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	gw.region = req.GetRegion()
 	gw.addrs = slices.Clone(req.GetAddrs())
 	gw.relayAddrs = slices.Clone(req.GetRelayAddrs())
+	gw.capabilities = capabilities
 	gw.overlayEnabled = true
 	gw.forwardMode = forward
 	gw.prefixes = pending
 	gw.allowedTargets = allowedTargets
 	gw.lastSeen = now
-	c.gateways[req.GetNetworkUid()] = gw
+	byPeer[remote] = gw
+	c.gateways[networkUID] = byPeer
 
 	if changed {
 		c.bumpRevisionLocked()
@@ -525,10 +552,10 @@ func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64
 	return affected, c.revision
 }
 
-// RemoveNetwork drops a network's gateway mapping (freeing its virtual
-// segments) and removes the network from every client binding. Clients left
-// without any network lose their VIP. Returns affected client count, whether a
-// gateway was removed, and the revision.
+// RemoveNetwork drops all of a network's gateway mappings (freeing their
+// virtual segments) and removes the network from every client binding. Clients
+// left without any network lose their VIP. Returns affected client count,
+// whether at least one gateway was removed, and the revision.
 func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -536,12 +563,14 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 		return 0, false, c.revision
 	}
 	gatewayRemoved := false
-	if gw := c.gateways[networkUID]; gw != nil {
+	for _, gw := range c.gateways[networkUID] {
 		for _, virtual := range gw.prefixes {
 			_ = c.pools.ReleaseNetworkSegment(virtual)
 		}
-		delete(c.gateways, networkUID)
 		gatewayRemoved = true
+	}
+	if gatewayRemoved {
+		delete(c.gateways, networkUID)
 	}
 	affected := 0
 	for deviceID, binding := range c.clients {
@@ -567,22 +596,79 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 	return affected, gatewayRemoved, c.revision
 }
 
-// RemoveGateway removes the overlay gateway registered for networkUID when its
-// peer matches, releasing its virtual segments. Clients stay bound but lose
-// routes until a replacement gateway registers.
+// RemoveGateway removes one site from networkUID when its peer matches,
+// releasing only that site's virtual segments. Other sites in the network stay
+// registered. Targets owned by the removed site remain configured but have no
+// mapping until the site registers again.
 func (c *Controller) RemoveGateway(networkUID uint64, peerID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	gw := c.gateways[networkUID]
-	if gw == nil || gw.peerID.String() != peerID {
+	byPeer := c.gateways[networkUID]
+	var gw *gateway
+	for candidate, entry := range byPeer {
+		if candidate.String() == peerID || string(candidate) == peerID {
+			gw = entry
+			break
+		}
+	}
+	if gw == nil {
 		return false
+	}
+	c.removeGatewayLocked(networkUID, gw)
+	c.bumpRevisionLocked()
+	return true
+}
+
+// ExpiredGateway identifies one site removed by ExpireGateways.
+type ExpiredGateway struct {
+	NetworkUID uint64
+	PeerID     peer.ID
+}
+
+// ExpireGateways removes sites whose last register/sync is before the cutoff,
+// releasing their virtual segments. Targets owned by an expired site stay
+// configured but become unavailable until the site registers again. All
+// removals share one revision bump so gateways and clients observe a single
+// consistent site-table change.
+func (c *Controller) ExpireGateways(before time.Time) []ExpiredGateway {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var expired []ExpiredGateway
+	for networkUID, byPeer := range c.gateways {
+		for peerID, gw := range byPeer {
+			if !gw.lastSeen.Before(before) {
+				continue
+			}
+			c.removeGatewayLocked(networkUID, gw)
+			expired = append(expired, ExpiredGateway{NetworkUID: networkUID, PeerID: peerID})
+		}
+	}
+	if len(expired) > 0 {
+		c.bumpRevisionLocked()
+		sort.Slice(expired, func(i, j int) bool {
+			if expired[i].NetworkUID != expired[j].NetworkUID {
+				return expired[i].NetworkUID < expired[j].NetworkUID
+			}
+			return expired[i].PeerID.String() < expired[j].PeerID.String()
+		})
+	}
+	return expired
+}
+
+// removeGatewayLocked releases one site's virtual segments and removes it from
+// its network. Callers must hold c.mu and decide whether to bump the revision.
+func (c *Controller) removeGatewayLocked(networkUID uint64, gw *gateway) {
+	byPeer := c.gateways[networkUID]
+	if gw == nil || byPeer == nil {
+		return
 	}
 	for _, virtual := range gw.prefixes {
 		_ = c.pools.ReleaseNetworkSegment(virtual)
 	}
-	delete(c.gateways, networkUID)
-	c.bumpRevisionLocked()
-	return true
+	delete(byPeer, gw.peerID)
+	if len(byPeer) == 0 {
+		delete(c.gateways, networkUID)
+	}
 }
 
 // bumpRevisionLocked increments the revision and wakes gateway sync waiters.
@@ -731,10 +817,10 @@ func (c *Controller) ReplaceNetworkACL(networkUID uint64, rules []*protocol.Over
 	return out, revision, nil
 }
 
-// GatewaySync returns a full snapshot for one registered gateway: the clients
-// currently bound to its network (VIP and libp2p peer), the network prefixes,
-// and optional base ACL rules. The gateway uses the client bindings for
-// per-stream source validation.
+// GatewaySync returns a full snapshot for one registered site: the clients
+// currently bound to its network (VIP and libp2p peer), its own prefix
+// mappings, the network site table, and the ACL/targets owned by this site.
+// Gateways use the client bindings for per-stream source validation.
 func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyncRequest) (*protocol.OverlayGatewaySyncResponse, *Error) {
 	if remote == "" {
 		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "missing remote peer")
@@ -749,17 +835,20 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	gw := c.gateways[req.GetNetworkUid()]
-	if gw == nil || gw.peerID != remote {
+	networkUID := req.GetNetworkUid()
+	gw := c.gatewayLocked(networkUID, remote)
+	if gw == nil {
 		return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
-			"gateway is not registered for network %d", req.GetNetworkUid())
+			"gateway is not registered for network %d", networkUID)
 	}
+	now := c.now()
+	gw.lastSeen = now
 	resp := &protocol.OverlayGatewaySyncResponse{
 		PolicyRevision:   c.revision,
 		RenewIntervalSec: c.renewSeconds(),
 	}
 	for _, binding := range c.clients {
-		if binding.peerID == "" || !slices.Contains(binding.networks, req.GetNetworkUid()) {
+		if binding.peerID == "" || !slices.Contains(binding.networks, networkUID) {
 			continue
 		}
 		resp.Clients = append(resp.Clients, &protocol.OverlayClientBinding{
@@ -782,7 +871,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			VirtualPrefix: gw.prefixes[real].String(),
 		})
 	}
-	now := c.now()
+	resp.Sites = c.sitesLocked(networkUID)
 	for _, real := range gw.allowedTargets {
 		for _, realPrefix := range sortedReals(gw.prefixes) {
 			if !realPrefix.Contains(real) {
@@ -795,12 +884,12 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			// Administrative rules for this destination replace the gateway's
 			// default any/any allow. The gateway then enforces an allowlist:
 			// traffic that matches no admin rule is dropped.
-			if c.adminACLGovernsLocked(req.GetNetworkUid(), mapped) ||
-				c.targetGovernsLocked(req.GetNetworkUid(), mapped) {
+			if c.adminACLGovernsLocked(networkUID, mapped) ||
+				c.targetGovernsLocked(networkUID, remote, mapped) {
 				break
 			}
 			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
-				NetworkUid: req.GetNetworkUid(),
+				NetworkUid: networkUID,
 				DestPrefix: mapped.String() + "/32",
 				Protocol:   "any",
 				Ports:      "any",
@@ -815,14 +904,15 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		if !aclRuleActive(rule, now) {
 			continue
 		}
-		if uid := rule.GetNetworkUid(); uid != 0 && uid != req.GetNetworkUid() {
+		if uid := rule.GetNetworkUid(); uid != 0 && uid != networkUID {
 			continue
 		}
 		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
 		clone.Revision = c.revision
 		resp.Acl = append(resp.Acl, clone)
 	}
-	c.appendTargetACLLocked(req.GetNetworkUid(), resp)
+	c.appendTargetACLLocked(networkUID, remote, resp)
+	resp.Targets = c.gatewayTargetsLocked(networkUID, remote)
 	return resp, nil
 }
 
@@ -972,19 +1062,16 @@ func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoi
 		CenterPublicKey:  slices.Clone(c.centerKey),
 	}
 	for _, network := range binding.networks {
-		gw := c.gateways[network]
-		if gw == nil {
-			continue
-		}
-		endpoint := gatewayEndpoint(gw)
-		resp.Gateways = append(resp.Gateways, endpoint)
-		for _, real := range sortedReals(gw.prefixes) {
-			virtual := gw.prefixes[real]
-			resp.Routes = append(resp.Routes, &protocol.OverlayRoute{
-				VirtualPrefix: virtual.String(),
-				NetworkUid:    network,
-				Candidates:    []*protocol.OverlayGatewayEndpoint{endpoint},
-			})
+		for _, gw := range c.networkGatewaysLocked(network) {
+			endpoint := gatewayEndpoint(gw)
+			resp.Gateways = append(resp.Gateways, endpoint)
+			for _, real := range sortedReals(gw.prefixes) {
+				resp.Routes = append(resp.Routes, &protocol.OverlayRoute{
+					VirtualPrefix: gw.prefixes[real].String(),
+					NetworkUid:    network,
+					Candidates:    []*protocol.OverlayGatewayEndpoint{endpoint},
+				})
+			}
 		}
 	}
 	resp.Acl = c.aclLocked(binding)
@@ -1016,22 +1103,20 @@ func (c *Controller) aclLocked(binding *clientBinding) []*protocol.OverlayAclRul
 	}
 	var out []*protocol.OverlayAclRule
 	for _, network := range binding.networks {
-		gw := c.gateways[network]
-		if gw == nil {
-			continue
-		}
-		for _, real := range sortedReals(gw.prefixes) {
-			out = append(out, &protocol.OverlayAclRule{
-				NetworkUid: network,
-				DeviceIds:  []uint64{binding.deviceID},
-				SrcPrefix:  binding.virtualIP.String() + "/32",
-				DestPrefix: gw.prefixes[real].String(),
-				Protocol:   "any",
-				Ports:      "any",
-				Action:     "allow",
-				Enabled:    true,
-				Revision:   c.revision,
-			})
+		for _, gw := range c.networkGatewaysLocked(network) {
+			for _, real := range sortedReals(gw.prefixes) {
+				out = append(out, &protocol.OverlayAclRule{
+					NetworkUid: network,
+					DeviceIds:  []uint64{binding.deviceID},
+					SrcPrefix:  binding.virtualIP.String() + "/32",
+					DestPrefix: gw.prefixes[real].String(),
+					Protocol:   "any",
+					Ports:      "any",
+					Action:     "allow",
+					Enabled:    true,
+					Revision:   c.revision,
+				})
+			}
 		}
 	}
 	return out
@@ -1051,6 +1136,7 @@ func gatewayEndpoint(gw *gateway) *protocol.OverlayGatewayEndpoint {
 		Region:         gw.region,
 		Addrs:          slices.Clone(gw.addrs),
 		RelayAddrs:     slices.Clone(gw.relayAddrs),
+		Capabilities:   slices.Clone(gw.capabilities),
 		OverlayEnabled: gw.overlayEnabled,
 		ForwardMode:    gw.forwardMode,
 	}
@@ -1104,6 +1190,54 @@ func parseRealPrefixes(raw []string) ([]netip.Prefix, error) {
 			}
 		}
 	}
+	return out, nil
+}
+
+// validateSiteRealPrefix rejects site prefixes that cannot be routed as LAN
+// destinations. Default routes are already excluded by parseRealPrefixes.
+func validateSiteRealPrefix(prefix netip.Prefix) error {
+	addr := prefix.Addr()
+	switch {
+	case addr.IsUnspecified():
+		return fmt.Errorf("real prefix %s is the unspecified address", prefix)
+	case addr.IsLoopback():
+		return fmt.Errorf("real prefix %s is loopback", prefix)
+	case addr.IsMulticast() || addr.IsInterfaceLocalMulticast() || addr.IsLinkLocalMulticast():
+		return fmt.Errorf("real prefix %s is multicast", prefix)
+	case addr.IsLinkLocalUnicast():
+		return fmt.Errorf("real prefix %s is link-local", prefix)
+	}
+	return nil
+}
+
+const (
+	maxCapabilities     = 64
+	maxCapabilityLength = 64
+)
+
+// normalizeCapabilities sorts and de-duplicates site capabilities so
+// re-registration with a different order does not bump the overlay revision.
+func normalizeCapabilities(raw []string) ([]string, error) {
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, value := range raw {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		if len(value) > maxCapabilityLength {
+			return nil, fmt.Errorf("capability %q is longer than %d bytes", value, maxCapabilityLength)
+		}
+		if _, ok := seen[value]; ok {
+			continue
+		}
+		seen[value] = struct{}{}
+		out = append(out, value)
+	}
+	if len(out) > maxCapabilities {
+		return nil, fmt.Errorf("too many capabilities (%d > %d)", len(out), maxCapabilities)
+	}
+	sort.Strings(out)
 	return out, nil
 }
 

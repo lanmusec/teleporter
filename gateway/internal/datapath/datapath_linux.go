@@ -39,6 +39,15 @@ type linuxDataPlane struct {
 	writeMu sync.Mutex
 	routeMu sync.Mutex
 	routes  map[netip.Addr]struct{}
+	// siteRoutes are remote site wire prefixes (real or virtual by endpoint
+	// mode) routed into the TUN. They are deleted when a site is removed and
+	// on Close.
+	siteRoutes map[netip.Prefix]struct{}
+
+	// targetACLRules classifies compiled ACL rule labels whose destination is
+	// a target /32. TargetACLCounters uses it to aggregate nftables counters.
+	aclMu          sync.Mutex
+	targetACLRules map[string]targetACLRule
 
 	closed bool
 }
@@ -100,7 +109,10 @@ func New(cfg Config, log *slog.Logger) (DataPlane, error) {
 	if err != nil {
 		return nil, err
 	}
-	dp := &linuxDataPlane{log: log, cfg: cfg, dev: dev, table: cfg.Table, routes: make(map[netip.Addr]struct{})}
+	dp := &linuxDataPlane{
+		log: log, cfg: cfg, dev: dev, table: cfg.Table,
+		routes: make(map[netip.Addr]struct{}), siteRoutes: make(map[netip.Prefix]struct{}),
+	}
 	ok := false
 	defer func() {
 		if !ok {
@@ -117,6 +129,44 @@ func New(cfg Config, log *slog.Logger) (DataPlane, error) {
 	return dp, nil
 }
 
+// PreflightPrefixNAT verifies both nftables syntax and kernel support for the
+// prefix SNAT/DNAT maps used by virtual site mode. It uses a short-lived probe
+// table so the gateway can refuse to advertise site-mesh-virtual-v1 instead of
+// failing later while installing policy.
+func PreflightPrefixNAT(ctx context.Context) error {
+	if _, err := exec.LookPath("nft"); err != nil {
+		return fmt.Errorf("nft is required for virtual site mode: %w", err)
+	}
+	table := defaultTable + "_pfxnat_probe"
+	// The probe table name is reserved for this check. Remove a stale copy left
+	// by a crash, then verify the kernel accepts the exact map syntax.
+	_, _ = exec.CommandContext(ctx, "nft", "delete", "table", "ip", table).CombinedOutput()
+	script := prefixNATProbeScript(table)
+	if err := runNftCheck(ctx, script); err != nil {
+		return fmt.Errorf("prefix NAT syntax check: %w", err)
+	}
+	if err := runNft(ctx, script); err != nil {
+		return fmt.Errorf("prefix NAT kernel support check: %w", err)
+	}
+	if out, err := exec.CommandContext(ctx, "nft", "delete", "table", "ip", table).CombinedOutput(); err != nil {
+		return fmt.Errorf("prefix NAT probe cleanup: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func prefixNATProbeScript(table string) string {
+	return fmt.Sprintf(`table ip %s {
+  chain postrouting_probe {
+    type nat hook postrouting priority srcnat; policy accept;
+    ip saddr 192.0.2.0/24 counter snat ip prefix to ip saddr map { 192.0.2.0/24 : 198.51.100.0/24 }
+  }
+  chain prerouting_probe {
+    type nat hook prerouting priority dstnat; policy accept;
+    ip daddr 198.51.100.0/24 counter dnat ip prefix to ip daddr map { 198.51.100.0/24 : 192.0.2.0/24 }
+  }
+}`, table)
+}
+
 func (d *linuxDataPlane) IfName() string { return d.cfg.TunName }
 
 func (d *linuxDataPlane) Read(p []byte) (int, error) { return d.dev.Read(p) }
@@ -129,53 +179,19 @@ func (d *linuxDataPlane) Write(p []byte) error {
 }
 
 func (d *linuxDataPlane) installBase(ctx context.Context) error {
-	script := fmt.Sprintf(`table ip %[1]s {
-  set active_src {
-    type ipv4_addr
-    flags interval
-    auto-merge
-  }
-  set allowed_dst {
-    type ipv4_addr
-    flags interval
-    auto-merge
-  }
-  chain acl_dynamic {
-  }
-  chain acl {
-    type filter hook prerouting priority raw; policy accept;
-    iifname "%[2]s" ip saddr != @active_src counter drop comment "deny-unbound-src"
-    iifname "%[2]s" jump acl_dynamic
-    iifname "%[2]s" ip daddr != @allowed_dst counter drop comment "deny-unmapped-dst"
-    iifname "%[2]s" counter drop comment "acl-default"
-  }
-  chain dnat_chain {
-    type nat hook prerouting priority dstnat; policy accept;
-  }
-  chain forward {
-    type filter hook forward priority filter; policy accept;
-    ct state established,related counter accept
-    iifname "%[2]s" oifname "%[3]s" counter accept
-    iifname "%[3]s" oifname "%[2]s" counter drop comment "deny-new-inbound"
-  }
-  chain mss {
-    type filter hook forward priority mangle; policy accept;
-    iifname "%[2]s" tcp flags syn tcp option maxseg size set %[4]d
-  }
-  chain snat_chain {
-    type nat hook postrouting priority srcnat; policy accept;
-    ip saddr @active_src oifname "%[3]s" counter snat to %[5]s
-  }
-}`, d.table, d.cfg.TunName, d.cfg.LanIface, d.cfg.MTU-40, d.cfg.SnatAddress)
-	return runNft(ctx, script)
+	return runNft(ctx, renderBase(d.table, d.cfg.TunName, d.cfg.LanIface, d.cfg.MTU))
 }
 
-func (d *linuxDataPlane) Apply(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, rules []*proto.OverlayAclRule) error {
+func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
+	mappings := policy.Mappings
 	if len(mappings) == 0 {
 		return errors.New("no overlay prefix mappings")
 	}
+	pairs := make([]prefixMapping, 0, len(mappings))
+	reals := make([]netip.Prefix, 0, len(mappings))
 	virtuals := make([]netip.Prefix, 0, len(mappings))
-	var mapElements []string
+	seenReal := make(map[netip.Prefix]struct{}, len(mappings))
+	seenVirtual := make(map[netip.Prefix]struct{}, len(mappings))
 	for _, m := range mappings {
 		if m == nil {
 			continue
@@ -199,13 +215,40 @@ func (d *linuxDataPlane) Apply(ctx context.Context, mappings []*proto.OverlayPre
 		if _, err := overlayaddr.MapPrefix(real, virtual); err != nil {
 			return err
 		}
+		if _, ok := seenReal[real]; ok {
+			return fmt.Errorf("duplicate real prefix %s", real)
+		}
+		if _, ok := seenVirtual[virtual]; ok {
+			return fmt.Errorf("duplicate virtual prefix %s", virtual)
+		}
+		seenReal[real] = struct{}{}
+		seenVirtual[virtual] = struct{}{}
+		pairs = append(pairs, prefixMapping{real: real, virtual: virtual})
+		reals = append(reals, real)
 		virtuals = append(virtuals, virtual)
-		mapElements = append(mapElements, fmt.Sprintf("%s : %s", virtual, real))
 	}
-	sort.Slice(virtuals, func(i, j int) bool { return virtuals[i].String() < virtuals[j].String() })
+	if len(pairs) == 0 {
+		return errors.New("no usable overlay prefix mappings")
+	}
+	sortPrefixes(reals)
+	sortPrefixes(virtuals)
+	sort.Slice(pairs, func(i, j int) bool {
+		if cmp := pairs[i].real.Addr().Compare(pairs[j].real.Addr()); cmp != 0 {
+			return cmp < 0
+		}
+		return pairs[i].real.Bits() < pairs[j].real.Bits()
+	})
 
-	active := make([]netip.Addr, 0, len(clients))
-	for _, c := range clients {
+	localPrefixes, err := normalizeLocalPrefixes(policy.LocalPrefixes, pairs)
+	if err != nil {
+		return err
+	}
+	if len(policy.Sites) > 0 && len(localPrefixes) == 0 {
+		return errors.New("remote site prefixes require validated local site modes")
+	}
+
+	active := make([]netip.Addr, 0, len(policy.Clients))
+	for _, c := range policy.Clients {
 		if c == nil || c.GetVirtualIp() == "" {
 			continue
 		}
@@ -217,55 +260,66 @@ func (d *linuxDataPlane) Apply(ctx context.Context, mappings []*proto.OverlayPre
 	}
 	sort.Slice(active, func(i, j int) bool { return active[i].Less(active[j]) })
 
-	compiled, err := acl.Compile(d.table, rules, clients, virtuals, time.Now())
+	sitePrefixes, err := normalizeSitePrefixes(policy.Sites, reals, virtuals, active)
+	if err != nil {
+		return err
+	}
+
+	realTargets, err := enabledRealTargets(policy.Targets, pairs)
+	if err != nil {
+		return err
+	}
+	allowedDestinations := append([]netip.Prefix(nil), virtuals...)
+	for _, addr := range realTargets {
+		allowedDestinations = append(allowedDestinations, netip.PrefixFrom(addr, 32))
+	}
+	sortPrefixes(allowedDestinations)
+
+	compiled, err := acl.Compile(d.table, policy.ACL, policy.Clients, allowedDestinations, time.Now())
 	if err != nil {
 		return fmt.Errorf("compile ACL: %w", err)
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "flush set ip %s allowed_dst\n", d.table)
-	if len(virtuals) > 0 {
-		parts := make([]string, len(virtuals))
-		for i, p := range virtuals {
-			parts[i] = p.String()
-		}
-		fmt.Fprintf(&b, "add element ip %s allowed_dst { %s }\n", d.table, strings.Join(parts, ", "))
-	}
-	fmt.Fprintf(&b, "flush set ip %s active_src\n", d.table)
-	if len(active) > 0 {
-		parts := make([]string, len(active))
-		for i, a := range active {
-			parts[i] = a.String()
-		}
-		fmt.Fprintf(&b, "add element ip %s active_src { %s }\n", d.table, strings.Join(parts, ", "))
-	}
-	fmt.Fprintf(&b, "flush chain ip %s acl_dynamic\n", d.table)
-	for _, rule := range compiled.Rules {
-		b.WriteString(rule.Line)
-		b.WriteByte('\n')
-	}
-	if len(mapElements) == 0 {
-		return errors.New("no usable overlay prefix mappings")
-	}
-	fmt.Fprintf(&b, "flush chain ip %s dnat_chain\n", d.table)
-	fmt.Fprintf(&b, "add rule ip %s dnat_chain iifname %q ip daddr @allowed_dst counter dnat ip prefix to ip daddr map { %s }\n",
-		d.table, d.cfg.TunName, strings.Join(mapElements, ", "))
-	if err := runNft(ctx, b.String()); err != nil {
+	script, err := renderPolicy(policyRender{
+		table:               d.table,
+		tunName:             d.cfg.TunName,
+		lanIface:            d.cfg.LanIface,
+		snatAddress:         d.cfg.SnatAddress,
+		pairs:               pairs,
+		local:               localPrefixes,
+		sites:               sitePrefixes,
+		active:              active,
+		allowedDestinations: allowedDestinations,
+		aclRules:            compiled.Rules,
+	})
+	if err != nil {
 		return err
 	}
-	if err := d.syncRoutes(ctx, active); err != nil {
-		return err
+	// Sets, maps and dynamic chains change in one nft transaction. A failed
+	// transaction leaves the previous mode fully installed, never a half-switch.
+	if err := runNft(ctx, script); err != nil {
+		return &ApplyError{Stage: StageNft, Err: err}
+	}
+	d.setTargetACLRules(compiled.Rules, policy.Targets)
+	if err := d.syncRoutes(ctx, active, sitePrefixes); err != nil {
+		return &ApplyError{Stage: StageRoute, Err: err}
 	}
 	d.log.Info("datapath policy applied",
-		"prefixes", len(virtuals), "clients", len(active),
+		"prefixes", len(virtuals), "real_targets", len(realTargets), "clients", len(active),
+		"local_site_prefixes", len(localPrefixes), "sites", len(policy.Sites),
+		"site_wire_prefixes", len(sitePrefixes),
 		"acl_allow", compiled.AllowRules, "acl_deny", compiled.DenyRules)
 	return nil
 }
 
-func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr) error {
+func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr, sites []sitePlan) error {
 	want := make(map[netip.Addr]struct{}, len(active))
 	for _, addr := range active {
 		want[addr] = struct{}{}
+	}
+	wantSites := make(map[netip.Prefix]struct{}, len(sites))
+	for _, site := range sites {
+		wantSites[site.prefix] = struct{}{}
 	}
 	d.routeMu.Lock()
 	defer d.routeMu.Unlock()
@@ -287,7 +341,72 @@ func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr) er
 		}
 		d.routes[addr] = struct{}{}
 	}
+
+	// Remove every wire route that is no longer wanted before adding new ones.
+	// For a mode switch this withdraws the old real/virtual path first, so there
+	// is never a route for both modes of the same pair.
+	for prefix := range d.siteRoutes {
+		if _, ok := wantSites[prefix]; ok {
+			continue
+		}
+		if out, err := exec.CommandContext(ctx, "ip", "-4", "route", "del", prefix.String(), "dev", d.cfg.TunName).CombinedOutput(); err != nil {
+			if !strings.Contains(string(out), "No such process") {
+				return fmt.Errorf("remove stale site route %s: %w: %s", prefix, err, strings.TrimSpace(string(out)))
+			}
+		}
+		delete(d.siteRoutes, prefix)
+	}
+
+	var added []netip.Prefix
+	for _, site := range sites {
+		prefix := site.prefix
+		if _, ok := d.siteRoutes[prefix]; ok {
+			continue
+		}
+		if out, err := exec.CommandContext(ctx, "ip", "-4", "route", "replace", prefix.String(), "dev", d.cfg.TunName).CombinedOutput(); err != nil {
+			// Roll back the site routes added in this Apply and leave the
+			// datapath fail-closed; the gateway stays not ready and retries.
+			for _, addedPrefix := range added {
+				_, _ = exec.CommandContext(ctx, "ip", "-4", "route", "del", addedPrefix.String(), "dev", d.cfg.TunName).CombinedOutput()
+				delete(d.siteRoutes, addedPrefix)
+			}
+			return fmt.Errorf("add site route %s: %w: %s", prefix, err, strings.TrimSpace(string(out)))
+		}
+		d.siteRoutes[prefix] = struct{}{}
+		added = append(added, prefix)
+	}
 	return nil
+}
+
+// setTargetACLRules records which compiled rules are target ACL rules. Only
+// rules whose exact /32 destination is an enabled target are classified; ACL
+// rules for tporter virtual prefixes remain untracked.
+func (d *linuxDataPlane) setTargetACLRules(rules []acl.Rule, targets []*proto.OverlayGatewayTarget) {
+	classified := classifyTargetACLRules(rules, targets)
+	d.aclMu.Lock()
+	d.targetACLRules = classified
+	d.aclMu.Unlock()
+}
+
+// TargetACLCounters reads nftables per-rule counters for target ACL rules. The
+// nft counter is reset whenever the dynamic chain is rebuilt; callers treat a
+// decrease as a reset rather than negative traffic.
+func (d *linuxDataPlane) TargetACLCounters(ctx context.Context) ([]TargetACLHit, error) {
+	d.aclMu.Lock()
+	rules := make(map[string]targetACLRule, len(d.targetACLRules))
+	for label, rule := range d.targetACLRules {
+		rules[label] = rule
+	}
+	d.aclMu.Unlock()
+	if len(rules) == 0 {
+		return nil, nil
+	}
+
+	out, err := exec.CommandContext(ctx, "nft", "-j", "list", "chain", "ip", d.table, "acl_dynamic").CombinedOutput()
+	if err != nil {
+		return nil, fmt.Errorf("nft list acl counters: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return parseTargetACLCounters(out, rules)
 }
 
 func (d *linuxDataPlane) Close() error {
@@ -301,10 +420,18 @@ func (d *linuxDataPlane) Close() error {
 	for addr := range d.routes {
 		routes = append(routes, addr)
 	}
+	siteRoutes := make([]netip.Prefix, 0, len(d.siteRoutes))
+	for prefix := range d.siteRoutes {
+		siteRoutes = append(siteRoutes, prefix)
+	}
 	d.routes = nil
+	d.siteRoutes = nil
 	d.routeMu.Unlock()
 	for _, addr := range routes {
 		_, _ = exec.CommandContext(ctx, "ip", "-4", "route", "del", addr.String()+"/32", "dev", d.cfg.TunName).CombinedOutput()
+	}
+	for _, prefix := range siteRoutes {
+		_, _ = exec.CommandContext(ctx, "ip", "-4", "route", "del", prefix.String(), "dev", d.cfg.TunName).CombinedOutput()
 	}
 	if d.table != "" {
 		_, _ = exec.CommandContext(ctx, "nft", "delete", "table", "ip", d.table).CombinedOutput()
@@ -432,6 +559,16 @@ func runNft(ctx context.Context, script string) error {
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("nft apply: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func runNftCheck(ctx context.Context, script string) error {
+	cmd := exec.CommandContext(ctx, "nft", "-c", "-f", "-")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("nft check: %w: %s", err, strings.TrimSpace(string(out)))
 	}
 	return nil
 }

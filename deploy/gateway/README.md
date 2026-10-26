@@ -7,9 +7,12 @@
 
 - Linux amd64/arm64，root 安装（systemd）
 - `/dev/net/tun`、`nft`、`ip`（iproute2）
+- 启用站点互访时：Linux ≥ 5.8，nftables 支持 prefix NAT
 - 能出站访问 `tcenter`（UDP 4001）和 `trelay`（UDP 4002）
 - 一个可路由的真实 LAN 网段和 LAN 接口
 - `tcenter` 已注册 relay，并有一个可用的网络的 enroll token
+- 多站点首次入网时使用多用途 token（`uses` ≥ 网关数），或提前在中心登记各网关
+  known peer；token 耗尽后新站点无法入网
 
 v1 网关使用 **前缀级 DNAT/SNAT + 中心 overlay ACL**：不要求逐个枚举真实目标；
 ACL 默认拒绝，需在控制台为对应网络添加 allow 规则。
@@ -41,9 +44,76 @@ sudo ./install.sh --config /path/to/tgateway.yaml
 - `relay.addrs`：留空则通过 `list_relays` 自动发现
 - `tun.name`：默认 `tpgw0`，不能与主机现有 TUN 冲突
 - `metrics_listen` / `health_listen`：默认仅 loopback
+- `site_mesh.enabled`：启用同网络站点间的真实地址 LAN 互访（默认关闭）
 
 网关保留一个 libp2p 监听地址用于注册和 Node 保活，但数据面无条件要求
 `/p2p-circuit`（relay-only）；可将该 UDP 端口在防火墙/安全组中对公网关闭。
+
+## 多站点 LAN 互访（Phase C/D）
+
+同一 overlay network 可注册多个网关，每个网关的 PeerID 就是站点 ID。启用
+`site_mesh.enabled: true` 后，网关上报 `site-mesh-v1`，并按中心站点表为每个
+远端站点建立一条经 `trelay` 的 `/p2p-circuit` 数据流；不直连、不打洞。
+
+前提与边界：
+
+- real 模式：真实前缀不冲突时透明转发，保留真实源地址，不做站点间 NAT。
+- virtual 模式：同一 network 内不同站点的真实前缀重叠时，中心把冲突组内所有
+  前缀标记为 `virtual` 并分配不同、同掩码的虚拟前缀；真实前缀不安装为站点
+  互访路由。LAN 应用使用虚拟地址访问冲突站点。
+- 采用按前缀的 endpoint-mode：virtual 源前缀在源站做逐主机 1:1
+  real→virtual SNAT，virtual 目的前缀在目标站做 virtual→real DNAT；real
+  源/目的前缀保持真实地址。四种 real/virtual 组合均支持，不新增源地址池。
+- all-virtual 时目标 LAN 只看到源站虚拟地址；virtual 端点的真实源地址不保证
+  可见。虚拟地址由中心 API/控制台展示，需通过 DNS、配置或运维清单分发；网关
+  不会自动修改 DNS 或安装默认路由。
+- 每个 LAN 主机的默认网关指向本端 tgateway；不能修改默认网关时，需在 LAN
+  路由器为其他站点的 real/virtual 线路前缀添加静态路由。严格 `rp_filter=1`
+  的多路径环境需验证回程路径。
+- 模式切换（real ↔ virtual）时网关原子替换 nft/路由，不保留双路径；旧连接
+  可能失败，新连接使用新模式。
+- 客户端 `tporter` 路径不受影响；站点流断开时对应路由立即丢包，自动退避重连。
+- 站点注册/同步租约默认 90 秒；超过租约未续期时中心移除站点、释放虚拟前缀并把
+  所属 target 标记不可用（配置保留），revision 递增。gateway 恢复后重新注册，
+  中心给一次重连宽限；重新分配的虚拟前缀可能变化，控制台和客户端以下发结果为准。
+- 站点流量同样只走 relay；`site_mesh` 关闭时网关不安装远端路由、不建立站点流。
+
+### 虚拟前缀与内核前提
+
+虚拟互访使用内核 nftables prefix NAT（`snat/dnat ip prefix to ip ... map`），
+最低要求 Linux 5.8。D0 已在 Ubuntu 24.04 / Linux `6.8.0-147-generic` /
+nftables `1.0.9` 的隔离环境通过 29 项验证（TCP/UDP/ICMP、checksum、conntrack、
+主机偏移、MSS、并发、2 MiB、DF/ICMP error）。启用 `site_mesh` 时网关启动会
+执行同一语法的 `nft -c` 与临时表安装/删除预检；失败则拒绝启动且不广告
+`site-mesh-virtual-v1`。生产目标 CentOS Stream 9 / Linux
+`5.14.0-742.el9.x86_64` 尚未实机复验，部署前必须单独验收。
+
+IPv4 分片不在支持范围内（`overlaydata` 拒绝分片），大包依赖 DF/PMTUD；nft 会将
+DF 过大的 ICMP frag-needed 正确翻译回源主机。
+
+诊断：
+
+```bash
+curl -s http://127.0.0.1:9103/status | jq '.site_translation, .local_prefixes, .sites, .site_routes'
+curl -s http://127.0.0.1:9102/metrics | grep tgateway_site_
+```
+
+`tgateway_site_drops_total{reason}` 区分源地址伪造、mode 不匹配、目的非本端、
+队列满、非 relayed 流等丢弃原因；`tgateway_site_prefixes{side,mode}` 显示本端/
+远端 real/virtual 前缀数，`tgateway_site_virtual_packets_{in,out}_total` 显示
+经过虚拟端点转换的站点包，`tgateway_sites`/`tgateway_site_routes` 显示站点数与
+已安装线路路由数。
+
+其他观测项：
+
+- `tgateway_target_acl_hits_total{mode,action}`：命中 target 真实/虚拟 `/32` ACL
+  规则的包数，来自 nftables 计数器增量；ACL 链重建导致计数器归零时按重置处理。
+  读取失败计入 `tgateway_target_acl_counter_read_errors_total`。
+- `tgateway_datapath_apply_errors_total{stage}`：按 `validation`、`nft`、`route`
+  分类的应用失败；路由失败时网关保持 not ready 并重试。
+- `tgateway_sync_apply_seconds`：从收到中心快照到数据面应用完成的耗时。
+- `tgateway_site_sessions`/`tgateway_site_inbound_streams`/`tgateway_site_queue_depth`
+  与 `tgateway_site_reconnects_total` 观察站点流状态和重连。
 
 ## 运维
 

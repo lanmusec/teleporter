@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -19,11 +20,13 @@ import (
 )
 
 type capture struct {
-	file   *os.File
-	name   string
-	addr   string
-	routes []string
-	once   sync.Once
+	file         *os.File
+	name         string
+	addr         string
+	vip          netip.Addr
+	routes       []string
+	targetRoutes []string
+	once         sync.Once
 }
 
 func RequirePrivileges() error {
@@ -67,7 +70,7 @@ func createCapture(cfg *captureConfig) (*capture, error) {
 		_ = unix.Close(fd)
 		return nil, err
 	}
-	c := &capture{file: os.NewFile(uintptr(fd), "/dev/net/tun"), name: cfg.TunName, addr: cfg.VIP.String() + "/32"}
+	c := &capture{file: os.NewFile(uintptr(fd), "/dev/net/tun"), name: cfg.TunName, addr: cfg.VIP.String() + "/32", vip: cfg.VIP}
 	if err := c.setup(cfg); err != nil {
 		_ = c.Close()
 		return nil, err
@@ -96,6 +99,34 @@ func (c *capture) setup(cfg *captureConfig) error {
 
 func (c *capture) Name() string { return c.name }
 
+// ClearTargetRoutes removes only the target /32s owned by this capture. Base
+// overlay prefixes and the VIP address are untouched.
+func (c *capture) ClearTargetRoutes() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, route := range c.targetRoutes {
+		_, _ = exec.CommandContext(ctx, "ip", "route", "del", route, "dev", c.name).CombinedOutput()
+	}
+	c.targetRoutes = nil
+}
+
+// AddTargetRoute installs one exact real target /32 through the capture TUN.
+// The gateway remains the destination admission and ACL enforcement point.
+func (c *capture) AddTargetRoute(addr netip.Addr) error {
+	route := addr.String() + "/32"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := runIP(ctx, "route", "add", route, "dev", c.name, "src", c.vip.String()); err != nil {
+		return err
+	}
+	c.targetRoutes = append(c.targetRoutes, route)
+	return nil
+}
+
+func (c *capture) TargetRoutes() []string {
+	return append([]string(nil), c.targetRoutes...)
+}
+
 func (c *capture) Read(p []byte) (int, error)  { return c.file.Read(p) }
 func (c *capture) Write(p []byte) (int, error) { return c.file.Write(p) }
 
@@ -105,6 +136,9 @@ func (c *capture) Close() error {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		for _, route := range c.routes {
+			_, _ = exec.CommandContext(ctx, "ip", "route", "del", route, "dev", c.name).CombinedOutput()
+		}
+		for _, route := range c.targetRoutes {
 			_, _ = exec.CommandContext(ctx, "ip", "route", "del", route, "dev", c.name).CombinedOutput()
 		}
 		_, _ = exec.CommandContext(ctx, "ip", "addr", "del", c.addr, "dev", c.name).CombinedOutput()
@@ -117,7 +151,7 @@ func (c *capture) Close() error {
 // cleanupOwned removes resources recorded in the journal. It only deletes an
 // interface that still looks like a TUN device, and routes only when they are
 // attached to that exact interface.
-func cleanupOwned(iface, vip string, routes []string) error {
+func cleanupOwned(iface, vip string, routes, targetRoutes []string) error {
 	if !validIfaceName(iface) {
 		return fmt.Errorf("net-helper: refusing to clean invalid interface %q", iface)
 	}
@@ -134,6 +168,9 @@ func cleanupOwned(iface, vip string, routes []string) error {
 		return nil
 	}
 	for _, route := range routes {
+		_, _ = exec.CommandContext(ctx, "ip", "route", "del", route, "dev", iface).CombinedOutput()
+	}
+	for _, route := range targetRoutes {
 		_, _ = exec.CommandContext(ctx, "ip", "route", "del", route, "dev", iface).CombinedOutput()
 	}
 	_, _ = exec.CommandContext(ctx, "ip", "link", "del", "dev", iface).CombinedOutput()
