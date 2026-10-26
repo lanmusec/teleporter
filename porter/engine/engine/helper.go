@@ -92,25 +92,17 @@ type helperError struct {
 
 func (e *helperError) Error() string { return "net-helper " + e.Code + ": " + e.Message }
 
-func isProtocolMismatch(err error) bool {
-	var helperErr *helperError
-	return errors.As(err, &helperErr) && helperErr.Code == "protocol_mismatch"
-}
-
 type helperCapture struct {
-	control  *helperRPC
-	conduit  *netconduit.Conn
-	name     string
-	protocol string
-	// targetRoutes is true when the helper negotiated 1.1 and advertised
-	// target-routes-v1. Legacy helpers only receive base prefix routes.
-	targetRoutes bool
-	targets      []helperapi.TargetRouteResult
+	control      *helperRPC
+	conduit      *netconduit.Conn
+	name         string
+	protocol     string
+	accessGrants []helperapi.AccessGrantRouteResult
 	once         sync.Once
 }
 
 func createHelperCapture(ctx context.Context, settings Settings, vip string, prefixes []string,
-	plans []helperapi.TargetRoutePlan) (*helperCapture, error) {
+	plans []helperapi.AccessGrantRoutePlan) (*helperCapture, error) {
 	control, err := dialHelper(settings.HelperSocket, settings.HelperToken)
 	if err != nil {
 		return nil, err
@@ -120,37 +112,21 @@ func createHelperCapture(ctx context.Context, settings Settings, vip string, pre
 		return nil, err
 	}
 	var hello helperapi.HelloResult
-	err = control.call(ctx, "hello", helperapi.HelloParams{
+	if err := control.call(ctx, "hello", helperapi.HelloParams{
 		ProtocolVersion: helperapi.ProtocolVersion, AppVersion: version.Version,
-	}, &hello)
-	if isProtocolMismatch(err) {
-		// A helper predating protocol 1.1 rejects the newer hello and closes the
-		// control connection. Reconnect and negotiate the legacy contract, which
-		// never includes target route plans.
-		control.close()
-		control, err = dialHelper(settings.HelperSocket, settings.HelperToken)
-		if err != nil {
-			return nil, err
-		}
-		hello = helperapi.HelloResult{}
-		err = control.call(ctx, "hello", helperapi.HelloParams{
-			ProtocolVersion: helperapi.LegacyProtocolVersion, AppVersion: version.Version,
-		}, &hello)
-	}
-	if err != nil {
+	}, &hello); err != nil {
 		return fail(err)
 	}
-	switch hello.ProtocolVersion {
-	case helperapi.ProtocolVersion, helperapi.LegacyProtocolVersion:
-	default:
-		return fail(fmt.Errorf("engine: unsupported net-helper protocol %q", hello.ProtocolVersion))
+	if hello.ProtocolVersion != helperapi.ProtocolVersion {
+		return fail(fmt.Errorf("engine: net-helper protocol %q is not supported; update net-helper and the app (need %s)",
+			hello.ProtocolVersion, helperapi.ProtocolVersion))
 	}
-	targetRoutes := hello.ProtocolVersion == helperapi.ProtocolVersion && hasCapability(hello.Capabilities, helperapi.CapabilityTargetRoutesV1)
+	if !hasCapability(hello.Capabilities, helperapi.CapabilityAccessGrantRoutesV1) {
+		return fail(errors.New("engine: net-helper does not advertise access-grant-routes-v1; update net-helper and the app"))
+	}
 	request := helperapi.StartRequest{
 		VirtualIP: vip, Routes: prefixes, TunName: settings.TunName, MTU: settings.MTU,
-	}
-	if targetRoutes {
-		request.Targets = plans
+		AccessGrants: plans,
 	}
 	var started helperapi.StartResult
 	if err := control.call(ctx, "start", request, &started); err != nil {
@@ -160,11 +136,9 @@ func createHelperCapture(ctx context.Context, settings Settings, vip string, pre
 		stopHelper(control)
 		return fail(errors.New("engine: net-helper returned an incomplete start response"))
 	}
-	if targetRoutes {
-		if err := validateTargetResults(plans, started.Targets, true); err != nil {
-			stopHelper(control)
-			return fail(err)
-		}
+	if err := validateAccessGrantResults(plans, started.AccessGrants, true); err != nil {
+		stopHelper(control)
+		return fail(err)
 	}
 	conduit, err := netconduit.Dial(started.Conduit, started.Token, 5*time.Second)
 	if err != nil {
@@ -173,7 +147,7 @@ func createHelperCapture(ctx context.Context, settings Settings, vip string, pre
 	}
 	return &helperCapture{
 		control: control, conduit: conduit, name: started.Interface,
-		protocol: hello.ProtocolVersion, targetRoutes: targetRoutes, targets: started.Targets,
+		protocol: hello.ProtocolVersion, accessGrants: started.AccessGrants,
 	}, nil
 }
 
@@ -186,22 +160,19 @@ func hasCapability(capabilities []string, want string) bool {
 	return false
 }
 
-// updateTargetRoutes replaces the helper's per-target routes. The helper is
-// authoritative for the final access address; this method is only called after
-// a 1.1 + target-routes-v1 negotiation.
-func (c *helperCapture) updateTargetRoutes(ctx context.Context, plans []helperapi.TargetRoutePlan) ([]helperapi.TargetRouteResult, error) {
-	if !c.targetRoutes {
-		return nil, errors.New("engine: net-helper does not support target routes")
-	}
-	var result helperapi.UpdateTargetRoutesResult
-	if err := c.control.call(ctx, "update_target_routes", helperapi.UpdateTargetRoutesParams{Targets: plans}, &result); err != nil {
+// updateAccessGrantRoutes replaces the helper's per-access-grant routes. The
+// helper is authoritative for the final access address; this method is only
+// reachable after a protocol 1.2 + access-grant-routes-v1 negotiation.
+func (c *helperCapture) updateAccessGrantRoutes(ctx context.Context, plans []helperapi.AccessGrantRoutePlan) ([]helperapi.AccessGrantRouteResult, error) {
+	var result helperapi.UpdateAccessGrantRoutesResult
+	if err := c.control.call(ctx, "update_access_grant_routes", helperapi.UpdateAccessGrantRoutesParams{AccessGrants: plans}, &result); err != nil {
 		return nil, err
 	}
-	if err := validateTargetResults(plans, result.Targets, true); err != nil {
+	if err := validateAccessGrantResults(plans, result.AccessGrants, true); err != nil {
 		return nil, err
 	}
-	c.targets = result.Targets
-	return result.Targets, nil
+	c.accessGrants = result.AccessGrants
+	return result.AccessGrants, nil
 }
 
 func stopHelper(control *helperRPC) {

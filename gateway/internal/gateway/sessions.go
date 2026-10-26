@@ -37,28 +37,28 @@ type sessionManager struct {
 	byVIP    map[netip.Addr]*clientSession
 	bindings map[peer.ID]netip.Addr
 	prefixes []netip.Prefix
-	// targetReals are the enabled real target /32s owned by this gateway.
-	// They are admitted without DNAT; nftables still enforces the target ACL.
-	targetReals map[netip.Addr]struct{}
-	closed      bool
+	// accessGrantReals are the enabled real access grant /32s owned by this gateway.
+	// They are admitted without DNAT; nftables still enforces the access grant ACL.
+	accessGrantReals map[netip.Addr]struct{}
+	closed           bool
 }
 
 func newSessionManager(log *slog.Logger, metrics *gatewayMetrics, writeTUN func([]byte) error) *sessionManager {
 	return &sessionManager{
-		log:         log,
-		metrics:     metrics,
-		writeTUN:    writeTUN,
-		byPeer:      make(map[peer.ID]*clientSession),
-		byVIP:       make(map[netip.Addr]*clientSession),
-		bindings:    make(map[peer.ID]netip.Addr),
-		targetReals: make(map[netip.Addr]struct{}),
+		log:              log,
+		metrics:          metrics,
+		writeTUN:         writeTUN,
+		byPeer:           make(map[peer.ID]*clientSession),
+		byVIP:            make(map[netip.Addr]*clientSession),
+		bindings:         make(map[peer.ID]netip.Addr),
+		accessGrantReals: make(map[netip.Addr]struct{}),
 	}
 }
 
-// SetState updates the allowed destination prefixes, enabled real targets and
+// SetState updates the allowed destination prefixes, enabled real access grants and
 // the peer -> VIP bindings from the latest center snapshot. Sessions for peers
 // that are no longer bound are closed immediately.
-func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget) {
+func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant) {
 	bindings := make(map[peer.ID]netip.Addr, len(clients))
 	for _, c := range clients {
 		if c == nil || len(c.GetPeerId()) == 0 || c.GetVirtualIp() == "" {
@@ -70,22 +70,22 @@ func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.Over
 		}
 		bindings[peer.ID(c.GetPeerId())] = addr.Unmap()
 	}
-	targetReals := make(map[netip.Addr]struct{}, len(targets))
-	for _, target := range targets {
-		if target == nil || !target.GetEnabled() {
+	accessGrantReals := make(map[netip.Addr]struct{}, len(accessGrants))
+	for _, accessGrant := range accessGrants {
+		if accessGrant == nil || !accessGrant.GetEnabled() {
 			continue
 		}
-		addr, err := netip.ParseAddr(strings.TrimSpace(target.GetRealAddress()))
+		addr, err := netip.ParseAddr(strings.TrimSpace(accessGrant.GetRealAddress()))
 		if err != nil || !addr.Is4() {
 			continue
 		}
-		targetReals[addr.Unmap()] = struct{}{}
+		accessGrantReals[addr.Unmap()] = struct{}{}
 	}
 
 	var stale []*clientSession
 	m.mu.Lock()
 	m.prefixes = append([]netip.Prefix(nil), prefixes...)
-	m.targetReals = targetReals
+	m.accessGrantReals = accessGrantReals
 	m.bindings = bindings
 	for pid, s := range m.byPeer {
 		vip, ok := bindings[pid]
@@ -135,7 +135,7 @@ func (m *sessionManager) destinationAllowed(dst netip.Addr) bool {
 			return true
 		}
 	}
-	_, ok := m.targetReals[dst]
+	_, ok := m.accessGrantReals[dst]
 	return ok
 }
 
@@ -318,7 +318,7 @@ func packetEndpoints(packet []byte) (netip.Addr, netip.Addr, error) {
 
 func (m *sessionManager) String() string {
 	m.mu.RLock()
-	n, prefixes, targets := len(m.byPeer), len(m.prefixes), len(m.targetReals)
+	n, prefixes, accessGrants := len(m.byPeer), len(m.prefixes), len(m.accessGrantReals)
 	m.mu.RUnlock()
-	return fmt.Sprintf("sessions=%d prefixes=%d real_targets=%d", n, prefixes, targets)
+	return fmt.Sprintf("sessions=%d prefixes=%d real_access_grants=%d", n, prefixes, accessGrants)
 }

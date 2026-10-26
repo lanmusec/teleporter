@@ -20,9 +20,9 @@ type kernelRoute struct {
 	Dev string `json:"dev"`
 }
 
-// localRouteConflict reports whether a real target /32 is already owned by a
+// localRouteConflict reports whether a real access-grant /32 is already owned by a
 // non-default route or a local interface address. A default route is not a
-// conflict: the helper's target /32 is intentionally more specific. Routes on
+// conflict: the helper's access-grant /32 is intentionally more specific. Routes on
 // our own TUN (including routes from a previous plan) do not count.
 func localRouteConflict(addr netip.Addr, iface string) (bool, error) {
 	addrs, err := net.InterfaceAddrs()

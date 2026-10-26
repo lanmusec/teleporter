@@ -39,7 +39,7 @@ func TestWriterReaderRoundTrip(t *testing.T) {
 	r := NewReader(iotest.OneByteReader(&buf))
 
 	m, err := r.Read()
-	if err != nil || m.Kind != KindRequest || m.ID != 1 || m.Method != "hello" || string(m.Params) != `{"version":"1.0"}` {
+	if err != nil || m.Kind != KindRequest || m.ID != 1 || m.Method != "hello" || string(m.Params) != `{"version":"1.1"}` {
 		t.Fatalf("request = %+v, %v", m, err)
 	}
 	m, err = r.Read()

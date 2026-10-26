@@ -56,7 +56,7 @@ describe('EngineRPC', () => {
     const events: string[] = []
     rpc.on('event', (event) => events.push(event.event))
     await rpc.connect()
-    const result = await rpc.request<{ ok: boolean }>('hello', { protocol_version: '1.0' })
+    const result = await rpc.request<{ ok: boolean }>('hello', { protocol_version: '1.1' })
     expect(result).toEqual({ ok: true })
     expect(events).toEqual(['status.changed'])
   })

@@ -85,10 +85,10 @@ type RouteView struct {
 	RelayAddrs    []string `json:"relay_addrs,omitempty"`
 }
 
-// TargetView is an administrator-named access target visible to this device.
+// AccessGrantView is an administrator-named accessible resource visible to this device.
 // AccessAddress is the center recommendation until the local helper reports its
 // final choice; RouteState then becomes active or fallback.
-type TargetView struct {
+type AccessGrantView struct {
 	ID             uint64 `json:"id,omitempty"`
 	Name           string `json:"name"`
 	VirtualAddress string `json:"virtual_address"`
@@ -113,31 +113,31 @@ type GatewayView struct {
 }
 
 type Status struct {
-	State               string        `json:"state"`
-	DeviceID            uint64        `json:"device_id,omitempty"`
-	UserID              uint64        `json:"user_id,omitempty"`
-	PeerID              string        `json:"peer_id,omitempty"`
-	CredentialExpiresAt int64         `json:"credential_expires_at,omitempty"`
-	VirtualIP           string        `json:"virtual_ip,omitempty"`
-	Networks            []NetworkView `json:"networks,omitempty"`
-	Routes              []RouteView   `json:"routes,omitempty"`
-	Targets             []TargetView  `json:"targets,omitempty"`
-	Gateways            []GatewayView `json:"gateways,omitempty"`
-	PolicyRevision      uint64        `json:"policy_revision,omitempty"`
-	ActiveRelay         string        `json:"active_relay,omitempty"`
-	CaptureState        string        `json:"capture_state,omitempty"`
-	LastError           string        `json:"last_error,omitempty"`
-	TrafficUp           uint64        `json:"traffic_up"`
-	TrafficDown         uint64        `json:"traffic_down"`
-	// Target route counts describe the effective access mode: real /32 routes
-	// installed by the helper, targets reached through a virtual address,
-	// helper fallbacks and unavailable targets. Conflicts counts targets whose
-	// real /32 is duplicated or conflicting on this device.
-	TargetRoutesReal     int `json:"target_routes_real"`
-	TargetRoutesVirtual  int `json:"target_routes_virtual"`
-	TargetRouteFallbacks int `json:"target_route_fallbacks"`
-	TargetRouteFailures  int `json:"target_route_failures"`
-	TargetConflicts      int `json:"target_conflicts"`
+	State               string            `json:"state"`
+	DeviceID            uint64            `json:"device_id,omitempty"`
+	UserID              uint64            `json:"user_id,omitempty"`
+	PeerID              string            `json:"peer_id,omitempty"`
+	CredentialExpiresAt int64             `json:"credential_expires_at,omitempty"`
+	VirtualIP           string            `json:"virtual_ip,omitempty"`
+	Networks            []NetworkView     `json:"networks,omitempty"`
+	Routes              []RouteView       `json:"routes,omitempty"`
+	AccessGrants        []AccessGrantView `json:"access_grants,omitempty"`
+	Gateways            []GatewayView     `json:"gateways,omitempty"`
+	PolicyRevision      uint64            `json:"policy_revision,omitempty"`
+	ActiveRelay         string            `json:"active_relay,omitempty"`
+	CaptureState        string            `json:"capture_state,omitempty"`
+	LastError           string            `json:"last_error,omitempty"`
+	TrafficUp           uint64            `json:"traffic_up"`
+	TrafficDown         uint64            `json:"traffic_down"`
+	// Access-grant route counts describe the effective access mode: real /32
+	// routes installed by the helper, access grants reached through a virtual
+	// address, helper fallbacks and unavailable access grants. Conflicts counts
+	// access grants whose real /32 is duplicated or conflicting on this device.
+	AccessGrantRoutesReal     int `json:"access_grant_routes_real"`
+	AccessGrantRoutesVirtual  int `json:"access_grant_routes_virtual"`
+	AccessGrantRouteFallbacks int `json:"access_grant_route_fallbacks"`
+	AccessGrantRouteFailures  int `json:"access_grant_route_failures"`
+	AccessGrantConflicts      int `json:"access_grant_conflicts"`
 }
 
 type UnlockResult struct {
@@ -178,7 +178,7 @@ type Engine struct {
 	nets           []*proto.NetworkInfo
 	vip            netip.Addr
 	routes         []RouteView
-	targets        []TargetView
+	accessGrants   []AccessGrantView
 	gateways       []GatewayView
 	revision       uint64
 	activeRelay    string
@@ -276,7 +276,7 @@ func (e *Engine) Status() Status {
 		TrafficDown:    e.trafficDown.Load(),
 		Networks:       append([]NetworkView(nil), networkViews(e.nets)...),
 		Routes:         append([]RouteView(nil), e.routes...),
-		Targets:        append([]TargetView(nil), e.targets...),
+		AccessGrants:   append([]AccessGrantView(nil), e.accessGrants...),
 		Gateways:       append([]GatewayView(nil), e.gateways...),
 	}
 	if e.vip == (netip.Addr{}) {
@@ -292,8 +292,8 @@ func (e *Engine) Status() Status {
 		st.UserID = e.cred.UserId
 		st.CredentialExpiresAt = e.cred.ExpiresAt
 	}
-	st.TargetRoutesReal, st.TargetRoutesVirtual, st.TargetRouteFallbacks,
-		st.TargetRouteFailures, st.TargetConflicts = targetRouteCounts(e.targets)
+	st.AccessGrantRoutesReal, st.AccessGrantRoutesVirtual, st.AccessGrantRouteFallbacks,
+		st.AccessGrantRouteFailures, st.AccessGrantConflicts = accessGrantRouteCounts(e.accessGrants)
 	return st
 }
 
@@ -527,7 +527,7 @@ func (e *Engine) teardown(keepIdentity bool, finalState string) {
 	e.tr, e.center, e.overlay, e.gater = nil, nil, nil, nil
 	e.centerAddr = ""
 	e.vip = netip.Addr{}
-	e.routes, e.targets, e.gateways = nil, nil, nil
+	e.routes, e.accessGrants, e.gateways = nil, nil, nil
 	e.revision, e.policyRevision = 0, 0
 	e.activeRelay = ""
 	e.captureState = "disabled"

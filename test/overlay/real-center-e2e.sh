@@ -103,8 +103,8 @@ COOKIE=$TMP/cookies.txt
 LOGIN=$TMP/login.json
 NETWORK_JSON=$TMP/network.json
 INVITE_JSON=$TMP/gateway-invite.json
-TARGETS_JSON=$TMP/overlay-targets.json
-TARGETS_AFTER=$TMP/overlay-targets-after.json
+ACCESS_GRANTS_JSON=$TMP/overlay-access-grants.json
+ACCESS_GRANTS_AFTER=$TMP/overlay-access-grants-after.json
 REVOKE_JSON=$TMP/revoke.json
 GW_STATE=$TMP/gateway.json
 GW_BINDINGS=$TMP/gateway-bindings.json
@@ -184,7 +184,7 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
-  "$NETWORK_JSON" "$INVITE_JSON" "$TARGETS_JSON" "$TARGETS_AFTER" "$REVOKE_JSON" \
+  "$NETWORK_JSON" "$INVITE_JSON" "$ACCESS_GRANTS_JSON" "$ACCESS_GRANTS_AFTER" "$REVOKE_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
   "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
@@ -441,32 +441,32 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
   echo "gateway did not sync client binding $VIP" >&2; cat "$GLOG" >&2; exit 1
 }
 
-# Center access target: one real /32 host with a derived virtual /32.
+# Center access grant: one real /32 host with a derived virtual /32.
 # Only the admin user's joined devices may use ICMP and TCP/443. TCP/22 and
-# every other unmapped target stay default-denied.
-TARGETS_BODY=$(python3 -c 'import json,sys
+# every other unmapped access grant stays default-denied.
+ACCESS_GRANTS_BODY=$(python3 -c 'import json,sys
 real,user=sys.argv[1].split("/")[0],int(sys.argv[2])
-print(json.dumps({"targets":[
+print(json.dumps({"access_grants":[
  {"name":"e2e-target","real_prefix":real+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
 ]}))' "$TARGET_REAL" "$ADMIN_USER_ID")
-TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
-TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
+ACCESS_GRANTS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants"
+ACCESS_GRANTS_CODE=$(curl -sS -o "$ACCESS_GRANTS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$TARGETS_BODY" "$TARGETS_URL")
-TARGETS_COUNT=$(python3 -c 'import json,sys
+  -X PUT -d "$ACCESS_GRANTS_BODY" "$ACCESS_GRANTS_URL")
+ACCESS_GRANTS_COUNT=$(python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-print(len(d.get("targets",[])))' "$TARGETS_JSON" 2>/dev/null)
-TARGETS_REVISION=$(python3 -c 'import json,sys
+print(len(d.get("access_grants",[])))' "$ACCESS_GRANTS_JSON" 2>/dev/null)
+ACCESS_GRANTS_REVISION=$(python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-print(d.get("revision",0))' "$TARGETS_JSON" 2>/dev/null)
-TARGETS_APPLIED=0
+print(d.get("revision",0))' "$ACCESS_GRANTS_JSON" 2>/dev/null)
+ACCESS_GRANTS_APPLIED=0
 for _ in $(seq 1 100); do
-  if grep -q 'gateway ACL: 2 allow rules, 0 deny rules' "$GLOG"; then TARGETS_APPLIED=1; break; fi
+  if grep -q 'gateway ACL: 2 allow rules, 0 deny rules' "$GLOG"; then ACCESS_GRANTS_APPLIED=1; break; fi
   sleep 0.1
 done
-if [ "$TARGETS_CODE" != "200" ] || [ "$TARGETS_COUNT" != "1" ] || [ "$TARGETS_APPLIED" -ne 1 ]; then
-  echo "overlay targets setup failed: code=$TARGETS_CODE count=$TARGETS_COUNT applied=$TARGETS_APPLIED"
-  cat "$TARGETS_JSON"; tail -30 "$GLOG"; exit 1
+if [ "$ACCESS_GRANTS_CODE" != "200" ] || [ "$ACCESS_GRANTS_COUNT" != "1" ] || [ "$ACCESS_GRANTS_APPLIED" -ne 1 ]; then
+  echo "overlay access grants setup failed: code=$ACCESS_GRANTS_CODE count=$ACCESS_GRANTS_COUNT applied=$ACCESS_GRANTS_APPLIED"
+  cat "$ACCESS_GRANTS_JSON"; tail -30 "$GLOG"; exit 1
 fi
 
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING" 2>&1
@@ -490,7 +490,7 @@ done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
 
-# Target L4 dimensions: TCP/22 and TCP/4443 have no permission and must
+# Access-grant L4 dimensions: TCP/22 and TCP/4443 have no permission and must
 # hit the gateway default drop.
 ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/22" > "$PORT_DENY" 2>&1
 PORT_DENY_RC=$?
@@ -614,7 +614,7 @@ RESTART_CHECK=0
 RESTORED=0
 SYNC_RESUMED=0
 HEARTBEAT_RECOVERED=0
-TARGETS_RESTORED=0
+ACCESS_GRANTS_RESTORED=0
 RESTART_PING_RC=0
 if [ "$RESTART_CHECK" = "1" ]; then
   sleep 1.5 # let the saver persist the re-joined binding
@@ -634,17 +634,17 @@ if [ "$RESTART_CHECK" = "1" ]; then
     sleep 0.1
   done
   for _ in $(seq 1 100); do
-    TARGETS_GET_CODE=$(curl -sS -o "$TARGETS_AFTER" -w '%{http_code}' -b "$COOKIE" \
-      -H "Origin: $ADMIN_BASE" "$TARGETS_URL")
-    if [ "$TARGETS_GET_CODE" = "200" ] && python3 -c 'import json,sys
+    ACCESS_GRANTS_GET_CODE=$(curl -sS -o "$ACCESS_GRANTS_AFTER" -w '%{http_code}' -b "$COOKIE" \
+      -H "Origin: $ADMIN_BASE" "$ACCESS_GRANTS_URL")
+    if [ "$ACCESS_GRANTS_GET_CODE" = "200" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
-targets=d.get("targets",[])
+targets=d.get("access_grants",[])
 ok=(len(targets)==1 and targets[0].get("name")=="e2e-target"
     and targets[0].get("allowed_user_ids")==[int(sys.argv[2])]
     and any(p.get("protocol")=="icmp" for p in targets[0].get("permissions",[]))
     and any(p.get("protocol")=="tcp" and p.get("ports")=="443" for p in targets[0].get("permissions",[])))
-sys.exit(0 if ok else 1)' "$TARGETS_AFTER" "$ADMIN_USER_ID" 2>/dev/null; then
-      TARGETS_RESTORED=1
+sys.exit(0 if ok else 1)' "$ACCESS_GRANTS_AFTER" "$ADMIN_USER_ID" 2>/dev/null; then
+      ACCESS_GRANTS_RESTORED=1
       break
     fi
     sleep 0.1
@@ -742,12 +742,12 @@ echo "== curl (rc=$CURL_RC) =="; cat "$CURL"; head -5 "$BODY" 2>/dev/null
 echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
-echo "== overlay targets (code=$TARGETS_CODE count=$TARGETS_COUNT revision=$TARGETS_REVISION applied=$TARGETS_APPLIED) =="
-echo "== target ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
+echo "== overlay access grants (code=$ACCESS_GRANTS_CODE count=$ACCESS_GRANTS_COUNT revision=$ACCESS_GRANTS_REVISION applied=$ACCESS_GRANTS_APPLIED) =="
+echo "== access-grant ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
 grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP swept=$LEASE_SWEPT paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC) =="
 cat "$PAUSED_PING"; cat "$REJOIN_PING"
-echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED targets_restored=$TARGETS_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
+echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED access_grants_restored=$ACCESS_GRANTS_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
 cat "$RESTART_PING" 2>/dev/null
 echo "== revoke (code=$REVOKE_CODE released=$REVOKE_SEEN dropped=$BINDING_DROPPED drop_log=$REVOKED_DROP revoked_log=$DEVICE_REVOKED_LOG heartbeat_ok=$HEARTBEAT_OK rejoin=$REJOIN_COUNT ping_rc=$REVOKED_RC) =="
 cat "$REVOKED_PING"
@@ -779,9 +779,9 @@ FAIL=0
 [ "$SPOOF_RC" -eq 0 ] && FAIL=1
 [ "$DENY_HIT" -ne 1 ] && FAIL=1
 [ "$SPOOF_HIT" -ne 1 ] && FAIL=1
-[ "$TARGETS_CODE" != "200" ] && FAIL=1
-[ "$TARGETS_COUNT" != "1" ] && FAIL=1
-[ "$TARGETS_APPLIED" -ne 1 ] && FAIL=1
+[ "$ACCESS_GRANTS_CODE" != "200" ] && FAIL=1
+[ "$ACCESS_GRANTS_COUNT" != "1" ] && FAIL=1
+[ "$ACCESS_GRANTS_APPLIED" -ne 1 ] && FAIL=1
 [ "$NFT_DEFAULT_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
@@ -819,7 +819,7 @@ if [ "$RELAY_COUNT" -gt 1 ]; then
 fi
 if [ "$RESTART_CHECK" = "1" ]; then
   [ "$RESTORED" -ne 1 ] && FAIL=1
-  [ "$TARGETS_RESTORED" -ne 1 ] && FAIL=1
+  [ "$ACCESS_GRANTS_RESTORED" -ne 1 ] && FAIL=1
   [ "$SYNC_RESUMED" -ne 1 ] && FAIL=1
   [ "$HEARTBEAT_RECOVERED" -ne 1 ] && FAIL=1
   [ "$RESTART_PING_RC" -ne 0 ] && FAIL=1

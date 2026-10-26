@@ -461,7 +461,7 @@ func TestSnapshotKeyIncludesLocalAndRemoteModes(t *testing.T) {
 
 func TestGatewayCapabilitiesRequireVirtualPreflight(t *testing.T) {
 	g := &Gateway{cfg: &Config{}}
-	if got := g.capabilities(); !slices.Equal(got, []string{proto.CapabilityTargetRealV1}) {
+	if got := g.capabilities(); !slices.Equal(got, []string{proto.CapabilityAccessGrantRealV1}) {
 		t.Fatalf("capabilities = %v", got)
 	}
 	g.cfg.SiteMesh.Enabled = true

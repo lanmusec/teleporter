@@ -49,7 +49,7 @@ func TestCompilePriorityAndDefault(t *testing.T) {
 	}
 }
 
-func TestCompileRealTargetDestination(t *testing.T) {
+func TestCompileRealAccessGrantDestination(t *testing.T) {
 	rule := &proto.OverlayAclRule{
 		DestPrefix: "192.168.1.10/32",
 		DeviceIds:  []uint64{7},
@@ -64,7 +64,7 @@ func TestCompileRealTargetDestination(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(res.Rules) != 0 {
-		t.Fatalf("real target compiled without an admitted destination: %+v", res.Rules)
+		t.Fatalf("real access grant compiled without an admitted destination: %+v", res.Rules)
 	}
 
 	allowed := append(virtualOnly, netip.MustParsePrefix("192.168.1.10/32"))
@@ -77,7 +77,7 @@ func TestCompileRealTargetDestination(t *testing.T) {
 	}
 	want := "ip saddr 10.240.0.1/32 ip daddr 192.168.1.10/32 ip protocol tcp tcp dport { 443 } counter accept"
 	if !strings.Contains(res.Rules[0].Line, want) {
-		t.Fatalf("real target rule = %q, want substring %q", res.Rules[0].Line, want)
+		t.Fatalf("real access grant rule = %q, want substring %q", res.Rules[0].Line, want)
 	}
 }
 

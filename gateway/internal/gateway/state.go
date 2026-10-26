@@ -17,7 +17,7 @@ type cachedState struct {
 	Region         string    `json:"region"`
 	RealPrefixes   []string  `json:"real_prefixes"`
 	Mappings       []string  `json:"mappings"`
-	Targets        []string  `json:"targets,omitempty"`
+	AccessGrants   []string  `json:"access_grants,omitempty"`
 	Relays         []string  `json:"relays"`
 	Capabilities   []string  `json:"capabilities,omitempty"`
 	SiteMesh       bool      `json:"site_mesh,omitempty"`
@@ -34,7 +34,7 @@ func saveStateCache(path string, st cachedState) error {
 		return fmt.Errorf("create state dir: %w", err)
 	}
 	if st.Version == 0 {
-		st.Version = 1
+		st.Version = 2
 	}
 	st.UpdatedAt = time.Now().UTC()
 	b, err := json.MarshalIndent(st, "", "  ")
@@ -61,8 +61,8 @@ func loadStateCache(path string) (cachedState, error) {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return cachedState{}, err
 	}
-	if st.Version != 1 {
-		return cachedState{}, fmt.Errorf("unsupported state cache version %d", st.Version)
+	if st.Version != 2 {
+		return cachedState{}, fmt.Errorf("unsupported state cache version %d (need 2)", st.Version)
 	}
 	return st, nil
 }

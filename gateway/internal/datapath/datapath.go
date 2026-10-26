@@ -52,14 +52,14 @@ type SitePrefix struct {
 }
 
 // Policy is one complete gateway datapath snapshot. Callers must pass only
-// targets owned by this gateway and remote site wire prefixes accepted by the
+// access grants owned by this gateway and remote site wire prefixes accepted by the
 // site parser. LocalPrefixes may be empty when site mesh is disabled or the
 // local site mode could not be resolved; remote Sites must then be empty.
 // Apply is idempotent.
 type Policy struct {
 	Mappings      []*proto.OverlayPrefixMapping
 	Clients       []*proto.OverlayClientBinding
-	Targets       []*proto.OverlayGatewayTarget
+	AccessGrants  []*proto.OverlayGatewayAccessGrant
 	LocalPrefixes []LocalPrefix
 	Sites         []SitePrefix
 	ACL           []*proto.OverlayAclRule
@@ -118,16 +118,16 @@ func ErrorStage(err error) string {
 	return string(StageValidation)
 }
 
-// TargetACLHit is an aggregated nftables ACL counter for rules whose
-// destination is one of this gateway's target /32s.
-type TargetACLHit struct {
+// AccessGrantACLHit is an aggregated nftables ACL counter for rules whose
+// destination is one of this gateway's access-grant /32s.
+type AccessGrantACLHit struct {
 	Mode    string
 	Action  string
 	Packets uint64
 }
 
-// TargetACLCounterReader is implemented by datapaths that can read nftables
-// counters. Gateways use it for target real/virtual ACL hit metrics.
-type TargetACLCounterReader interface {
-	TargetACLCounters(ctx context.Context) ([]TargetACLHit, error)
+// AccessGrantACLCounterReader is implemented by datapaths that can read nftables
+// counters. Gateways use it for access-grant real/virtual ACL hit metrics.
+type AccessGrantACLCounterReader interface {
+	AccessGrantACLCounters(ctx context.Context) ([]AccessGrantACLHit, error)
 }

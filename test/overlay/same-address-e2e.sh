@@ -382,7 +382,7 @@ key = sys.argv[2]
 if key.startswith("target:"):
     real = key.split(":", 1)[1]
     field = sys.argv[3] if len(sys.argv) > 3 else "access_address"
-    for target in d.get("targets") or []:
+    for target in d.get("access_grants") or []:
         if target.get("real_address") == real:
             print(target.get(field, ""))
             sys.exit(0)
@@ -402,7 +402,7 @@ import json, sys
 
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 gw, field = sys.argv[2], sys.argv[3]
-for target in d.get("targets") or []:
+for target in d.get("access_grants") or []:
     if target.get("gateway_peer") == gw:
         print(target.get(field, ""))
         sys.exit(0)
@@ -442,8 +442,8 @@ if len(sites) != 2:
 virtuals = []
 for site in sites:
     caps = set(site.get("capabilities") or [])
-    if "target-real-v1" not in caps:
-        errors.append(f"{site.get('peer_id')}: missing target-real-v1")
+    if "access-grant-real-v1" not in caps:
+        errors.append(f"{site.get('peer_id')}: missing access-grant-real-v1")
     mappings = site.get("mappings") or []
     if len(mappings) != 1:
         errors.append(f"{site.get('peer_id')}: mappings={len(mappings)} want 1")
@@ -471,7 +471,7 @@ import json, sys
 
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 peers = set(sys.argv[2:])
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 errors = []
 if len(targets) != 2:
     errors.append(f"targets={len(targets)} want 2")
@@ -517,7 +517,7 @@ import ipaddress, json, sys
 path, center_path = sys.argv[1], sys.argv[2]
 d = json.load(open(path, encoding="utf-8"))
 center = json.load(open(center_path, encoding="utf-8"))
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 routes = d.get("routes") or []
 gateways = d.get("gateways") or []
 errors = []
@@ -531,7 +531,7 @@ if not d.get("virtual_ip"):
     errors.append("empty virtual_ip")
 if not d.get("active_relay"):
     errors.append("empty active_relay")
-center_by_peer = {t.get("gateway_peer_id"): t for t in center.get("targets") or []}
+center_by_peer = {t.get("gateway_peer_id"): t for t in center.get("access_grants") or []}
 virtuals = set()
 for t in targets:
     if t.get("real_address") != "192.168.121.2":
@@ -667,7 +667,7 @@ tcenter:
     reserved: [10.240.255.0/24]
     renew_interval: 2s
     lease_ttl: 6s
-    target_real_access: true
+    access_grant_real_access: true
   store:
     dsn: ""
   admin_user: $ADMIN_USER
@@ -868,20 +868,20 @@ for i, peer in enumerate(peers, start=1):
         ],
         "enabled": True,
     })
-print(json.dumps({"targets": targets}, separators=(",", ":")))
+print(json.dumps({"access_grants": targets}, separators=(",", ":")))
 PY
 )
-  code=$(curl -sS -o "$TMP/targets.json" -w '%{http_code}' -b "$COOKIE" \
+  code=$(curl -sS -o "$TMP/access-grants.json" -w '%{http_code}' -b "$COOKIE" \
     -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-    -X PUT -d "$body" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets")
-  [ "$code" = "200" ] || fail "target PUT failed: $code $(cat "$TMP/targets.json")"
-  python3 "$TMP/check_center_b2.py" "$TMP/targets.json" "${GW_PEER[0]}" "${GW_PEER[1]}" ||
+    -X PUT -d "$body" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants")
+  [ "$code" = "200" ] || fail "access-grant PUT failed: $code $(cat "$TMP/access-grants.json")"
+  python3 "$TMP/check_center_b2.py" "$TMP/access-grants.json" "${GW_PEER[0]}" "${GW_PEER[1]}" ||
     fail "center target conflict view check failed"
   for idx in 0 1; do
-    if ! wait_until "gateway $((idx+1)) real target applied" 90 grep -q '"real_targets":1[,}]' "${GW_LOG[$idx]}"; then
-      fail "gateway $((idx+1)) did not apply its real target"
+    if ! wait_until "gateway $((idx+1)) real access grant applied" 90 grep -q '"real_access_grants":1[,}]' "${GW_LOG[$idx]}"; then
+      fail "gateway $((idx+1)) did not apply its real access grant"
     fi
-    pass "gateway $((idx+1)) datapath has 1 real target"
+    pass "gateway $((idx+1)) datapath has 1 real access grant"
   done
 }
 
@@ -914,12 +914,12 @@ start_client() {
 }
 
 client_targets_ok() {
-  python3 "$TMP/check_client_b2.py" "$READY" "$TMP/targets.json" >/dev/null 2>&1
+  python3 "$TMP/check_client_b2.py" "$READY" "$TMP/access-grants.json" >/dev/null 2>&1
 }
 
 wait_client_targets() {
   wait_until "client conflict target state" 150 client_targets_ok || fail "client target state did not converge"
-  python3 "$TMP/check_client_b2.py" "$READY" "$TMP/targets.json"
+  python3 "$TMP/check_client_b2.py" "$READY" "$TMP/access-grants.json"
 }
 
 verify_client_routes() {
@@ -968,7 +968,7 @@ PY2
   fi
   pass "DNS unchanged: resolver files byte-identical and no overlay nameserver/search entry"
 
-  [ "$(python3 "$TMP/ready_field.py" "$READY" targets)" = "2" ] || fail "client target count is not 2"
+  [ "$(python3 "$TMP/ready_field.py" "$READY" access_grants)" = "2" ] || fail "client access-grant count is not 2"
   [ "$(python3 "$TMP/ready_field.py" "$READY" gateways)" = "2" ] || fail "client gateway count is not 2"
   [ "$(python3 "$TMP/ready_field.py" "$READY" routes)" = "2" ] || fail "client route prefix count is not 2"
 }

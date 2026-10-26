@@ -24,12 +24,12 @@ func requireFieldNumber(t *testing.T, message proto.Message, name protoreflect.N
 func TestOverlayContractFieldNumbers(t *testing.T) {
 	requireFieldNumber(t, &OverlayGatewayRegisterRequest{}, "peer_id", 1)
 	requireFieldNumber(t, &OverlayGatewayRegisterRequest{}, "real_prefixes", 6)
-	requireFieldNumber(t, &OverlayGatewayRegisterRequest{}, "allowed_real_targets", 9)
+	requireFieldNumber(t, &OverlayGatewayRegisterRequest{}, "allowed_real_addresses", 9)
 	requireFieldNumber(t, &OverlayGatewayRegisterRequest{}, "capabilities", 10)
 
 	requireFieldNumber(t, &OverlayGatewaySyncResponse{}, "prefixes", 4)
 	requireFieldNumber(t, &OverlayGatewaySyncResponse{}, "sites", 6)
-	requireFieldNumber(t, &OverlayGatewaySyncResponse{}, "targets", 7)
+	requireFieldNumber(t, &OverlayGatewaySyncResponse{}, "access_grants", 7)
 
 	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "relay_addrs", 4)
 	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "forward_mode", 8)
@@ -39,11 +39,66 @@ func TestOverlayContractFieldNumbers(t *testing.T) {
 	requireFieldNumber(t, &OverlaySite{}, "prefixes", 4)
 	requireFieldNumber(t, &OverlaySite{}, "capabilities", 6)
 
-	requireFieldNumber(t, &OverlayTarget{}, "virtual_address", 4)
-	requireFieldNumber(t, &OverlayTarget{}, "real_address", 5)
-	requireFieldNumber(t, &OverlayTarget{}, "gateway_peer_id", 8)
-	requireFieldNumber(t, &OverlayTarget{}, "conflict", 10)
-	requireFieldNumber(t, &OverlayTarget{}, "unavailable_reason", 12)
+	requireFieldNumber(t, &OverlayJoinResponse{}, "access_grants", 9)
+	requireFieldNumber(t, &OverlaySyncResponse{}, "access_grants", 8)
+
+	requireFieldNumber(t, &OverlayAccessGrant{}, "virtual_address", 4)
+	requireFieldNumber(t, &OverlayAccessGrant{}, "real_address", 5)
+	requireFieldNumber(t, &OverlayAccessGrant{}, "gateway_peer_id", 8)
+	requireFieldNumber(t, &OverlayAccessGrant{}, "conflict", 10)
+	requireFieldNumber(t, &OverlayAccessGrant{}, "unavailable_reason", 12)
+
+	requireFieldNumber(t, &OverlayAccessGrantPermission{}, "protocol", 1)
+	requireFieldNumber(t, &OverlayAccessGrantPermission{}, "ports", 2)
+
+	// OverlayAuditEvent.target 是通用审计对象，不属于访问授权命名，保持原编号。
+	requireFieldNumber(t, &OverlayAuditEvent{}, "target", 5)
+}
+
+// TestOverlayLegacyNamesRemoved ensures the access-grant cutover leaves no
+// target-named proto messages or fields behind.
+func TestOverlayLegacyNamesRemoved(t *testing.T) {
+	file := (&OverlayAccessGrant{}).ProtoReflect().Descriptor().ParentFile()
+
+	for _, name := range []protoreflect.Name{
+		"OverlayAccessGrant",
+		"OverlayAccessGrantPermission",
+		"OverlayGatewayAccessGrant",
+	} {
+		if file.Messages().ByName(name) == nil {
+			t.Fatalf("message %q is missing", name)
+		}
+	}
+	for _, name := range []protoreflect.Name{
+		"OverlayTarget",
+		"OverlayTargetPermission",
+		"OverlayGatewayTarget",
+	} {
+		if file.Messages().ByName(name) != nil {
+			t.Fatalf("legacy message %q still exists", name)
+		}
+	}
+
+	messages := file.Messages()
+	for i := 0; i < messages.Len(); i++ {
+		message := messages.Get(i)
+		fields := message.Fields()
+		for j := 0; j < fields.Len(); j++ {
+			field := fields.Get(j)
+			switch field.Name() {
+			case "targets", "allowed_real_targets":
+				t.Fatalf("legacy field %s.%s still exists", message.Name(), field.Name())
+			case "target":
+				if message.Name() != "OverlayAuditEvent" || field.Number() != 5 {
+					t.Fatalf("unexpected target field %s.%s=%d", message.Name(), field.Name(), field.Number())
+				}
+			}
+		}
+	}
+
+	if got := CapabilityAccessGrantRealV1; got != "access-grant-real-v1" {
+		t.Fatalf("CapabilityAccessGrantRealV1 = %q", got)
+	}
 }
 
 func appendStringField(b []byte, field protowire.Number, value string) []byte {
@@ -75,7 +130,7 @@ func TestOldGatewayRegisterWireDecodes(t *testing.T) {
 	if string(request.GetPeerId()) != "old-gateway-peer" || request.GetNetworkUid() != 100 ||
 		request.GetRegion() != "legacy-site" || len(request.GetRelayAddrs()) != 1 ||
 		len(request.GetRealPrefixes()) != 1 || !request.GetOverlayEnabled() ||
-		request.GetForwardMode() != "nat" || len(request.GetAllowedRealTargets()) != 1 {
+		request.GetForwardMode() != "nat" || len(request.GetAllowedRealAddresses()) != 1 {
 		t.Fatalf("old fields lost: %+v", &request)
 	}
 	if len(request.GetCapabilities()) != 0 {
@@ -83,7 +138,7 @@ func TestOldGatewayRegisterWireDecodes(t *testing.T) {
 	}
 
 	// A new gateway adds field 10; the rest of the message stays wire-compatible.
-	request.Capabilities = []string{CapabilitySiteMeshV1, CapabilityTargetRealV1}
+	request.Capabilities = []string{CapabilitySiteMeshV1, CapabilityAccessGrantRealV1}
 	data, err := proto.Marshal(&request)
 	if err != nil {
 		t.Fatalf("marshal new request: %v", err)
@@ -112,13 +167,13 @@ func TestOldGatewayRegisterWireDecodes(t *testing.T) {
 	}
 	if len(capabilities) != 2 ||
 		capabilities[0] != CapabilitySiteMeshV1 ||
-		capabilities[1] != CapabilityTargetRealV1 {
+		capabilities[1] != CapabilityAccessGrantRealV1 {
 		t.Fatalf("capabilities on wire = %v", capabilities)
 	}
 }
 
-// TestNewSyncResponseRoundTrip covers the site and owner-scoped target fields
-// added for multi-site while retaining the old response fields.
+// TestNewSyncResponseRoundTrip covers the site and owner-scoped access grant
+// fields added for multi-site while retaining the old response fields.
 func TestNewSyncResponseRoundTrip(t *testing.T) {
 	response := &OverlayGatewaySyncResponse{
 		PolicyRevision: 7,
@@ -138,7 +193,7 @@ func TestNewSyncResponseRoundTrip(t *testing.T) {
 				ConflictGroup: "conflict-1",
 			}},
 		}},
-		Targets: []*OverlayGatewayTarget{{
+		AccessGrants: []*OverlayGatewayAccessGrant{{
 			Id: 9, RealAddress: "192.168.1.10", VirtualAddress: "10.241.1.10", Enabled: true,
 		}},
 	}
@@ -150,7 +205,7 @@ func TestNewSyncResponseRoundTrip(t *testing.T) {
 	if err := proto.Unmarshal(data, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	if decoded.GetPolicyRevision() != 7 || len(decoded.GetSites()) != 1 || len(decoded.GetTargets()) != 1 {
+	if decoded.GetPolicyRevision() != 7 || len(decoded.GetSites()) != 1 || len(decoded.GetAccessGrants()) != 1 {
 		t.Fatalf("decoded response = %+v", &decoded)
 	}
 	site := decoded.GetSites()[0]

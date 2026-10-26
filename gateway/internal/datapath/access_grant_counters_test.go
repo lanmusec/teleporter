@@ -11,8 +11,8 @@ import (
 	proto "github.com/lanmusec/teleporter/proto"
 )
 
-func TestClassifyTargetACLRules(t *testing.T) {
-	targets := []*proto.OverlayGatewayTarget{
+func TestClassifyAccessGrantACLRules(t *testing.T) {
+	accessGrants := []*proto.OverlayGatewayAccessGrant{
 		{Id: 1, RealAddress: "192.168.121.10", VirtualAddress: "10.241.0.10", Enabled: true},
 		{Id: 2, RealAddress: "192.168.121.11", VirtualAddress: "10.241.0.11", Enabled: false},
 	}
@@ -20,30 +20,30 @@ func TestClassifyTargetACLRules(t *testing.T) {
 		{Label: "acl-allow-1", Line: "real allow", Dest: netip.MustParsePrefix("192.168.121.10/32")},
 		{Label: "acl-deny-2", Line: "virtual deny", Deny: true, Dest: netip.MustParsePrefix("10.241.0.10/32")},
 		{Label: "acl-allow-3", Line: "not exact", Dest: netip.MustParsePrefix("192.168.121.10/31")},
-		{Label: "acl-allow-4", Line: "disabled target", Dest: netip.MustParsePrefix("192.168.121.11/32")},
+		{Label: "acl-allow-4", Line: "disabled access grant", Dest: netip.MustParsePrefix("192.168.121.11/32")},
 		{Label: "acl-allow-5", Line: "untracked prefix", Dest: netip.MustParsePrefix("10.240.0.0/24")},
 		{Label: "acl-allow-6", Line: "no destination"},
 	}
 
-	got := classifyTargetACLRules(rules, targets)
-	want := map[string]targetACLRule{
+	got := classifyAccessGrantACLRules(rules, accessGrants)
+	want := map[string]accessGrantACLRule{
 		"acl-allow-1": {mode: SiteModeReal, action: "allow"},
 		"acl-deny-2":  {mode: SiteModeVirtual, action: "deny"},
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("classifyTargetACLRules = %#v, want %#v", got, want)
+		t.Fatalf("classifyAccessGrantACLRules = %#v, want %#v", got, want)
 	}
-	if empty := classifyTargetACLRules(rules, nil); len(empty) != 0 {
-		t.Fatalf("classification without targets = %#v, want empty", empty)
+	if empty := classifyAccessGrantACLRules(rules, nil); len(empty) != 0 {
+		t.Fatalf("classification without access grants = %#v, want empty", empty)
 	}
 }
 
-func TestParseTargetACLCounters(t *testing.T) {
-	rules := map[string]targetACLRule{
+func TestParseAccessGrantACLCounters(t *testing.T) {
+	rules := map[string]accessGrantACLRule{
 		"acl-allow-1": {mode: SiteModeReal, action: "allow"},
 		"acl-deny-2":  {mode: SiteModeVirtual, action: "deny"},
 	}
-	// Two rules for the same target class aggregate; unrelated and commented
+	// Two rules for the same access grant class aggregate; unrelated and commented
 	// rules are ignored; entries without a counter count as zero.
 	out := []byte(`{"nftables":[
 		{"metainfo":{"version":"1.0.9"}},
@@ -55,11 +55,11 @@ func TestParseTargetACLCounters(t *testing.T) {
 		{"rule":{"expr":[{"counter":{"packets":77,"bytes":7700}}]}}
 	]}`)
 
-	got, err := parseTargetACLCounters(out, rules)
+	got, err := parseAccessGrantACLCounters(out, rules)
 	if err != nil {
-		t.Fatalf("parseTargetACLCounters: %v", err)
+		t.Fatalf("parseAccessGrantACLCounters: %v", err)
 	}
-	want := []TargetACLHit{
+	want := []AccessGrantACLHit{
 		{Mode: SiteModeReal, Action: "allow", Packets: 15},
 		{Mode: SiteModeVirtual, Action: "deny", Packets: 3},
 	}
@@ -67,7 +67,7 @@ func TestParseTargetACLCounters(t *testing.T) {
 		t.Fatalf("hits = %#v, want %#v", got, want)
 	}
 
-	if _, err := parseTargetACLCounters([]byte("not json"), rules); err == nil {
+	if _, err := parseAccessGrantACLCounters([]byte("not json"), rules); err == nil {
 		t.Fatal("malformed nft output accepted")
 	}
 }

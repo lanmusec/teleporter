@@ -11,30 +11,30 @@ import (
 	proto "github.com/lanmusec/teleporter/proto"
 )
 
-// targetACLRule is the metric classification of one compiled ACL rule.
-type targetACLRule struct {
+// accessGrantACLRule is the metric classification of one compiled ACL rule.
+type accessGrantACLRule struct {
 	mode   string
 	action string
 }
 
-// classifyTargetACLRules selects ACL rules whose exact /32 destination is an
-// enabled target address. The center emits both real and virtual target /32
+// classifyAccessGrantACLRules selects ACL rules whose exact /32 destination is an
+// enabled access grant address. The center emits both real and virtual access-grant /32
 // rules; other ACL rules remain untracked.
-func classifyTargetACLRules(rules []acl.Rule, targets []*proto.OverlayGatewayTarget) map[string]targetACLRule {
-	reals := make(map[netip.Addr]struct{}, len(targets))
-	virtuals := make(map[netip.Addr]struct{}, len(targets))
-	for _, target := range targets {
-		if target == nil || !target.GetEnabled() {
+func classifyAccessGrantACLRules(rules []acl.Rule, accessGrants []*proto.OverlayGatewayAccessGrant) map[string]accessGrantACLRule {
+	reals := make(map[netip.Addr]struct{}, len(accessGrants))
+	virtuals := make(map[netip.Addr]struct{}, len(accessGrants))
+	for _, accessGrant := range accessGrants {
+		if accessGrant == nil || !accessGrant.GetEnabled() {
 			continue
 		}
-		if addr, err := netip.ParseAddr(strings.TrimSpace(target.GetRealAddress())); err == nil && addr.Is4() {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(accessGrant.GetRealAddress())); err == nil && addr.Is4() {
 			reals[addr.Unmap()] = struct{}{}
 		}
-		if addr, err := netip.ParseAddr(strings.TrimSpace(target.GetVirtualAddress())); err == nil && addr.Is4() {
+		if addr, err := netip.ParseAddr(strings.TrimSpace(accessGrant.GetVirtualAddress())); err == nil && addr.Is4() {
 			virtuals[addr.Unmap()] = struct{}{}
 		}
 	}
-	classified := make(map[string]targetACLRule)
+	classified := make(map[string]accessGrantACLRule)
 	for _, rule := range rules {
 		if !rule.Dest.IsValid() || rule.Dest.Bits() != 32 {
 			continue
@@ -53,15 +53,15 @@ func classifyTargetACLRules(rules []acl.Rule, targets []*proto.OverlayGatewayTar
 		if rule.Deny {
 			action = "deny"
 		}
-		classified[rule.Label] = targetACLRule{mode: mode, action: action}
+		classified[rule.Label] = accessGrantACLRule{mode: mode, action: action}
 	}
 	return classified
 }
 
-// parseTargetACLCounters aggregates "nft -j list chain" counters for the
-// classified target ACL labels. The nft counter resets when the dynamic chain
+// parseAccessGrantACLCounters aggregates "nft -j list chain" counters for the
+// classified access-grant ACL labels. The nft counter resets when the dynamic chain
 // is rebuilt; callers handle decreases as resets.
-func parseTargetACLCounters(out []byte, rules map[string]targetACLRule) ([]TargetACLHit, error) {
+func parseAccessGrantACLCounters(out []byte, rules map[string]accessGrantACLRule) ([]AccessGrantACLHit, error) {
 	var doc struct {
 		Nftables []json.RawMessage `json:"nftables"`
 	}
@@ -103,9 +103,9 @@ func parseTargetACLCounters(out []byte, rules map[string]targetACLRule) ([]Targe
 		}
 		totals[hitKey{mode: class.mode, action: class.action}] += packets
 	}
-	hits := make([]TargetACLHit, 0, len(totals))
+	hits := make([]AccessGrantACLHit, 0, len(totals))
 	for key, packets := range totals {
-		hits = append(hits, TargetACLHit{Mode: key.mode, Action: key.action, Packets: packets})
+		hits = append(hits, AccessGrantACLHit{Mode: key.mode, Action: key.action, Packets: packets})
 	}
 	sort.Slice(hits, func(i, j int) bool {
 		if hits[i].Mode != hits[j].Mode {

@@ -428,7 +428,7 @@ key = sys.argv[2]
 if key.startswith("target:"):
     real = key.split(":", 1)[1]
     field = sys.argv[3] if len(sys.argv) > 3 else "access_address"
-    for target in d.get("targets") or []:
+    for target in d.get("access_grants") or []:
         if target.get("real_address") == real:
             print(target.get(field, ""))
             sys.exit(0)
@@ -451,7 +451,7 @@ expect = sys.argv[2:]
 if len(expect) % 3 != 0:
     raise SystemExit("expected gateway/real-active/real-virtual triples")
 d = json.load(open(path, encoding="utf-8"))
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 gateways = d.get("gateways") or []
 routes = d.get("routes") or []
 want = len(expect) // 3 * 2
@@ -493,7 +493,7 @@ for i in range(0, len(expect), 3):
 if errors:
     print("; ".join(errors))
     sys.exit(1)
-print(f"client targets ok: {len(targets)} targets, {len(routes)} prefixes, {len(gateways)} gateways")
+print(f"client access grants ok: {len(targets)} access grants, {len(routes)} prefixes, {len(gateways)} gateways")
 for t in sorted(targets, key=lambda x: (x.get("real_address", ""), x.get("id", 0))):
     print(f"  {t.get('name')}: real={t.get('real_address')} virtual={t.get('virtual_address')} "
           f"access={t.get('access_address')} mode={t.get('access_mode')} state={t.get('route_state')} "
@@ -512,7 +512,7 @@ if len(gws) != 3:
     errors.append(f"gateways={len(gws)} want 3")
 for gw in gws:
     caps = set(gw.get("capabilities") or [])
-    for cap in ("target-real-v1", "site-mesh-v1"):
+    for cap in ("access-grant-real-v1", "site-mesh-v1"):
         if cap not in caps:
             errors.append(f"{gw.get('peer_id')}: missing capability {cap}")
     mappings = gw.get("mappings") or []
@@ -539,13 +539,13 @@ for gw in gws:
           f"caps={','.join(gw.get('capabilities') or [])} relay={gw['relay_addrs'][0]}")
 PY
 
-  cat > "$TMP/check_center_targets.py" <<'PY'
+  cat > "$TMP/check_center_access_grants.py" <<'PY'
 #!/usr/bin/env python3
 import json, sys
 
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 peers = set(sys.argv[2:])
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 views = d.get("target_views") if isinstance(d, dict) else None
 errors = []
 if len(targets) != 6:
@@ -566,7 +566,7 @@ for t in targets:
 if errors:
     print("; ".join(errors))
     sys.exit(1)
-print(f"center targets ok: {len(targets)} targets, all recommended real/virtual-fallback-ready")
+print(f"center access grants ok: {len(targets)} access grants, all recommended real/virtual-fallback-ready")
 for t in targets:
     print(f"  {t.get('name')}: {t.get('real_prefix')} / {t.get('virtual_prefix')} "
           f"site={t.get('region')} mode={t.get('recommended_mode')} online={t.get('site_online')}")
@@ -721,7 +721,7 @@ tcenter:
     # Short gateway lease so the failure test observes lease expiry, site
     # removal and re-registration within the E2E runtime.
     gateway_lease_ttl: 6s
-    target_real_access: true
+    access_grant_real_access: true
   store:
     dsn: "$STORE_DSN"
   admin_user: $ADMIN_USER
@@ -1032,14 +1032,14 @@ PY
 # center_targets_unavailable verifies targets owned by the expired site stay
 # configured but lose their mapping and are marked unavailable.
 center_targets_unavailable() {
-  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets" \
-    -o "$TMP/targets-lease.json" 2>/dev/null || return 1
-  python3 - "$TMP/targets-lease.json" "$1" <<'PY'
+  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants" \
+    -o "$TMP/access-grants-lease.json" 2>/dev/null || return 1
+  python3 - "$TMP/access-grants-lease.json" "$1" <<'PY'
 import json, sys
 
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 peer = sys.argv[2]
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 expired = [t for t in targets if t.get("gateway_peer_id") == peer]
 if len(targets) != 6 or len(expired) != 2:
     sys.exit(1)
@@ -1057,14 +1057,14 @@ PY
 }
 
 center_targets_recovered() {
-  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets" \
-    -o "$TMP/targets-lease-recovered-owners.json" 2>/dev/null || return 1
-  python3 - "$TMP/targets-lease-recovered-owners.json" "$1" <<'PY'
+  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants" \
+    -o "$TMP/access-grants-lease-recovered-owners.json" 2>/dev/null || return 1
+  python3 - "$TMP/access-grants-lease-recovered-owners.json" "$1" <<'PY'
 import json, sys
 
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 peer = sys.argv[2]
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 if len(targets) != 6:
     sys.exit(1)
 owned = [t for t in targets if t.get("gateway_peer_id") == peer]
@@ -1090,15 +1090,15 @@ center_gateway_expired_after() { [ "$(center_gateway_expiry_log_count)" -gt "$1"
 # client_matches_center_targets verifies the client followed the center's
 # current virtual mapping after re-registration (which may change the prefix).
 client_matches_center_targets() {
-  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets" \
-    -o "$TMP/targets-lease-recovered.json" 2>/dev/null || return 1
-  python3 - "$READY" "$TMP/targets-lease-recovered.json" <<'PY'
+  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants" \
+    -o "$TMP/access-grants-lease-recovered.json" 2>/dev/null || return 1
+  python3 - "$READY" "$TMP/access-grants-lease-recovered.json" <<'PY'
 import json, sys
 
 client = json.load(open(sys.argv[1], encoding="utf-8"))
 center = json.load(open(sys.argv[2], encoding="utf-8"))
-views = {t.get("name"): t for t in center.get("targets") or []}
-targets = client.get("targets") or []
+views = {t.get("name"): t for t in center.get("access_grants") or []}
+targets = client.get("access_grants") or []
 if len(targets) != 6:
     sys.exit(1)
 for t in targets:
@@ -1123,19 +1123,19 @@ d = json.load(open(sys.argv[1], encoding="utf-8"))
 peer = sys.argv[2]
 if len(d.get("gateways") or []) != 2 or len(d.get("routes") or []) != 2:
     sys.exit(1)
-if len(d.get("targets") or []) != 4:
+if len(d.get("access_grants") or []) != 4:
     sys.exit(1)
 if any(g.get("peer_id") == peer for g in d.get("gateways") or []):
     sys.exit(1)
-if any(t.get("gateway_peer") == peer for t in d.get("targets") or []):
+if any(t.get("gateway_peer") == peer for t in d.get("access_grants") or []):
     sys.exit(1)
 PY
 }
 
 center_targets_restored() {
-  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets" \
-    -o "$TMP/center-restart-targets.json" 2>/dev/null || return 1
-  python3 "$TMP/check_center_targets.py" "$TMP/center-restart-targets.json" \
+  curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants" \
+    -o "$TMP/center-restart-access-grants.json" 2>/dev/null || return 1
+  python3 "$TMP/check_center_access_grants.py" "$TMP/center-restart-access-grants.json" \
     "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" >/dev/null 2>&1
 }
 
@@ -1158,7 +1158,7 @@ stop_center() {
 
 install_targets() {
   log "creating six Phase B targets (real .2 and virtual-fallback .4 per site)"
-  TARGETS_BODY=$(python3 - "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" <<'PY'
+  ACCESS_GRANTS_BODY=$(python3 - "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" <<'PY'
 import json, sys
 admin = int(sys.argv[1])
 peers = sys.argv[2:5]
@@ -1178,24 +1178,24 @@ for i, (peer, base) in enumerate(zip(peers, nets), start=1):
             ],
             "enabled": True,
         })
-print(json.dumps({"targets": targets}, separators=(",", ":")))
+print(json.dumps({"access_grants": targets}, separators=(",", ":")))
 PY
 )
   local code
-  code=$(curl -sS -o "$TMP/targets.json" -w '%{http_code}' -b "$COOKIE" \
+  code=$(curl -sS -o "$TMP/access-grants.json" -w '%{http_code}' -b "$COOKIE" \
     -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-    -X PUT -d "$TARGETS_BODY" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets")
-  [ "$code" = "200" ] || fail "target PUT failed: $code $(cat "$TMP/targets.json")"
-  python3 "$TMP/check_center_targets.py" "$TMP/targets.json" "${GW_PEER[@]}" || fail "center target view check failed"
-  pass "center target views: six real recommendations, no conflicts, all sites online"
+    -X PUT -d "$ACCESS_GRANTS_BODY" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants")
+  [ "$code" = "200" ] || fail "access-grant PUT failed: $code $(cat "$TMP/access-grants.json")"
+  python3 "$TMP/check_center_access_grants.py" "$TMP/access-grants.json" "${GW_PEER[@]}" || fail "center access-grant view check failed"
+  pass "center access-grant views: six real recommendations, no conflicts, all sites online"
 
   local idx n
   for idx in 0 1 2; do
     n=$((idx + 1))
-    if ! wait_until "gateway$n target ACL" 90 grep -q '"real_targets":2[,}]' "${GW_LOG[$idx]}"; then
-      fail "gateway$n did not apply two real targets"
+    if ! wait_until "gateway$n access-grant ACL" 90 grep -q '"real_access_grants":2[,}]' "${GW_LOG[$idx]}"; then
+      fail "gateway$n did not apply two real access grants"
     fi
-    pass "gateway$n datapath has 2 real targets and remote site ACLs"
+    pass "gateway$n datapath has 2 real access grants and remote site ACLs"
   done
 }
 
@@ -1236,7 +1236,7 @@ verify_gateway_nft() {
     if printf '%s\n' "$out" | grep -qF "${LAN_NETS[$idx]} "; then
       fail "gateway$n routes its own local prefix into the TUN"
     fi
-    pass "gateway$n nft local/remote sets, target admission and 2 remote TUN routes verified"
+    pass "gateway$n nft local/remote sets, access-grant admission and 2 remote TUN routes verified"
   done
 }
 
@@ -1287,7 +1287,7 @@ client_stream_count() { grep -c 'overlay data stream ready' "$CLIENT_LOG" 2>/dev
 client_streams_grew() { [ "$(client_stream_count)" -gt "$1" ]; }
 
 wait_client_targets() {
-  wait_until "client target access state" 150 client_targets_ok || fail "client target list/route state did not converge"
+  wait_until "client access-grant state" 150 client_targets_ok || fail "client access-grant list/route state did not converge"
   python3 "$TMP/check_targets.py" "$READY" \
     "${GW_PEER[0]}" "${LAN_BASES[0]}.2" "${LAN_BASES[0]}.4" \
     "${GW_PEER[1]}" "${LAN_BASES[1]}.2" "${LAN_BASES[1]}.4" \
@@ -1302,7 +1302,7 @@ client_targets_ok() {
 }
 
 verify_client_routes() {
-  log "checking client routes, target list and controller join view"
+  log "checking client routes, access-grant list and controller join view"
   local routes vip out idx prefix real fallback vprefixes
   vip=$(python3 "$TMP/ready_field.py" "$READY" virtual_ip)
   [ -n "$vip" ] || fail "client VIP missing"
@@ -1330,7 +1330,7 @@ PY
     fi
   done
   out=$(ip netns exec "$CLI_NS" ip -4 route get "${LAN_BASES[0]}.2")
-  printf '%s\n' "$out" | grep -q "src $vip" || fail "real target route does not use VIP source"
+  printf '%s\n' "$out" | grep -q "src $vip" || fail "real access-grant route does not use VIP source"
   out=$(ip netns exec "$CLI_NS" ip -4 route get \
     "$(python3 "$TMP/ready_field.py" "$READY" "target:${LAN_BASES[0]}.4" virtual_address)")
   printf '%s\n' "$out" | grep -q "src $vip" || fail "virtual target route does not use VIP source"
@@ -1343,13 +1343,13 @@ PY
   fi
   pass "DNS unchanged: resolver files byte-identical and no overlay nameserver/search entry"
   printf '%s\n' "$routes" | grep -E '192\.168\.|10\.24[01]\.' || true
-  [ "$(python3 "$TMP/ready_field.py" "$READY" targets)" = "6" ] || fail "client target count is not 6"
+  [ "$(python3 "$TMP/ready_field.py" "$READY" access_grants)" = "6" ] || fail "client access-grant count is not 6"
   [ "$(python3 "$TMP/ready_field.py" "$READY" gateways)" = "3" ] || fail "client gateway count is not 3"
   [ "$(python3 "$TMP/ready_field.py" "$READY" routes)" = "3" ] || fail "client route prefix count is not 3"
   if python3 - "$READY" <<'PY'
 import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
-for t in d.get("targets") or []:
+for t in d.get("access_grants") or []:
     if t.get("real_address", "").endswith(".3"):
         raise SystemExit(0)
 raise SystemExit(1)
@@ -1372,9 +1372,9 @@ print(f"center joined view: online_clients=1 vip={client['virtual_ip']} peer={cl
 PY
 }
 
-# helper_target_routes_ok verifies the helper reinstalled the target plan after
+# helper_access_grant_routes_ok verifies the helper reinstalled the access-grant plan after
 # a capture rebuild: real .2 /32 routes present, fallback .4 stays virtual.
-helper_target_routes_ok() {
+helper_access_grant_routes_ok() {
   local routes idx
   routes=$(ip netns exec "$CLI_NS" ip -4 route show) || return 1
   for idx in 0 1 2; do
@@ -1404,7 +1404,7 @@ test_relay_baseline() {
 test_helper_crash() {
   local idx vip fallback
   vip=$(python3 "$TMP/ready_field.py" "$READY" virtual_ip)
-  log "SIGKILLing net-helper and verifying capture plus target plan recovery"
+  log "SIGKILLing net-helper and verifying capture plus access-grant plan recovery"
   # A route owned by another process must survive journal recovery.
   ip -n "$CLI_NS" route add 203.0.113.0/24 dev lo || fail "add unrelated client route"
   kill -9 "$HELPER_PID" 2>/dev/null
@@ -1416,7 +1416,7 @@ test_helper_crash() {
     fail "engine did not rebuild its capture after helper crash"
   wait_until "helper journal recovery after crash" 60 grep -q 'recovering stale net-helper capture' "$HELPER_LOG" ||
     fail "restarted helper did not recover its stale capture journal"
-  if ! wait_until "client target routes after helper crash" 180 helper_target_routes_ok; then
+  if ! wait_until "client access-grant routes after helper crash" 180 helper_access_grant_routes_ok; then
     echo "-- client routes after helper crash --" >&2
     ip netns exec "$CLI_NS" ip -4 route show >&2 2>&1 || true
     echo "-- client tporter0 routes after helper crash --" >&2
@@ -1433,15 +1433,15 @@ test_helper_crash() {
   if ! ip -n "$CLI_NS" route show | grep -q '^203\.0\.113\.0/24 dev lo'; then
     fail "helper journal recovery removed an unrelated route"
   fi
-  wait_until "client target list after helper crash" 180 client_targets_ok ||
-    fail "client target list did not recover after helper crash"
+  wait_until "client access-grant list after helper crash" 180 client_targets_ok ||
+    fail "client access-grant list did not recover after helper crash"
   wait_ping "client real site1 after helper crash" "$CLI_NS" "$vip" "${LAN_BASES[0]}.2"
   wait_ping "client real site2 after helper crash" "$CLI_NS" "$vip" "${LAN_BASES[1]}.2"
   for idx in 0 1 2; do
     fallback=$(python3 "$TMP/ready_field.py" "$READY" "target:${LAN_BASES[$idx]}.4" virtual_address)
     wait_ping "client virtual site$((idx + 1)) after helper crash" "$CLI_NS" "$vip" "$fallback"
   done
-  pass "helper restarted, rebuilt capture/target routes, preserved unrelated routes and carried real+virtual traffic"
+  pass "helper restarted, rebuilt capture/access-grant routes, preserved unrelated routes and carried real+virtual traffic"
 }
 
 ping_ok() { ip netns exec "$1" ping -c 1 -W 2 -I "$2" "$3" >/dev/null 2>&1; }
@@ -1589,7 +1589,7 @@ test_gateway_failure() {
   # not mark it disconnected; the center lease is the liveness backstop. Data
   # must still fail closed immediately and stay down until lease expiry.
   if ping_ok tpe2e-lan1 "${LAN_BASES[0]}.2" "$real"; then fail "LAN1->LAN2 still passed with gateway2 suspended"; fi
-  if ping_ok "$CLI_NS" "$vip" "$real"; then fail "client real target site2 still passed with gateway2 suspended"; fi
+  if ping_ok "$CLI_NS" "$vip" "$real"; then fail "client real access grant site2 still passed with gateway2 suspended"; fi
   wait_ping "unaffected site3 still reachable from LAN1" tpe2e-lan1 "${LAN_BASES[0]}.2" "${LAN_BASES[2]}.2"
   wait_ping "unaffected site1 still reachable from the client" "$CLI_NS" "$vip" "${LAN_BASES[0]}.2"
   pass "site2 traffic fail-closed while site1/site3 stayed available"
@@ -1597,14 +1597,14 @@ test_gateway_failure() {
   log "waiting for the center gateway lease to expire site2"
   wait_until "center removed expired gateway2" 90 center_overlay_expired "${GW_PEER[1]}" ||
     fail "center did not expire gateway2"
-  wait_until "center marked site2 targets unavailable" 60 center_targets_unavailable "${GW_PEER[1]}" ||
+  wait_until "center marked site2 access grants unavailable" 60 center_targets_unavailable "${GW_PEER[1]}" ||
     fail "site2 targets did not become unavailable"
   wait_until "center logged gateway lease expiry" 20 center_gateway_expired_after "$expiry_logs" ||
     fail "center did not log the gateway lease expiry"
   revision_after=$(center_overlay_revision)
   [ -n "$revision_after" ] && [ "$revision_after" -gt "$revision_before" ] ||
     fail "revision did not increase on lease expiry ($revision_before -> $revision_after)"
-  pass "center expired site2, released its mapping and kept 2 targets unavailable (revision $revision_before -> $revision_after)"
+  pass "center expired site2, released its mapping and kept 2 access grants unavailable (revision $revision_before -> $revision_after)"
 
   wait_until "gateway1 withdrew site2 route/nft" 90 gateway_site_removed 0 "$prefix" ||
     fail "gateway1 retained site2 route or nft state"
@@ -1613,21 +1613,21 @@ test_gateway_failure() {
   pass "gateway1/3 removed the expired site route and nft entries"
 
   wait_until "client dropped expired site2" 90 client_site_removed "${GW_PEER[1]}" ||
-    fail "client retained expired site2 gateway, targets or routes"
+    fail "client retained expired site2 gateway, access grants or routes"
   if ping_ok tpe2e-lan1 "${LAN_BASES[0]}.2" "$real"; then fail "LAN1->LAN2 passed after lease expiry"; fi
   if ping_ok "$CLI_NS" "$vip" "$real"; then fail "client real site2 passed after lease expiry"; fi
-  pass "client target list/routes updated and expired site traffic stayed fail-closed"
+  pass "client access-grant list/routes updated and expired site traffic stayed fail-closed"
 
   log "resuming gateway2 and verifying automatic re-registration after expiry"
   kill -CONT "${GW_PIDS[$idx]}" || fail "resume gateway2"
   wait_until "center sees re-registered gateway2" 120 center_overlay_ready || fail "center did not accept gateway2 re-registration"
-  wait_until "center targets recovered after re-registration" 60 center_targets_recovered "${GW_PEER[1]}" ||
-    fail "center target views did not recover after re-registration"
+  wait_until "center access grants recovered after re-registration" 60 center_targets_recovered "${GW_PEER[1]}" ||
+    fail "center access-grant views did not recover after re-registration"
   wait_until "gateway1 site2 reconnected" 180 gateway_sites_ok 0 || fail "gateway1 did not recover site2"
   wait_until "gateway3 site2 reconnected" 180 gateway_sites_ok 2 || fail "gateway3 did not recover site2"
   wait_until "gateway2 site mesh recovered" 180 gateway_sites_ok 1 || fail "gateway2 did not recover its site mesh"
-  wait_until "client target list after re-registration" 180 client_targets_ok ||
-    fail "client target list did not recover after re-registration"
+  wait_until "client access-grant list after re-registration" 180 client_targets_ok ||
+    fail "client access-grant list did not recover after re-registration"
   wait_until "client followed center mapping after re-registration" 90 client_matches_center_targets ||
     fail "client target mapping does not match the center after re-registration"
   virtual_after=$(python3 "$TMP/ready_field.py" "$READY" "target:${real}" virtual_address)
@@ -1658,7 +1658,7 @@ test_gateway_failure() {
   wait_ping "LAN1 -> LAN2 after gateway2 restart" tpe2e-lan1 "${LAN_BASES[0]}.2" "${LAN_BASES[1]}.2"
   retry_cmd "client real site2 after gateway2 restart" 90 lan_tcp "$CLI_NS" "$vip" "$real" 8080 32768 ||
     fail "client site2 TCP did not recover after gateway2 restart"
-  pass "gateway2 restarted with rebuilt site routes and working target traffic"
+  pass "gateway2 restarted with rebuilt site routes and working access-grant traffic"
 }
 
 test_relay_restart() {
@@ -1739,8 +1739,8 @@ test_center_restart() {
 
   login_admin
   wait_until "restored overlay with 3 sites" 60 center_overlay_ready || fail "center overlay did not recover 3 sites"
-  wait_until "restored target views" 60 center_targets_restored || fail "center targets did not recover"
-  pass "center overlay and six target views restored from Postgres"
+  wait_until "restored access-grant views" 60 center_targets_restored || fail "center access grants did not recover"
+  pass "center overlay and six access-grant views restored from Postgres"
 
   for idx in 0 1 2; do
     wait_until "gateway $((idx+1)) site mesh after center restart" 240 gateway_sites_ok "$idx" ||
@@ -1748,7 +1748,7 @@ test_center_restart() {
   done
   pass "all gateways re-synced and site mesh is healthy after center restart"
 
-  wait_until "client target re-sync after center restart" 180 client_targets_ok ||
+  wait_until "client access-grant re-sync after center restart" 180 client_targets_ok ||
     fail "client target state did not re-sync after center restart"
   vip=$(python3 "$TMP/ready_field.py" "$READY" virtual_ip)
   [ -n "$vip" ] || fail "client VIP missing after center restart"
@@ -1778,12 +1778,12 @@ test_site_mesh_disable() {
   start_gateway "$idx" false
   wait_until "gateway3 site mesh disabled" 60 gateway_site_mesh_disabled "$idx" ||
     fail "gateway3 retained site routes or NAT after site_mesh was disabled"
-  pass "gateway3 withdrew all remote site routes and prefix NAT; local target path remains"
+  pass "gateway3 withdrew all remote site routes and prefix NAT; local access-grant path remains"
 
   wait_until "gateway1 withdrew site3 wire route" 120 gateway_site_removed 0 "$prefix" ||
     fail "gateway1 retained the site3 wire route/NAT after gateway3 disabled site mesh"
-  wait_ping "client target site3 after site mesh disable" "$CLI_NS" "$vip" "$real"
-  retry_cmd "client target site3 TCP after site mesh disable" 90 lan_tcp "$CLI_NS" "$vip" "$real" 8080 32768 ||
+  wait_ping "client access grant site3 after site mesh disable" "$CLI_NS" "$vip" "$real"
+  retry_cmd "client access grant site3 TCP after site mesh disable" 90 lan_tcp "$CLI_NS" "$vip" "$real" 8080 32768 ||
     fail "client target path to gateway3 broke after site mesh was disabled"
   pass "tporter target access kept working while site mesh was disabled"
 }
@@ -1815,7 +1815,7 @@ test_client_cleanup() {
     fail "client shutdown left a TUN, route, conduit, or journal behind"
   after=$(grep -c 'net-helper capture stopped' "$HELPER_LOG" 2>/dev/null || true)
   [ "$after" -gt "$before" ] || fail "net-helper did not log the capture stop"
-  pass "tporter shutdown removed the TUN, target routes, conduit, and journal; helper stayed running inactive"
+  pass "tporter shutdown removed the TUN, access-grant routes, conduit, and journal; helper stayed running inactive"
   note "client VIP $vip and target state remained only in center policy; no host resolver or default route was installed"
 }
 

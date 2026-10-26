@@ -10,24 +10,24 @@ import (
 )
 
 const (
-	maxRoutes       = 256
-	maxTargetRoutes = 1024
-	defaultMTU      = 1350
+	maxRoutes            = 256
+	maxAccessGrantRoutes = 1024
+	defaultMTU           = 1350
 )
 
 type captureConfig struct {
-	VIP     netip.Addr
-	Routes  []netip.Prefix
-	TunName string
-	MTU     int
-	Targets []targetPlan
+	VIP          netip.Addr
+	Routes       []netip.Prefix
+	TunName      string
+	MTU          int
+	AccessGrants []accessGrantPlan
 }
 
 func parseCaptureConfig(virtualIP string, routes []string, tunName string, mtu int) (*captureConfig, error) {
-	return parseCaptureConfigTargets(virtualIP, routes, tunName, mtu, nil)
+	return parseCaptureConfigAccessGrants(virtualIP, routes, tunName, mtu, nil)
 }
 
-func parseCaptureConfigTargets(virtualIP string, routes []string, tunName string, mtu int, targets []helperapi.TargetRoutePlan) (*captureConfig, error) {
+func parseCaptureConfigAccessGrants(virtualIP string, routes []string, tunName string, mtu int, grants []helperapi.AccessGrantRoutePlan) (*captureConfig, error) {
 	vip, err := netip.ParseAddr(strings.TrimSpace(virtualIP))
 	if err != nil || !vip.Is4() {
 		return nil, fmt.Errorf("virtual_ip %q is not IPv4", virtualIP)
@@ -69,11 +69,11 @@ func parseCaptureConfigTargets(virtualIP string, routes []string, tunName string
 	if mtu < 576 || mtu > 9000 {
 		return nil, fmt.Errorf("mtu %d outside [576,9000]", mtu)
 	}
-	plans, err := parseTargetPlans(out, vip, targets)
+	plans, err := parseAccessGrantPlans(out, vip, grants)
 	if err != nil {
 		return nil, err
 	}
-	return &captureConfig{VIP: vip, Routes: out, TunName: tunName, MTU: mtu, Targets: plans}, nil
+	return &captureConfig{VIP: vip, Routes: out, TunName: tunName, MTU: mtu, AccessGrants: plans}, nil
 }
 
 func (c *captureConfig) routeStrings() []string {

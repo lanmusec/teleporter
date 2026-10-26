@@ -53,35 +53,35 @@ func TestParseCaptureConfigRejects(t *testing.T) {
 	}
 }
 
-func TestParseCaptureConfigTargets(t *testing.T) {
-	cfg, err := parseCaptureConfigTargets("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
-		[]helperapi.TargetRoutePlan{{
-			TargetID: 3, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
+func TestParseCaptureConfigAccessGrants(t *testing.T) {
+	cfg, err := parseCaptureConfigAccessGrants("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
+		[]helperapi.AccessGrantRoutePlan{{
+			AccessGrantID: 3, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
 		}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Targets) != 1 || cfg.Targets[0].id != 3 || !cfg.Targets[0].hasReal {
-		t.Fatalf("targets = %+v", cfg.Targets)
+	if len(cfg.AccessGrants) != 1 || cfg.AccessGrants[0].id != 3 || !cfg.AccessGrants[0].hasReal {
+		t.Fatalf("access grants = %+v", cfg.AccessGrants)
 	}
-	if _, err := parseCaptureConfigTargets("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
-		[]helperapi.TargetRoutePlan{{
-			TargetID: 3, NetworkUID: 7, VirtualAddress: "10.242.1.90",
+	if _, err := parseCaptureConfigAccessGrants("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0,
+		[]helperapi.AccessGrantRoutePlan{{
+			AccessGrantID: 3, NetworkUID: 7, VirtualAddress: "10.242.1.90",
 		}}); err == nil {
-		t.Fatal("out-of-route target accepted")
+		t.Fatal("out-of-route access grant accepted")
 	}
 }
 
-func TestAllowedAddrIncludesSelectedTargets(t *testing.T) {
+func TestAllowedAddrIncludesSelectedAccessGrants(t *testing.T) {
 	cfg, err := parseCaptureConfig("10.240.0.7", []string{"10.241.1.0/24"}, "tporter0", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a := &activeCapture{cfg: cfg}
-	a.setTargetAccess([]helperapi.TargetRouteResult{
-		{TargetID: 1, NetworkUID: 7, AccessAddress: "192.168.1.10",
+	a.setAccessGrantAccess([]helperapi.AccessGrantRouteResult{
+		{AccessGrantID: 1, NetworkUID: 7, AccessAddress: "192.168.1.10",
 			AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
-		{TargetID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91",
+		{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91",
 			AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateFallback},
 	})
 	for _, raw := range []string{"192.168.1.10", "10.241.1.91", "10.241.1.99"} {
@@ -90,7 +90,7 @@ func TestAllowedAddrIncludesSelectedTargets(t *testing.T) {
 		}
 	}
 	if a.allowedAddr(mustAddr(t, "192.168.2.10")) {
-		t.Fatal("unselected real target address admitted")
+		t.Fatal("unselected real access-grant address admitted")
 	}
 }
 
@@ -99,7 +99,7 @@ func TestJournalRoundTrip(t *testing.T) {
 	store := newJournalStore(dir)
 	j := &journal{
 		State: "applying", Interface: "tporter0", VirtualIP: "10.240.0.7",
-		Routes: []string{"10.241.0.0/24"}, TargetRoutes: []string{"192.168.1.10/32", "192.168.2.10/32"},
+		Routes: []string{"10.241.0.0/24"}, AccessGrantRoutes: []string{"192.168.1.10/32", "192.168.2.10/32"},
 	}
 	if err := store.save(j); err != nil {
 		t.Fatal(err)
@@ -109,7 +109,7 @@ func TestJournalRoundTrip(t *testing.T) {
 		t.Fatalf("load = %+v, %v", got, err)
 	}
 	if got.State != "applying" || got.VirtualIP != "10.240.0.7" ||
-		len(got.TargetRoutes) != 2 || got.TargetRoutes[0] != "192.168.1.10/32" {
+		len(got.AccessGrantRoutes) != 2 || got.AccessGrantRoutes[0] != "192.168.1.10/32" {
 		t.Fatalf("journal = %+v", got)
 	}
 	if err := store.clear(); err != nil {
@@ -121,20 +121,57 @@ func TestJournalRoundTrip(t *testing.T) {
 	}
 }
 
-func TestJournalLoadsLegacyVersion(t *testing.T) {
+func TestJournalLoadsLegacyVersionForCleanup(t *testing.T) {
 	dir := t.TempDir()
 	store := newJournalStore(dir)
-	legacy := `{"version":1,"state":"active","interface":"tporter0","virtual_ip":"10.240.0.7","routes":["10.241.0.0/24"]}`
+	legacy := `{"version":2,"state":"active","interface":"tporter0","virtual_ip":"10.240.0.7",
+		"routes":["10.241.0.0/24"],"target_routes":["192.168.1.10/32"]}`
 	if err := os.WriteFile(store.path, []byte(legacy), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	got, err := store.load()
-	if err != nil || got == nil || len(got.TargetRoutes) != 0 {
+	if err != nil || got == nil || len(got.AccessGrantRoutes) != 1 ||
+		got.AccessGrantRoutes[0] != "192.168.1.10/32" || len(got.LegacyTargetRoutes) != 0 {
 		t.Fatalf("legacy journal = %+v, %v", got, err)
+	}
+	if err := store.save(got); err != nil {
+		t.Fatalf("rewrite legacy journal: %v", err)
+	}
+	raw, err := os.ReadFile(store.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"version": 3`) ||
+		!strings.Contains(string(raw), `"access_grant_routes"`) ||
+		strings.Contains(string(raw), `"target_routes"`) {
+		t.Fatalf("rewritten journal = %s", raw)
 	}
 }
 
-func TestJournalRejectsInvalidTargetRoutes(t *testing.T) {
+func TestJournalRejectsUnknownVersion(t *testing.T) {
+	store := newJournalStore(t.TempDir())
+	raw := `{"version":9,"state":"active","interface":"tporter0","virtual_ip":"10.240.0.7","routes":["10.241.0.0/24"]}`
+	if err := os.WriteFile(store.path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.load(); err == nil || !strings.Contains(err.Error(), "unsupported journal version") {
+		t.Fatalf("unknown journal version error = %v", err)
+	}
+}
+
+func TestJournalV3RejectsLegacyKeys(t *testing.T) {
+	store := newJournalStore(t.TempDir())
+	raw := `{"version":3,"state":"active","interface":"tporter0","virtual_ip":"10.240.0.7",
+		"routes":["10.241.0.0/24"],"target_routes":["192.168.1.10/32"]}`
+	if err := os.WriteFile(store.path, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.load(); err == nil || !strings.Contains(err.Error(), "legacy target_routes") {
+		t.Fatalf("v3 legacy journal error = %v", err)
+	}
+}
+
+func TestJournalRejectsInvalidAccessGrantRoutes(t *testing.T) {
 	store := newJournalStore(t.TempDir())
 	base := journal{
 		State: "active", Interface: "tporter0", VirtualIP: "10.240.0.7",
@@ -142,15 +179,15 @@ func TestJournalRejectsInvalidTargetRoutes(t *testing.T) {
 	}
 	for _, raw := range []string{"192.168.1.0/24", "192.168.1.10", "fd00::1/128", "bad"} {
 		item := base
-		item.TargetRoutes = []string{raw}
+		item.AccessGrantRoutes = []string{raw}
 		if err := store.save(&item); err == nil {
-			t.Fatalf("target route %q accepted", raw)
+			t.Fatalf("access-grant route %q accepted", raw)
 		}
 	}
 	item := base
-	item.TargetRoutes = []string{"192.168.1.10/32", "192.168.1.10/32"}
+	item.AccessGrantRoutes = []string{"192.168.1.10/32", "192.168.1.10/32"}
 	if err := store.save(&item); err == nil {
-		t.Fatal("duplicate target route accepted")
+		t.Fatal("duplicate access-grant route accepted")
 	}
 }
 

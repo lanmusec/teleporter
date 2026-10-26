@@ -11,19 +11,19 @@ import (
 type gatewayMetrics struct {
 	registry *prometheus.Registry
 
-	ready       prometheus.Gauge
-	syncTotal   prometheus.Counter
-	syncErrors  prometheus.Counter
-	sessions    prometheus.Gauge
-	revision    prometheus.Gauge
-	relays      prometheus.Gauge
-	aclRules    prometheus.Gauge
-	realTargets prometheus.Gauge
-	packetsIn   prometheus.Counter
-	packetsOut  prometheus.Counter
-	bytesIn     prometheus.Counter
-	bytesOut    prometheus.Counter
-	drops       *prometheus.CounterVec
+	ready            prometheus.Gauge
+	syncTotal        prometheus.Counter
+	syncErrors       prometheus.Counter
+	sessions         prometheus.Gauge
+	revision         prometheus.Gauge
+	relays           prometheus.Gauge
+	aclRules         prometheus.Gauge
+	realAccessGrants prometheus.Gauge
+	packetsIn        prometheus.Counter
+	packetsOut       prometheus.Counter
+	bytesIn          prometheus.Counter
+	bytesOut         prometheus.Counter
+	drops            *prometheus.CounterVec
 
 	sites             prometheus.Gauge
 	siteRoutes        prometheus.Gauge
@@ -39,18 +39,18 @@ type gatewayMetrics struct {
 	siteBytesOut      prometheus.Counter
 	siteDrops         *prometheus.CounterVec
 
-	sitePrefixes          *prometheus.GaugeVec
-	siteVirtualPacketsIn  prometheus.Counter
-	siteVirtualPacketsOut prometheus.Counter
-	datapathApplyErrors   *prometheus.CounterVec
-	targetACLHits         *prometheus.CounterVec
-	targetACLReadErrors   prometheus.Counter
-	syncApplyDuration     prometheus.Histogram
+	sitePrefixes             *prometheus.GaugeVec
+	siteVirtualPacketsIn     prometheus.Counter
+	siteVirtualPacketsOut    prometheus.Counter
+	datapathApplyErrors      *prometheus.CounterVec
+	accessGrantACLHits       *prometheus.CounterVec
+	accessGrantACLReadErrors prometheus.Counter
+	syncApplyDuration        prometheus.Histogram
 
-	// target ACL counters are read from nftables and converted to cumulative
+	// access-grant ACL counters are read from nftables and converted to cumulative
 	// deltas. The nft counter restarts whenever the dynamic chain is rebuilt.
-	aclMu             sync.Mutex
-	lastTargetACLHits map[[2]string]uint64
+	aclMu                  sync.Mutex
+	lastAccessGrantACLHits map[[2]string]uint64
 }
 
 func newGatewayMetrics() *gatewayMetrics {
@@ -78,8 +78,8 @@ func newGatewayMetrics() *gatewayMetrics {
 		aclRules: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "tgateway_acl_rules", Help: "Compiled ACL rules in the dynamic chain.",
 		}),
-		realTargets: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "tgateway_real_targets", Help: "Enabled real target /32s owned by this gateway.",
+		realAccessGrants: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "tgateway_real_access_grants", Help: "Enabled real access-grant /32s owned by this gateway.",
 		}),
 		packetsIn: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "tgateway_packets_in_total", Help: "Overlay packets accepted from clients.",
@@ -151,29 +151,29 @@ func newGatewayMetrics() *gatewayMetrics {
 			Name: "tgateway_datapath_apply_errors_total",
 			Help: "Failed datapath policy installations by failing stage (validation, nft or route).",
 		}, []string{"stage"}),
-		targetACLHits: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "tgateway_target_acl_hits_total",
-			Help: "Packets matched by ACL rules whose destination is a target address, by address mode and action.",
+		accessGrantACLHits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_access_grant_acl_hits_total",
+			Help: "Packets matched by ACL rules whose destination is an access grant address, by address mode and action.",
 		}, []string{"mode", "action"}),
-		targetACLReadErrors: prometheus.NewCounter(prometheus.CounterOpts{
-			Name: "tgateway_target_acl_counter_read_errors_total",
-			Help: "Failed reads of target ACL counters from nftables.",
+		accessGrantACLReadErrors: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "tgateway_access_grant_acl_counter_read_errors_total",
+			Help: "Failed reads of access-grant ACL counters from nftables.",
 		}),
 		syncApplyDuration: prometheus.NewHistogram(prometheus.HistogramOpts{
 			Name:    "tgateway_sync_apply_seconds",
 			Help:    "Time from a received gateway snapshot to a completed datapath apply.",
 			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
 		}),
-		lastTargetACLHits: make(map[[2]string]uint64),
+		lastAccessGrantACLHits: make(map[[2]string]uint64),
 	}
 	reg.MustRegister(
 		m.ready, m.syncTotal, m.syncErrors, m.sessions, m.revision, m.relays, m.aclRules,
-		m.realTargets, m.packetsIn, m.packetsOut, m.bytesIn, m.bytesOut, m.drops,
+		m.realAccessGrants, m.packetsIn, m.packetsOut, m.bytesIn, m.bytesOut, m.drops,
 		m.sites, m.siteRoutes, m.siteSessions, m.siteInbound, m.siteQueueDepth,
 		m.siteConnects, m.siteReconnects, m.siteConnectErrors,
 		m.sitePacketsIn, m.sitePacketsOut, m.siteBytesIn, m.siteBytesOut, m.siteDrops,
 		m.sitePrefixes, m.siteVirtualPacketsIn, m.siteVirtualPacketsOut, m.datapathApplyErrors,
-		m.targetACLHits, m.targetACLReadErrors, m.syncApplyDuration,
+		m.accessGrantACLHits, m.accessGrantACLReadErrors, m.syncApplyDuration,
 	)
 	for _, side := range []string{"local", "remote"} {
 		for _, mode := range []string{"real", "virtual"} {
@@ -185,7 +185,7 @@ func newGatewayMetrics() *gatewayMetrics {
 	}
 	for _, mode := range []string{datapath.SiteModeReal, datapath.SiteModeVirtual} {
 		for _, action := range []string{"allow", "deny"} {
-			m.targetACLHits.WithLabelValues(mode, action).Add(0)
+			m.accessGrantACLHits.WithLabelValues(mode, action).Add(0)
 		}
 	}
 	return m
@@ -214,10 +214,10 @@ func (m *gatewayMetrics) datapathApplyError(err error) {
 	m.datapathApplyErrors.WithLabelValues(stage).Inc()
 }
 
-// observeTargetACLHits converts the absolute nftables counters into cumulative
+// observeAccessGrantACLHits converts the absolute nftables counters into cumulative
 // deltas. A decrease means the dynamic ACL chain was rebuilt, so the new value
 // is added as a fresh counter. Classes missing from a read start over at zero.
-func (m *gatewayMetrics) observeTargetACLHits(hits []datapath.TargetACLHit) {
+func (m *gatewayMetrics) observeAccessGrantACLHits(hits []datapath.AccessGrantACLHit) {
 	m.aclMu.Lock()
 	defer m.aclMu.Unlock()
 
@@ -230,18 +230,18 @@ func (m *gatewayMetrics) observeTargetACLHits(hits []datapath.TargetACLHit) {
 			continue
 		}
 		key := [2]string{hit.Mode, hit.Action}
-		previous := m.lastTargetACLHits[key]
+		previous := m.lastAccessGrantACLHits[key]
 		if hit.Packets >= previous {
-			m.targetACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets - previous))
+			m.accessGrantACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets - previous))
 		} else {
-			m.targetACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets))
+			m.accessGrantACLHits.WithLabelValues(hit.Mode, hit.Action).Add(float64(hit.Packets))
 		}
-		m.lastTargetACLHits[key] = hit.Packets
+		m.lastAccessGrantACLHits[key] = hit.Packets
 		seen[key] = struct{}{}
 	}
-	for key := range m.lastTargetACLHits {
+	for key := range m.lastAccessGrantACLHits {
 		if _, ok := seen[key]; !ok {
-			m.lastTargetACLHits[key] = 0
+			m.lastAccessGrantACLHits[key] = 0
 		}
 	}
 }

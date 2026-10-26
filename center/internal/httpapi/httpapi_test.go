@@ -54,8 +54,8 @@ func (f *fakeOverlayStatus) Stats(onlineSince time.Time) overlayapi.Stats {
 func TestHealthzOverlaySummary(t *testing.T) {
 	status := &fakeOverlayStatus{stats: overlayapi.Stats{
 		Networks: 2, Clients: 5, Sites: 3, OnlineSites: 2,
-		ConflictGroups: 1, ConflictPrefixes: 2, Targets: 7,
-		UnmappableTargets: 1, Revision: 42,
+		ConflictGroups: 1, ConflictPrefixes: 2, AccessGrants: 7,
+		UnmappableAccessGrants: 1, Revision: 42,
 	}}
 	h, err := Handler(Options{
 		Store: store.NewMem(), Log: discardLogger(), PeerID: "peer-x",
@@ -76,8 +76,8 @@ func TestHealthzOverlaySummary(t *testing.T) {
 	}
 	for key, want := range map[string]float64{
 		"networks": 2, "clients": 5, "sites": 3, "online_sites": 2,
-		"conflict_groups": 1, "conflict_prefixes": 2, "targets": 7,
-		"unmappable_targets": 1, "revision": 42,
+		"conflict_groups": 1, "conflict_prefixes": 2, "access_grants": 7,
+		"unmappable_access_grants": 1, "revision": 42,
 	} {
 		if got, _ := overlay[key].(float64); got != want {
 			t.Fatalf("overlay.%s = %v, want %v", key, overlay[key], want)

@@ -32,9 +32,10 @@ type routeEntry struct {
 	Gateway    peer.ID
 }
 
-// targetRoute is an exact helper-selected real target /32. It takes precedence
-// over base overlay prefixes so the packet goes to the target's owner gateway.
-type targetRoute struct {
+// accessGrantRoute is an exact helper-selected real access-grant /32. It takes
+// precedence over base overlay prefixes so the packet goes to the owner
+// gateway.
+type accessGrantRoute struct {
 	Addr        netip.Addr
 	GatewayPeer peer.ID
 }
@@ -58,13 +59,13 @@ type dataPlane struct {
 	cap    packetCapture
 	vip    netip.Addr
 
-	mu      sync.RWMutex
-	routes  []routeEntry
-	targets []targetRoute
-	gws     map[peer.ID]*gatewayStream
-	up      *atomic.Uint64
-	down    *atomic.Uint64
-	onRelay func(peer.ID, string)
+	mu           sync.RWMutex
+	routes       []routeEntry
+	accessGrants []accessGrantRoute
+	gws          map[peer.ID]*gatewayStream
+	up           *atomic.Uint64
+	down         *atomic.Uint64
+	onRelay      func(peer.ID, string)
 
 	fatal     chan error
 	fatalOnce sync.Once
@@ -73,27 +74,27 @@ type dataPlane struct {
 }
 
 func newDataPlane(parent context.Context, log *slog.Logger, tr *transport.Client, capture packetCapture,
-	vip netip.Addr, routes []routeEntry, endpoints []gatewayEndpoint, targets []targetRoute,
+	vip netip.Addr, routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute,
 	up, down *atomic.Uint64, onRelay func(peer.ID, string)) *dataPlane {
 	ctx, cancel := context.WithCancel(parent)
 	dp := &dataPlane{
 		ctx: ctx, cancel: cancel, log: log, tr: tr, cap: capture, vip: vip,
-		routes:  append([]routeEntry(nil), routes...),
-		targets: append([]targetRoute(nil), targets...),
-		up:      up, down: down, onRelay: onRelay,
+		routes:       append([]routeEntry(nil), routes...),
+		accessGrants: append([]accessGrantRoute(nil), accessGrants...),
+		up:           up, down: down, onRelay: onRelay,
 		fatal: make(chan error, 1),
 	}
-	dp.gws = dp.makeGateways(routes, endpoints, targets)
+	dp.gws = dp.makeGateways(routes, endpoints, accessGrants)
 	return dp
 }
 
-func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoint, targets []targetRoute) map[peer.ID]*gatewayStream {
-	used := make(map[peer.ID]struct{}, len(routes)+len(targets))
+func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute) map[peer.ID]*gatewayStream {
+	used := make(map[peer.ID]struct{}, len(routes)+len(accessGrants))
 	for _, r := range routes {
 		used[r.Gateway] = struct{}{}
 	}
-	for _, target := range targets {
-		used[target.GatewayPeer] = struct{}{}
+	for _, grant := range accessGrants {
+		used[grant.GatewayPeer] = struct{}{}
 	}
 	out := make(map[peer.ID]*gatewayStream, len(endpoints))
 	for _, ep := range endpoints {
@@ -131,8 +132,8 @@ func (dp *dataPlane) Start() {
 // Update swaps the routing table and gateway endpoint set without touching the
 // TUN capture. Center revisions that only change gateway/relay endpoints must
 // not tear down local routes or the helper journal.
-func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, targets []targetRoute) {
-	next := dp.makeGateways(routes, endpoints, targets)
+func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute) {
+	next := dp.makeGateways(routes, endpoints, accessGrants)
 	dp.mu.Lock()
 	previous := dp.gws
 	merged := make(map[peer.ID]*gatewayStream, len(next))
@@ -148,7 +149,7 @@ func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, ta
 		merged[id] = candidate
 	}
 	dp.routes = append([]routeEntry(nil), routes...)
-	dp.targets = append([]targetRoute(nil), targets...)
+	dp.accessGrants = append([]accessGrantRoute(nil), accessGrants...)
 	dp.gws = merged
 	dp.mu.Unlock()
 	for id, gs := range previous {
@@ -194,11 +195,11 @@ func (dp *dataPlane) Stop() {
 func (dp *dataPlane) lookupRoute(dst netip.Addr) (routeEntry, bool) {
 	dp.mu.RLock()
 	defer dp.mu.RUnlock()
-	for _, target := range dp.targets {
-		if target.Addr == dst {
+	for _, grant := range dp.accessGrants {
+		if grant.Addr == dst {
 			return routeEntry{
-				Prefix:  netip.PrefixFrom(target.Addr, 32),
-				Gateway: target.GatewayPeer,
+				Prefix:  netip.PrefixFrom(grant.Addr, 32),
+				Gateway: grant.GatewayPeer,
 			}, true
 		}
 	}

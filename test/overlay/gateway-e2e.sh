@@ -107,7 +107,7 @@ COOKIE=$TMP/cookies.txt
 INVITE_JSON=$TMP/gateway-invite.json
 REVOKE_INVITE_JSON=$TMP/revoked-invite.json
 EXPIRED_INVITE_JSON=$TMP/expired-invite.json
-TARGETS_JSON=$TMP/targets.json
+ACCESS_GRANTS_JSON=$TMP/access-grants.json
 HEALTH=$TMP/health.json
 OLD_FORWARD=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)
 CENTER_PID=
@@ -535,29 +535,29 @@ DNS_VIRTUAL=$(python3 -c 'import ipaddress,sys
 real=ipaddress.ip_address(sys.argv[1]); rp=ipaddress.ip_network(sys.argv[2],strict=False); vp=ipaddress.ip_network(sys.argv[3],strict=False)
 if real not in rp: raise SystemExit("DNS_REAL is outside REAL_PREFIX")
 print(vp.network_address + int(real) - int(rp.network_address))' "$DNS_REAL" "$REAL_PREFIX" "$ROUTE") || exit 1
-TARGETS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/targets"
-TARGETS_BODY=$(python3 -c 'import json,sys
+ACCESS_GRANTS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants"
+ACCESS_GRANTS_BODY=$(python3 -c 'import json,sys
 target,dns,user=sys.argv[1],sys.argv[2],int(sys.argv[3])
-print(json.dumps({"targets":[
+print(json.dumps({"access_grants":[
  {"name":"e2e-target","real_prefix":target+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
  {"name":"e2e-dns","real_prefix":dns+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
 ]}))' "$TARGET_REAL" "$DNS_REAL" "$ADMIN_USER_ID")
-TARGETS_CODE=$(curl -sS -o "$TARGETS_JSON" -w '%{http_code}' -b "$COOKIE" \
+ACCESS_GRANTS_CODE=$(curl -sS -o "$ACCESS_GRANTS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -X PUT -d "$TARGETS_BODY" "$TARGETS_URL")
-if [ "$TARGETS_CODE" != "200" ]; then echo "overlay targets update failed: $TARGETS_CODE"; cat "$TARGETS_JSON"; exit 1; fi
+  -X PUT -d "$ACCESS_GRANTS_BODY" "$ACCESS_GRANTS_URL")
+if [ "$ACCESS_GRANTS_CODE" != "200" ]; then echo "overlay access grants update failed: $ACCESS_GRANTS_CODE"; cat "$ACCESS_GRANTS_JSON"; exit 1; fi
 
-TARGETS_APPLIED=0
+ACCESS_GRANTS_APPLIED=0
 for _ in $(seq 1 200); do
   # The allow-rule count grows with client/device expansion, so only require
   # that both targets and at least one allow rule were applied; allowed and
   # denied traffic are asserted explicitly below.
-  if grep -q '"real_targets":2' "$GW_LOG" &&
+  if grep -q '"real_access_grants":2' "$GW_LOG" &&
     grep -qE '"acl_allow":[1-9][0-9]*' "$GW_LOG" &&
-    grep -q 'datapath policy applied' "$GW_LOG"; then TARGETS_APPLIED=1; break; fi
+    grep -q 'datapath policy applied' "$GW_LOG"; then ACCESS_GRANTS_APPLIED=1; break; fi
   sleep 0.1
 done
-if [ "$TARGETS_APPLIED" -ne 1 ]; then echo "gateway did not apply target ACL"; tail -80 "$GW_LOG"; exit 1; fi
+if [ "$ACCESS_GRANTS_APPLIED" -ne 1 ]; then echo "gateway did not apply access-grant ACL"; tail -80 "$GW_LOG"; exit 1; fi
 CLIENTS_OK=0
 for _ in $(seq 1 200); do
   if grep -q '"clients":2' "$GW_LOG"; then CLIENTS_OK=1; break; fi
@@ -615,7 +615,7 @@ for ns in "$NS" "$NS2"; do
   fi
 done
 
-# Graceful gateway restart: identity/mappings/target ACL are retained and the
+# Graceful gateway restart: identity/mappings/access-grant ACL are retained and the
 # test client reconnects through the relay. The config still contains the
 # already-consumed invite; the center resolves the known PeerID from
 # known_peers, so restart must succeed without generating another invite.

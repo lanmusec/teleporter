@@ -10,6 +10,16 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 > DB/role 并在运行后删除。所有运行前后均比对生产监听与 DNS 快照；详见
 > `evidence/README.md`。该次授权不放宽上述规则，后续仍需一次性主机或新的明确例外。
 
+## 当前契约
+
+- 管理 API：`GET/PUT /v1/networks/{network}/access-grants`，请求/响应字段
+  `access_grants`；旧 `/targets` 返回 404。
+- capability：`access-grant-real-v1`；中心配置键
+  `overlay.access_grant_real_access`。
+- helper 协议 1.2、journal v3（`access_grant_routes`）；engine 控制通道 1.1；
+  client-driver ready JSON 使用 `access_grants`。
+- 中心 state v3 由 Goose 0022 从 v2 迁移；测试不得使用线上中心或生产 DB。
+
 ## 前提
 
 - Linux root，`iproute2`、nftables、python3；真实中心 E2E 还需要 Postgres 与
@@ -27,11 +37,11 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 | `netns-e2e.sh` | 静态 netns 回归 |
 | `two-region-e2e.sh` | 双区域重叠 LAN |
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
-| `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：target 用户授权/协议端口、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
-| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个生产 engine 客户端 + 特权 net-helper：TCP/UDP/ICMP、target 用户授权、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
-| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；每个网关首次生成配置时单独创建一次性邀请；真实/虚拟 target、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
-| `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个 target 均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、ACL 默认拒绝、DNS 不变与清理 |
-| `multi-site-conflict-e2e.sh` | E2E-D：三站点隔离拓扑，site1/site3 共享 `192.168.121.0/24`、site2 为 `192.168.122.0/24`；验证中心冲突组/虚拟前缀主机位、virtual/virtual 与 real/virtual 混合互访、源/目的 nft prefix NAT、目标端可见性、安全边界、tporter 冲突 target、撤销后回到 real、DNS 与宿主机清理 |
+| `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：访问授权用户授权/协议端口、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
+| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个生产 engine 客户端 + 特权 net-helper：TCP/UDP/ICMP、访问授权用户授权、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
+| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；每个网关首次生成配置时单独创建一次性邀请；真实/虚拟访问授权、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
+| `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个访问授权均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、ACL 默认拒绝、DNS 不变与清理 |
+| `multi-site-conflict-e2e.sh` | E2E-D：三站点隔离拓扑，site1/site3 共享 `192.168.121.0/24`、site2 为 `192.168.122.0/24`；验证中心冲突组/虚拟前缀主机位、virtual/virtual 与 real/virtual 混合互访、源/目的 nft prefix NAT、目标端可见性、安全边界、tporter 冲突访问授权、撤销后回到 real、DNS 与宿主机清理 |
 | `phase-d-nat-spike.sh` | D0 阻塞门禁：隔离 netns/TUN 中验证内核 nft prefix SNAT/DNAT（TCP/UDP/ICMP、checksum、conntrack、主机偏移、MSS、并发、2 MiB、DF/分片、ICMP error），并断言宿主机路由/nft 不变 |
 
 `phase-d-nat-spike.sh` 只应在一次性 Linux root 环境运行；除专用 bridge/netns/
@@ -52,11 +62,11 @@ nft prefix NAT；同日又在一次性 CentOS Stream 9 aarch64 VM（Linux
 入网邀请；兑换后邀请立即失效，已入网网关重启时凭 known_peers 重新注册，
 配置中保留的旧邀请会被忽略。中心限制每网络 20 个待兑换邀请、每用户每分钟
 10 次创建，因此脚本按网关懒创建，不共享邀请。`RUN_FAILURE=1`（默认）执行 gateway 租约 6 秒到期、
-站点移除/虚拟前缀释放/target 保留不可用/revision bump、gateway 与 relay 重启以及
+站点移除/虚拟前缀释放/访问授权保留不可用/revision bump、gateway 与 relay 重启以及
 net-helper SIGKILL 后的恢复检查；`RUN_RELAY_RESTART` 可单独关闭 relay 重启。
 冻结的 gateway 进程会保留 relayed 站点流，因此该场景以中心租约为存活兜底：先断言
 数据立即 fail-closed，再验证租约到期后的站点/路由清理和恢复；对端立即撤销站点流
-在正常停止场景验证。结束时客户端通过 `SIGTERM` 正常退出，并断言 TUN、target
+在正常停止场景验证。结束时客户端通过 `SIGTERM` 正常退出，并断言 TUN、访问授权
 路由、conduit 和 helper journal 均被清理、helper 保持 inactive。测试结束后必须
 删除测试 DB/role 与 staging。两个脚本都会断言客户端/宿主机 resolver 文件逐字节
 不变，且无 overlay nameserver/search 或默认路由。
@@ -95,7 +105,7 @@ engine 只通过 token/UDS 认证的 packet conduit 收发 IPv4 包。默认使�
 TUN/netns/nft，退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（之后必须手工清理）。
 它要求 Linux root 与一次性 netns，不会接触线上中心。
 
-脚本覆盖：两个客户端各自获得独立 VIP、ICMP/UDP DNS/TCP HTTPS、target
+脚本覆盖：两个客户端各自获得独立 VIP、ICMP/UDP DNS/TCP HTTPS、访问授权
 用户授权与协议/端口、默认拒绝、两个 relay 的预留与故障切换、网关优雅重启/
 SIGKILL（journal 恢复）、engine 优雅重启后使用已保存凭据 unlock、冻结客户端越过
 overlay lease TTL 后自动 re-join、net-helper SIGKILL 后 engine 重建 capture、

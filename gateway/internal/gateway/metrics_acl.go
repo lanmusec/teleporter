@@ -8,20 +8,20 @@ import (
 )
 
 const (
-	targetACLMetricsInterval = 10 * time.Second
-	targetACLMetricsTimeout  = 5 * time.Second
+	accessGrantACLMetricsInterval = 10 * time.Second
+	accessGrantACLMetricsTimeout  = 5 * time.Second
 )
 
-// aclMetricsLoop exports nftables counters for target ACL rules. Only target
+// aclMetricsLoop exports nftables counters for access-grant ACL rules. Only access-grant
 // /32 rules are sampled; general overlay ACL traffic stays in nft only. The
 // nft counter resets on every dynamic chain rebuild, which metrics converts to
 // cumulative deltas.
 func (g *Gateway) aclMetricsLoop(ctx context.Context) {
-	reader, ok := g.dp.(datapath.TargetACLCounterReader)
+	reader, ok := g.dp.(datapath.AccessGrantACLCounterReader)
 	if !ok {
 		return
 	}
-	ticker := time.NewTicker(targetACLMetricsInterval)
+	ticker := time.NewTicker(accessGrantACLMetricsInterval)
 	defer ticker.Stop()
 	failing := false
 	for {
@@ -29,25 +29,25 @@ func (g *Gateway) aclMetricsLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			readCtx, cancel := context.WithTimeout(ctx, targetACLMetricsTimeout)
-			hits, err := reader.TargetACLCounters(readCtx)
+			readCtx, cancel := context.WithTimeout(ctx, accessGrantACLMetricsTimeout)
+			hits, err := reader.AccessGrantACLCounters(readCtx)
 			cancel()
 			if err != nil {
 				if ctx.Err() != nil {
 					return
 				}
-				g.metrics.targetACLReadErrors.Inc()
+				g.metrics.accessGrantACLReadErrors.Inc()
 				if !failing {
 					failing = true
-					g.log.Warn("read target acl counters failed", "err", err)
+					g.log.Warn("read access-grant acl counters failed", "err", err)
 				}
 				continue
 			}
 			if failing {
 				failing = false
-				g.log.Info("target acl counters recovered")
+				g.log.Info("access-grant acl counters recovered")
 			}
-			g.metrics.observeTargetACLHits(hits)
+			g.metrics.observeAccessGrantACLHits(hits)
 		}
 	}
 }

@@ -1586,14 +1586,14 @@ func registerGatewayWithCenter(ctx context.Context, cfg config, gatewayNode *p2p
 	}
 	resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
 		Kind: &tpproto.OverlayRequest_GatewayRegister{GatewayRegister: &tpproto.OverlayGatewayRegisterRequest{
-			PeerId:             []byte(gatewayNode.Host.ID()),
-			NetworkUid:         cfg.network,
-			Region:             cfg.region,
-			RelayAddrs:         relayFulls,
-			RealPrefixes:       []string{cfg.realPrefix},
-			OverlayEnabled:     true,
-			ForwardMode:        "nat",
-			AllowedRealTargets: []string{cfg.targetReal.String()},
+			PeerId:               []byte(gatewayNode.Host.ID()),
+			NetworkUid:           cfg.network,
+			Region:               cfg.region,
+			RelayAddrs:           relayFulls,
+			RealPrefixes:         []string{cfg.realPrefix},
+			OverlayEnabled:       true,
+			ForwardMode:          "nat",
+			AllowedRealAddresses: []string{cfg.targetReal.String()},
 		}},
 	})
 	if err != nil {

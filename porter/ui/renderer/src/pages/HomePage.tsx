@@ -26,7 +26,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const online = status.state === 'online'
   const networks = status.networks ?? []
   const routes = status.routes ?? []
-  const targets = status.targets ?? []
+  const accessGrants = status.access_grants ?? []
   const gateways = status.gateways ?? []
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
@@ -151,59 +151,59 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
       <section className="panel">
         <div className="panel-head">
           <div>
-            <div className="eyebrow">Access targets</div>
-            <h2>{t('home.targetsTitle')}</h2>
+            <div className="eyebrow">Accessible resources</div>
+            <h2>{t('home.accessibleResourcesTitle')}</h2>
           </div>
         </div>
-        {targets.length === 0 ? (
-          <div className="empty-state">{t('home.targetsEmpty')}</div>
+        {accessGrants.length === 0 ? (
+          <div className="empty-state">{t('home.accessibleResourcesEmpty')}</div>
         ) : (
           <div className="gateway-list">
-            {targets.map((target) => {
-              const access = target.access_address || target.virtual_address
+            {accessGrants.map((grant) => {
+              const access = grant.access_address || grant.virtual_address
               const mode =
-                target.access_mode === 'real'
-                  ? t('home.targetModeReal')
-                  : target.access_mode === 'virtual'
-                    ? t('home.targetModeVirtual')
-                    : t('home.targetPending')
+                grant.access_mode === 'real'
+                  ? t('home.accessibleResourceModeReal')
+                  : grant.access_mode === 'virtual'
+                    ? t('home.accessibleResourceModeVirtual')
+                    : t('home.accessibleResourcePending')
               return (
                 <div
                   className="gateway-row"
-                  key={`${target.network_uid}:${target.id ?? target.virtual_address}`}
+                  key={`${grant.network_uid}:${grant.id ?? grant.virtual_address}`}
                 >
                   <div className="gateway-row__id">
                     <LinkOutlined className="signal-icon" />
                     <div>
-                      <div>{target.name}</div>
+                      <div>{grant.name}</div>
                       <span className="kicker">
-                        {networkName(target.network_uid)}
-                        {target.region ? ` · ${target.region}` : ''}
+                        {networkName(grant.network_uid)}
+                        {grant.region ? ` · ${grant.region}` : ''}
                       </span>
                     </div>
                   </div>
                   <div className="gateway-row__egress">
                     <Tag className="mono">{access}</Tag>
-                    <Tag color={target.access_mode === 'real' ? 'green' : undefined}>{mode}</Tag>
-                    {target.route_state === 'fallback' && (
-                      <Tag color="orange" title={target.reason}>
-                        {t('home.targetFallback')}
+                    <Tag color={grant.access_mode === 'real' ? 'green' : undefined}>{mode}</Tag>
+                    {grant.route_state === 'fallback' && (
+                      <Tag color="orange" title={grant.reason}>
+                        {t('home.accessibleResourceFallback')}
                       </Tag>
                     )}
-                    {target.route_state === 'unavailable' && (
-                      <Tag color="red" title={target.reason}>
-                        {t('home.targetUnavailable')}
+                    {grant.route_state === 'unavailable' && (
+                      <Tag color="red" title={grant.reason}>
+                        {t('home.accessibleResourceUnavailable')}
                       </Tag>
                     )}
-                    {target.conflict && <Tag color="red">{t('home.targetConflict')}</Tag>}
-                    {target.virtual_address !== access && (
+                    {grant.conflict && <Tag color="red">{t('home.accessibleResourceConflict')}</Tag>}
+                    {grant.virtual_address !== access && (
                       <span className="kicker">
-                        {t('home.targetVirtual', { address: target.virtual_address })}
+                        {t('home.accessibleResourceVirtual', { address: grant.virtual_address })}
                       </span>
                     )}
-                    {target.real_address && target.real_address !== access && (
+                    {grant.real_address && grant.real_address !== access && (
                       <span className="kicker">
-                        {t('home.targetReal', { address: target.real_address })}
+                        {t('home.accessibleResourceReal', { address: grant.real_address })}
                       </span>
                     )}
                   </div>

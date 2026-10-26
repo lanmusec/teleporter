@@ -22,7 +22,7 @@ func TestSessionDestinationAdmission(t *testing.T) {
 	m.SetState(
 		[]netip.Prefix{netip.MustParsePrefix("10.241.0.0/24")},
 		nil,
-		[]*proto.OverlayGatewayTarget{
+		[]*proto.OverlayGatewayAccessGrant{
 			{Id: 1, RealAddress: "192.168.1.10", VirtualAddress: "10.241.0.10", Enabled: true},
 			{Id: 2, RealAddress: "192.168.1.11", VirtualAddress: "10.241.0.11", Enabled: false},
 		},
@@ -33,9 +33,9 @@ func TestSessionDestinationAdmission(t *testing.T) {
 		want bool
 	}{
 		{"10.241.0.20", true},   // mapped virtual destination
-		{"192.168.1.10", true},  // enabled real target
-		{"192.168.1.11", false}, // disabled target
-		{"192.168.1.12", false}, // real host without a target
+		{"192.168.1.10", true},  // enabled real access grant
+		{"192.168.1.11", false}, // disabled access grant
+		{"192.168.1.12", false}, // real host without an access grant
 		{"203.0.113.1", false},  // outside the overlay
 	}
 	for _, tc := range cases {
@@ -46,6 +46,6 @@ func TestSessionDestinationAdmission(t *testing.T) {
 
 	m.SetState([]netip.Prefix{netip.MustParsePrefix("10.241.0.0/24")}, nil, nil)
 	if m.destinationAllowed(netip.MustParseAddr("192.168.1.10")) {
-		t.Fatal("real target remained admitted after removal")
+		t.Fatal("real access grant remained admitted after removal")
 	}
 }

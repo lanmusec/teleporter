@@ -1,4 +1,4 @@
-import type { OverlayGateway, OverlayMapping, OverlayTarget } from './types'
+import type { OverlayGateway, OverlayMapping, OverlayAccessGrant } from './types'
 import { shortId } from './utils'
 
 export type PrefixMode = 'real' | 'virtual'
@@ -21,7 +21,7 @@ export interface SiteOption {
   label: string
 }
 
-export interface TargetAccess {
+export interface AccessGrantAccess {
   address: string
   mode: PrefixMode
   unavailable: boolean
@@ -63,17 +63,17 @@ export function siteOptions(gateways: OverlayGateway[]): SiteOption[] {
   }))
 }
 
-export function filterTargetsBySite(
-  targets: OverlayTarget[],
+export function filterAccessGrantsBySite(
+  accessGrants: OverlayAccessGrant[],
   site?: string | null,
-): OverlayTarget[] {
-  if (!site) return targets
-  return targets.filter((target) => target.gateway_peer_id === site)
+): OverlayAccessGrant[] {
+  if (!site) return accessGrants
+  return accessGrants.filter((grant) => grant.gateway_peer_id === site)
 }
 
-// defaultTargetOwner preserves an existing owner; only a single registered
-// site can be inferred for a legacy target or a new target.
-export function defaultTargetOwner(
+// defaultAccessGrantOwner preserves an existing owner; only a single
+// registered site can be inferred for a legacy access grant or a new grant.
+export function defaultAccessGrantOwner(
   gateways: OverlayGateway[],
   current?: string,
 ): string | undefined {
@@ -81,9 +81,9 @@ export function defaultTargetOwner(
   return gateways.length === 1 ? gateways[0].peer_id : undefined
 }
 
-export function targetSiteLabel(target: OverlayTarget): string {
-  const region = target.region?.trim()
-  const peer = target.gateway_peer_id?.trim()
+export function accessGrantSiteLabel(grant: OverlayAccessGrant): string {
+  const region = grant.region?.trim()
+  const peer = grant.gateway_peer_id?.trim()
   if (region && peer) return `${region} · ${shortId(peer, 12)}`
   if (region) return region
   if (peer) return shortId(peer, 12)
@@ -94,24 +94,24 @@ function prefixHost(value?: string): string {
   return (value ?? '').replace(/\/32$/, '')
 }
 
-// targetAccess reflects the center's recommendation. An unavailable target
+// accessGrantAccess reflects the center's recommendation. An unavailable access grant
 // has no usable address even if a stale virtual_prefix was persisted. A
 // pre-multi-site response has no recommendation; fall back to its virtual
 // mapping because that is the only data path those centers serve.
-export function targetAccess(target: OverlayTarget): TargetAccess {
+export function accessGrantAccess(grant: OverlayAccessGrant): AccessGrantAccess {
   const unavailable =
-    target.recommended_mode === 'unavailable' || Boolean(target.unavailable_reason)
+    grant.recommended_mode === 'unavailable' || Boolean(grant.unavailable_reason)
   const mode: PrefixMode =
-    target.recommended_mode === 'real'
+    grant.recommended_mode === 'real'
       ? 'real'
-      : target.recommended_mode === 'virtual' || target.virtual_prefix
+      : grant.recommended_mode === 'virtual' || grant.virtual_prefix
         ? 'virtual'
         : 'real'
   let address = ''
   if (!unavailable) {
     address =
-      target.recommended_address ||
-      (mode === 'virtual' ? prefixHost(target.virtual_prefix) : prefixHost(target.real_prefix))
+      grant.recommended_address ||
+      (mode === 'virtual' ? prefixHost(grant.virtual_prefix) : prefixHost(grant.real_prefix))
   }
   return { address, mode, unavailable }
 }

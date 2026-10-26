@@ -36,14 +36,15 @@ func TestHelloProtocol(t *testing.T) {
 	if _, rerr := srv.handleHello(raw); rerr == nil || rerr.Code != "protocol_mismatch" {
 		t.Fatalf("mismatch = %+v", rerr)
 	}
-	raw, _ = json.Marshal(map[string]string{"protocol_version": "1.0"})
-	hello, rerr := srv.handleHello(raw)
-	if rerr != nil || hello.ProtocolVersion != "1.0" || len(hello.Capabilities) != 0 {
-		t.Fatalf("legacy hello = %+v, %+v", hello, rerr)
+	for _, legacy := range []string{"1.0", "1.1"} {
+		raw, _ = json.Marshal(map[string]string{"protocol_version": legacy})
+		if _, rerr := srv.handleHello(raw); rerr == nil || rerr.Code != "protocol_mismatch" {
+			t.Fatalf("legacy hello %s = %+v, want protocol_mismatch", legacy, rerr)
+		}
 	}
 	raw, _ = json.Marshal(map[string]string{"protocol_version": helperapi.ProtocolVersion})
-	hello, rerr = srv.handleHello(raw)
-	if rerr != nil || hello.ProtocolVersion != helperapi.ProtocolVersion || !slices.Contains(hello.Capabilities, helperapi.CapabilityTargetRoutesV1) {
+	hello, rerr := srv.handleHello(raw)
+	if rerr != nil || hello.ProtocolVersion != helperapi.ProtocolVersion || !slices.Contains(hello.Capabilities, helperapi.CapabilityAccessGrantRoutesV1) {
 		t.Fatalf("current hello = %+v, %+v", hello, rerr)
 	}
 	if !srv.verifyToken("token") {

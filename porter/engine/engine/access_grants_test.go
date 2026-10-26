@@ -10,16 +10,16 @@ import (
 	"github.com/lanmusec/teleporter/shared/helperapi"
 )
 
-func testTargetRoute(t *testing.T) []routeEntry {
+func testAccessGrantRoute(t *testing.T) []routeEntry {
 	t.Helper()
 	return []routeEntry{{
 		Prefix: netip.MustParsePrefix("10.241.1.0/24"), NetworkUID: 7, Gateway: testGatewayID(t),
 	}}
 }
 
-func TestBuildTargetViewsAccessSelection(t *testing.T) {
+func TestBuildAccessGrantViewsAccessSelection(t *testing.T) {
 	owner := []byte(testGatewayID(t))
-	raw := []*proto.OverlayTarget{
+	raw := []*proto.OverlayAccessGrant{
 		{Id: 1, NetworkUid: 7, Name: "real", VirtualAddress: "10.241.1.90",
 			RealAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal,
 			GatewayPeerId: owner, Region: "site-a"},
@@ -37,13 +37,13 @@ func TestBuildTargetViewsAccessSelection(t *testing.T) {
 			GatewayPeerId: owner, Conflict: true},
 		{Id: 7, NetworkUid: 7, Name: "unavailable", VirtualAddress: "10.241.1.96",
 			RealAddress: "192.168.5.10", AccessMode: helperapi.AccessModeReal,
-			GatewayPeerId: owner, UnavailableReason: "target_acl_missing"},
+			GatewayPeerId: owner, UnavailableReason: "access_grant_acl_missing"},
 	}
-	views := buildTargetViews(raw, testTargetRoute(t))
+	views := buildAccessGrantViews(raw, testAccessGrantRoute(t))
 	if len(views) != 6 {
 		t.Fatalf("views = %+v", views)
 	}
-	byID := make(map[uint64]TargetView, len(views))
+	byID := make(map[uint64]AccessGrantView, len(views))
 	for _, view := range views {
 		byID[view.ID] = view
 	}
@@ -63,32 +63,32 @@ func TestBuildTargetViewsAccessSelection(t *testing.T) {
 	if v := byID[6]; v.AccessMode != helperapi.AccessModeVirtual || !v.Conflict {
 		t.Fatalf("conflict view = %+v", v)
 	}
-	if v := byID[7]; v.AccessMode != helperapi.AccessModeVirtual || v.Reason != "target_acl_missing" {
+	if v := byID[7]; v.AccessMode != helperapi.AccessModeVirtual || v.Reason != "access_grant_acl_missing" {
 		t.Fatalf("unavailable view = %+v", v)
 	}
 	if _, ok := byID[5]; ok {
-		t.Fatal("target with a non-owning gateway was accepted")
+		t.Fatal("access grant with a non-owning gateway was accepted")
 	}
 }
 
-func TestBuildTargetViewsHonorsRegionOwnerMismatch(t *testing.T) {
-	raw := []*proto.OverlayTarget{{
+func TestBuildAccessGrantViewsHonorsRegionOwnerMismatch(t *testing.T) {
+	raw := []*proto.OverlayAccessGrant{{
 		Id: 1, NetworkUid: 7, Name: "bad owner", VirtualAddress: "10.241.1.90",
 		GatewayPeerId: []byte(testRelayA),
 	}}
-	if views := buildTargetViews(raw, testTargetRoute(t)); len(views) != 0 {
+	if views := buildAccessGrantViews(raw, testAccessGrantRoute(t)); len(views) != 0 {
 		t.Fatalf("views = %+v", views)
 	}
 }
 
-func TestTargetRoutePlans(t *testing.T) {
-	views := []TargetView{
+func TestAccessGrantRoutePlans(t *testing.T) {
+	views := []AccessGrantView{
 		{ID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
 			AccessMode: helperapi.AccessModeReal},
 		{ID: 2, NetworkUID: 7, VirtualAddress: "10.241.1.91", RealAddress: "192.168.1.11",
 			AccessMode: helperapi.AccessModeVirtual},
 	}
-	plans := targetRoutePlans(views)
+	plans := accessGrantRoutePlans(views)
 	if len(plans) != 2 {
 		t.Fatalf("plans = %+v", plans)
 	}
@@ -100,61 +100,61 @@ func TestTargetRoutePlans(t *testing.T) {
 	}
 }
 
-func TestValidateTargetResults(t *testing.T) {
-	plans := []helperapi.TargetRoutePlan{
-		{TargetID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", PreferVirtual: true},
-		{TargetID: 2, NetworkUID: 7, VirtualAddress: "10.241.1.91", RealAddress: "192.168.1.10"},
+func TestValidateAccessGrantResults(t *testing.T) {
+	plans := []helperapi.AccessGrantRoutePlan{
+		{AccessGrantID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", PreferVirtual: true},
+		{AccessGrantID: 2, NetworkUID: 7, VirtualAddress: "10.241.1.91", RealAddress: "192.168.1.10"},
 	}
-	valid := []helperapi.TargetRouteResult{
-		{TargetID: 1, NetworkUID: 7, AccessAddress: "10.241.1.90", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
-		{TargetID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
+	valid := []helperapi.AccessGrantRouteResult{
+		{AccessGrantID: 1, NetworkUID: 7, AccessAddress: "10.241.1.90", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
+		{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
 	}
-	if err := validateTargetResults(plans, valid, true); err != nil {
+	if err := validateAccessGrantResults(plans, valid, true); err != nil {
 		t.Fatal(err)
 	}
-	fallback := append([]helperapi.TargetRouteResult(nil), valid...)
-	fallback[1] = helperapi.TargetRouteResult{TargetID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91",
+	fallback := append([]helperapi.AccessGrantRouteResult(nil), valid...)
+	fallback[1] = helperapi.AccessGrantRouteResult{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91",
 		AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateFallback, Reason: "local_route_conflict"}
-	if err := validateTargetResults(plans, fallback, true); err != nil {
+	if err := validateAccessGrantResults(plans, fallback, true); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {
 		name    string
-		results []helperapi.TargetRouteResult
+		results []helperapi.AccessGrantRouteResult
 		strict  bool
 	}{
-		{name: "unknown target", results: []helperapi.TargetRouteResult{valid[0], valid[1],
-			{TargetID: 3, NetworkUID: 7, AccessAddress: "10.241.1.92", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive}}, strict: true},
-		{name: "duplicate result", results: []helperapi.TargetRouteResult{valid[0], valid[1], valid[0]}, strict: true},
-		{name: "missing result", results: []helperapi.TargetRouteResult{valid[0]}, strict: true},
-		{name: "unplanned real", results: []helperapi.TargetRouteResult{valid[0],
-			{TargetID: 2, NetworkUID: 7, AccessAddress: "192.168.1.99", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive}}, strict: true},
-		{name: "real not recommended", results: []helperapi.TargetRouteResult{valid[0],
-			{TargetID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateFallback}}, strict: true},
-		{name: "virtual without fallback", results: []helperapi.TargetRouteResult{valid[0],
-			{TargetID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive}}, strict: true},
-		{name: "virtual wrong address", results: []helperapi.TargetRouteResult{
-			{TargetID: 1, NetworkUID: 7, AccessAddress: "10.241.1.99", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
+		{name: "unknown access grant", results: []helperapi.AccessGrantRouteResult{valid[0], valid[1],
+			{AccessGrantID: 3, NetworkUID: 7, AccessAddress: "10.241.1.92", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive}}, strict: true},
+		{name: "duplicate result", results: []helperapi.AccessGrantRouteResult{valid[0], valid[1], valid[0]}, strict: true},
+		{name: "missing result", results: []helperapi.AccessGrantRouteResult{valid[0]}, strict: true},
+		{name: "unplanned real", results: []helperapi.AccessGrantRouteResult{valid[0],
+			{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "192.168.1.99", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive}}, strict: true},
+		{name: "real not recommended", results: []helperapi.AccessGrantRouteResult{valid[0],
+			{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateFallback}}, strict: true},
+		{name: "virtual without fallback", results: []helperapi.AccessGrantRouteResult{valid[0],
+			{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive}}, strict: true},
+		{name: "virtual wrong address", results: []helperapi.AccessGrantRouteResult{
+			{AccessGrantID: 1, NetworkUID: 7, AccessAddress: "10.241.1.99", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
 			valid[1]}, strict: true},
-		{name: "invalid mode", results: []helperapi.TargetRouteResult{valid[0],
-			{TargetID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: "other", RouteState: helperapi.RouteStateActive}}, strict: true},
-		{name: "invalid state", results: []helperapi.TargetRouteResult{valid[0],
-			{TargetID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: "bogus"}}, strict: true},
+		{name: "invalid mode", results: []helperapi.AccessGrantRouteResult{valid[0],
+			{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: "other", RouteState: helperapi.RouteStateActive}}, strict: true},
+		{name: "invalid state", results: []helperapi.AccessGrantRouteResult{valid[0],
+			{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: "bogus"}}, strict: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateTargetResults(plans, tc.results, tc.strict); err == nil {
+			if err := validateAccessGrantResults(plans, tc.results, tc.strict); err == nil {
 				t.Fatal("expected error")
 			}
 		})
 	}
-	if err := validateTargetResults(plans, []helperapi.TargetRouteResult{valid[0]}, false); err != nil {
+	if err := validateAccessGrantResults(plans, []helperapi.AccessGrantRouteResult{valid[0]}, false); err != nil {
 		t.Fatalf("non-strict partial result rejected: %v", err)
 	}
 }
 
 func TestSynthesizeVirtualResults(t *testing.T) {
-	views := []TargetView{
+	views := []AccessGrantView{
 		{ID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", AccessMode: helperapi.AccessModeReal},
 		{ID: 2, NetworkUID: 7, VirtualAddress: "10.241.1.91", AccessMode: helperapi.AccessModeVirtual},
 	}
@@ -171,13 +171,13 @@ func TestSynthesizeVirtualResults(t *testing.T) {
 	}
 }
 
-func TestOverlayTargetViews(t *testing.T) {
-	views := []TargetView{{
+func TestOverlayAccessGrantViews(t *testing.T) {
+	views := []AccessGrantView{{
 		ID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
 		AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: "pending",
 	}}
-	got := overlayTargetViews(views, []helperapi.TargetRouteResult{{
-		TargetID: 1, NetworkUID: 7, AccessAddress: "10.241.1.90",
+	got := overlayAccessGrantViews(views, []helperapi.AccessGrantRouteResult{{
+		AccessGrantID: 1, NetworkUID: 7, AccessAddress: "10.241.1.90",
 		AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateFallback,
 		Reason: "local_route_conflict",
 	}})
@@ -190,34 +190,34 @@ func TestOverlayTargetViews(t *testing.T) {
 	}
 }
 
-func TestActiveTargetRoutes(t *testing.T) {
-	views := []TargetView{
+func TestActiveAccessGrantRoutes(t *testing.T) {
+	views := []AccessGrantView{
 		{ID: 1, NetworkUID: 7, GatewayPeer: testGateway, RealAddress: "192.168.1.10"},
 		{ID: 2, NetworkUID: 7, GatewayPeer: testGateway, RealAddress: "192.168.1.11"},
 	}
-	results := []helperapi.TargetRouteResult{
-		{TargetID: 1, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
-		{TargetID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
+	results := []helperapi.AccessGrantRouteResult{
+		{AccessGrantID: 1, NetworkUID: 7, AccessAddress: "192.168.1.10", AccessMode: helperapi.AccessModeReal, RouteState: helperapi.RouteStateActive},
+		{AccessGrantID: 2, NetworkUID: 7, AccessAddress: "10.241.1.91", AccessMode: helperapi.AccessModeVirtual, RouteState: helperapi.RouteStateActive},
 	}
-	routes := activeTargetRoutes(views, results)
+	routes := activeAccessGrantRoutes(views, results)
 	if len(routes) != 1 || routes[0].Addr != netip.MustParseAddr("192.168.1.10") ||
 		routes[0].GatewayPeer.String() != testGateway {
 		t.Fatalf("routes = %+v", routes)
 	}
 }
 
-func TestLookupRoutePrefersExactTarget(t *testing.T) {
+func TestLookupRoutePrefersExactAccessGrant(t *testing.T) {
 	gwA := testGatewayID(t)
 	gwB := mustPeer(t, testRelayA)
 	dp := &dataPlane{
 		routes: []routeEntry{{Prefix: netip.MustParsePrefix("10.241.1.0/24"), NetworkUID: 7, Gateway: gwA}},
-		targets: []targetRoute{{
+		accessGrants: []accessGrantRoute{{
 			Addr: netip.MustParseAddr("192.168.1.10"), GatewayPeer: gwB,
 		}},
 	}
 	route, ok := dp.lookupRoute(netip.MustParseAddr("192.168.1.10"))
 	if !ok || route.Gateway != gwB || route.Prefix.Bits() != 32 {
-		t.Fatalf("target route = %+v, ok = %v", route, ok)
+		t.Fatalf("access-grant route = %+v, ok = %v", route, ok)
 	}
 	route, ok = dp.lookupRoute(netip.MustParseAddr("10.241.1.90"))
 	if !ok || route.Gateway != gwA || route.Prefix.String() != "10.241.1.0/24" {
@@ -237,15 +237,15 @@ func mustPeer(t *testing.T, raw string) peer.ID {
 	return id
 }
 
-func TestTargetRouteCounts(t *testing.T) {
-	targets := []TargetView{
+func TestAccessGrantRouteCounts(t *testing.T) {
+	accessGrants := []AccessGrantView{
 		{ID: 1, RouteState: helperapi.RouteStateActive, AccessMode: helperapi.AccessModeReal},
 		{ID: 2, RouteState: helperapi.RouteStateActive, AccessMode: helperapi.AccessModeVirtual},
 		{ID: 3, RouteState: helperapi.RouteStateFallback, AccessMode: helperapi.AccessModeVirtual, Conflict: true},
 		{ID: 4, RouteState: helperapi.RouteStateUnavailable, AccessMode: helperapi.AccessModeVirtual},
 		{ID: 5, RouteState: "pending", AccessMode: helperapi.AccessModeReal, Conflict: true},
 	}
-	realRoutes, virtualRoutes, fallbacks, failures, conflicts := targetRouteCounts(targets)
+	realRoutes, virtualRoutes, fallbacks, failures, conflicts := accessGrantRouteCounts(accessGrants)
 	if realRoutes != 1 || virtualRoutes != 1 || fallbacks != 1 || failures != 1 || conflicts != 2 {
 		t.Fatalf("counts = real %d virtual %d fallback %d failure %d conflict %d, want 1/1/1/1/2",
 			realRoutes, virtualRoutes, fallbacks, failures, conflicts)

@@ -47,9 +47,9 @@ type OverlayConfig struct {
 	// GatewayLeaseTTL 是 gateway 站点无注册/同步后的回收时间；sweeper 每个
 	// min(TTL/3, 10s) 运行一次。默认 90s。
 	GatewayLeaseTTL config.Duration `yaml:"gateway_lease_ttl"`
-	// TargetRealAccess 允许中心推荐真实目标地址并下发真实目标 ACL。
-	// 默认 true；设为 false 时所有 target 强制回到虚拟地址路径。
-	TargetRealAccess bool `yaml:"target_real_access"`
+	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址并下发真实地址 ACL。
+	// 默认 true；设为 false 时所有访问授权强制回到虚拟地址路径。
+	AccessGrantRealAccess bool `yaml:"access_grant_real_access"`
 }
 
 type Config struct {
@@ -87,14 +87,14 @@ func DefaultConfig() *Config {
 		AdminUser:  "admin",
 		Log:        config.Log{Level: "info"},
 		Overlay: OverlayConfig{
-			Pool:             "10.240.0.0/12",
-			ClientPool:       "10.240.0.0/16",
-			NetworkPool:      "10.241.0.0/16",
-			Reserved:         []string{"10.240.255.0/24"},
-			RenewInterval:    config.Duration(30 * time.Second),
-			LeaseTTL:         config.Duration(90 * time.Second),
-			GatewayLeaseTTL:  config.Duration(90 * time.Second),
-			TargetRealAccess: true,
+			Pool:                  "10.240.0.0/12",
+			ClientPool:            "10.240.0.0/16",
+			NetworkPool:           "10.241.0.0/16",
+			Reserved:              []string{"10.240.255.0/24"},
+			RenewInterval:         config.Duration(30 * time.Second),
+			LeaseTTL:              config.Duration(90 * time.Second),
+			GatewayLeaseTTL:       config.Duration(90 * time.Second),
+			AccessGrantRealAccess: true,
 		},
 	}
 }
@@ -303,10 +303,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return fmt.Errorf("overlay pools: %w", err)
 	}
 	overlayController, err := overlayapi.New(overlayapi.Options{
-		Pools:            overlayPools,
-		RenewInterval:    cfg.Overlay.RenewInterval.D(),
-		CenterPublicKey:  clientSrv.CenterPublicKey(),
-		TargetRealAccess: &cfg.Overlay.TargetRealAccess,
+		Pools:                 overlayPools,
+		RenewInterval:         cfg.Overlay.RenewInterval.D(),
+		CenterPublicKey:       clientSrv.CenterPublicKey(),
+		AccessGrantRealAccess: &cfg.Overlay.AccessGrantRealAccess,
 	})
 	if err != nil {
 		return fmt.Errorf("overlay controller: %w", err)
@@ -360,14 +360,14 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 			SessionBackend: cfg.sessionBackend(),
 			Redis:          cfg.Redis,
 		},
-		PeerID:            node.Host.ID().String(),
-		EnrollEndpoints:   cfg.EnrollEndpoints,
-		OverlayStatus:     overlayController,
-		OverlayGatewayTTL: cfg.Overlay.GatewayLeaseTTL.D(),
-		OverlayRevoker:    overlayController,
-		OverlayTargets:    overlayController,
-		OverlayMembership: overlayController,
-		OverlayInspector:  overlayController,
+		PeerID:              node.Host.ID().String(),
+		EnrollEndpoints:     cfg.EnrollEndpoints,
+		OverlayStatus:       overlayController,
+		OverlayGatewayTTL:   cfg.Overlay.GatewayLeaseTTL.D(),
+		OverlayRevoker:      overlayController,
+		OverlayAccessGrants: overlayController,
+		OverlayMembership:   overlayController,
+		OverlayInspector:    overlayController,
 	})
 	if err != nil {
 		return fmt.Errorf("http api: %w", err)
@@ -552,8 +552,8 @@ func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *o
 }
 
 // runOverlayGatewayLeaseSweeper removes sites that stopped registering and
-// syncing. Their virtual prefixes are released and targets remain configured
-// but unavailable, mirroring RemoveGateway.
+// syncing. Their virtual prefixes are released and access grants remain
+// configured but unavailable, mirroring RemoveGateway.
 func runOverlayGatewayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *overlayapi.Controller, ttl time.Duration, metrics *overlayMetrics) {
 	if ttl <= 0 {
 		return

@@ -21,12 +21,12 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 	oldVirtual := a.GetPrefixes()[0].GetVirtualPrefix()
 
 	identity := joinTestClient(t, controller, network, 7)
-	if _, _, err := controller.ReplaceNetworkTargets(network, []TargetSpec{
-		testTarget("nas", "192.168.1.10/32", gwA.String()),
+	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
+		testAccessGrant("nas", "192.168.1.10/32", gwA.String()),
 	}); err != nil {
-		t.Fatalf("ReplaceNetworkTargets: %v", err)
+		t.Fatalf("ReplaceNetworkAccessGrants: %v", err)
 	}
-	before, _ := controller.ListNetworkTargets(network)
+	before, _ := controller.ListNetworkAccessGrants(network)
 	wantBefore, err := overlay.MapAddr(
 		netip.MustParseAddr("192.168.1.10"),
 		netip.MustParsePrefix("192.168.1.0/24"),
@@ -37,14 +37,14 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 	}
 	if len(before) != 1 || !before[0].SiteOnline ||
 		before[0].VirtualPrefix != netip.PrefixFrom(wantBefore, 32).String() {
-		t.Fatalf("target before expiry = %+v", before)
+		t.Fatalf("access grant before expiry = %+v", before)
 	}
 	clientBefore, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
 	if oerr != nil {
 		t.Fatalf("Sync before expiry: %v", oerr)
 	}
-	if len(clientBefore.GetTargets()) != 1 || len(clientBefore.GetRoutes()) != 1 {
-		t.Fatalf("client before expiry: targets=%+v routes=%+v", clientBefore.GetTargets(), clientBefore.GetRoutes())
+	if len(clientBefore.GetAccessGrants()) != 1 || len(clientBefore.GetRoutes()) != 1 {
+		t.Fatalf("client before expiry: targets=%+v routes=%+v", clientBefore.GetAccessGrants(), clientBefore.GetRoutes())
 	}
 
 	// GatewaySync renews the lease. A cutoff older than that sync must not
@@ -76,20 +76,20 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 		t.Fatal("expired gateway still accepted sync")
 	}
 
-	// The target stays configured but unavailable; it is not re-homed to a
+	// The access grant stays configured but unavailable; it is not re-homed to a
 	// different site that happens to cover the same real prefix.
-	after, _ := controller.ListNetworkTargets(network)
+	after, _ := controller.ListNetworkAccessGrants(network)
 	if len(after) != 1 || after[0].SiteOnline || after[0].RecommendedMode != "unavailable" ||
 		after[0].VirtualPrefix != "" || after[0].UnavailableReason == "" {
-		t.Fatalf("target after expiry = %+v", after)
+		t.Fatalf("access grant after expiry = %+v", after)
 	}
 	clientAfter, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
 	if oerr != nil {
 		t.Fatalf("Sync after expiry: %v", oerr)
 	}
-	if len(clientAfter.GetRoutes()) != 0 || len(clientAfter.GetTargets()) != 0 {
+	if len(clientAfter.GetRoutes()) != 0 || len(clientAfter.GetAccessGrants()) != 0 {
 		t.Fatalf("client still saw expired site: routes=%+v targets=%+v",
-			clientAfter.GetRoutes(), clientAfter.GetTargets())
+			clientAfter.GetRoutes(), clientAfter.GetAccessGrants())
 	}
 
 	// Expiry released the virtual segment. A replacement site can allocate it.
@@ -97,12 +97,12 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 	if got := replacement.GetPrefixes()[0].GetVirtualPrefix(); got != oldVirtual {
 		t.Fatalf("released virtual prefix = %s, want %s", got, oldVirtual)
 	}
-	after, _ = controller.ListNetworkTargets(network)
+	after, _ = controller.ListNetworkAccessGrants(network)
 	if after[0].SiteOnline || after[0].RecommendedMode != "unavailable" {
-		t.Fatalf("target re-homed without its owner: %+v", after[0])
+		t.Fatalf("access grant re-homed without its owner: %+v", after[0])
 	}
 
-	// Re-registration may allocate a different virtual prefix. The target,
+	// Re-registration may allocate a different virtual prefix. The access grant,
 	// client and gateway snapshots must all follow the new mapping.
 	reregistered := registerSite(t, controller, network, gwA, "site-a", nil, "192.168.1.0/24")
 	newVirtual := reregistered.GetPrefixes()[0].GetVirtualPrefix()
@@ -118,21 +118,21 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 		t.Fatalf("MapAddr after re-registration: %v", err)
 	}
 	wantTarget := netip.PrefixFrom(wantAfter, 32).String()
-	after, _ = controller.ListNetworkTargets(network)
+	after, _ = controller.ListNetworkAccessGrants(network)
 	if !after[0].SiteOnline || after[0].UnavailableReason != "" ||
 		after[0].VirtualPrefix != wantTarget {
-		t.Fatalf("target after re-registration = %+v, want %s", after[0], wantTarget)
+		t.Fatalf("access grant after re-registration = %+v, want %s", after[0], wantTarget)
 	}
 	clientNew, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
 	if oerr != nil {
 		t.Fatalf("Sync after re-registration: %v", oerr)
 	}
-	if len(clientNew.GetRoutes()) != 2 || len(clientNew.GetTargets()) != 1 {
+	if len(clientNew.GetRoutes()) != 2 || len(clientNew.GetAccessGrants()) != 1 {
 		t.Fatalf("client after re-registration: routes=%+v targets=%+v",
-			clientNew.GetRoutes(), clientNew.GetTargets())
+			clientNew.GetRoutes(), clientNew.GetAccessGrants())
 	}
-	if got := clientNew.GetTargets()[0].GetVirtualAddress(); got != wantAfter.String() {
-		t.Fatalf("client target address = %s, want %s", got, wantAfter)
+	if got := clientNew.GetAccessGrants()[0].GetVirtualAddress(); got != wantAfter.String() {
+		t.Fatalf("client access-grant address = %s, want %s", got, wantAfter)
 	}
 	syncA, oerr := controller.GatewaySync(gwA, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gwA), NetworkUid: network,

@@ -3,6 +3,7 @@ package overlayapi
 import (
 	"crypto/rand"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
@@ -143,28 +144,28 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 		name  string
 		state State
 	}{
-		{"version", State{Version: 3}},
-		{"invalid gateway peer", State{Version: 1, Gateways: []GatewayState{{
+		{"version", State{Version: 2}},
+		{"invalid gateway peer", State{Version: stateVersion, Gateways: []GatewayState{{
 			NetworkUID: 100, PeerID: "not-a-peer", Prefixes: validGateway(100).Prefixes,
 		}}}},
-		{"overlapping virtual segments", State{Version: 1, Gateways: []GatewayState{
+		{"overlapping virtual segments", State{Version: stateVersion, Gateways: []GatewayState{
 			validGateway(100), validGateway(101),
 		}}},
-		{"allowed target outside real", State{Version: 1, Gateways: []GatewayState{{
+		{"allowed real address outside real prefixes", State{Version: stateVersion, Gateways: []GatewayState{{
 			NetworkUID: 100, PeerID: validPeer.String(), Prefixes: validGateway(100).Prefixes,
-			AllowedTargets: []string{"192.168.32.1"},
+			AllowedRealAddresses: []string{"192.168.32.1"},
 		}}}},
-		{"duplicate VIP", State{Version: 1, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+		{"duplicate VIP", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
 			validClient(42, "10.240.0.1"), validClient(43, "10.240.0.1"),
 		}}},
-		{"VIP outside pool", State{Version: 1, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+		{"VIP outside pool", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
 			validClient(42, "192.0.2.1"),
 		}}},
-		{"invalid last gateway", State{Version: 1, Clients: []ClientState{{
+		{"invalid last gateway", State{Version: stateVersion, Clients: []ClientState{{
 			DeviceID: 42, PeerID: validPeer.String(), VirtualIP: "10.240.0.1",
 			LastGateway: "not-a-peer",
 		}}}},
-		{"invalid ACL", State{Version: 1, ACL: []ACLState{{
+		{"invalid ACL", State{Version: stateVersion, ACL: []ACLState{{
 			NetworkUID: 100, DestPrefix: "", Action: "allow", Enabled: true,
 		}}}},
 	}
@@ -187,6 +188,40 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	if err := controller.Restore([]byte("{")); err == nil {
 		t.Fatal("malformed JSON accepted")
+	}
+}
+
+func TestControllerRestoreRejectsLegacySnapshot(t *testing.T) {
+	cases := []struct {
+		name string
+		data string
+		want string
+	}{
+		{"version 1", `{"version":1}`, "migration 0022"},
+		{"version 2", `{"version":2,"targets":[]}`, "migration 0022"},
+		{"missing version", `{"revision":1}`, "migration 0022"},
+		{"v3 legacy top-level targets", `{"version":3,"targets":[]}`, `unknown field "targets"`},
+		{"v3 legacy next target id", `{"version":3,"next_target_id":2}`, `unknown field "next_target_id"`},
+		{"v3 legacy gateway allowlist",
+			`{"version":3,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
+			`unknown field "allowed_targets"`},
+		{"v3 unknown field", `{"version":3,"extra":true}`, `unknown field "extra"`},
+		{"trailing data", `{"version":3} {}`, "trailing data"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			controller := newTestController(t, "10.240.0.0/16")
+			err := controller.Restore([]byte(tc.data))
+			if err == nil {
+				t.Fatalf("legacy state accepted: %s", tc.data)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Restore error = %v, want %q", err, tc.want)
+			}
+			if got := clientCount(controller); got != 0 {
+				t.Fatalf("failed restore left %d clients", got)
+			}
+		})
 	}
 }
 

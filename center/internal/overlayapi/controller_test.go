@@ -299,15 +299,15 @@ func TestHeartbeatMovesPeerBinding(t *testing.T) {
 	}
 }
 
-func gatewayWithTarget(t *testing.T, controller *Controller, network uint64, gateway peer.ID, target string) {
+func gatewayWithAccessGrant(t *testing.T, controller *Controller, network uint64, gateway peer.ID, target string) {
 	t.Helper()
 	req := &protocol.OverlayGatewayRegisterRequest{
-		PeerId:             []byte(gateway),
-		NetworkUid:         network,
-		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
-		RealPrefixes:       []string{"192.168.31.0/24"},
-		OverlayEnabled:     true,
-		AllowedRealTargets: []string{target},
+		PeerId:               []byte(gateway),
+		NetworkUid:           network,
+		RelayAddrs:           []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:         []string{"192.168.31.0/24"},
+		OverlayEnabled:       true,
+		AllowedRealAddresses: []string{target},
 	}
 	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
 		t.Fatalf("RegisterGateway: %v", oerr)
@@ -327,7 +327,7 @@ func hasRule(rules []*protocol.OverlayAclRule, dest, protoName, ports, action st
 func TestReplaceNetworkACL(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	gateway := peer.ID("gateway-b")
-	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+	gatewayWithAccessGrant(t, controller, 100, gateway, "192.168.31.80")
 
 	baseline, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gateway), NetworkUid: 100,
@@ -404,7 +404,7 @@ func TestReplaceNetworkACL(t *testing.T) {
 func TestSnapshotRestoresACL(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	gateway := snapshotPeerID(t)
-	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+	gatewayWithAccessGrant(t, controller, 100, gateway, "192.168.31.80")
 	saved, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{{
 		DestPrefix: "10.241.0.80/32", SrcPrefix: "10.240.0.1/32",
 		Protocol: "tcp", Ports: "443", Action: "allow", Enabled: true, Priority: 15,
@@ -633,7 +633,7 @@ func TestACLTimeWindows(t *testing.T) {
 	now := time.Unix(1000, 0)
 	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
 	gateway := peer.ID("gateway-b")
-	gatewayWithTarget(t, controller, 100, gateway, "192.168.31.80")
+	gatewayWithAccessGrant(t, controller, 100, gateway, "192.168.31.80")
 	if _, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{
 		{
 			DestPrefix: "10.241.0.80/32", Protocol: "tcp", Ports: "443",
@@ -857,16 +857,16 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 	}
 }
 
-func TestGatewayAllowedTargetACL(t *testing.T) {
+func TestGatewayAllowedAccessGrantACL(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	gateway := peer.ID("gateway-b")
 	req := &protocol.OverlayGatewayRegisterRequest{
-		PeerId:             []byte(gateway),
-		NetworkUid:         100,
-		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
-		RealPrefixes:       []string{"192.168.31.0/24"},
-		OverlayEnabled:     true,
-		AllowedRealTargets: []string{"192.168.31.80"},
+		PeerId:               []byte(gateway),
+		NetworkUid:           100,
+		RelayAddrs:           []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:         []string{"192.168.31.0/24"},
+		OverlayEnabled:       true,
+		AllowedRealAddresses: []string{"192.168.31.80"},
 	}
 	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
 		t.Fatalf("RegisterGateway: %v", oerr)
@@ -891,12 +891,12 @@ func TestGatewayAllowedTargetACL(t *testing.T) {
 
 	req.PeerId = []byte("gateway-c")
 	req.NetworkUid = 101
-	req.AllowedRealTargets = []string{"10.0.0.1"}
+	req.AllowedRealAddresses = []string{"10.0.0.1"}
 	_, oerr = controller.RegisterGateway(peer.ID("gateway-c"), req)
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 }
 
-func TestGatewayAdminACLReplacesTargetAllowlist(t *testing.T) {
+func TestGatewayAdminACLReplacesAccessGrantAllowlist(t *testing.T) {
 	controller := newTestControllerWithACL(t, "10.240.0.0/16", []*protocol.OverlayAclRule{
 		{
 			NetworkUid: 100, SrcPrefix: "10.240.0.1/32", DestPrefix: "10.241.0.80/32",
@@ -909,12 +909,12 @@ func TestGatewayAdminACLReplacesTargetAllowlist(t *testing.T) {
 	})
 	gateway := peer.ID("gateway-b")
 	req := &protocol.OverlayGatewayRegisterRequest{
-		PeerId:             []byte(gateway),
-		NetworkUid:         100,
-		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
-		RealPrefixes:       []string{"192.168.31.0/24"},
-		OverlayEnabled:     true,
-		AllowedRealTargets: []string{"192.168.31.80", "192.168.31.81"},
+		PeerId:               []byte(gateway),
+		NetworkUid:           100,
+		RelayAddrs:           []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:         []string{"192.168.31.0/24"},
+		OverlayEnabled:       true,
+		AllowedRealAddresses: []string{"192.168.31.80", "192.168.31.81"},
 	}
 	if _, oerr := controller.RegisterGateway(gateway, req); oerr != nil {
 		t.Fatalf("RegisterGateway: %v", oerr)

@@ -17,19 +17,19 @@ import {
 import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import {
-  defaultTargetOwner,
-  filterTargetsBySite,
+  defaultAccessGrantOwner,
+  filterAccessGrantsBySite,
   siteOptions,
-  targetAccess,
-  targetSiteLabel,
+  accessGrantAccess,
+  accessGrantSiteLabel,
 } from '../multisite'
 import type {
   Network,
   NetworkMember,
   NetworkOverlay,
   OverlayGateway,
-  OverlayTarget,
-  OverlayTargetPermission,
+  OverlayAccessGrant,
+  OverlayAccessGrantPermission,
 } from '../types'
 
 interface Props {
@@ -37,8 +37,8 @@ interface Props {
   writable: boolean
 }
 
-interface TargetsResponse {
-  targets: OverlayTarget[]
+interface AccessGrantsResponse {
+  access_grants: OverlayAccessGrant[]
   revision: number
 }
 
@@ -47,7 +47,7 @@ interface PermissionFields {
   ports?: string
 }
 
-interface TargetFields {
+interface AccessGrantFields {
   name: string
   gateway_peer_id?: string
   real_ip: string
@@ -56,8 +56,8 @@ interface TargetFields {
   enabled: boolean
 }
 
-interface TargetRow {
-  target: OverlayTarget
+interface AccessGrantRow {
+  grant: OverlayAccessGrant
   index: number
 }
 
@@ -81,17 +81,17 @@ function normalizeHostInput(value?: string): string | null {
   return `${host}/32`
 }
 
-function permissionLabel(permission: OverlayTargetPermission): string {
+function permissionLabel(permission: OverlayAccessGrantPermission): string {
   const protocol = permission.protocol || 'any'
   const ports = permission.ports && permission.ports !== 'any' ? `:${permission.ports}` : ''
   return `${protocol}${ports}`
 }
 
-export default function NetworkTargets({ network, writable }: Props) {
+export default function NetworkAccessGrants({ network, writable }: Props) {
   const { t } = useTranslation()
-  const [form] = Form.useForm<TargetFields>()
+  const [form] = Form.useForm<AccessGrantFields>()
   const networkID = network?.id ?? ''
-  const [targets, setTargets] = useState<OverlayTarget[]>([])
+  const [accessGrants, setAccessGrants] = useState<OverlayAccessGrant[]>([])
   const [members, setMembers] = useState<NetworkMember[]>([])
   const [sites, setSites] = useState<OverlayGateway[]>([])
   const [siteFilter, setSiteFilter] = useState<string>()
@@ -111,10 +111,10 @@ export default function NetworkTargets({ network, writable }: Props) {
     setLoading(true)
     try {
       const [tr, mr] = await Promise.all([
-        api<TargetsResponse>(`/v1/networks/${enc(networkID)}/targets`),
+        api<AccessGrantsResponse>(`/v1/networks/${enc(networkID)}/access-grants`),
         api<{ members: NetworkMember[] }>(`/v1/networks/${enc(networkID)}/members`),
       ])
-      setTargets(tr.targets ?? [])
+      setAccessGrants(tr.access_grants ?? [])
       setMembers(mr.members ?? [])
       setRevision(tr.revision ?? 0)
       setDirty(false)
@@ -123,7 +123,7 @@ export default function NetworkTargets({ network, writable }: Props) {
         const overlay = await api<NetworkOverlay>(`/v1/networks/${enc(networkID)}/overlay`)
         setSites(overlay.gateways ?? [])
       } catch {
-        // Target editing still works for existing rows; only the site selector
+        // Access-grant editing still works for existing rows; only the site selector
         // is unavailable when the overlay view cannot be read.
         setSites([])
       }
@@ -157,31 +157,31 @@ export default function NetworkTargets({ network, writable }: Props) {
 
   const names = useMemo(() => new Map(subjects.map((s) => [s.user_id, s.username])), [subjects])
   const siteChoices = useMemo(() => siteOptions(sites), [sites])
-  const visibleTargets = useMemo(
-    () => filterTargetsBySite(targets, siteFilter),
-    [targets, siteFilter],
+  const visibleAccessGrants = useMemo(
+    () => filterAccessGrantsBySite(accessGrants, siteFilter),
+    [accessGrants, siteFilter],
   )
-  const targetRows = useMemo<TargetRow[]>(
-    () => visibleTargets.map((target) => ({ target, index: targets.indexOf(target) })),
-    [targets, visibleTargets],
+  const accessGrantRows = useMemo<AccessGrantRow[]>(
+    () => visibleAccessGrants.map((grant) => ({ grant, index: accessGrants.indexOf(grant) })),
+    [accessGrants, visibleAccessGrants],
   )
   const hasMissingOwners = useMemo(
-    () => targets.some((target) => !target.gateway_peer_id),
-    [targets],
+    () => accessGrants.some((grant) => !grant.gateway_peer_id),
+    [accessGrants],
   )
-  const editingTarget = editIndex === null ? null : targets[editIndex]
-  const ownerMissing = Boolean(editingTarget && !editingTarget.gateway_peer_id)
+  const editingAccessGrant = editIndex === null ? null : accessGrants[editIndex]
+  const ownerMissing = Boolean(editingAccessGrant && !editingAccessGrant.gateway_peer_id)
 
   const showAdd = () => {
     if (sites.length === 0) {
-      message.warning(t('targets.noSites'))
+      message.warning(t('accessGrants.noSites'))
       return
     }
     setEditIndex(null)
     form.resetFields()
     form.setFieldsValue({
       name: '',
-      gateway_peer_id: defaultTargetOwner(sites),
+      gateway_peer_id: defaultAccessGrantOwner(sites),
       real_ip: '',
       allowed_user_ids: [],
       permissions: [{ protocol: 'any', ports: 'any' }],
@@ -191,60 +191,60 @@ export default function NetworkTargets({ network, writable }: Props) {
   }
 
   const showEdit = (index: number) => {
-    const target = targets[index]
+    const grant = accessGrants[index]
     setEditIndex(index)
     form.setFieldsValue({
-      name: target.name ?? '',
-      gateway_peer_id: defaultTargetOwner(sites, target.gateway_peer_id),
-      real_ip: target.real_prefix.replace(/\/32$/, ''),
-      allowed_user_ids: [...target.allowed_user_ids],
+      name: grant.name ?? '',
+      gateway_peer_id: defaultAccessGrantOwner(sites, grant.gateway_peer_id),
+      real_ip: grant.real_prefix.replace(/\/32$/, ''),
+      allowed_user_ids: [...grant.allowed_user_ids],
       permissions:
-        target.permissions.length > 0
-          ? target.permissions.map((p) => ({
+        grant.permissions.length > 0
+          ? grant.permissions.map((p) => ({
               protocol: p.protocol || 'any',
               ports: p.ports || 'any',
             }))
           : [{ protocol: 'any', ports: 'any' }],
-      enabled: target.enabled,
+      enabled: grant.enabled,
     })
     setOpen(true)
   }
 
-  const applyTarget = async () => {
+  const applyAccessGrant = async () => {
     const value = await form.validateFields()
     const name = (value.name ?? '').trim()
     if (!name) {
-      message.error(t('targets.nameRequired'))
+      message.error(t('accessGrants.nameRequired'))
       return
     }
     const realPrefix = normalizeHostInput(value.real_ip)
     if (!realPrefix) {
-      message.error(t('targets.invalidIp'))
+      message.error(t('accessGrants.invalidIp'))
       return
     }
     const gatewayPeerID = (value.gateway_peer_id ?? '').trim()
     if (!gatewayPeerID) {
-      message.error(t('targets.siteRequired'))
+      message.error(t('accessGrants.siteRequired'))
       return
     }
     if (!value.allowed_user_ids?.length) {
-      message.error(t('targets.userRequired'))
+      message.error(t('accessGrants.userRequired'))
       return
     }
     if (!value.permissions?.length) {
-      message.error(t('targets.permissionRequired'))
+      message.error(t('accessGrants.permissionRequired'))
       return
     }
-    const permissions: OverlayTargetPermission[] = value.permissions.map((entry) => {
+    const permissions: OverlayAccessGrantPermission[] = value.permissions.map((entry) => {
       const protocol = (entry.protocol || 'any').trim()
       let ports = (entry.ports || 'any').trim() || 'any'
       if (protocol === 'any' || protocol === 'icmp') ports = 'any'
       return { protocol, ports }
     })
-    const previous = editIndex === null ? undefined : targets[editIndex]
+    const previous = editIndex === null ? undefined : accessGrants[editIndex]
     const keepMapping =
       previous?.gateway_peer_id === gatewayPeerID && previous?.real_prefix === realPrefix
-    const next: OverlayTarget = {
+    const next: OverlayAccessGrant = {
       ...(keepMapping ? previous : {}),
       id: previous?.id,
       name,
@@ -254,7 +254,7 @@ export default function NetworkTargets({ network, writable }: Props) {
       permissions,
       enabled: value.enabled ?? true,
     }
-    setTargets((current) => {
+    setAccessGrants((current) => {
       const copy = [...current]
       if (editIndex === null) copy.push(next)
       else copy[editIndex] = next
@@ -264,31 +264,31 @@ export default function NetworkTargets({ network, writable }: Props) {
     setOpen(false)
   }
 
-  const deleteTarget = (index: number) => {
-    setTargets((current) => current.filter((_, i) => i !== index))
+  const deleteAccessGrant = (index: number) => {
+    setAccessGrants((current) => current.filter((_, i) => i !== index))
     setDirty(true)
   }
 
   const save = async () => {
     setBusy(true)
     try {
-      const res = await api<TargetsResponse>(`/v1/networks/${enc(networkID)}/targets`, {
+      const res = await api<AccessGrantsResponse>(`/v1/networks/${enc(networkID)}/access-grants`, {
         method: 'PUT',
         body: JSON.stringify({
-          targets: targets.map((target) => ({
-            name: target.name,
-            gateway_peer_id: target.gateway_peer_id,
-            real_prefix: target.real_prefix,
-            allowed_user_ids: target.allowed_user_ids,
-            permissions: target.permissions,
-            enabled: target.enabled,
+          access_grants: accessGrants.map((grant) => ({
+            name: grant.name,
+            gateway_peer_id: grant.gateway_peer_id,
+            real_prefix: grant.real_prefix,
+            allowed_user_ids: grant.allowed_user_ids,
+            permissions: grant.permissions,
+            enabled: grant.enabled,
           })),
         }),
       })
-      setTargets(res.targets ?? [])
+      setAccessGrants(res.access_grants ?? [])
       setRevision(res.revision ?? 0)
       setDirty(false)
-      message.success(t('targets.saved'))
+      message.success(t('accessGrants.saved'))
     } catch (e) {
       message.error((e as Error).message)
     } finally {
@@ -305,9 +305,9 @@ export default function NetworkTargets({ network, writable }: Props) {
         style={{ marginBottom: 12 }}
         message={
           <>
-            {t('targets.hint')}
+            {t('accessGrants.hint')}
             <span className="kicker" style={{ marginLeft: 8 }}>
-              {t('targets.revision', { revision })}
+              {t('accessGrants.revision', { revision })}
             </span>
           </>
         }
@@ -317,7 +317,7 @@ export default function NetworkTargets({ network, writable }: Props) {
           type="warning"
           showIcon
           style={{ marginBottom: 12 }}
-          message={t('targets.dirty')}
+          message={t('accessGrants.dirty')}
         />
       )}
       {hasMissingOwners && (
@@ -325,108 +325,108 @@ export default function NetworkTargets({ network, writable }: Props) {
           type="warning"
           showIcon
           style={{ marginBottom: 12 }}
-          message={t('targets.ownerMissing')}
+          message={t('accessGrants.ownerMissing')}
         />
       )}
       {sites.length > 1 && (
         <Space style={{ marginBottom: 12 }}>
-          <span className="kicker">{t('targets.siteFilter')}</span>
+          <span className="kicker">{t('accessGrants.siteFilter')}</span>
           <Select
             allowClear
             showSearch
             size="small"
             optionFilterProp="label"
             style={{ minWidth: 240 }}
-            placeholder={t('targets.allSites')}
+            placeholder={t('accessGrants.allSites')}
             value={siteFilter}
             onChange={(value?: string) => setSiteFilter(value)}
             options={siteChoices}
           />
         </Space>
       )}
-      <Table<TargetRow>
+      <Table<AccessGrantRow>
         scroll={{ x: 1420 }}
-        rowKey={(row) => (row.target.id ? String(row.target.id) : `new-${row.index}`)}
+        rowKey={(row) => (row.grant.id ? String(row.grant.id) : `new-${row.index}`)}
         size="small"
         pagination={false}
         loading={loading}
-        dataSource={targetRows}
+        dataSource={accessGrantRows}
         locale={{
           emptyText: (
             <div className="kicker">
-              {siteFilter ? t('targets.filterEmpty') : t('targets.empty')}
+              {siteFilter ? t('accessGrants.filterEmpty') : t('accessGrants.empty')}
             </div>
           ),
         }}
         columns={[
           {
-            title: t('targets.columns.enabled'),
+            title: t('accessGrants.columns.enabled'),
             key: 'enabled',
             render: (_, row) =>
-              row.target.enabled ? (
-                <Tag color="green">{t('targets.enabled')}</Tag>
+              row.grant.enabled ? (
+                <Tag color="green">{t('accessGrants.enabled')}</Tag>
               ) : (
-                <Tag>{t('targets.disabled')}</Tag>
+                <Tag>{t('accessGrants.disabled')}</Tag>
               ),
           },
           {
-            title: t('targets.columns.name'),
+            title: t('accessGrants.columns.name'),
             key: 'name',
             width: 180,
             ellipsis: true,
             render: (_, row) =>
-              row.target.name ? <span>{row.target.name}</span> : <span className="kicker">—</span>,
+              row.grant.name ? <span>{row.grant.name}</span> : <span className="kicker">—</span>,
           },
           {
-            title: t('targets.columns.site'),
+            title: t('accessGrants.columns.site'),
             key: 'site',
             width: 230,
             render: (_, row) => (
               <Space size={[4, 4]} wrap>
-                {row.target.gateway_peer_id ? (
+                {row.grant.gateway_peer_id ? (
                   <Typography.Text
-                    copyable={{ text: row.target.gateway_peer_id }}
+                    copyable={{ text: row.grant.gateway_peer_id }}
                   >
-                    {targetSiteLabel(row.target)}
+                    {accessGrantSiteLabel(row.grant)}
                   </Typography.Text>
                 ) : (
-                  <Tag color="orange">{t('targets.noOwner')}</Tag>
+                  <Tag color="orange">{t('accessGrants.noOwner')}</Tag>
                 )}
-                {row.target.site_online === false && (
-                  <Tag color="red">{t('targets.siteOffline')}</Tag>
+                {row.grant.site_online === false && (
+                  <Tag color="red">{t('accessGrants.siteOffline')}</Tag>
                 )}
               </Space>
             ),
           },
           {
-            title: t('targets.columns.real'),
+            title: t('accessGrants.columns.real'),
             key: 'real',
-            render: (_, row) => <Tag className="mono">{row.target.real_prefix}</Tag>,
+            render: (_, row) => <Tag className="mono">{row.grant.real_prefix}</Tag>,
           },
           {
-            title: t('targets.columns.virtual'),
+            title: t('accessGrants.columns.virtual'),
             key: 'virtual',
             render: (_, row) =>
-              row.target.virtual_prefix ? (
-                <Tag className="mono">{row.target.virtual_prefix}</Tag>
+              row.grant.virtual_prefix ? (
+                <Tag className="mono">{row.grant.virtual_prefix}</Tag>
               ) : (
                 <span className="kicker">—</span>
               ),
           },
           {
-            title: t('targets.columns.access'),
+            title: t('accessGrants.columns.access'),
             key: 'access',
             width: 230,
             render: (_, row) => {
-              const access = targetAccess(row.target)
+              const access = accessGrantAccess(row.grant)
               if (access.unavailable) {
                 return (
                   <Space direction="vertical" size={2}>
-                    <Tag color="red" title={row.target.unavailable_reason}>
-                      {t('targets.unavailable')}
+                    <Tag color="red" title={row.grant.unavailable_reason}>
+                      {t('accessGrants.unavailable')}
                     </Tag>
-                    {row.target.unavailable_reason && (
-                      <span className="kicker">{row.target.unavailable_reason}</span>
+                    {row.grant.unavailable_reason && (
+                      <span className="kicker">{row.grant.unavailable_reason}</span>
                     )}
                   </Space>
                 )
@@ -439,9 +439,9 @@ export default function NetworkTargets({ network, writable }: Props) {
                         ? t('networkDetail.overlay.modeVirtual')
                         : t('networkDetail.overlay.modeReal')}
                     </Tag>
-                    {row.target.conflict && (
-                      <Tag color="red" title={row.target.conflict_group}>
-                        {t('targets.conflict')}
+                    {row.grant.conflict && (
+                      <Tag color="red" title={row.grant.conflict_group}>
+                        {t('accessGrants.conflict')}
                       </Tag>
                     )}
                   </Space>
@@ -457,22 +457,22 @@ export default function NetworkTargets({ network, writable }: Props) {
             },
           },
           {
-            title: t('targets.columns.users'),
+            title: t('accessGrants.columns.users'),
             key: 'users',
             render: (_, row) => (
               <Space size={[4, 4]} wrap>
-                {(row.target.allowed_user_ids ?? []).map((id) => (
+                {(row.grant.allowed_user_ids ?? []).map((id) => (
                   <Tag key={id}>{names.get(id) ?? `#${id}`}</Tag>
                 ))}
               </Space>
             ),
           },
           {
-            title: t('targets.columns.permissions'),
+            title: t('accessGrants.columns.permissions'),
             key: 'permissions',
             render: (_, row) => (
               <Space size={[4, 4]} wrap>
-                {(row.target.permissions ?? []).map((permission, index) => (
+                {(row.grant.permissions ?? []).map((permission, index) => (
                   <Tag key={`${permissionLabel(permission)}-${index}`} className="mono">
                     {permissionLabel(permission)}
                   </Tag>
@@ -486,16 +486,16 @@ export default function NetworkTargets({ network, writable }: Props) {
                   title: '',
                   key: 'ops',
                   align: 'right' as const,
-                  render: (_: unknown, row: TargetRow) => (
+                  render: (_: unknown, row: AccessGrantRow) => (
                     <>
                       <Button type="link" size="small" onClick={() => showEdit(row.index)}>
                         {t('common.edit')}
                       </Button>
                       <Popconfirm
-                        title={t('targets.deleteConfirm')}
+                        title={t('accessGrants.deleteConfirm')}
                         okText={t('common.delete')}
                         cancelText={t('common.cancel')}
-                        onConfirm={() => deleteTarget(row.index)}
+                        onConfirm={() => deleteAccessGrant(row.index)}
                       >
                         <Button type="link" size="small" danger>
                           {t('common.delete')}
@@ -510,7 +510,7 @@ export default function NetworkTargets({ network, writable }: Props) {
       />
       {writable && (
         <Space style={{ paddingTop: 12 }}>
-          <Button onClick={showAdd}>{t('targets.add')}</Button>
+          <Button onClick={showAdd}>{t('accessGrants.add')}</Button>
           <Button type="primary" loading={busy} disabled={!dirty} onClick={() => void save()}>
             {t('common.save')}
           </Button>
@@ -520,11 +520,11 @@ export default function NetworkTargets({ network, writable }: Props) {
         </Space>
       )}
       <Modal
-        title={editIndex === null ? t('targets.add') : t('common.edit')}
+        title={editIndex === null ? t('accessGrants.add') : t('common.edit')}
         open={open}
-        onOk={() => void applyTarget()}
+        onOk={() => void applyAccessGrant()}
         onCancel={() => setOpen(false)}
-        okText={t('targets.apply')}
+        okText={t('accessGrants.apply')}
         cancelText={t('common.cancel')}
       >
         {ownerMissing && (
@@ -532,44 +532,44 @@ export default function NetworkTargets({ network, writable }: Props) {
             type="warning"
             showIcon
             style={{ marginBottom: 12 }}
-            message={t('targets.ownerMissing')}
+            message={t('accessGrants.ownerMissing')}
           />
         )}
         <Form form={form} layout="vertical" requiredMark={false}>
           <Form.Item
-            label={t('targets.name')}
+            label={t('accessGrants.name')}
             name="name"
-            extra={t('targets.nameExtra')}
+            extra={t('accessGrants.nameExtra')}
             rules={[
-              { required: true, whitespace: true, message: t('targets.nameRequired') },
-              { max: 64, message: t('targets.nameTooLong') },
+              { required: true, whitespace: true, message: t('accessGrants.nameRequired') },
+              { max: 64, message: t('accessGrants.nameTooLong') },
             ]}
           >
-            <Input placeholder={t('targets.namePlaceholder')} maxLength={64} />
+            <Input placeholder={t('accessGrants.namePlaceholder')} maxLength={64} />
           </Form.Item>
           <Form.Item
-            label={t('targets.site')}
+            label={t('accessGrants.site')}
             name="gateway_peer_id"
-            extra={t('targets.siteExtra')}
-            rules={[{ required: true, message: t('targets.siteRequired') }]}
+            extra={t('accessGrants.siteExtra')}
+            rules={[{ required: true, message: t('accessGrants.siteRequired') }]}
           >
             <Select
               showSearch
               optionFilterProp="label"
-              placeholder={t('targets.sitePlaceholder')}
+              placeholder={t('accessGrants.sitePlaceholder')}
               options={siteChoices}
             />
           </Form.Item>
           <Form.Item
-            label={t('targets.realAddress')}
+            label={t('accessGrants.realAddress')}
             name="real_ip"
-            extra={t('targets.realAddressExtra')}
+            extra={t('accessGrants.realAddressExtra')}
             rules={[
-              { required: true, message: t('targets.realRequired') },
+              { required: true, message: t('accessGrants.realRequired') },
               {
                 validator: async (_, value) => {
                   if (!value || normalizeHostInput(String(value))) return
-                  throw new Error(t('targets.invalidIp'))
+                  throw new Error(t('accessGrants.invalidIp'))
                 },
               },
             ]}
@@ -577,15 +577,15 @@ export default function NetworkTargets({ network, writable }: Props) {
             <Input placeholder="192.168.31.90" className="mono" />
           </Form.Item>
           <Form.Item
-            label={t('targets.allowedUsers')}
+            label={t('accessGrants.allowedUsers')}
             name="allowed_user_ids"
-            extra={t('targets.allowedUsersExtra')}
-            rules={[{ required: true, message: t('targets.userRequired') }]}
+            extra={t('accessGrants.allowedUsersExtra')}
+            rules={[{ required: true, message: t('accessGrants.userRequired') }]}
           >
             <Select
               mode="multiple"
               optionFilterProp="label"
-              placeholder={t('targets.allowedUsersPlaceholder')}
+              placeholder={t('accessGrants.allowedUsersPlaceholder')}
               options={subjects.map((subject) => ({
                 value: subject.user_id,
                 label: `${subject.username} (#${subject.user_id})`,
@@ -598,7 +598,7 @@ export default function NetworkTargets({ network, writable }: Props) {
               {
                 validator: async (_, value) => {
                   if (value && value.length > 0) return
-                  throw new Error(t('targets.permissionRequired'))
+                  throw new Error(t('accessGrants.permissionRequired'))
                 },
               },
             ]}
@@ -606,14 +606,14 @@ export default function NetworkTargets({ network, writable }: Props) {
             {(fields, { add, remove }, { errors }) => (
               <>
                 <div className="kicker" style={{ marginBottom: 6 }}>
-                  {t('targets.permissions')}
+                  {t('accessGrants.permissions')}
                 </div>
                 {fields.map(({ key, name, ...restField }) => (
                   <Space key={key} align="baseline" style={{ display: 'flex', marginBottom: 8 }}>
                     <Form.Item
                       {...restField}
                       name={[name, 'protocol']}
-                      rules={[{ required: true, message: t('targets.protocolRequired') }]}
+                      rules={[{ required: true, message: t('accessGrants.protocolRequired') }]}
                       style={{ marginBottom: 0 }}
                     >
                       <Select
@@ -625,7 +625,7 @@ export default function NetworkTargets({ network, writable }: Props) {
                       />
                     </Form.Item>
                     <Form.Item {...restField} name={[name, 'ports']} style={{ marginBottom: 0 }}>
-                      <Input placeholder={t('targets.portsPlaceholder')} className="mono" style={{ width: 190 }} />
+                      <Input placeholder={t('accessGrants.portsPlaceholder')} className="mono" style={{ width: 190 }} />
                     </Form.Item>
                     {fields.length > 1 && (
                       <Button type="link" danger onClick={() => remove(name)}>
@@ -635,14 +635,14 @@ export default function NetworkTargets({ network, writable }: Props) {
                   </Space>
                 ))}
                 <Button type="dashed" block onClick={() => add({ protocol: 'any', ports: 'any' })}>
-                  {t('targets.addPermission')}
+                  {t('accessGrants.addPermission')}
                 </Button>
                 <Form.ErrorList errors={errors} />
               </>
             )}
           </Form.List>
           <Form.Item
-            label={t('targets.enabledLabel')}
+            label={t('accessGrants.enabledLabel')}
             name="enabled"
             valuePropName="checked"
             style={{ marginTop: 16 }}

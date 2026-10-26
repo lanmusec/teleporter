@@ -44,10 +44,10 @@ type linuxDataPlane struct {
 	// on Close.
 	siteRoutes map[netip.Prefix]struct{}
 
-	// targetACLRules classifies compiled ACL rule labels whose destination is
-	// a target /32. TargetACLCounters uses it to aggregate nftables counters.
-	aclMu          sync.Mutex
-	targetACLRules map[string]targetACLRule
+	// accessGrantACLRules classifies compiled ACL rule labels whose destination is
+	// an access-grant /32. AccessGrantACLCounters uses it to aggregate nftables counters.
+	aclMu               sync.Mutex
+	accessGrantACLRules map[string]accessGrantACLRule
 
 	closed bool
 }
@@ -265,12 +265,12 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 		return err
 	}
 
-	realTargets, err := enabledRealTargets(policy.Targets, pairs)
+	realAccessGrants, err := enabledRealAccessGrants(policy.AccessGrants, pairs)
 	if err != nil {
 		return err
 	}
 	allowedDestinations := append([]netip.Prefix(nil), virtuals...)
-	for _, addr := range realTargets {
+	for _, addr := range realAccessGrants {
 		allowedDestinations = append(allowedDestinations, netip.PrefixFrom(addr, 32))
 	}
 	sortPrefixes(allowedDestinations)
@@ -300,12 +300,12 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 	if err := runNft(ctx, script); err != nil {
 		return &ApplyError{Stage: StageNft, Err: err}
 	}
-	d.setTargetACLRules(compiled.Rules, policy.Targets)
+	d.setAccessGrantACLRules(compiled.Rules, policy.AccessGrants)
 	if err := d.syncRoutes(ctx, active, sitePrefixes); err != nil {
 		return &ApplyError{Stage: StageRoute, Err: err}
 	}
 	d.log.Info("datapath policy applied",
-		"prefixes", len(virtuals), "real_targets", len(realTargets), "clients", len(active),
+		"prefixes", len(virtuals), "real_access_grants", len(realAccessGrants), "clients", len(active),
 		"local_site_prefixes", len(localPrefixes), "sites", len(policy.Sites),
 		"site_wire_prefixes", len(sitePrefixes),
 		"acl_allow", compiled.AllowRules, "acl_deny", compiled.DenyRules)
@@ -378,23 +378,23 @@ func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr, si
 	return nil
 }
 
-// setTargetACLRules records which compiled rules are target ACL rules. Only
-// rules whose exact /32 destination is an enabled target are classified; ACL
+// setAccessGrantACLRules records which compiled rules are access-grant ACL rules. Only
+// rules whose exact /32 destination is an enabled access grant are classified; ACL
 // rules for tporter virtual prefixes remain untracked.
-func (d *linuxDataPlane) setTargetACLRules(rules []acl.Rule, targets []*proto.OverlayGatewayTarget) {
-	classified := classifyTargetACLRules(rules, targets)
+func (d *linuxDataPlane) setAccessGrantACLRules(rules []acl.Rule, accessGrants []*proto.OverlayGatewayAccessGrant) {
+	classified := classifyAccessGrantACLRules(rules, accessGrants)
 	d.aclMu.Lock()
-	d.targetACLRules = classified
+	d.accessGrantACLRules = classified
 	d.aclMu.Unlock()
 }
 
-// TargetACLCounters reads nftables per-rule counters for target ACL rules. The
+// AccessGrantACLCounters reads nftables per-rule counters for access-grant ACL rules. The
 // nft counter is reset whenever the dynamic chain is rebuilt; callers treat a
 // decrease as a reset rather than negative traffic.
-func (d *linuxDataPlane) TargetACLCounters(ctx context.Context) ([]TargetACLHit, error) {
+func (d *linuxDataPlane) AccessGrantACLCounters(ctx context.Context) ([]AccessGrantACLHit, error) {
 	d.aclMu.Lock()
-	rules := make(map[string]targetACLRule, len(d.targetACLRules))
-	for label, rule := range d.targetACLRules {
+	rules := make(map[string]accessGrantACLRule, len(d.accessGrantACLRules))
+	for label, rule := range d.accessGrantACLRules {
 		rules[label] = rule
 	}
 	d.aclMu.Unlock()
@@ -406,7 +406,7 @@ func (d *linuxDataPlane) TargetACLCounters(ctx context.Context) ([]TargetACLHit,
 	if err != nil {
 		return nil, fmt.Errorf("nft list acl counters: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	return parseTargetACLCounters(out, rules)
+	return parseAccessGrantACLCounters(out, rules)
 }
 
 func (d *linuxDataPlane) Close() error {

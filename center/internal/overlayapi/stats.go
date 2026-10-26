@@ -4,17 +4,17 @@ import "time"
 
 // Stats is an aggregate read-only view of the overlay control plane. It is
 // used by center metrics and the public health endpoint; it intentionally
-// contains no peers, addresses or target names.
+// contains no peers, addresses or access grant names.
 type Stats struct {
-	Networks          int    `json:"networks"`
-	Clients           int    `json:"clients"`
-	Sites             int    `json:"sites"`
-	OnlineSites       int    `json:"online_sites"`
-	ConflictGroups    int    `json:"conflict_groups"`
-	ConflictPrefixes  int    `json:"conflict_prefixes"`
-	Targets           int    `json:"targets"`
-	UnmappableTargets int    `json:"unmappable_targets"`
-	Revision          uint64 `json:"revision"`
+	Networks               int    `json:"networks"`
+	Clients                int    `json:"clients"`
+	Sites                  int    `json:"sites"`
+	OnlineSites            int    `json:"online_sites"`
+	ConflictGroups         int    `json:"conflict_groups"`
+	ConflictPrefixes       int    `json:"conflict_prefixes"`
+	AccessGrants           int    `json:"access_grants"`
+	UnmappableAccessGrants int    `json:"unmappable_access_grants"`
+	Revision               uint64 `json:"revision"`
 }
 
 // Stats returns aggregate state. A site counts as online when its last
@@ -29,11 +29,11 @@ func (c *Controller) Stats(onlineSince time.Time) Stats {
 		Clients:  len(c.clients),
 		Revision: c.revision,
 	}
-	networks := make(map[uint64]struct{}, len(c.gateways)+len(c.targets)+len(c.clients))
+	networks := make(map[uint64]struct{}, len(c.gateways)+len(c.accessGrants)+len(c.clients))
 	for networkUID := range c.gateways {
 		networks[networkUID] = struct{}{}
 	}
-	for networkUID := range c.targets {
+	for networkUID := range c.accessGrants {
 		networks[networkUID] = struct{}{}
 	}
 	for _, binding := range c.clients {
@@ -61,11 +61,11 @@ func (c *Controller) Stats(onlineSince time.Time) Stats {
 		stats.ConflictGroups += len(groups)
 	}
 
-	for networkUID, targets := range c.targets {
-		stats.Targets += len(targets)
-		for _, target := range targets {
-			if _, reason := c.targetAvailabilityLocked(networkUID, target); reason != "" {
-				stats.UnmappableTargets++
+	for networkUID, grants := range c.accessGrants {
+		stats.AccessGrants += len(grants)
+		for _, grant := range grants {
+			if _, reason := c.accessGrantAvailabilityLocked(networkUID, grant); reason != "" {
+				stats.UnmappableAccessGrants++
 			}
 		}
 	}

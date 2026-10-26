@@ -19,7 +19,7 @@ const status: EngineStatus = {
       relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
     },
   ],
-  targets: [
+  access_grants: [
     {
       id: 1,
       name: 'File server',
@@ -77,7 +77,7 @@ function renderHome(helper: HelperState = { phase: 'ready' }, override: Partial<
 }
 
 describe('HomePage overlay view', () => {
-  it('shows the virtual IP, authorized target/prefix and relay-only gateway', () => {
+  it('shows the virtual IP, accessible resource/prefix and relay-only gateway', () => {
     renderHome()
     expect(screen.getByText('Overlay connected')).toBeTruthy()
     expect(screen.getAllByText('10.240.0.9').length).toBeGreaterThan(0)
@@ -92,7 +92,7 @@ describe('HomePage overlay view', () => {
     expect(screen.getAllByText(/site-a/).length).toBeGreaterThan(0)
   })
 
-  it('shows virtual fallback, real address and conflicts for affected targets', () => {
+  it('shows virtual fallback, real address and conflicts for affected accessible resources', () => {
     renderHome()
     expect(screen.getAllByText('Virtual address').length).toBeGreaterThan(0)
     expect(screen.getAllByText('10.241.1.91').length).toBeGreaterThan(0)
@@ -101,9 +101,9 @@ describe('HomePage overlay view', () => {
     expect(screen.getAllByText('Real address conflict').length).toBeGreaterThan(0)
   })
 
-  it('shows the empty target hint when no target is granted', () => {
-    renderHome({ phase: 'ready' }, { targets: [] })
-    expect(screen.getByText('The center has not granted any access targets yet.')).toBeTruthy()
+  it('shows the empty accessible-resource hint when nothing is granted', () => {
+    renderHome({ phase: 'ready' }, { access_grants: [] })
+    expect(screen.getByText('The center has not granted any accessible resources yet.')).toBeTruthy()
   })
 
   it('surfaces a missing helper when capture is disabled', () => {

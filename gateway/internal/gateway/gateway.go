@@ -43,18 +43,18 @@ type Gateway struct {
 	// the gateway may advertise site-mesh-virtual-v1.
 	siteMeshVirtual bool
 
-	mu           sync.RWMutex
-	networkUID   uint64
-	network      string
-	revision     uint64
-	mappings     []*proto.OverlayPrefixMapping
-	lastClients  []*proto.OverlayClientBinding
-	lastTargets  []*proto.OverlayGatewayTarget
-	lastACL      []*proto.OverlayAclRule
-	lastSites    []*proto.OverlaySite
-	lastApplyKey string
-	lastSync     time.Time
-	lastError    string
+	mu               sync.RWMutex
+	networkUID       uint64
+	network          string
+	revision         uint64
+	mappings         []*proto.OverlayPrefixMapping
+	lastClients      []*proto.OverlayClientBinding
+	lastAccessGrants []*proto.OverlayGatewayAccessGrant
+	lastACL          []*proto.OverlayAclRule
+	lastSites        []*proto.OverlaySite
+	lastApplyKey     string
+	lastSync         time.Time
+	lastError        string
 
 	registerMu sync.Mutex
 	syncMu     sync.Mutex
@@ -244,7 +244,7 @@ func (g *Gateway) status() any {
 	g.mu.RLock()
 	revision, network, networkUID, lastSync, lastErr := g.revision, g.network, g.networkUID, g.lastSync, g.lastError
 	mappings := mappingStrings(g.mappings)
-	targets := targetStrings(g.lastTargets)
+	accessGrants := accessGrantStrings(g.lastAccessGrants)
 	g.mu.RUnlock()
 	sites := g.sites.Snapshot()
 	localPrefixes := g.sites.LocalPrefixes()
@@ -265,7 +265,7 @@ func (g *Gateway) status() any {
 		"relays":           g.relays.Active(),
 		"sessions":         g.sessions.Count(),
 		"mappings":         mappings,
-		"targets":          targets,
+		"access_grants":    accessGrants,
 		"site_mesh":        g.cfg.SiteMesh.Enabled,
 		"site_translation": translation,
 		"local_prefixes":   localPrefixes,
@@ -366,11 +366,11 @@ func isAuthError(err error) bool {
 		perr.Code == proto.OverlayError_CODE_NETWORK_FORBIDDEN
 }
 
-func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
-	return g.applySnapshot(ctx, mappings, clients, targets, acl, sites)
+func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
+	return g.applySnapshot(ctx, mappings, clients, accessGrants, acl, sites)
 }
 
-func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
+func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
 	pairs, err := parseMappingPairs(mappings)
 	if err != nil {
 		return err
@@ -432,14 +432,14 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 		})
 	}
 
-	key := snapshotKey(mappings, clients, targets, acl, localPrefixes, siteConfigs, siteIssues)
+	key := snapshotKey(mappings, clients, accessGrants, acl, localPrefixes, siteConfigs, siteIssues)
 	if key == g.lastApplyKey {
 		g.mu.Lock()
 		g.lastSites = cloneSites(sites)
 		g.mu.Unlock()
 		g.metrics.revision.Set(float64(g.policyRevision()))
 		g.metrics.relays.Set(float64(len(g.relays.Active())))
-		g.metrics.realTargets.Set(float64(len(targets)))
+		g.metrics.realAccessGrants.Set(float64(len(accessGrants)))
 		g.metrics.setSitePrefixCounts(localPrefixes, siteConfigs)
 		g.setLastError(nil)
 		return nil
@@ -447,7 +447,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 	policy := datapath.Policy{
 		Mappings:      mappings,
 		Clients:       clients,
-		Targets:       targets,
+		AccessGrants:  accessGrants,
 		LocalPrefixes: datapathLocal,
 		Sites:         sitePrefixes,
 		ACL:           acl,
@@ -459,7 +459,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 	if g.sites != nil {
 		g.sites.SetSites(localPrefixes, siteConfigs)
 	}
-	g.sessions.SetState(virtuals, clients, targets)
+	g.sessions.SetState(virtuals, clients, accessGrants)
 	g.mu.Lock()
 	g.mappings = cloneMappings(mappings)
 	g.lastSites = cloneSites(sites)
@@ -471,7 +471,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 	g.metrics.aclRules.Set(float64(len(acl)))
 	g.metrics.revision.Set(float64(g.policyRevision()))
 	g.metrics.relays.Set(float64(len(g.relays.Active())))
-	g.metrics.realTargets.Set(float64(len(targets)))
+	g.metrics.realAccessGrants.Set(float64(len(accessGrants)))
 	g.metrics.setSitePrefixCounts(localPrefixes, siteConfigs)
 	g.log.Info("site mesh applied", "enabled", g.cfg.SiteMesh.Enabled,
 		"local_prefixes", len(localPrefixes), "sites", len(siteConfigs),
@@ -502,7 +502,7 @@ func clientVirtualAddrs(clients []*proto.OverlayClientBinding) []netip.Addr {
 	return out
 }
 
-func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, targets []*proto.OverlayGatewayTarget, rules []*proto.OverlayAclRule, local []sitePrefixConfig, sites []remoteSiteConfig, siteIssues []siteParseIssue) string {
+func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, rules []*proto.OverlayAclRule, local []sitePrefixConfig, sites []remoteSiteConfig, siteIssues []siteParseIssue) string {
 	var b strings.Builder
 	for _, m := range mappings {
 		if m != nil {
@@ -514,7 +514,7 @@ func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.Overla
 			fmt.Fprintf(&b, "c=%d:%s:%x:%v;", c.GetDeviceId(), c.GetVirtualIp(), c.GetPeerId(), c.GetNetworks())
 		}
 	}
-	for _, t := range targets {
+	for _, t := range accessGrants {
 		if t != nil {
 			fmt.Fprintf(&b, "t=%d:%s>%s:%t;", t.GetId(), t.GetRealAddress(), t.GetVirtualAddress(), t.GetEnabled())
 		}
@@ -570,9 +570,9 @@ func mappingStrings(mappings []*proto.OverlayPrefixMapping) []string {
 	return out
 }
 
-func targetStrings(targets []*proto.OverlayGatewayTarget) []string {
-	out := make([]string, 0, len(targets))
-	for _, t := range targets {
+func accessGrantStrings(accessGrants []*proto.OverlayGatewayAccessGrant) []string {
+	out := make([]string, 0, len(accessGrants))
+	for _, t := range accessGrants {
 		if t == nil || !t.GetEnabled() {
 			continue
 		}

@@ -47,15 +47,15 @@ type overlayStatsCollector struct {
 	controller *overlayapi.Controller
 	gatewayTTL time.Duration
 
-	networks          *prometheus.Desc
-	clients           *prometheus.Desc
-	sites             *prometheus.Desc
-	onlineSites       *prometheus.Desc
-	conflictGroups    *prometheus.Desc
-	conflictPrefixes  *prometheus.Desc
-	targets           *prometheus.Desc
-	unmappableTargets *prometheus.Desc
-	revision          *prometheus.Desc
+	networks               *prometheus.Desc
+	clients                *prometheus.Desc
+	sites                  *prometheus.Desc
+	onlineSites            *prometheus.Desc
+	conflictGroups         *prometheus.Desc
+	conflictPrefixes       *prometheus.Desc
+	accessGrants           *prometheus.Desc
+	unmappableAccessGrants *prometheus.Desc
+	revision               *prometheus.Desc
 }
 
 func newOverlayStatsCollector(controller *overlayapi.Controller, gatewayTTL time.Duration) *overlayStatsCollector {
@@ -63,7 +63,7 @@ func newOverlayStatsCollector(controller *overlayapi.Controller, gatewayTTL time
 		controller: controller,
 		gatewayTTL: gatewayTTL,
 		networks: prometheus.NewDesc("tcenter_overlay_networks",
-			"Networks with at least one overlay site, client or target.", nil, nil),
+			"Networks with at least one overlay site, client or access grant.", nil, nil),
 		clients: prometheus.NewDesc("tcenter_overlay_clients",
 			"Overlay client bindings held by the center.", nil, nil),
 		sites: prometheus.NewDesc("tcenter_overlay_sites",
@@ -74,10 +74,10 @@ func newOverlayStatsCollector(controller *overlayapi.Controller, gatewayTTL time
 			"Real-prefix conflict groups across all networks.", nil, nil),
 		conflictPrefixes: prometheus.NewDesc("tcenter_overlay_conflict_prefixes",
 			"Site prefixes assigned a virtual endpoint because of a conflict.", nil, nil),
-		targets: prometheus.NewDesc("tcenter_overlay_targets",
-			"Configured access targets across all networks.", nil, nil),
-		unmappableTargets: prometheus.NewDesc("tcenter_overlay_targets_unmappable",
-			"Configured targets whose owner site or real prefix cannot currently map them.", nil, nil),
+		accessGrants: prometheus.NewDesc("tcenter_overlay_access_grants",
+			"Configured access grants across all networks.", nil, nil),
+		unmappableAccessGrants: prometheus.NewDesc("tcenter_overlay_access_grants_unmappable",
+			"Configured access grants whose owner site or real prefix cannot currently map them.", nil, nil),
 		revision: prometheus.NewDesc("tcenter_overlay_revision",
 			"Current overlay control-plane revision.", nil, nil),
 	}
@@ -90,8 +90,8 @@ func (c *overlayStatsCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.onlineSites
 	ch <- c.conflictGroups
 	ch <- c.conflictPrefixes
-	ch <- c.targets
-	ch <- c.unmappableTargets
+	ch <- c.accessGrants
+	ch <- c.unmappableAccessGrants
 	ch <- c.revision
 }
 
@@ -110,7 +110,7 @@ func (c *overlayStatsCollector) Collect(ch chan<- prometheus.Metric) {
 	gauge(c.onlineSites, float64(stats.OnlineSites))
 	gauge(c.conflictGroups, float64(stats.ConflictGroups))
 	gauge(c.conflictPrefixes, float64(stats.ConflictPrefixes))
-	gauge(c.targets, float64(stats.Targets))
-	gauge(c.unmappableTargets, float64(stats.UnmappableTargets))
+	gauge(c.accessGrants, float64(stats.AccessGrants))
+	gauge(c.unmappableAccessGrants, float64(stats.UnmappableAccessGrants))
 	gauge(c.revision, float64(stats.Revision))
 }

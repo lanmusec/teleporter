@@ -46,9 +46,9 @@ type Options struct {
 	// device). When empty, a per-route allow rule is generated.
 	ACL            []*protocol.OverlayAclRule
 	MaxAuditEvents int
-	// TargetRealAccess enables real-address target recommendations and ACLs.
-	// Nil defaults to true; false forces every target onto the virtual path.
-	TargetRealAccess *bool
+	// AccessGrantRealAccess enables real-address access grant recommendations and ACLs.
+	// Nil defaults to true; false forces every access grant onto the virtual path.
+	AccessGrantRealAccess *bool
 }
 
 // Error is a control-plane error with an OverlayError code.
@@ -69,17 +69,17 @@ func newError(code protocol.OverlayError_Code, format string, args ...any) *Erro
 }
 
 type gateway struct {
-	networkUID     uint64
-	peerID         peer.ID
-	region         string
-	addrs          []string
-	relayAddrs     []string
-	capabilities   []string
-	overlayEnabled bool
-	forwardMode    string
-	prefixes       map[netip.Prefix]netip.Prefix
-	allowedTargets []netip.Addr
-	lastSeen       time.Time
+	networkUID           uint64
+	peerID               peer.ID
+	region               string
+	addrs                []string
+	relayAddrs           []string
+	capabilities         []string
+	overlayEnabled       bool
+	forwardMode          string
+	prefixes             map[netip.Prefix]netip.Prefix
+	allowedRealAddresses []netip.Addr
+	lastSeen             time.Time
 }
 
 type clientBinding struct {
@@ -107,11 +107,11 @@ type Controller struct {
 	baseACL   []*protocol.OverlayAclRule
 	nextACLID uint64
 	maxAudit  int
-	// targetReal permits real target recommendations and ACLs.
-	targetReal bool
+	// accessGrantReal permits real-address access grant recommendations and ACLs.
+	accessGrantReal bool
 
-	targets      map[uint64][]*target
-	nextTargetID uint64
+	accessGrants      map[uint64][]*accessGrant
+	nextAccessGrantID uint64
 
 	revision   uint64
 	revisionCh chan struct{}
@@ -138,9 +138,9 @@ func New(opts Options) (*Controller, error) {
 	if maxAudit <= 0 {
 		maxAudit = 4096
 	}
-	targetReal := true
-	if opts.TargetRealAccess != nil {
-		targetReal = *opts.TargetRealAccess
+	accessGrantReal := true
+	if opts.AccessGrantRealAccess != nil {
+		accessGrantReal = *opts.AccessGrantRealAccess
 	}
 	acl := make([]*protocol.OverlayAclRule, 0, len(opts.ACL))
 	for i, rule := range opts.ACL {
@@ -166,20 +166,20 @@ func New(opts Options) (*Controller, error) {
 		}
 	}
 	return &Controller{
-		pools:        opts.Pools,
-		renew:        renew,
-		now:          now,
-		centerKey:    slices.Clone(opts.CenterPublicKey),
-		baseACL:      acl,
-		nextACLID:    nextACLID,
-		maxAudit:     maxAudit,
-		targetReal:   targetReal,
-		targets:      make(map[uint64][]*target),
-		nextTargetID: 1,
-		revision:     1,
-		revisionCh:   make(chan struct{}),
-		gateways:     make(map[uint64]map[peer.ID]*gateway),
-		clients:      make(map[uint64]*clientBinding),
+		pools:             opts.Pools,
+		renew:             renew,
+		now:               now,
+		centerKey:         slices.Clone(opts.CenterPublicKey),
+		baseACL:           acl,
+		nextACLID:         nextACLID,
+		maxAudit:          maxAudit,
+		accessGrantReal:   accessGrantReal,
+		accessGrants:      make(map[uint64][]*accessGrant),
+		nextAccessGrantID: 1,
+		revision:          1,
+		revisionCh:        make(chan struct{}),
+		gateways:          make(map[uint64]map[peer.ID]*gateway),
+		clients:           make(map[uint64]*clientBinding),
 	}, nil
 }
 
@@ -231,7 +231,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	if err != nil {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
 	}
-	allowedTargets, err := parseAllowedTargets(req.GetAllowedRealTargets(), reals)
+	allowedRealAddresses, err := parseAllowedRealAddresses(req.GetAllowedRealAddresses(), reals)
 	if err != nil {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "%v", err)
 	}
@@ -294,7 +294,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 		!slices.Equal(gw.addrs, req.GetAddrs()) ||
 		!slices.Equal(gw.relayAddrs, req.GetRelayAddrs()) ||
 		!slices.Equal(gw.capabilities, capabilities) ||
-		!slices.Equal(gw.allowedTargets, allowedTargets) ||
+		!slices.Equal(gw.allowedRealAddresses, allowedRealAddresses) ||
 		gw.overlayEnabled != true ||
 		gw.forwardMode != forward {
 		changed = true
@@ -306,7 +306,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 	gw.overlayEnabled = true
 	gw.forwardMode = forward
 	gw.prefixes = pending
-	gw.allowedTargets = allowedTargets
+	gw.allowedRealAddresses = allowedRealAddresses
 	gw.lastSeen = now
 	byPeer[remote] = gw
 	c.gateways[networkUID] = byPeer
@@ -411,7 +411,7 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 		Dns:             snapshot.Dns,
 		PolicyRevision:  snapshot.PolicyRevision,
 		CenterPublicKey: snapshot.CenterPublicKey,
-		Targets:         snapshot.Targets,
+		AccessGrants:    snapshot.AccessGrants,
 	}, nil
 }
 
@@ -520,14 +520,14 @@ func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64
 	if networkUID == 0 || len(deviceIDs) == 0 {
 		return nil, c.revision
 	}
-	targets := make(map[uint64]struct{}, len(deviceIDs))
+	deviceSet := make(map[uint64]struct{}, len(deviceIDs))
 	for _, deviceID := range deviceIDs {
 		if deviceID != 0 {
-			targets[deviceID] = struct{}{}
+			deviceSet[deviceID] = struct{}{}
 		}
 	}
 	var affected []uint64
-	for deviceID := range targets {
+	for deviceID := range deviceSet {
 		binding := c.clients[deviceID]
 		if binding == nil || !slices.Contains(binding.networks, networkUID) {
 			continue
@@ -598,7 +598,7 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 
 // RemoveGateway removes one site from networkUID when its peer matches,
 // releasing only that site's virtual segments. Other sites in the network stay
-// registered. Targets owned by the removed site remain configured but have no
+// registered. Access grants owned by the removed site remain configured but have no
 // mapping until the site registers again.
 func (c *Controller) RemoveGateway(networkUID uint64, peerID string) bool {
 	c.mu.Lock()
@@ -626,7 +626,7 @@ type ExpiredGateway struct {
 }
 
 // ExpireGateways removes sites whose last register/sync is before the cutoff,
-// releasing their virtual segments. Targets owned by an expired site stay
+// releasing their virtual segments. Access grants owned by an expired site stay
 // configured but become unavailable until the site registers again. All
 // removals share one revision bump so gateways and clients observe a single
 // consistent site-table change.
@@ -819,7 +819,7 @@ func (c *Controller) ReplaceNetworkACL(networkUID uint64, rules []*protocol.Over
 
 // GatewaySync returns a full snapshot for one registered site: the clients
 // currently bound to its network (VIP and libp2p peer), its own prefix
-// mappings, the network site table, and the ACL/targets owned by this site.
+// mappings, the network site table, and the ACL/access grants owned by this site.
 // Gateways use the client bindings for per-stream source validation.
 func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyncRequest) (*protocol.OverlayGatewaySyncResponse, *Error) {
 	if remote == "" {
@@ -872,7 +872,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		})
 	}
 	resp.Sites = c.sitesLocked(networkUID)
-	for _, real := range gw.allowedTargets {
+	for _, real := range gw.allowedRealAddresses {
 		for _, realPrefix := range sortedReals(gw.prefixes) {
 			if !realPrefix.Contains(real) {
 				continue
@@ -885,7 +885,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 			// default any/any allow. The gateway then enforces an allowlist:
 			// traffic that matches no admin rule is dropped.
 			if c.adminACLGovernsLocked(networkUID, mapped) ||
-				c.targetGovernsLocked(networkUID, remote, mapped) {
+				c.accessGrantGovernsLocked(networkUID, remote, mapped) {
 				break
 			}
 			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
@@ -911,8 +911,8 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		clone.Revision = c.revision
 		resp.Acl = append(resp.Acl, clone)
 	}
-	c.appendTargetACLLocked(networkUID, remote, resp)
-	resp.Targets = c.gatewayTargetsLocked(networkUID, remote)
+	c.appendAccessGrantACLLocked(networkUID, remote, resp)
+	resp.AccessGrants = c.gatewayAccessGrantsLocked(networkUID, remote)
 	return resp, nil
 }
 
@@ -954,10 +954,10 @@ func (c *Controller) nextACLTransitionLocked(now time.Time) (time.Time, bool) {
 	return next, !next.IsZero()
 }
 
-// adminACLGovernsLocked reports whether an enabled administrator rule targets
-// a destination on this network. Device-scoped rules also govern the target:
-// the gateway applies them as a complete allowlist, so traffic from other
-// devices falls through to the default drop.
+// adminACLGovernsLocked reports whether an enabled administrator rule covers
+// a destination on this network. Device-scoped rules also govern the access
+// grant: the gateway applies them as a complete allowlist, so traffic from
+// other devices falls through to the default drop.
 func (c *Controller) adminACLGovernsLocked(networkUID uint64, dest netip.Addr) bool {
 	for _, rule := range c.baseACL {
 		if !rule.GetEnabled() {
@@ -977,33 +977,33 @@ func (c *Controller) adminACLGovernsLocked(networkUID uint64, dest netip.Addr) b
 	return false
 }
 
-func parseAllowedTargets(raw []string, reals []netip.Prefix) ([]netip.Addr, error) {
+func parseAllowedRealAddresses(raw []string, reals []netip.Prefix) ([]netip.Addr, error) {
 	seen := make(map[netip.Addr]struct{}, len(raw))
 	out := make([]netip.Addr, 0, len(raw))
 	for _, value := range raw {
-		target, err := netip.ParseAddr(value)
+		addr, err := netip.ParseAddr(value)
 		if err != nil {
-			return nil, fmt.Errorf("allowed_real_target %q: %w", value, err)
+			return nil, fmt.Errorf("allowed_real_address %q: %w", value, err)
 		}
-		target = target.Unmap()
-		if !target.Is4() {
-			return nil, fmt.Errorf("allowed_real_target %q is not IPv4", value)
+		addr = addr.Unmap()
+		if !addr.Is4() {
+			return nil, fmt.Errorf("allowed_real_address %q is not IPv4", value)
 		}
 		inside := false
 		for _, prefix := range reals {
-			if prefix.Contains(target) {
+			if prefix.Contains(addr) {
 				inside = true
 				break
 			}
 		}
 		if !inside {
-			return nil, fmt.Errorf("allowed_real_target %q is outside the registered real prefixes", value)
+			return nil, fmt.Errorf("allowed_real_address %q is outside the registered real prefixes", value)
 		}
-		if _, ok := seen[target]; ok {
+		if _, ok := seen[addr]; ok {
 			continue
 		}
-		seen[target] = struct{}{}
-		out = append(out, target)
+		seen[addr] = struct{}{}
+		out = append(out, addr)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Compare(out[j]) < 0 })
 	return out, nil
@@ -1075,7 +1075,7 @@ func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoi
 		}
 	}
 	resp.Acl = c.aclLocked(binding)
-	resp.Targets = c.clientTargetsLocked(binding)
+	resp.AccessGrants = c.clientAccessGrantsLocked(binding)
 	return resp
 }
 

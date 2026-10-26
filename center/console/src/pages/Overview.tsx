@@ -7,7 +7,7 @@ import AccessTag from '../components/AccessTag'
 import CreateNetworkModal from '../components/CreateNetworkModal'
 import PageHeader from '../components/PageHeader'
 import SignalTopology from '../components/SignalTopology'
-import type { GwNode, Healthz, Network, OverlayTarget, Relay } from '../types'
+import type { GwNode, Healthz, Network, OverlayAccessGrant, Relay } from '../types'
 import { fmtTime, isOnline } from '../utils'
 
 function ownerText(n: Network): string {
@@ -46,7 +46,7 @@ export default function Overview() {
   const [networks, setNetworks] = useState<Network[]>([])
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [relays, setRelays] = useState<Relay[]>([])
-  const [targetCount, setTargetCount] = useState(0)
+  const [accessGrantCount, setAccessGrantCount] = useState(0)
   const [pendingCount, setPendingCount] = useState(0)
   const [health, setHealth] = useState<Healthz | null>(null)
   const [err, setErr] = useState('')
@@ -69,18 +69,18 @@ export default function Overview() {
         list.map(async (n) => {
           const [nd, tg, pd] = await Promise.all([
             api<{ nodes: GwNode[] }>(`/v1/networks/${enc(n.id)}/nodes`),
-            api<{ targets: OverlayTarget[] }>(`/v1/networks/${enc(n.id)}/targets`),
+            api<{ access_grants: OverlayAccessGrant[] }>(`/v1/networks/${enc(n.id)}/access-grants`),
             api<{ pending: { peer_id: string }[] }>(`/v1/networks/${enc(n.id)}/pending`),
           ])
           return {
             nodes: nd.nodes ?? [],
-            targets: tg.targets ?? [],
+            accessGrants: tg.access_grants ?? [],
             pending: pd.pending ?? [],
           }
         }),
       )
       setNodes(agg.flatMap((a) => a.nodes))
-      setTargetCount(agg.reduce((s, a) => s + a.targets.length, 0))
+      setAccessGrantCount(agg.reduce((s, a) => s + a.accessGrants.length, 0))
       setPendingCount(agg.reduce((s, a) => s + a.pending.length, 0))
       setErr('')
     } catch (e) {
@@ -174,9 +174,9 @@ export default function Overview() {
             warn={pendingCount > 0}
           />
           <Metric
-            label={t('overview.targetsLabel')}
-            value={targetCount}
-            note={t('overview.targetsNote')}
+            label={t('overview.accessGrantsLabel')}
+            value={accessGrantCount}
+            note={t('overview.accessGrantsNote')}
           />
         </div>
 

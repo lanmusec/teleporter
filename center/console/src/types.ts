@@ -39,7 +39,7 @@ export interface OverlayGateway {
   peer_id: string
   region?: string
   relay_addrs?: string[] | null
-  // target-real-v1 / site-mesh-v1 / site-mesh-virtual-v1.
+  // access-grant-real-v1 / site-mesh-v1 / site-mesh-virtual-v1.
   capabilities?: string[]
   forward_mode?: string
   mappings: OverlayMapping[]
@@ -63,19 +63,20 @@ export interface NetworkOverlay {
   online_clients: number
 }
 
-// One LAN target. The virtual /32 is derived by the center from the gateway
-// real-prefix mapping. The center compiles allowed users into ACL device IDs.
-export interface OverlayTargetPermission {
+// One LAN access grant. The virtual /32 is derived by the center from the
+// gateway real-prefix mapping. The center compiles allowed users into ACL
+// device IDs.
+export interface OverlayAccessGrantPermission {
   protocol?: string
   ports?: string
 }
 
-export interface OverlayTarget {
+export interface OverlayAccessGrant {
   id?: number
   name: string
   real_prefix: string
   virtual_prefix?: string
-  // Owner gateway/site. Missing on a legacy target that could not be resolved.
+  // Owner gateway/site. Missing on a legacy access grant that could not be resolved.
   gateway_peer_id?: string
   region?: string
   site_online?: boolean
@@ -85,7 +86,7 @@ export interface OverlayTarget {
   recommended_address?: string
   unavailable_reason?: string
   allowed_user_ids: number[]
-  permissions: OverlayTargetPermission[]
+  permissions: OverlayAccessGrantPermission[]
   enabled: boolean
 }
 

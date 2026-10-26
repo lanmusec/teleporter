@@ -19,11 +19,11 @@ type OverlayRevoker interface {
 	ReleaseDevice(deviceID uint64) bool
 }
 
-// OverlayTargetManager stores per-network LAN targets and derives their
-// user-based access rules for gateway sync.
-type OverlayTargetManager interface {
-	ListNetworkTargets(networkUID uint64) ([]overlayapi.TargetView, uint64)
-	ReplaceNetworkTargets(networkUID uint64, targets []overlayapi.TargetSpec) ([]overlayapi.TargetView, uint64, error)
+// OverlayAccessGrantManager stores per-network LAN access grants and derives
+// their user-based access rules for gateway sync.
+type OverlayAccessGrantManager interface {
+	ListNetworkAccessGrants(networkUID uint64) ([]overlayapi.AccessGrantView, uint64)
+	ReplaceNetworkAccessGrants(networkUID uint64, grants []overlayapi.AccessGrantSpec) ([]overlayapi.AccessGrantView, uint64, error)
 }
 
 // OverlayMembership drops overlay state when network membership or a gateway
@@ -48,17 +48,17 @@ type OverlayStatus interface {
 
 // Options 是管理 API 的构造参数。
 type Options struct {
-	Store             store.Store
-	Log               *slog.Logger
-	Auth              AuthConfig
-	PeerID            string
-	EnrollEndpoints   []string
-	OverlayStatus     OverlayStatus        // optional
-	OverlayGatewayTTL time.Duration        // site online cutoff for healthz
-	OverlayRevoker    OverlayRevoker       // optional
-	OverlayTargets    OverlayTargetManager // optional
-	OverlayMembership OverlayMembership    // optional
-	OverlayInspector  OverlayInspector     // optional
+	Store               store.Store
+	Log                 *slog.Logger
+	Auth                AuthConfig
+	PeerID              string
+	EnrollEndpoints     []string
+	OverlayStatus       OverlayStatus             // optional
+	OverlayGatewayTTL   time.Duration             // site online cutoff for healthz
+	OverlayRevoker      OverlayRevoker            // optional
+	OverlayAccessGrants OverlayAccessGrantManager // optional
+	OverlayMembership   OverlayMembership         // optional
+	OverlayInspector    OverlayInspector          // optional
 }
 
 // Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
@@ -125,7 +125,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerNetworkRoutes(mux, authState, opts.OverlayMembership, opts.OverlayInspector, log)
 	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
-	registerNetworkTargetRoutes(mux, authState, opts.OverlayTargets, log)
+	registerNetworkAccessGrantRoutes(mux, authState, opts.OverlayAccessGrants, log)
 	registerGatewayInviteRoutes(mux, authState, log)
 	registerAuditRoutes(mux, authState, log)
 

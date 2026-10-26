@@ -28,9 +28,9 @@ const SiteDataID = "/teleporter/site-data/1.0.0"
 // Gateway capability 名称。中心按 capability 启用对应数据面行为，不猜测
 // gateway 版本。
 const (
-	// CapabilityTargetRealV1 允许 tporter 以真实目标地址访问，并要求网关
-	// 同时下发 real/virtual 两组 target ACL。
-	CapabilityTargetRealV1 = "target-real-v1"
+	// CapabilityAccessGrantRealV1 允许 tporter 以真实地址访问访问授权资源，
+	// 并要求网关同时下发 real/virtual 两组访问授权 ACL。
+	CapabilityAccessGrantRealV1 = "access-grant-real-v1"
 	// CapabilitySiteMeshV1 允许 gateway 之间建立真实前缀站点数据流。
 	CapabilitySiteMeshV1 = "site-mesh-v1"
 	// CapabilitySiteMeshVirtualV1 允许冲突前缀的虚拟地址站点互访。

@@ -16,7 +16,7 @@ func createCapture(cfg *captureConfig) (*capture, error) {
 	return nil, RequirePrivileges()
 }
 
-func cleanupOwned(iface, vip string, routes, targetRoutes []string) error { return nil }
+func cleanupOwned(iface, vip string, routes, accessGrantRoutes []string) error { return nil }
 
 func peerUID(conn net.Conn) (uint32, bool) { return 0, false }
 
@@ -28,10 +28,10 @@ func (c *capture) Name() string                { return "" }
 func (c *capture) Read(p []byte) (int, error)  { return 0, RequirePrivileges() }
 func (c *capture) Write(p []byte) (int, error) { return 0, RequirePrivileges() }
 func (c *capture) Close() error                { return nil }
-func (c *capture) ClearTargetRoutes()          {}
-func (c *capture) AddTargetRoute(addr netip.Addr) error {
+func (c *capture) ClearAccessGrantRoutes()     {}
+func (c *capture) AddAccessGrantRoute(addr netip.Addr) error {
 	return RequirePrivileges()
 }
-func (c *capture) TargetRoutes() []string { return nil }
+func (c *capture) AccessGrantRoutes() []string { return nil }
 
 func FileOwnerUID(path string) (uint32, bool) { return 0, false }

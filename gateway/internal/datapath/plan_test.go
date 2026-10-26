@@ -50,7 +50,7 @@ func TestRenderPolicyEndpointModes(t *testing.T) {
 		"add element ip tpgw local_virtual_mode_real { 192.168.121.0/24 }",
 		"snat ip prefix to ip saddr map { 192.168.121.0/24 : 10.241.0.0/24 }",
 		// Every local virtual prefix is DNATed, including the real-mode pair,
-		// because tporter targets may still use the virtual address.
+		// because tporter access grants may still use the virtual address.
 		"ip daddr { 10.241.0.0/24, 10.241.1.0/24 } counter dnat ip prefix to ip daddr map { 10.241.0.0/24 : 192.168.121.0/24, 10.241.1.0/24 : 192.168.122.0/24 }",
 		"add element ip tpgw remote_real { 10.5.0.0/24 }",
 		"add element ip tpgw remote_virtual { 10.241.2.0/24 }",

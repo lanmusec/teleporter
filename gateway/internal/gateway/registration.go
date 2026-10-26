@@ -122,13 +122,13 @@ func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
 	if err != nil {
 		return err
 	}
-	// A relay change bumps the center revision. Pull the fresh client/target/ACL
+	// A relay change bumps the center revision. Pull the fresh client/access grant/ACL
 	// snapshot immediately instead of waiting for the long-poll to expire.
-	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentTargets(), g.currentACL(), g.currentSites())
+	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentACL(), g.currentSites())
 }
 
 func (g *Gateway) capabilities() []string {
-	caps := []string{proto.CapabilityTargetRealV1}
+	caps := []string{proto.CapabilityAccessGrantRealV1}
 	if g.cfg.SiteMesh.Enabled {
 		caps = append(caps, proto.CapabilitySiteMeshV1)
 		if g.siteMeshVirtual {
@@ -138,7 +138,7 @@ func (g *Gateway) capabilities() []string {
 	return caps
 }
 
-// currentClients/currentTargets/currentACL/currentSites are populated by
+// currentClients/currentAccessGrants/currentACL/currentSites are populated by
 // syncOnce; they let relay changes reapply the last known policy without a
 // center round trip.
 func (g *Gateway) currentClients() []*proto.OverlayClientBinding {
@@ -159,11 +159,11 @@ func (g *Gateway) currentSites() []*proto.OverlaySite {
 	return cloneSites(g.lastSites)
 }
 
-func (g *Gateway) currentTargets() []*proto.OverlayGatewayTarget {
+func (g *Gateway) currentAccessGrants() []*proto.OverlayGatewayAccessGrant {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	out := make([]*proto.OverlayGatewayTarget, 0, len(g.lastTargets))
-	for _, t := range g.lastTargets {
+	out := make([]*proto.OverlayGatewayAccessGrant, 0, len(g.lastAccessGrants))
+	for _, t := range g.lastAccessGrants {
 		if t != nil {
 			out = append(out, t)
 		}
@@ -201,7 +201,7 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 		return err
 	}
 	applyStart := time.Now()
-	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetTargets(), resp.GetAcl(), resp.GetSites())
+	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAccessGrants(), resp.GetAcl(), resp.GetSites())
 	g.metrics.syncApplyDuration.Observe(time.Since(applyStart).Seconds())
 	if applyErr != nil {
 		g.metrics.syncErrors.Inc()
@@ -210,7 +210,7 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 	g.mu.Lock()
 	g.revision = resp.GetPolicyRevision()
 	g.lastClients = cloneBindings(resp.GetClients())
-	g.lastTargets = cloneTargets(resp.GetTargets())
+	g.lastAccessGrants = cloneAccessGrants(resp.GetAccessGrants())
 	g.lastACL = cloneACL(resp.GetAcl())
 	g.lastSync = time.Now().UTC()
 	g.mu.Unlock()
@@ -223,7 +223,7 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 	g.log.Debug("gateway policy applied",
 		"revision", resp.GetPolicyRevision(),
 		"clients", len(resp.GetClients()),
-		"targets", len(resp.GetTargets()),
+		"access_grants", len(resp.GetAccessGrants()),
 		"acl", len(resp.GetAcl()),
 		"sites", len(resp.GetSites()),
 		"sessions", g.sessions.Count())
@@ -251,7 +251,7 @@ func (g *Gateway) saveState() {
 		Region:         g.cfg.Region,
 		RealPrefixes:   append([]string(nil), g.cfg.RealPrefixes...),
 		Mappings:       mappingStrings(g.mappings),
-		Targets:        targetStrings(g.lastTargets),
+		AccessGrants:   accessGrantStrings(g.lastAccessGrants),
 		Relays:         g.relays.Active(),
 		Capabilities:   g.capabilities(),
 		SiteMesh:       g.cfg.SiteMesh.Enabled,
@@ -323,13 +323,13 @@ func cloneBindings(in []*proto.OverlayClientBinding) []*proto.OverlayClientBindi
 	return out
 }
 
-func cloneTargets(in []*proto.OverlayGatewayTarget) []*proto.OverlayGatewayTarget {
-	out := make([]*proto.OverlayGatewayTarget, 0, len(in))
+func cloneAccessGrants(in []*proto.OverlayGatewayAccessGrant) []*proto.OverlayGatewayAccessGrant {
+	out := make([]*proto.OverlayGatewayAccessGrant, 0, len(in))
 	for _, t := range in {
 		if t == nil {
 			continue
 		}
-		out = append(out, &proto.OverlayGatewayTarget{
+		out = append(out, &proto.OverlayGatewayAccessGrant{
 			Id:             t.GetId(),
 			RealAddress:    t.GetRealAddress(),
 			VirtualAddress: t.GetVirtualAddress(),

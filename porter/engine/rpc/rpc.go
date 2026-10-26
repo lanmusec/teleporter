@@ -19,7 +19,7 @@ import (
 
 const (
 	// ProtocolVersion 是控制通道协议版本，hello 握手时校验。
-	ProtocolVersion = "1.0"
+	ProtocolVersion = "1.1"
 	// MaxFrameSize 是单帧上限。
 	MaxFrameSize = 1 << 20
 )

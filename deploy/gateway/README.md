@@ -77,7 +77,7 @@ sudo ./install.sh --config /path/to/tgateway.yaml
   可能失败，新连接使用新模式。
 - 客户端 `tporter` 路径不受影响；站点流断开时对应路由立即丢包，自动退避重连。
 - 站点注册/同步租约默认 90 秒；超过租约未续期时中心移除站点、释放虚拟前缀并把
-  所属 target 标记不可用（配置保留），revision 递增。gateway 恢复后重新注册，
+  所属访问授权标记不可用（配置保留），revision 递增。gateway 恢复后重新注册，
   中心给一次重连宽限；重新分配的虚拟前缀可能变化，控制台和客户端以下发结果为准。
 - 站点流量同样只走 relay；`site_mesh` 关闭时网关不安装远端路由、不建立站点流。
 
@@ -112,9 +112,9 @@ curl -s http://127.0.0.1:9102/metrics | grep tgateway_site_
 
 其他观测项：
 
-- `tgateway_target_acl_hits_total{mode,action}`：命中 target 真实/虚拟 `/32` ACL
-  规则的包数，来自 nftables 计数器增量；ACL 链重建导致计数器归零时按重置处理。
-  读取失败计入 `tgateway_target_acl_counter_read_errors_total`。
+- `tgateway_access_grant_acl_hits_total{mode,action}`：命中访问授权真实/虚拟
+  `/32` ACL 规则的包数，来自 nftables 计数器增量；ACL 链重建导致计数器归零时按重置
+  处理。读取失败计入 `tgateway_access_grant_acl_counter_read_errors_total`。
 - `tgateway_datapath_apply_errors_total{stage}`：按 `validation`、`nft`、`route`
   分类的应用失败；路由失败时网关保持 not ready 并重试。
 - `tgateway_sync_apply_seconds`：从收到中心快照到数据面应用完成的耗时。

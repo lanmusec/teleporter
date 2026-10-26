@@ -45,12 +45,12 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 	}
 	gateway := peer.ID("gateway-overlay")
 	if _, oerr := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
-		PeerId:             []byte(gateway),
-		NetworkUid:         100,
-		RelayAddrs:         []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
-		RealPrefixes:       []string{"192.168.31.0/24"},
-		OverlayEnabled:     true,
-		AllowedRealTargets: []string{"192.168.31.80"},
+		PeerId:               []byte(gateway),
+		NetworkUid:           100,
+		RelayAddrs:           []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:         []string{"192.168.31.0/24"},
+		OverlayEnabled:       true,
+		AllowedRealAddresses: []string{"192.168.31.80"},
 	}); oerr != nil {
 		t.Fatalf("RegisterGateway: %v", oerr)
 	}

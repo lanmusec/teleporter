@@ -29,13 +29,13 @@ const (
 )
 
 type capture struct {
-	dev          wgtun.Device
-	name         string
-	addr         string
-	routes       []string
-	targetRoutes []string
-	once         sync.Once
-	read         []byte
+	dev               wgtun.Device
+	name              string
+	addr              string
+	routes            []string
+	accessGrantRoutes []string
+	once              sync.Once
+	read              []byte
 }
 
 func RequirePrivileges() error {
@@ -91,28 +91,28 @@ func (c *capture) setup(cfg *captureConfig) error {
 
 func (c *capture) Name() string { return c.name }
 
-func (c *capture) ClearTargetRoutes() {
+func (c *capture) ClearAccessGrantRoutes() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	for _, route := range c.targetRoutes {
+	for _, route := range c.accessGrantRoutes {
 		_, _ = exec.CommandContext(ctx, darwinRoute, "-n", "delete", "-net", route, "-interface", c.name).CombinedOutput()
 	}
-	c.targetRoutes = nil
+	c.accessGrantRoutes = nil
 }
 
-func (c *capture) AddTargetRoute(addr netip.Addr) error {
+func (c *capture) AddAccessGrantRoute(addr netip.Addr) error {
 	route := addr.String() + "/32"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	if err := runCommand(ctx, darwinRoute, "-n", "add", "-net", route, "-interface", c.name); err != nil {
-		return fmt.Errorf("net-helper: add target route %s via %s: %w", route, c.name, err)
+		return fmt.Errorf("net-helper: add access-grant route %s via %s: %w", route, c.name, err)
 	}
-	c.targetRoutes = append(c.targetRoutes, route)
+	c.accessGrantRoutes = append(c.accessGrantRoutes, route)
 	return nil
 }
 
-func (c *capture) TargetRoutes() []string {
-	return append([]string(nil), c.targetRoutes...)
+func (c *capture) AccessGrantRoutes() []string {
+	return append([]string(nil), c.accessGrantRoutes...)
 }
 
 func (c *capture) Read(p []byte) (int, error) {
@@ -155,7 +155,7 @@ func (c *capture) Close() error {
 		for _, route := range c.routes {
 			_, _ = exec.CommandContext(ctx, darwinRoute, "-n", "delete", "-net", route, "-interface", c.name).CombinedOutput()
 		}
-		for _, route := range c.targetRoutes {
+		for _, route := range c.accessGrantRoutes {
 			_, _ = exec.CommandContext(ctx, darwinRoute, "-n", "delete", "-net", route, "-interface", c.name).CombinedOutput()
 		}
 		err = c.dev.Close()
@@ -166,7 +166,7 @@ func (c *capture) Close() error {
 // cleanupOwned removes routes left by a crashed helper. A utun interface is
 // removed by the kernel when the owning fd closes, so only delete routes when
 // the interface is still ours (address matches the journal VIP).
-func cleanupOwned(iface, vip string, routes, targetRoutes []string) error {
+func cleanupOwned(iface, vip string, routes, accessGrantRoutes []string) error {
 	if !validIfaceName(iface) || !strings.HasPrefix(iface, "utun") {
 		return fmt.Errorf("net-helper: refusing to clean invalid utun name %q", iface)
 	}
@@ -183,7 +183,7 @@ func cleanupOwned(iface, vip string, routes, targetRoutes []string) error {
 	for _, route := range routes {
 		_, _ = exec.CommandContext(ctx, darwinRoute, "-n", "delete", "-net", route, "-interface", iface).CombinedOutput()
 	}
-	for _, route := range targetRoutes {
+	for _, route := range accessGrantRoutes {
 		_, _ = exec.CommandContext(ctx, darwinRoute, "-n", "delete", "-net", route, "-interface", iface).CombinedOutput()
 	}
 	return nil

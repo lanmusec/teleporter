@@ -16,25 +16,25 @@ import (
 	protocol "github.com/lanmusec/teleporter/proto"
 )
 
-func TestOverlayTargetRoutes(t *testing.T) {
+func TestOverlayAccessGrantRoutes(t *testing.T) {
 	env := newAuthedEnv(t)
-	member := mustCreateUser(t, env.st, "target-member", store.UserRoleUser)
+	member := mustCreateUser(t, env.st, "grant-member", store.UserRoleUser)
 	for _, network := range []store.Network{
-		{ID: "target-net", Name: "Targets", OwnerUserID: env.user.ID},
-		{ID: "target-no-gw", Name: "No gateway", OwnerUserID: env.user.ID},
+		{ID: "grant-net", Name: "Access grants", OwnerUserID: env.user.ID},
+		{ID: "grant-no-gw", Name: "No gateway", OwnerUserID: env.user.ID},
 	} {
 		if err := env.st.CreateNetwork(context.Background(), network); err != nil {
 			t.Fatal(err)
 		}
 	}
-	network, err := env.st.GetNetworkByID(context.Background(), "target-net")
+	network, err := env.st.GetNetworkByID(context.Background(), "grant-net")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := env.st.AddNetworkMember(context.Background(), network.UID, member.ID, env.user.ID); err != nil {
 		t.Fatal(err)
 	}
-	noGatewayNetwork, err := env.st.GetNetworkByID(context.Background(), "target-no-gw")
+	noGatewayNetwork, err := env.st.GetNetworkByID(context.Background(), "grant-no-gw")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gateway := peer.ID("gateway-target-http")
+	gateway := peer.ID("gateway-grant-http")
 	registered, oerr := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:         []byte(gateway),
 		NetworkUid:     network.UID,
@@ -73,27 +73,27 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	}
 	expectedVirtual := netip.PrefixFrom(mapped, 32).String()
 	if _, oerr := controller.Join(overlayapi.Identity{
-		DeviceID: 42, UserID: env.user.ID, PeerID: peer.ID("target-client"), Networks: []uint64{network.UID},
+		DeviceID: 42, UserID: env.user.ID, PeerID: peer.ID("grant-client"), Networks: []uint64{network.UID},
 	}, &protocol.OverlayJoinRequest{Networks: []uint64{network.UID}}); oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
 
 	h, err := Handler(Options{
-		Store:          env.st,
-		Log:            discardLogger(),
-		Auth:           AuthConfig{},
-		PeerID:         "test-peer",
-		OverlayTargets: controller,
+		Store:               env.st,
+		Log:                 discardLogger(),
+		Auth:                AuthConfig{},
+		PeerID:              "test-peer",
+		OverlayAccessGrants: controller,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := newHTTPTestServer(t, h)
 	admin, _ := loginAs(t, srv, "admin", testPassword)
-	readOnly, _ := loginAs(t, srv, "target-member", testPassword)
-	url := srv.URL + "/v1/networks/target-net/targets"
+	readOnly, _ := loginAs(t, srv, "grant-member", testPassword)
+	url := srv.URL + "/v1/networks/grant-net/access-grants"
 
-	body := fmt.Sprintf(`{"targets":[{
+	body := fmt.Sprintf(`{"access_grants":[{
 		"name":"file-server",
 		"real_prefix":"192.168.31.90/32",
 		"allowed_user_ids":[%d],
@@ -102,16 +102,16 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	}]}`, env.user.ID)
 	code, resp := doJSON(t, admin, http.MethodPut, url, body)
 	if code != http.StatusOK {
-		t.Fatalf("put targets = %d %v", code, resp)
+		t.Fatalf("put access grants = %d %v", code, resp)
 	}
-	targets, _ := resp["targets"].([]any)
-	if len(targets) != 1 {
-		t.Fatalf("saved targets = %v", resp)
+	grants, _ := resp["access_grants"].([]any)
+	if len(grants) != 1 {
+		t.Fatalf("saved access grants = %v", resp)
 	}
-	view := targets[0].(map[string]any)
+	view := grants[0].(map[string]any)
 	virtual := view["virtual_prefix"].(string)
 	if virtual != expectedVirtual || view["id"].(float64) == 0 || view["name"] != "file-server" {
-		t.Fatalf("saved target view = %v, want virtual %s", view, expectedVirtual)
+		t.Fatalf("saved access grant view = %v, want virtual %s", view, expectedVirtual)
 	}
 	revision := resp["revision"].(float64)
 	if revision <= 1 {
@@ -119,17 +119,17 @@ func TestOverlayTargetRoutes(t *testing.T) {
 	}
 
 	code, resp = doJSON(t, admin, http.MethodGet, url, "")
-	if code != http.StatusOK || len(resp["targets"].([]any)) != 1 ||
+	if code != http.StatusOK || len(resp["access_grants"].([]any)) != 1 ||
 		resp["revision"].(float64) != revision {
-		t.Fatalf("get targets = %d %v", code, resp)
+		t.Fatalf("get access grants = %d %v", code, resp)
 	}
 	code, _ = doJSON(t, readOnly, http.MethodGet, url, "")
 	if code != http.StatusOK {
-		t.Fatalf("member get targets = %d, want 200", code)
+		t.Fatalf("member get access grants = %d, want 200", code)
 	}
 	code, _ = doJSON(t, readOnly, http.MethodPut, url, body)
 	if code != http.StatusForbidden {
-		t.Fatalf("member put targets = %d, want 403", code)
+		t.Fatalf("member put access grants = %d, want 403", code)
 	}
 
 	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
@@ -145,36 +145,47 @@ func TestOverlayTargetRoutes(t *testing.T) {
 		}
 		gotRules++
 		if len(rule.GetDeviceIds()) != 1 || rule.GetDeviceIds()[0] != 42 || rule.GetAction() != "allow" {
-			t.Fatalf("target ACL rule = %+v", rule)
+			t.Fatalf("access grant ACL rule = %+v", rule)
 		}
 	}
 	if gotRules != 2 {
-		t.Fatalf("target ACL rules = %d, want 2 (%+v)", gotRules, syncResp.GetAcl())
+		t.Fatalf("access grant ACL rules = %d, want 2 (%+v)", gotRules, syncResp.GetAcl())
 	}
 
 	before := controller.Revision()
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[999],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[999],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_user" {
-		t.Fatalf("invalid user target = %d %v", code, resp)
+		t.Fatalf("invalid user access grant = %d %v", code, resp)
 	}
 	if controller.Revision() != before {
-		t.Fatal("invalid target bumped revision")
+		t.Fatal("invalid access grant bumped revision")
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
-	if code != http.StatusBadRequest || resp["error"] != "invalid_target" {
-		t.Fatalf("target without name = %d %v", code, resp)
+		`{"access_grants":[{"real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
+		t.Fatalf("access grant without name = %d %v", code, resp)
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.0/24","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
-	if code != http.StatusBadRequest || resp["error"] != "invalid_target" {
-		t.Fatalf("cidr target = %d %v", code, resp)
+		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.0/24","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
+		t.Fatalf("cidr access grant = %d %v", code, resp)
 	}
 
-	noGatewayURL := srv.URL + "/v1/networks/target-no-gw/targets"
+	// The old route and body shape are gone, not aliased.
+	code, _ = doJSON(t, admin, http.MethodGet, srv.URL+"/v1/networks/grant-net/targets", "")
+	if code != http.StatusNotFound {
+		t.Fatalf("legacy targets route = %d, want 404", code)
+	}
+	code, resp = doJSON(t, admin, http.MethodPut, url,
+		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`]}]}`)
+	if code != http.StatusBadRequest || resp["error"] != "invalid_json" {
+		t.Fatalf("legacy targets body = %d %v", code, resp)
+	}
+
+	noGatewayURL := srv.URL + "/v1/networks/grant-no-gw/access-grants"
 	code, resp = doJSON(t, admin, http.MethodPut, noGatewayURL, body)
 	if code != http.StatusConflict || resp["error"] != "gateway_mapping_unavailable" {
-		t.Fatalf("no gateway target = %d %v (network %d)", code, resp, noGatewayNetwork.UID)
+		t.Fatalf("no gateway access grant = %d %v (network %d)", code, resp, noGatewayNetwork.UID)
 	}
 }

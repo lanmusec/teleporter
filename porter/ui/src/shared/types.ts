@@ -25,7 +25,7 @@ export interface RouteView {
   relay_addrs?: string[]
 }
 
-export interface TargetView {
+export interface AccessGrantView {
   id?: number
   name: string
   virtual_address: string
@@ -36,7 +36,7 @@ export interface TargetView {
   network_uid: number
   gateway_peer?: string
   region?: string
-  /** Another authorized target exposes the same real /32 on this device. */
+  /** Another authorized access grant exposes the same real /32 on this device. */
   conflict?: boolean
   route_state?: 'pending' | 'active' | 'fallback' | 'unavailable'
   /** Local fallback reason, e.g. local_route_conflict or helper_unsupported. */
@@ -61,7 +61,7 @@ export interface EngineStatus {
   virtual_ip?: string
   networks?: NetworkView[]
   routes?: RouteView[]
-  targets?: TargetView[]
+  access_grants?: AccessGrantView[]
   gateways?: GatewayView[]
   policy_revision?: number
   active_relay?: string
@@ -70,16 +70,16 @@ export interface EngineStatus {
   last_error?: string
   traffic_up: number
   traffic_down: number
-  /** Active target /32 routes installed by the local helper. */
-  target_routes_real?: number
-  /** Targets reached through their virtual address (base overlay route). */
-  target_routes_virtual?: number
-  /** Targets whose real route fell back to the virtual address. */
-  target_route_fallbacks?: number
-  /** Targets the local helper could not provide a route for. */
-  target_route_failures?: number
-  /** Targets whose real /32 conflicts on this device. */
-  target_conflicts?: number
+  /** Active access-grant /32 routes installed by the local helper. */
+  access_grant_routes_real?: number
+  /** Access grants reached through their virtual address (base overlay route). */
+  access_grant_routes_virtual?: number
+  /** Access grants whose real route fell back to the virtual address. */
+  access_grant_route_fallbacks?: number
+  /** Access grants the local helper could not provide a route for. */
+  access_grant_route_failures?: number
+  /** Access grants whose real /32 conflicts on this device. */
+  access_grant_conflicts?: number
 }
 
 export type HelperPhase = 'unsupported' | 'not_installed' | 'starting' | 'ready' | 'error'

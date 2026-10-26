@@ -49,18 +49,21 @@ sudo deploy/up.sh
 ## 账号、网络与设备
 
 - 全局角色：`admin`（系统管理员）、`user`（可创建网络并成为 owner）。
-- 网络 owner 管理成员、令牌、节点/访问目标（target）和网络删除；只读成员仅可查看。
+- 网络 owner 管理成员、令牌、节点/访问授权（AccessGrant）和网络删除；只读成员仅可查看。
 - 至少保留一个启用管理员；禁止禁用/降级最后一个管理员。
 - 全局审计在控制台“审计”页查看/导出，仅系统管理员可见。
 - 设备页（仅管理员）管理 PC 设备绑定/吊销；吊销会释放 overlay 绑定。
 
-### Overlay 访问目标
+### Overlay 访问授权
 
-控制台网络详情使用 `GET/PUT /v1/networks/{network}/targets`：
-每条 target 带一个必填名称，对应一个真实 LAN `/32` 主机；中心按网关映射自动推导
-唯一虚拟 `/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户的
-已加入设备能访问，其他目标默认拒绝。中心在 gateway sync 时把用户展开为当前设备
-并生成虚拟目的 ACL；同时把允许用户可访问目标的名称与虚拟地址下发到客户端首页。
+控制台网络详情的“访问授权”页使用 `GET/PUT /v1/networks/{network}/access-grants`，
+请求与响应字段均为 `access_grants`。每条访问授权（API/领域对象为 `AccessGrant`）
+带一个必填名称，对应一个真实 LAN `/32` 主机；中心按网关映射自动推导唯一虚拟
+`/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户的已加入设备能访问
+该主机，未授权流量默认拒绝。中心在 gateway sync 时把用户展开为当前设备并生成虚拟
+目的 ACL；同时把允许用户可访问资源的名称与虚拟地址下发到客户端首页。旧
+`/v1/networks/{network}/targets` 路由返回 404，旧 `{"targets":...}` 请求体返回
+400，不做别名兼容。
 客户端不会收到真实 LAN 地址。原按网络手工编辑 Overlay ACL 的 API/UI 已移除；
 底层 ACL 编译器和默认拒绝不变。
 
@@ -128,10 +131,21 @@ make control-pkg    # dist/teleporter-control-<version>.tar.gz
 - 不要删除历史迁移及审计链；代理表/字段保持 dormant，未来删除需单独备份、
   导出和回滚演练。
 - 旧代理 ACL/egress 不是 overlay ACL/real_prefixes，必须人工按语义重建。
-- overlay 多站点升级前备份中心 DB/overlay state、中心身份、gateway
-  state/journal 和 relay 配置。旧 tcenter 不能恢复 v2 多站点状态；回滚必须
-  恢复部署前备份。只停止额外 gateway 会减少冲突，但不会把已写入的 v2 快照
-  降为 v1，不能替代备份。流程、桌面演练范围和未执行项见
+- AccessGrant 切换是硬切：中心、控制台、gateway、app 与 net-helper 必须一起升级，
+  不能混合版本。旧 `/targets`、旧 JSON 键、旧配置键、旧 capability 和旧 helper
+  协议都会明确失败。
+- 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、gateway
+  cache/journal、relay 配置和旧配置文件。启动新中心时 Goose 自动执行 0022，
+  将 overlay state 从 v2 迁移为 v3，再加载/恢复；旧 v2 快照或迁移失败时中心
+  fail-closed 退出，不会静默丢失访问授权。
+- 配置键改为 `overlay.access_grant_real_access`；严格 YAML 下旧
+  `target_real_access` 会阻止启动。gateway cache 升为 version 2
+  （`access_grants`），helper journal 升为 version 3
+  （`access_grant_routes`），helper 协议只接受 1.2，engine 控制通道只接受 1.1。
+- 回滚：停止所有新组件 → 恢复部署前备份，或在备份后手工执行 Goose Down 22
+  （state 回到 v2）→ 恢复旧配置、gateway cache/journal → 启动旧二进制。旧 helper
+  不能读取 v3 journal，必须清理新 helper 的资源或恢复升级前备份。流程、桌面演练
+  范围和未执行项见
   [`docs/l3-overlay-multi-site-implementation-plan.md`](../docs/l3-overlay-multi-site-implementation-plan.md)
   §10.4；真实部署回滚需单独授权。
 

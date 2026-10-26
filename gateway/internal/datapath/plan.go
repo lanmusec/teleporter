@@ -297,7 +297,7 @@ func renderPolicy(p policyRender) (string, error) {
 	}
 
 	// DNAT every local virtual prefix. This serves both inbound virtual-site
-	// packets and tporter connections to virtual target addresses.
+	// packets and tporter connections to virtual access grant addresses.
 	fmt.Fprintf(&b, "flush chain ip %s dnat_chain\n", p.table)
 	if len(virtuals) > 0 {
 		fmt.Fprintf(&b, "add rule ip %s dnat_chain iifname %q ip daddr { %s } counter dnat ip prefix to ip daddr map { %s }\n",

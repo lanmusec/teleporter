@@ -80,10 +80,10 @@ func TestBuildSnapshot(t *testing.T) {
 	}
 }
 
-func TestBuildSnapshotTargets(t *testing.T) {
+func TestBuildSnapshotAccessGrants(t *testing.T) {
 	ra := relayAddr("203.0.113.7", testRelayA)
 	ep := testEndpoint(t, ra)
-	targets := []*proto.OverlayTarget{
+	accessGrants := []*proto.OverlayAccessGrant{
 		{Id: 3, NetworkUid: 7, Name: "  NAS  ", VirtualAddress: "10.241.1.90"},
 		{Id: 4, NetworkUid: 7, Name: "", VirtualAddress: "10.241.1.91"},
 		{Id: 5, NetworkUid: 7, Name: "duplicate", VirtualAddress: "10.241.1.90"},
@@ -93,28 +93,28 @@ func TestBuildSnapshotTargets(t *testing.T) {
 		{Id: 9, NetworkUid: 7, Name: "v6", VirtualAddress: "fd00::1"},
 	}
 	snap, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
-		[]*proto.OverlayGatewayEndpoint{ep}, targets, 1, time.Second)
+		[]*proto.OverlayGatewayEndpoint{ep}, accessGrants, 1, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []TargetView{
+	want := []AccessGrantView{
 		{ID: 3, Name: "NAS", VirtualAddress: "10.241.1.90", AccessAddress: "10.241.1.90",
 			AccessMode: helperapi.AccessModeVirtual, NetworkUID: 7, GatewayPeer: testGateway,
 			RouteState: "pending"},
-		{ID: 4, Name: "Target #4", VirtualAddress: "10.241.1.91", AccessAddress: "10.241.1.91",
+		{ID: 4, Name: "Accessible resource #4", VirtualAddress: "10.241.1.91", AccessAddress: "10.241.1.91",
 			AccessMode: helperapi.AccessModeVirtual, NetworkUID: 7, GatewayPeer: testGateway,
 			RouteState: "pending"},
 	}
-	if len(snap.targets) != len(want) {
-		t.Fatalf("targets = %+v, want %+v", snap.targets, want)
+	if len(snap.accessGrants) != len(want) {
+		t.Fatalf("access grants = %+v, want %+v", snap.accessGrants, want)
 	}
 	for i := range want {
-		if snap.targets[i] != want[i] {
-			t.Fatalf("targets[%d] = %+v, want %+v", i, snap.targets[i], want[i])
+		if snap.accessGrants[i] != want[i] {
+			t.Fatalf("access grants[%d] = %+v, want %+v", i, snap.accessGrants[i], want[i])
 		}
 	}
-	if views := snap.targetViews(); len(views) != len(want) || views[0] != want[0] {
-		t.Fatalf("target views = %+v", views)
+	if views := snap.accessGrantViews(); len(views) != len(want) || views[0] != want[0] {
+		t.Fatalf("access-grant views = %+v", views)
 	}
 }
 
@@ -195,9 +195,9 @@ func TestSnapshotCompare(t *testing.T) {
 		t.Fatal("revision change should not compare equal")
 	}
 	c := mk(1)
-	c.targets = []TargetView{{ID: 1, Name: "NAS", VirtualAddress: "10.241.1.90", NetworkUID: 7}}
+	c.accessGrants = []AccessGrantView{{ID: 1, Name: "NAS", VirtualAddress: "10.241.1.90", NetworkUID: 7}}
 	if snapshotEqual(a, c) {
-		t.Fatal("target change should not compare equal")
+		t.Fatal("access-grant change should not compare equal")
 	}
 	b.routes[0].Prefix = mustPrefix(t, "10.242.0.0/16")
 	if sameDataTopology(a, b) {

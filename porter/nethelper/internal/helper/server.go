@@ -88,8 +88,8 @@ func (s *Server) Recover(ctx context.Context) error {
 	if j == nil {
 		return nil
 	}
-	s.log.Warn("recovering stale net-helper capture", "interface", j.Interface, "routes", j.Routes, "target_routes", j.TargetRoutes, "state", j.State)
-	if err := cleanupOwned(j.Interface, j.VirtualIP, j.Routes, j.TargetRoutes); err != nil {
+	s.log.Warn("recovering stale net-helper capture", "interface", j.Interface, "routes", j.Routes, "access_grant_routes", j.AccessGrantRoutes, "state", j.State)
+	if err := cleanupOwned(j.Interface, j.VirtualIP, j.Routes, j.AccessGrantRoutes); err != nil {
 		return err
 	}
 	removeSocketIfOwned(j.Conduit)
@@ -188,11 +188,10 @@ func (s *Server) handleControl(ctx context.Context, conn net.Conn) {
 	}
 }
 
-// capabilities lists additive protocol features supported by this helper.
-// They are only advertised after a 1.1 hello so older engines keep seeing the
-// exact contract they understand.
+// capabilities lists additive protocol features supported by this helper. They
+// are advertised for the only protocol this helper accepts (1.2).
 func capabilities() []string {
-	return []string{helperapi.CapabilityTargetRoutesV1}
+	return []string{helperapi.CapabilityAccessGrantRoutesV1}
 }
 
 func (s *Server) handleHello(raw json.RawMessage) (helperapi.HelloResult, *rpc.Error) {
@@ -202,18 +201,15 @@ func (s *Server) handleHello(raw json.RawMessage) (helperapi.HelloResult, *rpc.E
 			return helperapi.HelloResult{}, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 		}
 	}
-	if p.ProtocolVersion != helperapi.ProtocolVersion && p.ProtocolVersion != helperapi.LegacyProtocolVersion {
+	if p.ProtocolVersion != helperapi.ProtocolVersion {
 		return helperapi.HelloResult{}, &rpc.Error{Code: "protocol_mismatch",
-			Message: fmt.Sprintf("net-helper supports %s and %s, client sent %s",
-				helperapi.ProtocolVersion, helperapi.LegacyProtocolVersion, p.ProtocolVersion)}
+			Message: fmt.Sprintf("net-helper requires protocol %s; update net-helper or the app, client sent %q",
+				helperapi.ProtocolVersion, p.ProtocolVersion)}
 	}
-	hello := helperapi.HelloResult{
-		ProtocolVersion: p.ProtocolVersion, Version: s.cfg.Version, Platform: s.cfg.Platform,
-	}
-	if p.ProtocolVersion == helperapi.ProtocolVersion {
-		hello.Capabilities = capabilities()
-	}
-	return hello, nil
+	return helperapi.HelloResult{
+		ProtocolVersion: helperapi.ProtocolVersion, Version: s.cfg.Version, Platform: s.cfg.Platform,
+		Capabilities: capabilities(),
+	}, nil
 }
 
 func (s *Server) dispatch(ctx context.Context, conn net.Conn, protocol, method string, raw json.RawMessage) (any, *rpc.Error, bool) {
@@ -223,20 +219,20 @@ func (s *Server) dispatch(ctx context.Context, conn net.Conn, protocol, method s
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, &rpc.Error{Code: "invalid_params", Message: err.Error()}, false
 		}
-		if protocol == helperapi.LegacyProtocolVersion && len(req.Targets) > 0 {
-			return nil, &rpc.Error{Code: "protocol_mismatch", Message: "target routes require protocol 1.1"}, false
+		if protocol != helperapi.ProtocolVersion {
+			return nil, &rpc.Error{Code: "protocol_mismatch", Message: "start requires protocol " + helperapi.ProtocolVersion}, false
 		}
 		res, rerr := s.start(ctx, conn, req)
 		return res, rerr, false
-	case "update_target_routes":
+	case "update_access_grant_routes":
 		if protocol != helperapi.ProtocolVersion {
-			return nil, &rpc.Error{Code: "protocol_mismatch", Message: "update_target_routes requires protocol 1.1"}, false
+			return nil, &rpc.Error{Code: "protocol_mismatch", Message: "update_access_grant_routes requires protocol " + helperapi.ProtocolVersion}, false
 		}
-		var req helperapi.UpdateTargetRoutesParams
+		var req helperapi.UpdateAccessGrantRoutesParams
 		if err := json.Unmarshal(raw, &req); err != nil {
 			return nil, &rpc.Error{Code: "invalid_params", Message: err.Error()}, false
 		}
-		res, rerr := s.updateTargetRoutes(conn, req.Targets)
+		res, rerr := s.updateAccessGrantRoutes(conn, req.AccessGrants)
 		return res, rerr, false
 	case "stop":
 		s.stopActive("client request")
@@ -251,7 +247,7 @@ func (s *Server) dispatch(ctx context.Context, conn net.Conn, protocol, method s
 }
 
 func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRequest) (*helperapi.StartResult, *rpc.Error) {
-	cfg, err := parseCaptureConfigTargets(req.VirtualIP, req.Routes, req.TunName, req.MTU, req.Targets)
+	cfg, err := parseCaptureConfigAccessGrants(req.VirtualIP, req.Routes, req.TunName, req.MTU, req.AccessGrants)
 	if err != nil {
 		return nil, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 	}
@@ -296,13 +292,13 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 		_ = s.store.clear()
 		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
-	targetResults, err := applyTargetPlans(capture, cfg.Targets)
+	accessGrantResults, err := applyAccessGrantPlans(capture, cfg.AccessGrants)
 	if err != nil {
 		_ = capture.Close()
 		_ = s.store.clear()
 		return nil, &rpc.Error{Code: "start_failed", Message: err.Error()}
 	}
-	j.TargetRoutes = capture.TargetRoutes()
+	j.AccessGrantRoutes = capture.AccessGrantRoutes()
 	ln, err := net.Listen("unix", conduitPath)
 	if err != nil {
 		_ = capture.Close()
@@ -321,7 +317,7 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 		srv: s, cfg: cfg, token: token, capture: capture, ln: ln,
 		conduitPath: conduitPath, owner: conn, stop: make(chan struct{}),
 	}
-	a.setTargetAccess(targetResults)
+	a.setAccessGrantAccess(accessGrantResults)
 	j.State = "active"
 	if err := s.store.save(j); err != nil {
 		_ = ln.Close()
@@ -335,18 +331,19 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 	s.mu.Unlock()
 	a.run()
 	s.log.Info("net-helper capture active", "interface", capture.Name(), "vip", cfg.VIP.String(),
-		"routes", cfg.routeStrings(), "targets", len(targetResults))
+		"routes", cfg.routeStrings(), "access_grants", len(accessGrantResults))
 	return &helperapi.StartResult{
 		Interface: capture.Name(), Conduit: conduitPath, Token: token,
 		VirtualIP: cfg.VIP.String(), Routes: cfg.routeStrings(), MTU: cfg.MTU,
-		Capabilities: capabilities(), Targets: targetResults,
+		Capabilities: capabilities(), AccessGrants: accessGrantResults,
 	}, nil
 }
 
-// updateTargetRoutes atomically replaces the target /32 plan for the active
-// capture. The base overlay routes and VIP stay installed. A failure leaves no
-// target routes behind; the engine treats it as fatal and stops the capture.
-func (s *Server) updateTargetRoutes(conn net.Conn, raw []helperapi.TargetRoutePlan) (*helperapi.UpdateTargetRoutesResult, *rpc.Error) {
+// updateAccessGrantRoutes atomically replaces the access-grant /32 plan for the
+// active capture. The base overlay routes and VIP stay installed. A failure
+// leaves no access-grant routes behind; the engine treats it as fatal and stops
+// the capture.
+func (s *Server) updateAccessGrantRoutes(conn net.Conn, raw []helperapi.AccessGrantRoutePlan) (*helperapi.UpdateAccessGrantRoutesResult, *rpc.Error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
 	s.mu.Lock()
@@ -356,30 +353,30 @@ func (s *Server) updateTargetRoutes(conn net.Conn, raw []helperapi.TargetRoutePl
 		return nil, &rpc.Error{Code: "not_ready", Message: "no capture is active"}
 	}
 	if a.owner != conn {
-		return nil, &rpc.Error{Code: "not_owner", Message: "only the owning control connection may update targets"}
+		return nil, &rpc.Error{Code: "not_owner", Message: "only the owning control connection may update access grants"}
 	}
-	plans, err := parseTargetPlans(a.cfg.Routes, a.cfg.VIP, raw)
+	plans, err := parseAccessGrantPlans(a.cfg.Routes, a.cfg.VIP, raw)
 	if err != nil {
 		return nil, &rpc.Error{Code: "invalid_params", Message: err.Error()}
 	}
-	results, err := applyTargetPlans(a.capture, plans)
+	results, err := applyAccessGrantPlans(a.capture, plans)
 	if err != nil {
-		a.setTargetAccess(nil)
+		a.setAccessGrantAccess(nil)
 		return nil, &rpc.Error{Code: "start_failed", Message: err.Error()}
 	}
-	a.cfg.Targets = plans
-	a.setTargetAccess(results)
+	a.cfg.AccessGrants = plans
+	a.setAccessGrantAccess(results)
 	j := &journal{
 		State: "active", Interface: a.capture.Name(), VirtualIP: a.cfg.VIP.String(),
-		Routes: a.cfg.routeStrings(), TargetRoutes: a.capture.TargetRoutes(), Conduit: a.conduitPath,
+		Routes: a.cfg.routeStrings(), AccessGrantRoutes: a.capture.AccessGrantRoutes(), Conduit: a.conduitPath,
 	}
 	if err := s.store.save(j); err != nil {
 		_ = a.capture.Close()
-		a.setTargetAccess(nil)
+		a.setAccessGrantAccess(nil)
 		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
-	s.log.Info("net-helper target routes updated", "interface", a.capture.Name(), "targets", len(results))
-	return &helperapi.UpdateTargetRoutesResult{Targets: results}, nil
+	s.log.Info("net-helper access-grant routes updated", "interface", a.capture.Name(), "access_grants", len(results))
+	return &helperapi.UpdateAccessGrantRoutesResult{AccessGrants: results}, nil
 }
 
 func (s *Server) stopOwner(conn net.Conn) {
@@ -428,7 +425,7 @@ func (s *Server) status() helperapi.Status {
 	st.Routes = a.cfg.routeStrings()
 	st.Conduit = a.conduitPath
 	st.MTU = a.cfg.MTU
-	st.Targets = a.targetResultsSnapshot()
+	st.AccessGrants = a.accessGrantResultsSnapshot()
 	st.BytesUp = a.bytesUp.Load()
 	st.BytesDown = a.bytesDown.Load()
 	st.PacketsUp = a.packetsUp.Load()

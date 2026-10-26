@@ -162,7 +162,7 @@ func TestRenderPolicyNftIntegration(t *testing.T) {
 	if strings.Contains(installed, "10.241.2.0/24") {
 		t.Fatalf("old remote virtual prefix remains installed:\n%s", installed)
 	}
-	// DNAT of every local virtual prefix is retained for tporter targets.
+	// DNAT of every local virtual prefix is retained for tporter access grants.
 	if !strings.Contains(installed, "10.241.1.0/24 : 192.168.122.0/24") {
 		t.Fatalf("tporter DNAT is missing after the mode switch:\n%s", installed)
 	}

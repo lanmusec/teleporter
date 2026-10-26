@@ -19,7 +19,7 @@ type Rule struct {
 	Deny  bool
 	Label string
 	// Dest is the rule's destination prefix. It lets the datapath classify
-	// target /32 rules for hit counters without parsing nft output text.
+	// access-grant /32 rules for hit counters without parsing nft output text.
 	Dest netip.Prefix
 }
 
@@ -42,7 +42,7 @@ type match struct {
 
 // Compile expands rule principals against the current VIP bindings and skips
 // rules that cannot match an allowed destination. allowedDestinations contains
-// the mapped virtual prefixes plus enabled real target /32s owned by this
+// the mapped virtual prefixes plus enabled real access grant /32s owned by this
 // gateway. The base nft chain owns the final default drop; this package only
 // emits ordered rules.
 func Compile(table string, rules []*proto.OverlayAclRule, clients []*proto.OverlayClientBinding, allowedDestinations []netip.Prefix, now time.Time) (*Result, error) {

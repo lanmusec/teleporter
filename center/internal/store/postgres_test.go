@@ -260,6 +260,265 @@ func TestPostgresMigration0021GatewayInvites(t *testing.T) {
 		VALUES ('tok-after-down', '\x0506'::bytea, $1, now() + interval '1 hour', 1)`, netUID)
 }
 
+func TestPostgresMigration0022OverlayAccessGrants(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 21); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+
+	const legacyState = `{
+		"version": 2,
+		"revision": 42,
+		"gateways": [
+			{"network_uid": 100, "peer_id": "peer-a", "prefixes": [], "allowed_targets": ["192.168.1.10", "192.168.1.11"]},
+			{"network_uid": 100, "peer_id": "peer-b", "prefixes": []}
+		],
+		"clients": [],
+		"targets": [
+			{"id": 1, "network_uid": 100, "name": "a-nas", "real_prefix": "192.168.1.10/32"},
+			{"id": 2, "network_uid": 100, "name": "b-nas", "real_prefix": "192.168.1.11/32"}
+		],
+		"next_target_id": 3
+	}`
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state, updated_at)
+		VALUES (1, 7, $1::jsonb, '2026-01-02 03:04:05+00')`, legacyState)
+	var updatedBefore time.Time
+	if err := db.QueryRowContext(ctx,
+		`SELECT updated_at FROM teleporter_overlay_state WHERE id = 1`).Scan(&updatedBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := goose.UpTo(db, "migrations", 22); err != nil {
+		t.Fatalf("migrate to 0022: %v", err)
+	}
+	version, revision, updatedAt, state := readOverlayState(t, db)
+	if version != "3" {
+		t.Fatalf("version = %q, want 3", version)
+	}
+	if revision != 7 || !updatedAt.Equal(updatedBefore) {
+		t.Fatalf("revision/updated_at = %d/%s, want 7/%s", revision, updatedAt, updatedBefore)
+	}
+	for _, legacy := range []string{"targets", "next_target_id"} {
+		if _, ok := state[legacy]; ok {
+			t.Fatalf("legacy key %q survived migration: %+v", legacy, state)
+		}
+	}
+	grants, ok := state["access_grants"].([]any)
+	if !ok || len(grants) != 2 {
+		t.Fatalf("access_grants = %#v", state["access_grants"])
+	}
+	if first := grants[0].(map[string]any); first["name"] != "a-nas" {
+		t.Fatalf("access grants lost order: %+v", grants)
+	}
+	if second := grants[1].(map[string]any); second["name"] != "b-nas" {
+		t.Fatalf("access grants lost order: %+v", grants)
+	}
+	if next, _ := state["next_access_grant_id"].(float64); next != 3 {
+		t.Fatalf("next_access_grant_id = %#v, want 3", state["next_access_grant_id"])
+	}
+	gateways, ok := state["gateways"].([]any)
+	if !ok || len(gateways) != 2 {
+		t.Fatalf("gateways = %#v", state["gateways"])
+	}
+	if gateways[0].(map[string]any)["peer_id"] != "peer-a" ||
+		gateways[1].(map[string]any)["peer_id"] != "peer-b" {
+		t.Fatalf("gateway order changed: %+v", gateways)
+	}
+	allowed, ok := gateways[0].(map[string]any)["allowed_real_addresses"].([]any)
+	if !ok || len(allowed) != 2 || allowed[0] != "192.168.1.10" || allowed[1] != "192.168.1.11" {
+		t.Fatalf("allowed_real_addresses = %#v", gateways[0])
+	}
+	if _, ok := gateways[0].(map[string]any)["allowed_targets"]; ok {
+		t.Fatalf("legacy gateway allowlist survived: %+v", gateways[0])
+	}
+	if _, ok := gateways[1].(map[string]any)["allowed_real_addresses"]; ok {
+		t.Fatalf("absent gateway allowlist became present: %+v", gateways[1])
+	}
+
+	// Re-running the migration is a no-op.
+	if err := goose.UpTo(db, "migrations", 22); err != nil {
+		t.Fatalf("repeat migrate to 0022: %v", err)
+	}
+	_, _, _, repeated := readOverlayState(t, db)
+	if !jsonEqual(t, state, repeated) {
+		t.Fatalf("repeated migration changed state:\nfirst:  %+v\nsecond: %+v", state, repeated)
+	}
+
+	if err := goose.DownTo(db, "migrations", 21); err != nil {
+		t.Fatalf("rollback to 0021: %v", err)
+	}
+	version, revision, updatedAt, state = readOverlayState(t, db)
+	if version != "2" || revision != 7 || !updatedAt.Equal(updatedBefore) {
+		t.Fatalf("after down: version/revision/updated_at = %q/%d/%s", version, revision, updatedAt)
+	}
+	targets, ok := state["targets"].([]any)
+	if !ok || len(targets) != 2 || targets[0].(map[string]any)["name"] != "a-nas" {
+		t.Fatalf("targets after down = %#v", state["targets"])
+	}
+	gateways = state["gateways"].([]any)
+	if _, ok := gateways[0].(map[string]any)["allowed_targets"]; !ok {
+		t.Fatalf("allowed_targets missing after down: %+v", gateways[0])
+	}
+	if _, ok := gateways[0].(map[string]any)["allowed_real_addresses"]; ok {
+		t.Fatalf("new gateway allowlist survived down: %+v", gateways[0])
+	}
+	if _, ok := state["next_target_id"]; !ok {
+		t.Fatalf("next_target_id missing after down: %+v", state)
+	}
+	for _, key := range []string{"access_grants", "next_access_grant_id"} {
+		if _, ok := state[key]; ok {
+			t.Fatalf("new key %q survived down: %+v", key, state)
+		}
+	}
+}
+
+func TestPostgresMigration0022RejectsUnknownVersion(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 21); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state)
+		VALUES (1, 7, '{"version":9,"targets":[]}'::jsonb)`)
+
+	if err := goose.UpTo(db, "migrations", 22); err == nil || !strings.Contains(err.Error(), "unsupported overlay state version") {
+		t.Fatalf("unknown version migration error = %v", err)
+	}
+	var gooseVersion int64
+	if err := db.QueryRowContext(ctx,
+		`SELECT version_id FROM goose_db_version ORDER BY id DESC LIMIT 1`).Scan(&gooseVersion); err != nil {
+		t.Fatal(err)
+	}
+	if gooseVersion != 21 {
+		t.Fatalf("goose version after failed migration = %d, want 21", gooseVersion)
+	}
+	version, revision, _, state := readOverlayState(t, db)
+	if version != "9" || revision != 7 {
+		t.Fatalf("state changed after failed migration: version=%q revision=%d %+v", version, revision, state)
+	}
+	if _, ok := state["targets"]; !ok {
+		t.Fatalf("legacy state lost after failed migration: %+v", state)
+	}
+}
+
+func TestPostgresMigration0022NoRow(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 21); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 22); err != nil {
+		t.Fatalf("migrate empty overlay state to 0022: %v", err)
+	}
+	var rows int
+	if err := db.QueryRowContext(ctx,
+		`SELECT count(*) FROM teleporter_overlay_state`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("overlay state rows = %d, want 0", rows)
+	}
+}
+
+func TestPostgresNewPostgresMigratesBeforeLoad(t *testing.T) {
+	dsn := createMigrationDB(t, pgDSN(t))
+	db := setUpTo16(t, dsn)
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 21); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state)
+		VALUES (1, 5, '{"version":2,"revision":5,"access_grants":[],"targets":[{"id":1,"name":"nas"}],"next_target_id":2}'::jsonb)`)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	p, err := NewPostgres(ctx, dsn)
+	if err != nil {
+		t.Fatalf("NewPostgres: %v", err)
+	}
+	defer p.Close()
+	revision, state, err := p.LoadOverlayState(ctx)
+	if err != nil {
+		t.Fatalf("LoadOverlayState: %v", err)
+	}
+	if revision != 5 {
+		t.Fatalf("revision = %d, want 5", revision)
+	}
+	var loaded map[string]any
+	if err := json.Unmarshal(state, &loaded); err != nil {
+		t.Fatalf("unmarshal migrated state: %v", err)
+	}
+	if loaded["version"] != float64(3) {
+		t.Fatalf("loaded version = %#v, want 3", loaded["version"])
+	}
+	grants, ok := loaded["access_grants"].([]any)
+	if !ok || len(grants) != 1 || grants[0].(map[string]any)["name"] != "nas" {
+		t.Fatalf("loaded access_grants = %#v", loaded["access_grants"])
+	}
+	if _, ok := loaded["targets"]; ok {
+		t.Fatalf("loaded legacy targets: %+v", loaded)
+	}
+}
+
+func readOverlayState(t *testing.T, db *sql.DB) (version string, revision uint64, updatedAt time.Time, state map[string]any) {
+	t.Helper()
+	var raw []byte
+	if err := db.QueryRowContext(context.Background(),
+		`SELECT state->>'version', revision, updated_at, state
+		 FROM teleporter_overlay_state WHERE id = 1`).Scan(&version, &revision, &updatedAt, &raw); err != nil {
+		t.Fatalf("read overlay state: %v", err)
+	}
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatalf("unmarshal overlay state %s: %v", raw, err)
+	}
+	return version, revision, updatedAt, state
+}
+
+func jsonEqual(t *testing.T, a, b map[string]any) bool {
+	t.Helper()
+	left, err := json.Marshal(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	right, err := json.Marshal(b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(left) == string(right)
+}
+
 func TestPostgresLastAdminConcurrent(t *testing.T) {
 	ctx := context.Background()
 	p, err := NewPostgres(ctx, pgDSN(t))

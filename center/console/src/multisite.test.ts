@@ -1,20 +1,20 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildSiteRows,
-  defaultTargetOwner,
-  filterTargetsBySite,
+  defaultAccessGrantOwner,
+  filterAccessGrantsBySite,
   prefixMode,
   siteOptions,
-  targetAccess,
-  targetSiteLabel,
+  accessGrantAccess,
+  accessGrantSiteLabel,
 } from './multisite'
-import type { OverlayGateway, OverlayTarget } from './types'
+import type { OverlayGateway, OverlayAccessGrant } from './types'
 
 function gateway(overrides: Partial<OverlayGateway> & { peer_id: string }): OverlayGateway {
   return { mappings: [], ...overrides }
 }
 
-function target(overrides: Partial<OverlayTarget> & { name: string; real_prefix: string }): OverlayTarget {
+function accessGrant(overrides: Partial<OverlayAccessGrant> & { name: string; real_prefix: string }): OverlayAccessGrant {
   return {
     allowed_user_ids: [1],
     permissions: [{ protocol: 'any', ports: 'any' }],
@@ -77,46 +77,46 @@ describe('siteOptions', () => {
   })
 })
 
-describe('target ownership helpers', () => {
+describe('access-grant ownership helpers', () => {
   const sites = [gateway({ peer_id: 'peer-a', region: 'a' }), gateway({ peer_id: 'peer-b' })]
-  const targets = [
-    target({
+  const accessGrants = [
+    accessGrant({
       name: 'a',
       real_prefix: '192.168.1.10/32',
       gateway_peer_id: 'peer-a',
       region: 'a',
     }),
-    target({ name: 'b', real_prefix: '192.168.2.10/32', gateway_peer_id: 'peer-b' }),
-    target({ name: 'legacy', real_prefix: '192.168.3.10/32' }),
+    accessGrant({ name: 'b', real_prefix: '192.168.2.10/32', gateway_peer_id: 'peer-b' }),
+    accessGrant({ name: 'legacy', real_prefix: '192.168.3.10/32' }),
   ]
 
-  it('filters targets by owner and keeps all when unfiltered', () => {
-    expect(filterTargetsBySite(targets, 'peer-a').map((entry) => entry.name)).toEqual(['a'])
-    expect(filterTargetsBySite(targets, null)).toBe(targets)
-    expect(filterTargetsBySite(targets, 'missing')).toEqual([])
+  it('filters access grants by owner and keeps all when unfiltered', () => {
+    expect(filterAccessGrantsBySite(accessGrants, 'peer-a').map((entry) => entry.name)).toEqual(['a'])
+    expect(filterAccessGrantsBySite(accessGrants, null)).toBe(accessGrants)
+    expect(filterAccessGrantsBySite(accessGrants, 'missing')).toEqual([])
   })
 
   it('preserves an owner and infers only a single site', () => {
-    expect(defaultTargetOwner(sites, 'peer-b')).toBe('peer-b')
-    expect(defaultTargetOwner(sites)).toBeUndefined()
-    expect(defaultTargetOwner([sites[0]])).toBe('peer-a')
-    expect(defaultTargetOwner([], 'peer-a')).toBe('peer-a')
+    expect(defaultAccessGrantOwner(sites, 'peer-b')).toBe('peer-b')
+    expect(defaultAccessGrantOwner(sites)).toBeUndefined()
+    expect(defaultAccessGrantOwner([sites[0]])).toBe('peer-a')
+    expect(defaultAccessGrantOwner([], 'peer-a')).toBe('peer-a')
   })
 
-  it('labels a target site from region and owner without inventing one', () => {
-    expect(targetSiteLabel(targets[0])).toBe('a · peer-a')
-    expect(targetSiteLabel(target({ name: 'x', real_prefix: '10.0.0.1/32', region: 'remote' }))).toBe(
+  it('labels an access-grant site from region and owner without inventing one', () => {
+    expect(accessGrantSiteLabel(accessGrants[0])).toBe('a · peer-a')
+    expect(accessGrantSiteLabel(accessGrant({ name: 'x', real_prefix: '10.0.0.1/32', region: 'remote' }))).toBe(
       'remote',
     )
-    expect(targetSiteLabel(targets[2])).toBe('')
+    expect(accessGrantSiteLabel(accessGrants[2])).toBe('')
   })
 })
 
-describe('targetAccess', () => {
-  it('uses the center recommendation for real and virtual targets', () => {
+describe('accessGrantAccess', () => {
+  it('uses the center recommendation for real and virtual access grants', () => {
     expect(
-      targetAccess(
-        target({
+      accessGrantAccess(
+        accessGrant({
           name: 'real',
           real_prefix: '192.168.1.10/32',
           virtual_prefix: '10.241.1.10/32',
@@ -126,8 +126,8 @@ describe('targetAccess', () => {
       ),
     ).toEqual({ address: '192.168.1.10', mode: 'real', unavailable: false })
     expect(
-      targetAccess(
-        target({
+      accessGrantAccess(
+        accessGrant({
           name: 'virtual',
           real_prefix: '192.168.1.10/32',
           virtual_prefix: '10.241.1.10/32',
@@ -141,8 +141,8 @@ describe('targetAccess', () => {
 
   it('falls back to the virtual host when a recommendation is missing', () => {
     expect(
-      targetAccess(
-        target({
+      accessGrantAccess(
+        accessGrant({
           name: 'fallback',
           real_prefix: '192.168.1.10/32',
           virtual_prefix: '10.241.1.10/32',
@@ -151,10 +151,10 @@ describe('targetAccess', () => {
     ).toEqual({ address: '10.241.1.10', mode: 'virtual', unavailable: false })
   })
 
-  it('never exposes a stale address for unavailable targets', () => {
+  it('never exposes a stale address for unavailable access grants', () => {
     expect(
-      targetAccess(
-        target({
+      accessGrantAccess(
+        accessGrant({
           name: 'orphan',
           real_prefix: '192.168.1.10/32',
           virtual_prefix: '10.241.1.10/32',

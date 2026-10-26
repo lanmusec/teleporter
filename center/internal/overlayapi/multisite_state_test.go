@@ -16,18 +16,18 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 	gwB := snapshotPeerID(t)
 	gwC := snapshotPeerID(t)
 	registerSite(t, controller, network, gwA, "site-a",
-		[]string{protocol.CapabilitySiteMeshV1, protocol.CapabilityTargetRealV1}, "192.168.1.0/24")
+		[]string{protocol.CapabilitySiteMeshV1, protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "site-b",
 		[]string{protocol.CapabilitySiteMeshV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwC, "site-c", nil, "192.168.2.0/24")
 	identity := joinTestClient(t, controller, network, 7)
-	if _, _, err := controller.ReplaceNetworkTargets(network, []TargetSpec{
-		testTarget("a-nas", "192.168.1.10/32", gwA.String()),
-		testTarget("b-nas", "192.168.1.10/32", gwB.String()),
+	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
+		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
+		testAccessGrant("b-nas", "192.168.1.10/32", gwB.String()),
 	}); err != nil {
-		t.Fatalf("ReplaceNetworkTargets: %v", err)
+		t.Fatalf("ReplaceNetworkAccessGrants: %v", err)
 	}
-	before, revision := controller.ListNetworkTargets(network)
+	before, revision := controller.ListNetworkAccessGrants(network)
 
 	data, snapshotRevision, err := controller.Snapshot()
 	if err != nil {
@@ -40,15 +40,15 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(data, &state); err != nil {
 		t.Fatalf("decode snapshot: %v", err)
 	}
-	if state.Version != 2 || len(state.Gateways) != 3 || len(state.Targets) != 2 {
-		t.Fatalf("state = version %d, %d gateways, %d targets", state.Version, len(state.Gateways), len(state.Targets))
+	if state.Version != stateVersion || len(state.Gateways) != 3 || len(state.AccessGrants) != 2 {
+		t.Fatalf("state = version %d, %d gateways, %d access grants", state.Version, len(state.Gateways), len(state.AccessGrants))
 	}
 	targetOwner := make(map[string]string)
-	for _, target := range state.Targets {
+	for _, target := range state.AccessGrants {
 		targetOwner[target.Name] = target.GatewayPeerID
 	}
 	if targetOwner["a-nas"] != gwA.String() || targetOwner["b-nas"] != gwB.String() {
-		t.Fatalf("persisted target owners = %+v", targetOwner)
+		t.Fatalf("persisted access-grant owners = %+v", targetOwner)
 	}
 	persistedModes := make(map[peer.ID]map[string]string)
 	for _, gateway := range state.Gateways {
@@ -72,9 +72,9 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 		state.Gateways[i].PrefixModes = map[string]string{"192.168.1.0/24": siteModeReal}
 		state.Gateways[i].ConflictGroups = map[string]string{"192.168.1.0/24": "stale-group"}
 	}
-	for i := range state.Targets {
-		state.Targets[i].LastConflict = false
-		state.Targets[i].LastRecommendedMode = siteModeReal
+	for i := range state.AccessGrants {
+		state.AccessGrants[i].LastConflict = false
+		state.AccessGrants[i].LastRecommendedMode = siteModeReal
 	}
 	mutated, err := json.Marshal(&state)
 	if err != nil {
@@ -107,7 +107,7 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 		t.Fatalf("restored groups = %q / %q", prefixA.GetConflictGroup(), prefixB.GetConflictGroup())
 	}
 
-	after, restoredRevision := restored.ListNetworkTargets(network)
+	after, restoredRevision := restored.ListNetworkAccessGrants(network)
 	if restoredRevision != revision || len(after) != len(before) {
 		t.Fatalf("restored targets revision/len = %d/%d, want %d/%d",
 			restoredRevision, len(after), revision, len(before))
@@ -117,19 +117,19 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 			after[i].VirtualPrefix != before[i].VirtualPrefix ||
 			after[i].RecommendedMode != siteModeVirtual || !after[i].Conflict ||
 			after[i].ConflictGroup == "" || after[i].ConflictGroup != before[i].ConflictGroup {
-			t.Fatalf("restored target %d = %+v, want %+v", i, after[i], before[i])
+			t.Fatalf("restored access grant %d = %+v, want %+v", i, after[i], before[i])
 		}
 	}
 	sync, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{})
 	if oerr != nil {
 		t.Fatalf("client Sync: %v", oerr)
 	}
-	if len(sync.GetTargets()) != 2 {
-		t.Fatalf("restored client targets = %+v", sync.GetTargets())
+	if len(sync.GetAccessGrants()) != 2 {
+		t.Fatalf("restored client access grants = %+v", sync.GetAccessGrants())
 	}
-	for _, target := range sync.GetTargets() {
+	for _, target := range sync.GetAccessGrants() {
 		if !target.GetConflict() || target.GetAccessMode() != siteModeVirtual {
-			t.Fatalf("restored client target = %+v", target)
+			t.Fatalf("restored client access grant = %+v", target)
 		}
 	}
 
@@ -153,17 +153,17 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 			}
 		}
 	}
-	for _, target := range reloaded.Targets {
+	for _, target := range reloaded.AccessGrants {
 		if target.LastRecommendedMode != siteModeVirtual || !target.LastConflict {
-			t.Fatalf("recomputed target diagnostics = %+v", target)
+			t.Fatalf("recomputed access-grant diagnostics = %+v", target)
 		}
 	}
 }
 
-func TestRestoreVersion1InfersTargetOwner(t *testing.T) {
+func TestRestoreInfersAccessGrantOwner(t *testing.T) {
 	gateway := snapshotPeerID(t)
 	state := State{
-		Version:  1,
+		Version:  stateVersion,
 		Revision: 9,
 		Gateways: []GatewayState{{
 			NetworkUID:     100,
@@ -175,13 +175,13 @@ func TestRestoreVersion1InfersTargetOwner(t *testing.T) {
 				VirtualPrefix: "10.241.1.0/24",
 			}},
 		}},
-		Targets: []TargetState{{
+		AccessGrants: []AccessGrantState{{
 			ID:             3,
 			NetworkUID:     100,
 			Name:           "legacy-nas",
 			RealPrefix:     "192.168.1.10/32",
 			AllowedUserIDs: []uint64{7},
-			Permissions:    []TargetPermission{{Protocol: "tcp", Ports: "443"}},
+			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
 			Enabled:        true,
 		}},
 	}
@@ -191,9 +191,9 @@ func TestRestoreVersion1InfersTargetOwner(t *testing.T) {
 	}
 	controller := newTestController(t, "10.240.0.0/16")
 	if err := controller.Restore(data); err != nil {
-		t.Fatalf("Restore v1: %v", err)
+		t.Fatalf("Restore: %v", err)
 	}
-	targets, revision := controller.ListNetworkTargets(100)
+	targets, revision := controller.ListNetworkAccessGrants(100)
 	if revision != 9 || len(targets) != 1 {
 		t.Fatalf("targets/revision = %+v/%d", targets, revision)
 	}
@@ -201,7 +201,7 @@ func TestRestoreVersion1InfersTargetOwner(t *testing.T) {
 		targets[0].VirtualPrefix != "10.241.1.10/32" ||
 		targets[0].RecommendedMode != siteModeVirtual ||
 		targets[0].RecommendedAddress != "10.241.1.10" {
-		t.Fatalf("migrated target = %+v", targets[0])
+		t.Fatalf("restored access grant = %+v", targets[0])
 	}
 	snapshot, _, err := controller.Snapshot()
 	if err != nil {
@@ -211,13 +211,13 @@ func TestRestoreVersion1InfersTargetOwner(t *testing.T) {
 	if err := json.Unmarshal(snapshot, &upgraded); err != nil {
 		t.Fatal(err)
 	}
-	if upgraded.Version != 2 || len(upgraded.Targets) != 1 ||
-		upgraded.Targets[0].GatewayPeerID != gateway.String() {
-		t.Fatalf("upgraded state = version %d targets %+v", upgraded.Version, upgraded.Targets)
+	if upgraded.Version != stateVersion || len(upgraded.AccessGrants) != 1 ||
+		upgraded.AccessGrants[0].GatewayPeerID != gateway.String() {
+		t.Fatalf("snapshot state = version %d access grants %+v", upgraded.Version, upgraded.AccessGrants)
 	}
 }
 
-func TestRestoreKeepsUnavailableTargetWhenOwnerMissing(t *testing.T) {
+func TestRestoreKeepsUnavailableAccessGrantWhenOwnerMissing(t *testing.T) {
 	gwA := snapshotPeerID(t)
 	gwB := snapshotPeerID(t)
 	state := State{
@@ -233,14 +233,14 @@ func TestRestoreKeepsUnavailableTargetWhenOwnerMissing(t *testing.T) {
 				VirtualPrefix: "10.241.1.0/24",
 			}},
 		}},
-		Targets: []TargetState{{
+		AccessGrants: []AccessGrantState{{
 			ID:             8,
 			NetworkUID:     100,
 			Name:           "orphan",
 			RealPrefix:     "192.168.1.10/32",
 			GatewayPeerID:  gwB.String(),
 			AllowedUserIDs: []uint64{7},
-			Permissions:    []TargetPermission{{Protocol: "tcp", Ports: "443"}},
+			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
 			Enabled:        true,
 		}},
 	}
@@ -252,14 +252,14 @@ func TestRestoreKeepsUnavailableTargetWhenOwnerMissing(t *testing.T) {
 	if err := controller.Restore(data); err != nil {
 		t.Fatalf("Restore with missing owner: %v", err)
 	}
-	targets, _ := controller.ListNetworkTargets(100)
+	targets, _ := controller.ListNetworkAccessGrants(100)
 	if len(targets) != 1 {
 		t.Fatalf("targets = %+v", targets)
 	}
 	if targets[0].SiteOnline || targets[0].RecommendedMode != "unavailable" ||
 		targets[0].VirtualPrefix != "" || targets[0].UnavailableReason == "" ||
 		targets[0].GatewayPeerID != gwB.String() {
-		t.Fatalf("unavailable target = %+v", targets[0])
+		t.Fatalf("unavailable access grant = %+v", targets[0])
 	}
 	sync, oerr := controller.GatewaySync(gwA, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gwA), NetworkUid: 100,
@@ -267,21 +267,21 @@ func TestRestoreKeepsUnavailableTargetWhenOwnerMissing(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync A: %v", oerr)
 	}
-	if len(sync.GetTargets()) != 0 || len(sync.GetAcl()) != 0 {
-		t.Fatalf("orphan target leaked to site A: %+v", sync)
+	if len(sync.GetAccessGrants()) != 0 || len(sync.GetAcl()) != 0 {
+		t.Fatalf("orphan access grant leaked to site A: %+v", sync)
 	}
 
 	// The preserved owner is honored when the site registers again.
 	registerSite(t, controller, 100, gwB, "site-b",
-		[]string{protocol.CapabilityTargetRealV1}, "192.168.1.0/24")
-	targets, _ = controller.ListNetworkTargets(100)
+		[]string{protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
+	targets, _ = controller.ListNetworkAccessGrants(100)
 	if !targets[0].SiteOnline || targets[0].RecommendedMode != siteModeReal ||
 		targets[0].VirtualPrefix == "" || targets[0].UnavailableReason != "" {
-		t.Fatalf("recovered target = %+v", targets[0])
+		t.Fatalf("recovered access grant = %+v", targets[0])
 	}
 }
 
-func TestRestoreKeepsAmbiguousLegacyTargetUnavailable(t *testing.T) {
+func TestRestoreKeepsAmbiguousLegacyAccessGrantUnavailable(t *testing.T) {
 	gwA := snapshotPeerID(t)
 	gwB := snapshotPeerID(t)
 	state := State{
@@ -297,10 +297,10 @@ func TestRestoreKeepsAmbiguousLegacyTargetUnavailable(t *testing.T) {
 				Prefixes: []PrefixState{{RealPrefix: "192.168.1.0/24", VirtualPrefix: "10.241.2.0/24"}},
 			},
 		},
-		Targets: []TargetState{{
+		AccessGrants: []AccessGrantState{{
 			ID: 1, NetworkUID: 100, Name: "unowned", RealPrefix: "192.168.1.10/32",
 			AllowedUserIDs: []uint64{7},
-			Permissions:    []TargetPermission{{Protocol: "tcp", Ports: "443"}},
+			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
 			Enabled:        true,
 		}},
 	}
@@ -310,12 +310,12 @@ func TestRestoreKeepsAmbiguousLegacyTargetUnavailable(t *testing.T) {
 	}
 	controller := newTestController(t, "10.240.0.0/16")
 	if err := controller.Restore(data); err != nil {
-		t.Fatalf("Restore ambiguous target: %v", err)
+		t.Fatalf("Restore ambiguous access grant: %v", err)
 	}
-	targets, _ := controller.ListNetworkTargets(100)
+	targets, _ := controller.ListNetworkAccessGrants(100)
 	if len(targets) != 1 || targets[0].GatewayPeerID != "" || targets[0].SiteOnline ||
 		targets[0].RecommendedMode != "unavailable" || targets[0].UnavailableReason == "" {
-		t.Fatalf("ambiguous target = %+v", targets)
+		t.Fatalf("ambiguous access grant = %+v", targets)
 	}
 }
 

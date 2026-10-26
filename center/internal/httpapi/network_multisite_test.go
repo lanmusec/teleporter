@@ -62,7 +62,7 @@ func TestNetworkOverlayMultiSiteModesAndCapabilities(t *testing.T) {
 		name string
 		caps []string
 	}{
-		{gwA, "shanghai", []string{protocol.CapabilitySiteMeshV1, protocol.CapabilityTargetRealV1}},
+		{gwA, "shanghai", []string{protocol.CapabilitySiteMeshV1, protocol.CapabilityAccessGrantRealV1}},
 		{gwB, "beijing", []string{protocol.CapabilitySiteMeshV1}},
 	} {
 		if _, oerr := controller.RegisterGateway(gateway.peer, &protocol.OverlayGatewayRegisterRequest{
@@ -120,14 +120,14 @@ func TestNetworkOverlayMultiSiteModesAndCapabilities(t *testing.T) {
 	}
 }
 
-func TestOverlayTargetRoutesMultiSite(t *testing.T) {
+func TestOverlayAccessGrantRoutesMultiSite(t *testing.T) {
 	env := newAuthedEnv(t)
 	if err := env.st.CreateNetwork(context.Background(), store.Network{
-		ID: "multi-target", Name: "Multi target", OwnerUserID: env.user.ID,
+		ID: "multi-grant", Name: "Multi access grant", OwnerUserID: env.user.ID,
 	}); err != nil {
 		t.Fatal(err)
 	}
-	network, err := env.st.GetNetworkByID(context.Background(), "multi-target")
+	network, err := env.st.GetNetworkByID(context.Background(), "multi-grant")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,20 +171,20 @@ func TestOverlayTargetRoutesMultiSite(t *testing.T) {
 	}
 
 	h, err := Handler(Options{
-		Store:          env.st,
-		Log:            discardLogger(),
-		Auth:           AuthConfig{},
-		PeerID:         "test-peer",
-		OverlayTargets: controller,
+		Store:               env.st,
+		Log:                 discardLogger(),
+		Auth:                AuthConfig{},
+		PeerID:              "test-peer",
+		OverlayAccessGrants: controller,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv := newHTTPTestServer(t, h)
 	admin, _ := loginAs(t, srv, "admin", testPassword)
-	url := srv.URL + "/v1/networks/multi-target/targets"
+	url := srv.URL + "/v1/networks/multi-grant/access-grants"
 
-	body := fmt.Sprintf(`{"targets":[
+	body := fmt.Sprintf(`{"access_grants":[
 		{"name":"a-nas","real_prefix":"192.168.31.10/32","gateway_peer_id":%q,
 		 "allowed_user_ids":[%d],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true},
 		{"name":"b-nas","real_prefix":"192.168.31.10/32","gateway_peer_id":%q,
@@ -192,21 +192,21 @@ func TestOverlayTargetRoutesMultiSite(t *testing.T) {
 	]}`, gwA.String(), env.user.ID, gwB.String(), env.user.ID)
 	code, resp := doJSON(t, admin, http.MethodPut, url, body)
 	if code != http.StatusOK {
-		t.Fatalf("put multi-site targets = %d %v", code, resp)
+		t.Fatalf("put multi-site access grants = %d %v", code, resp)
 	}
-	targets := resp["targets"].([]any)
-	if len(targets) != 2 {
-		t.Fatalf("targets = %v", resp)
+	grants := resp["access_grants"].([]any)
+	if len(grants) != 2 {
+		t.Fatalf("access grants = %v", resp)
 	}
 	owners := map[string]string{}
 	virtuals := map[string]string{}
-	for _, raw := range targets {
-		target := raw.(map[string]any)
-		owners[target["name"].(string)] = target["gateway_peer_id"].(string)
-		virtuals[target["name"].(string)] = target["virtual_prefix"].(string)
-		if target["site_online"] != true || target["conflict"] != true ||
-			target["recommended_mode"] != "virtual" || target["region"] == nil {
-			t.Fatalf("target view = %v", target)
+	for _, raw := range grants {
+		grant := raw.(map[string]any)
+		owners[grant["name"].(string)] = grant["gateway_peer_id"].(string)
+		virtuals[grant["name"].(string)] = grant["virtual_prefix"].(string)
+		if grant["site_online"] != true || grant["conflict"] != true ||
+			grant["recommended_mode"] != "virtual" || grant["region"] == nil {
+			t.Fatalf("access grant view = %v", grant)
 		}
 	}
 	if owners["a-nas"] != gwA.String() || owners["b-nas"] != gwB.String() {
@@ -216,22 +216,22 @@ func TestOverlayTargetRoutesMultiSite(t *testing.T) {
 		t.Fatalf("virtual addresses = %+v", virtuals)
 	}
 
-	ambiguous := fmt.Sprintf(`{"targets":[{"name":"ambiguous","real_prefix":"192.168.31.10/32",
+	ambiguous := fmt.Sprintf(`{"access_grants":[{"name":"ambiguous","real_prefix":"192.168.31.10/32",
 		"allowed_user_ids":[%d],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`, env.user.ID)
 	code, resp = doJSON(t, admin, http.MethodPut, url, ambiguous)
-	if code != http.StatusConflict || resp["error"] != "target_gateway_ambiguous" {
-		t.Fatalf("ambiguous target = %d %v", code, resp)
+	if code != http.StatusConflict || resp["error"] != "access_grant_gateway_ambiguous" {
+		t.Fatalf("ambiguous access grant = %d %v", code, resp)
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"name":"bad","real_prefix":"192.168.31.10/32","gateway_peer_id":"not-a-peer",
+		`{"access_grants":[{"name":"bad","real_prefix":"192.168.31.10/32","gateway_peer_id":"not-a-peer",
 		"allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`)
-	if code != http.StatusBadRequest || resp["error"] != "invalid_target" {
+	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
 		t.Fatalf("invalid owner = %d %v", code, resp)
 	}
 
-	// A failed replacement must not modify the stored targets.
+	// A failed replacement must not modify the stored access grants.
 	code, resp = doJSON(t, admin, http.MethodGet, url, "")
-	if code != http.StatusOK || len(resp["targets"].([]any)) != 2 {
-		t.Fatalf("targets after failed writes = %d %v", code, resp)
+	if code != http.StatusOK || len(resp["access_grants"].([]any)) != 2 {
+		t.Fatalf("access grants after failed writes = %d %v", code, resp)
 	}
 }

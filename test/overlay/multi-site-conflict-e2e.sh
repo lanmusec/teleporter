@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Isolated Phase D E2E: LAN-to-LAN virtual interop for overlapping site
 # prefixes, endpoint-mode translation, mixed real/virtual sites, mode switch
-# and tporter conflict targets over one trelay Circuit Relay v2.
+# and tporter conflicting access grants over one trelay Circuit Relay v2.
 #
 # Topology:
 #   site1/LAN1 192.168.121.0/24 (gateway .1)
@@ -12,7 +12,7 @@
 # the same real prefix as site1, so the center marks both prefixes virtual and
 # assigns distinct, same-mask virtual prefixes. The script verifies virtual
 # source/destination translation, host-bit preservation, mixed real/virtual
-# flows, security boundaries, tporter conflict targets, and the revert to real
+# flows, security boundaries, tporter conflicting access grants, and the revert to real
 # after site3 is revoked.
 #
 # The test owns a dedicated bridge, three gateway/LAN network namespaces, one
@@ -437,7 +437,7 @@ import json, sys
 d = json.load(open(sys.argv[1], encoding="utf-8"))
 peer, real = sys.argv[2], sys.argv[3]
 field = sys.argv[4] if len(sys.argv) > 4 else "access_address"
-items = [t for t in d.get("targets") or []
+items = [t for t in d.get("access_grants") or []
          if t.get("gateway_peer") == peer and t.get("real_address") == real]
 if len(items) != 1:
     print(f"targets matching {peer}/{real}: {len(items)}", file=sys.stderr)
@@ -458,7 +458,7 @@ want_gateways = int(sys.argv[2])
 want_routes = int(sys.argv[3])
 specs = sys.argv[4:]
 d = json.load(open(path, encoding="utf-8"))
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 gateways = d.get("gateways") or []
 routes = d.get("routes") or []
 errors = []
@@ -506,7 +506,7 @@ for t in sorted(targets, key=lambda x: (x.get("real_address", ""), x.get("id", 0
           f"conflict={t.get('conflict')} gw={t.get('gateway_peer')}")
 PY
 
-  cat > "$TMP/check_center_targets.py" <<'PY'
+  cat > "$TMP/check_center_access_grants.py" <<'PY'
 #!/usr/bin/env python3
 import ipaddress, json, sys
 
@@ -518,12 +518,12 @@ if phase == "conflict":
 peers = sys.argv[3:3 + len(sites)]
 virtuals = sys.argv[3 + len(sites):]
 if len(peers) != len(sites) or len(virtuals) != len(sites):
-    raise SystemExit("usage: check_center_targets.py phase path peers... virtual-prefixes...")
+    raise SystemExit("usage: check_center_access_grants.py phase path peers... virtual-prefixes...")
 by_peer = {site: peer for (site, _), peer in zip(sites, peers)}
 site_virtual = {site: ipaddress.ip_network(prefix, strict=False)
                 for (site, _), prefix in zip(sites, virtuals)}
 d = json.load(open(path, encoding="utf-8"))
-targets = d.get("targets") or []
+targets = d.get("access_grants") or []
 want = len(sites) * 2
 errors = []
 if len(targets) != want:
@@ -592,7 +592,7 @@ if phase == "conflict":
 if errors:
     print("; ".join(errors))
     sys.exit(1)
-print(f"center targets ok ({phase}): {len(targets)} targets")
+print(f"center access grants ok ({phase}): {len(targets)} access grants")
 for t in sorted(targets, key=lambda x: (x.get("real_address", ""), x.get("gateway_peer_id", ""))):
     print(f"  {t.get('name')}: real={t.get('real_prefix')} virtual={t.get('virtual_prefix')} "
           f"mode={t.get('recommended_mode')} access={t.get('recommended_address')} "
@@ -621,7 +621,7 @@ if len(real121) != want121 or len(real122) != 1:
     errors.append(f"gateway mappings: 192.168.121={len(real121)} want {want121}, 192.168.122={len(real122)} want 1")
 for gw in gateways:
     caps = set(gw.get("capabilities") or [])
-    for cap in ("target-real-v1", "site-mesh-v1", "site-mesh-virtual-v1"):
+    for cap in ("access-grant-real-v1", "site-mesh-v1", "site-mesh-virtual-v1"):
         if cap not in caps:
             errors.append(f"{gw.get('peer_id')}: missing capability {cap}")
     relays = gw.get("relay_addrs") or []
@@ -912,7 +912,7 @@ tcenter:
     reserved: [10.240.255.0/24]
     renew_interval: 2s
     lease_ttl: 6s
-    target_real_access: true
+    access_grant_real_access: true
   store:
     dsn: ""
   admin_user: $ADMIN_USER
@@ -1172,7 +1172,7 @@ fetch_overlay() {
 install_targets() {
   local phase=$1 peer3=${GW_PEER[2]:-} code
   log "installing targets ($phase)"
-  TARGETS_BODY=$(python3 - "$phase" "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
+  ACCESS_GRANTS_BODY=$(python3 - "$phase" "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
 import json, sys
 phase, admin, peers = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
 sites = [(1, peers[0], "192.168.121"), (2, peers[1], "192.168.122")]
@@ -1193,23 +1193,23 @@ for site, peer, base in sites:
             ],
             "enabled": True,
         })
-print(json.dumps({"targets": targets}, separators=(",", ":")))
+print(json.dumps({"access_grants": targets}, separators=(",", ":")))
 PY
 )
-  code=$(curl -sS -o "$TMP/targets-$phase.json" -w '%{http_code}' -b "$COOKIE" \
+  code=$(curl -sS -o "$TMP/access-grants-$phase.json" -w '%{http_code}' -b "$COOKIE" \
     -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-    -X PUT -d "$TARGETS_BODY" "$ADMIN_BASE/v1/networks/$NETWORK_ID/targets")
-  [ "$code" = "200" ] || fail "target PUT failed: $code $(cat "$TMP/targets-$phase.json")"
+    -X PUT -d "$ACCESS_GRANTS_BODY" "$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants")
+  [ "$code" = "200" ] || fail "access-grant PUT failed: $code $(cat "$TMP/access-grants-$phase.json")"
   if [ "$phase" = "conflict" ]; then
-    python3 "$TMP/check_center_targets.py" conflict "$TMP/targets-$phase.json" \
+    python3 "$TMP/check_center_access_grants.py" conflict "$TMP/access-grants-$phase.json" \
       "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" "$V1" "$V2" "$V3" ||
-      fail "center conflict target view check failed"
+      fail "center conflict access-grant view check failed"
   else
-    python3 "$TMP/check_center_targets.py" "$phase" "$TMP/targets-$phase.json" \
+    python3 "$TMP/check_center_access_grants.py" "$phase" "$TMP/access-grants-$phase.json" \
       "${GW_PEER[0]}" "${GW_PEER[1]}" "$V1" "$V2" ||
-      fail "center target view check failed ($phase)"
+      fail "center access-grant view check failed ($phase)"
   fi
-  pass "center targets ($phase) match expected modes and host-preserving virtual addresses"
+  pass "center access grants ($phase) match expected modes and host-preserving virtual addresses"
 }
 
 start_helper() {
@@ -1369,10 +1369,10 @@ lan_udp() { ip netns exec "$1" python3 "$TMP/lancheck.py" udp --src "$2" --dst "
 lan_deny() { ip netns exec "$1" python3 "$TMP/lancheck.py" tcp --deny --src "$2" --dst "$3" --port "$4" --connect-timeout 2; }
 
 verify_initial_client() {
-  log "verifying initial tporter target state and routes"
+  log "verifying initial tporter access-grant state and routes"
   wait_client_phase initial
   client_check initial
-  pass "client initial state: 4 real targets, 2 virtual prefixes, 2 gateways"
+  pass "client initial state: 4 real access grants, 2 virtual prefixes, 2 gateways"
   local vip routes prefix
   vip=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("virtual_ip",""))' "$READY")
   [ -n "$vip" ] || fail "client VIP missing"
@@ -1641,15 +1641,15 @@ test_tporter_conflict() {
     python3 "$TMP/check_peer.py" "$TMP/lan$((idx+1))-peer.log" udp "${LAN_GWS[$idx]}" "$real" 9090 1 ||
       fail "site$((idx+1)) target did not observe gateway SNAT after virtual UDP DNAT"
   done
-  pass "tporter conflict targets used virtual addresses and DNATed to real .2"
+  pass "tporter conflicting access grants used virtual addresses and DNATed to real .2"
 
   real="${LAN_BASES[1]}.2"
   addr=$(python3 "$TMP/ready_target.py" "$READY" "${GW_PEER[1]}" "$real" access_address)
   [ "$addr" = "$real" ] || fail "site2 target unexpectedly uses $addr instead of real address"
-  wait_ping "client real target site2" "$CLI_NS" "$vip" "$real"
+  wait_ping "client real access grant site2" "$CLI_NS" "$vip" "$real"
   retry_cmd "client real site2 TCP" 60 lan_tcp "$CLI_NS" "$vip" "$real" 8080 65536 ||
     fail "client real site2 TCP failed"
-  pass "tporter site2 real target remains unaffected"
+  pass "tporter site2 real access grant remains unaffected"
 
   for idx in 0 2; do
     addr=$(python3 "$TMP/ready_target.py" "$READY" "${GW_PEER[$idx]}" "${LAN_BASES[$idx]}.2" access_address)
@@ -1853,7 +1853,7 @@ test_mode_switch() {
 
   install_targets reverted
   wait_client_phase reverted
-  pass "client conflict targets reverted to real addresses"
+  pass "client conflicting access grants reverted to real addresses"
 
   before_count=$(python3 "$TMP/peer_count.py" "$TMP/lan2-peer.log" tcp "${LAN_BASES[0]}.2" "${LAN_BASES[1]}.2" 8080)
   retry_cmd "LAN1 -> LAN2 real TCP after revert" 90 lan_tcp tpc2e-lan1 "${LAN_BASES[0]}.2" "${LAN_BASES[1]}.2" 8080 65536 ||

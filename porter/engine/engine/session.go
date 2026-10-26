@@ -35,12 +35,12 @@ const (
 
 // centerSnapshot is the validated client view of the center's join/sync reply.
 type centerSnapshot struct {
-	vip       netip.Addr
-	routes    []routeEntry
-	targets   []TargetView
-	endpoints []gatewayEndpoint
-	revision  uint64
-	renew     time.Duration
+	vip          netip.Addr
+	routes       []routeEntry
+	accessGrants []AccessGrantView
+	endpoints    []gatewayEndpoint
+	revision     uint64
+	renew        time.Duration
 }
 
 func prefixStrings(prefixes []netip.Prefix) []string {
@@ -71,8 +71,8 @@ func (s *centerSnapshot) routeViews() []RouteView {
 	return out
 }
 
-func (s *centerSnapshot) targetViews() []TargetView {
-	return append([]TargetView(nil), s.targets...)
+func (s *centerSnapshot) accessGrantViews() []AccessGrantView {
+	return append([]AccessGrantView(nil), s.accessGrants...)
 }
 
 func (s *centerSnapshot) gatewayViews() []GatewayView {
@@ -129,10 +129,10 @@ type session struct {
 	dp           *dataPlane
 	captureState string
 	renew        time.Duration
-	// targetResults is the helper's final access decision for current.targets.
+	// accessGrantResults is the helper's final access decision for current.accessGrants.
 	// It is kept separate from the center snapshot so a local fallback does not
 	// trigger a policy reapply.
-	targetResults []helperapi.TargetRouteResult
+	accessGrantResults []helperapi.AccessGrantRouteResult
 
 	fatalOnce  sync.Once
 	fatalState string
@@ -234,7 +234,7 @@ func (e *Engine) watchSession(s *session) {
 	e.centerAddr = ""
 	e.captureState = "disabled"
 	e.vip = netip.Addr{}
-	e.routes, e.targets, e.gateways = nil, nil, nil
+	e.routes, e.accessGrants, e.gateways = nil, nil, nil
 	e.revision = 0
 	e.activeRelay = ""
 	state, msg := s.fatalState, s.fatalMsg
@@ -329,13 +329,13 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 		if err == nil {
 			s.orderEndpoints(current)
 			dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, current.vip, current.routes, current.endpoints,
-				activeTargetRoutes(current.targets, bundle.targets),
+				activeAccessGrantRoutes(current.accessGrants, bundle.accessGrants),
 				&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 			dp.Start()
 			s.stateMu.Lock()
 			s.dp = dp
 			s.captureState = bundle.state
-			s.targetResults = bundle.targets
+			s.accessGrantResults = bundle.accessGrants
 			s.stateMu.Unlock()
 			go s.watchDataPlane(dp)
 			s.publish(current)
@@ -359,13 +359,13 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 }
 
 type captureBuild struct {
-	capture packetCapture
-	state   string
-	targets []helperapi.TargetRouteResult
+	capture      packetCapture
+	state        string
+	accessGrants []helperapi.AccessGrantRouteResult
 }
 
 func (s *session) buildCapture(snap *centerSnapshot) (*captureBuild, error) {
-	plans := targetRoutePlans(snap.targets)
+	plans := accessGrantRoutePlans(snap.accessGrants)
 	switch {
 	case s.e.settings.HelperSocket != "":
 		if len(snap.routes) == 0 {
@@ -375,11 +375,8 @@ func (s *session) buildCapture(snap *centerSnapshot) (*captureBuild, error) {
 		if err != nil {
 			return nil, err
 		}
-		results := append([]helperapi.TargetRouteResult(nil), capture.targets...)
-		if !capture.targetRoutes {
-			results = synthesizeVirtualResults(snap.targets, "helper_unsupported")
-		}
-		return &captureBuild{capture: capture, state: "helper:" + capture.Name(), targets: results}, nil
+		results := append([]helperapi.AccessGrantRouteResult(nil), capture.accessGrants...)
+		return &captureBuild{capture: capture, state: "helper:" + capture.Name(), accessGrants: results}, nil
 	case s.e.settings.EnableCapture:
 		if len(snap.routes) == 0 {
 			return nil, errors.New("engine: center returned no overlay routes; cannot install capture")
@@ -388,16 +385,16 @@ func (s *session) buildCapture(snap *centerSnapshot) (*captureBuild, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The headless capture does not install per-target routes; virtual
+		// The headless capture does not install per-access-grant routes; virtual
 		// access remains available through the base prefixes.
 		return &captureBuild{
 			capture: capture, state: "tun:" + capture.Name(),
-			targets: synthesizeVirtualResults(snap.targets, "capture_unsupported"),
+			accessGrants: synthesizeVirtualResults(snap.accessGrants, "capture_unsupported"),
 		}, nil
 	default:
 		return &captureBuild{
-			state:   "disabled",
-			targets: synthesizeVirtualResults(snap.targets, "capture_disabled"),
+			state:        "disabled",
+			accessGrants: synthesizeVirtualResults(snap.accessGrants, "capture_disabled"),
 		}, nil
 	}
 }
@@ -411,7 +408,7 @@ func (s *session) reportFatal(state, msg string) {
 
 func (s *session) apply(snap *centerSnapshot) error {
 	s.stateMu.RLock()
-	prev, oldDP, prevResults := s.current, s.dp, s.targetResults
+	prev, oldDP, prevResults := s.current, s.dp, s.accessGrantResults
 	s.stateMu.RUnlock()
 
 	if prev != nil && snapshotEqual(prev, snap) {
@@ -419,7 +416,7 @@ func (s *session) apply(snap *centerSnapshot) error {
 	}
 	captureChanged := oldDP == nil || !sameCaptureTopology(prev, snap)
 	dataChanged := !sameDataTopology(prev, snap)
-	targetChanged := !sameTargets(prev, snap)
+	accessGrantChanged := !sameAccessGrants(prev, snap)
 	if captureChanged {
 		s.stopDataPlane()
 		bundle, err := s.buildCapture(snap)
@@ -428,37 +425,37 @@ func (s *session) apply(snap *centerSnapshot) error {
 		}
 		s.orderEndpoints(snap)
 		dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, snap.vip, snap.routes, snap.endpoints,
-			activeTargetRoutes(snap.targets, bundle.targets),
+			activeAccessGrantRoutes(snap.accessGrants, bundle.accessGrants),
 			&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 		dp.Start()
 		s.stateMu.Lock()
 		s.dp = dp
 		s.current = snap
 		s.captureState = bundle.state
-		s.targetResults = bundle.targets
+		s.accessGrantResults = bundle.accessGrants
 		s.renew = snap.renew
 		s.stateMu.Unlock()
 		go s.watchDataPlane(dp)
 		s.log.Info("overlay capture ready", "vip", snap.vip.String(), "routes", len(snap.routes),
-			"targets", len(snap.targets))
+			"access_grants", len(snap.accessGrants))
 	} else {
 		results := prevResults
-		if targetChanged {
-			updated, err := s.updateTargets(oldDP, snap)
+		if accessGrantChanged {
+			updated, err := s.updateAccessGrants(oldDP, snap)
 			if err != nil {
 				return err
 			}
 			results = updated
 		}
-		if dataChanged || targetChanged {
+		if dataChanged || accessGrantChanged {
 			s.orderEndpoints(snap)
-			oldDP.Update(snap.routes, snap.endpoints, activeTargetRoutes(snap.targets, results))
+			oldDP.Update(snap.routes, snap.endpoints, activeAccessGrantRoutes(snap.accessGrants, results))
 			s.log.Info("overlay data plane updated", "routes", len(snap.routes),
-				"gateways", len(snap.endpoints), "targets", len(snap.targets))
+				"gateways", len(snap.endpoints), "access_grants", len(snap.accessGrants))
 		}
 		s.stateMu.Lock()
 		s.current = snap
-		s.targetResults = results
+		s.accessGrantResults = results
 		s.renew = snap.renew
 		s.stateMu.Unlock()
 	}
@@ -466,25 +463,23 @@ func (s *session) apply(snap *centerSnapshot) error {
 	return nil
 }
 
-// updateTargets asks the active helper to replace its target /32 plan. The
-// helper's result is authoritative because only it can see local route
+// updateAccessGrants asks the active helper to replace its access-grant /32
+// plan. The helper's result is authoritative because only it can see local route
 // conflicts. A non-helper capture falls back to virtual access.
-func (s *session) updateTargets(dp *dataPlane, snap *centerSnapshot) ([]helperapi.TargetRouteResult, error) {
+func (s *session) updateAccessGrants(dp *dataPlane, snap *centerSnapshot) ([]helperapi.AccessGrantRouteResult, error) {
 	helper, ok := dp.cap.(*helperCapture)
-	if !ok || !helper.targetRoutes {
+	if !ok {
 		reason := "capture_unsupported"
 		if dp.cap == nil {
 			reason = "capture_disabled"
-		} else if hp, ok := dp.cap.(*helperCapture); ok && !hp.targetRoutes {
-			reason = "helper_unsupported"
 		}
-		return synthesizeVirtualResults(snap.targets, reason), nil
+		return synthesizeVirtualResults(snap.accessGrants, reason), nil
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, helperCallTimeout)
 	defer cancel()
-	results, err := helper.updateTargetRoutes(ctx, targetRoutePlans(snap.targets))
+	results, err := helper.updateAccessGrantRoutes(ctx, accessGrantRoutePlans(snap.accessGrants))
 	if err != nil {
-		return nil, fmt.Errorf("engine: update target routes: %w", err)
+		return nil, fmt.Errorf("engine: update access-grant routes: %w", err)
 	}
 	return results, nil
 }
@@ -514,12 +509,12 @@ func (s *session) stopDataPlane() {
 func (s *session) publish(snap *centerSnapshot) {
 	s.stateMu.RLock()
 	captureState := s.captureState
-	results := append([]helperapi.TargetRouteResult(nil), s.targetResults...)
+	results := append([]helperapi.AccessGrantRouteResult(nil), s.accessGrantResults...)
 	s.stateMu.RUnlock()
 	s.e.mu.Lock()
 	s.e.vip = snap.vip
 	s.e.routes = snap.routeViews()
-	s.e.targets = overlayTargetViews(snap.targetViews(), results)
+	s.e.accessGrants = overlayAccessGrantViews(snap.accessGrantViews(), results)
 	s.e.gateways = snap.gatewayViews()
 	s.e.revision = snap.revision
 	s.e.captureState = captureState
@@ -584,7 +579,7 @@ func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetTargets(),
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
 		resp.GetPolicyRevision(), time.Duration(resp.GetRenewIntervalSec())*time.Second)
 }
 
@@ -605,7 +600,7 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetTargets(),
+	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
 		resp.GetPolicyRevision(), renew)
 }
 
@@ -802,7 +797,7 @@ func overlayMessage(err error) string {
 }
 
 func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*proto.OverlayGatewayEndpoint,
-	targets []*proto.OverlayTarget, revision uint64, renew time.Duration) (*centerSnapshot, error) {
+	accessGrants []*proto.OverlayAccessGrant, revision uint64, renew time.Duration) (*centerSnapshot, error) {
 	vip, err := netip.ParseAddr(vipStr)
 	if err != nil || !vip.Is4() {
 		return nil, fmt.Errorf("engine: center virtual IP %q is not IPv4", vipStr)
@@ -884,35 +879,35 @@ func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*prot
 	sort.Slice(snap.endpoints, func(i, j int) bool {
 		return snap.endpoints[i].ID.String() < snap.endpoints[j].ID.String()
 	})
-	snap.targets = buildTargetViews(targets, snap.routes)
+	snap.accessGrants = buildAccessGrantViews(accessGrants, snap.routes)
 	return snap, nil
 }
 
-// buildTargetViews keeps only named target metadata that belongs to an
-// authorized route. Malformed entries are ignored rather than failing the
+// buildAccessGrantViews keeps only named access-grant metadata that belongs to
+// an authorized route. Malformed entries are ignored rather than failing the
 // whole overlay session. Center recommendations are validated again here; a
-// real target is used only when its owner matches the route carrying the
+// real address is used only when its owner matches the route carrying the
 // virtual address and no duplicate real /32 is visible to this device.
-func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetView {
+func buildAccessGrantViews(raw []*proto.OverlayAccessGrant, routes []routeEntry) []AccessGrantView {
 	type candidate struct {
-		view      TargetView
+		view      AccessGrantView
 		real      netip.Addr
 		hasReal   bool
 		recommend bool
 	}
 	candidates := make([]candidate, 0, len(raw))
 	realCounts := make(map[netip.Addr]int, len(raw))
-	seen := make(map[targetAccessKey]struct{}, len(raw))
+	seen := make(map[accessGrantAccessKey]struct{}, len(raw))
 	seenVirtual := make(map[netip.Addr]struct{}, len(raw))
-	for _, target := range raw {
-		if target == nil || target.GetNetworkUid() == 0 || target.GetId() == 0 {
+	for _, grant := range raw {
+		if grant == nil || grant.GetNetworkUid() == 0 || grant.GetId() == 0 {
 			continue
 		}
-		key := targetAccessKey{networkUID: target.GetNetworkUid(), id: target.GetId()}
+		key := accessGrantAccessKey{networkUID: grant.GetNetworkUid(), id: grant.GetId()}
 		if _, exists := seen[key]; exists {
 			continue
 		}
-		addr, err := netip.ParseAddr(strings.TrimSpace(target.GetVirtualAddress()))
+		addr, err := netip.ParseAddr(strings.TrimSpace(grant.GetVirtualAddress()))
 		if err != nil || !addr.Is4() {
 			continue
 		}
@@ -922,7 +917,7 @@ func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetV
 		}
 		var route *routeEntry
 		for i := range routes {
-			if routes[i].NetworkUID == target.GetNetworkUid() && routes[i].Prefix.Contains(addr) {
+			if routes[i].NetworkUID == grant.GetNetworkUid() && routes[i].Prefix.Contains(addr) {
 				route = &routes[i]
 				break
 			}
@@ -931,26 +926,26 @@ func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetV
 			continue
 		}
 		owner := route.Gateway
-		if rawOwner := target.GetGatewayPeerId(); len(rawOwner) > 0 {
+		if rawOwner := grant.GetGatewayPeerId(); len(rawOwner) > 0 {
 			decoded := peer.ID(rawOwner)
 			if err := decoded.Validate(); err != nil || decoded != route.Gateway {
 				continue
 			}
 			owner = decoded
 		}
-		name := strings.TrimSpace(target.GetName())
+		name := strings.TrimSpace(grant.GetName())
 		if name == "" {
-			name = fmt.Sprintf("Target #%d", target.GetId())
+			name = fmt.Sprintf("Accessible resource #%d", grant.GetId())
 		}
-		view := TargetView{
-			ID: target.GetId(), Name: name, VirtualAddress: addr.String(),
-			NetworkUID: target.GetNetworkUid(), GatewayPeer: owner.String(),
-			Region: target.GetRegion(), Conflict: target.GetConflict(),
-			Reason:     strings.TrimSpace(target.GetUnavailableReason()),
+		view := AccessGrantView{
+			ID: grant.GetId(), Name: name, VirtualAddress: addr.String(),
+			NetworkUID: grant.GetNetworkUid(), GatewayPeer: owner.String(),
+			Region: grant.GetRegion(), Conflict: grant.GetConflict(),
+			Reason:     strings.TrimSpace(grant.GetUnavailableReason()),
 			RouteState: "pending",
 		}
-		item := candidate{view: view, recommend: target.GetAccessMode() == helperapi.AccessModeReal}
-		if rawReal := strings.TrimSpace(target.GetRealAddress()); rawReal != "" {
+		item := candidate{view: view, recommend: grant.GetAccessMode() == helperapi.AccessModeReal}
+		if rawReal := strings.TrimSpace(grant.GetRealAddress()); rawReal != "" {
 			realAddr, err := netip.ParseAddr(rawReal)
 			if err == nil && realAddr.Is4() {
 				item.real, item.hasReal = realAddr.Unmap(), true
@@ -964,7 +959,7 @@ func buildTargetViews(raw []*proto.OverlayTarget, routes []routeEntry) []TargetV
 		seen[key] = struct{}{}
 		seenVirtual[addr] = struct{}{}
 	}
-	out := make([]TargetView, 0, len(candidates))
+	out := make([]AccessGrantView, 0, len(candidates))
 	for _, item := range candidates {
 		view := item.view
 		if item.hasReal && realCounts[item.real] > 1 {
@@ -1104,15 +1099,15 @@ func sameDataTopology(a, b *centerSnapshot) bool {
 }
 
 func snapshotEqual(a, b *centerSnapshot) bool {
-	return sameDataTopology(a, b) && sameTargets(a, b) && a.revision == b.revision && a.renew == b.renew
+	return sameDataTopology(a, b) && sameAccessGrants(a, b) && a.revision == b.revision && a.renew == b.renew
 }
 
-func sameTargets(a, b *centerSnapshot) bool {
-	if a == nil || b == nil || len(a.targets) != len(b.targets) {
+func sameAccessGrants(a, b *centerSnapshot) bool {
+	if a == nil || b == nil || len(a.accessGrants) != len(b.accessGrants) {
 		return false
 	}
-	for i := range a.targets {
-		if a.targets[i] != b.targets[i] {
+	for i := range a.accessGrants {
+		if a.accessGrants[i] != b.accessGrants[i] {
 			return false
 		}
 	}

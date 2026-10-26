@@ -240,7 +240,7 @@ export class EngineManager {
 
   private async hello(): Promise<void> {
     await this.request('hello', {
-      protocol_version: '1.0',
+      protocol_version: '1.1',
       app_version: this.opts.appVersion,
       nonce: randomBytes(8).toString('hex'),
     })

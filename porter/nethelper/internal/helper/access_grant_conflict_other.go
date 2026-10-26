@@ -8,5 +8,5 @@ import (
 )
 
 func localRouteConflict(addr netip.Addr, iface string) (bool, error) {
-	return false, errors.New("net-helper: target route selection is not implemented on this platform")
+	return false, errors.New("net-helper: access-grant route selection is not implemented on this platform")
 }

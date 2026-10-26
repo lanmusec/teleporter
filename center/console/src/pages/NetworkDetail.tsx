@@ -9,7 +9,7 @@ import PageHeader from '../components/PageHeader'
 import AddGatewayModal from '../components/AddGatewayModal'
 import NetworkMembers from '../components/NetworkMembers'
 import NetworkOverlay from '../components/NetworkOverlay'
-import NetworkTargets from '../components/NetworkTargets'
+import NetworkAccessGrants from '../components/NetworkAccessGrants'
 import type { GatewayInvite, GwNode, KnownPeer, Network, NetworkAccess } from '../types'
 import { fmtTime, relTime, shortId } from '../utils'
 
@@ -251,7 +251,7 @@ export default function NetworkDetail() {
     </>
   )
 
-  const targetsTable = <NetworkTargets network={network} writable={writable} />
+  const accessGrantsTable = <NetworkAccessGrants network={network} writable={writable} />
 
   const pendingTable = (
     <>
@@ -347,7 +347,7 @@ export default function NetworkDetail() {
               label: t('networkDetail.tabs.overlay'),
               children: <NetworkOverlay network={id} />,
             },
-            { key: 'targets', label: t('networkDetail.tabs.targets'), children: targetsTable },
+            { key: 'accessGrants', label: t('networkDetail.tabs.accessGrants'), children: accessGrantsTable },
             { key: 'pending', label: t('networkDetail.tabs.pending'), children: pendingTable },
             {
               key: 'members',

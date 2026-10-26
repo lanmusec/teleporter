@@ -1,9 +1,11 @@
 package overlayapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/netip"
 	"slices"
 	"sort"
@@ -18,37 +20,37 @@ import (
 	"github.com/lanmusec/teleporter/shared/overlayacl"
 )
 
-const stateVersion = 2
+const stateVersion = 3
 
 // State is the persisted overlay control-plane snapshot. It intentionally
 // excludes transport/audit buffers: gateways and clients re-sync, while audit
 // retention is owned by the central audit store.
 type State struct {
-	Version      int            `json:"version"`
-	Revision     uint64         `json:"revision"`
-	Gateways     []GatewayState `json:"gateways"`
-	Clients      []ClientState  `json:"clients"`
-	ACL          []ACLState     `json:"acl,omitempty"`
-	NextACLID    uint64         `json:"next_acl_id,omitempty"`
-	Targets      []TargetState  `json:"targets,omitempty"`
-	NextTargetID uint64         `json:"next_target_id,omitempty"`
+	Version           int                `json:"version"`
+	Revision          uint64             `json:"revision"`
+	Gateways          []GatewayState     `json:"gateways"`
+	Clients           []ClientState      `json:"clients"`
+	ACL               []ACLState         `json:"acl,omitempty"`
+	NextACLID         uint64             `json:"next_acl_id,omitempty"`
+	AccessGrants      []AccessGrantState `json:"access_grants,omitempty"`
+	NextAccessGrantID uint64             `json:"next_access_grant_id,omitempty"`
 }
 
-// TargetState is the persisted administrator target mapping. Virtual
+// AccessGrantState is the persisted administrator access grant. Virtual
 // addresses are derived from the restored gateway mappings, not persisted.
 // LastConflict/LastRecommendedMode are diagnostic snapshots only; Restore
-// recomputes them from the current sites and targets.
-type TargetState struct {
-	ID                  uint64             `json:"id"`
-	NetworkUID          uint64             `json:"network_uid"`
-	Name                string             `json:"name,omitempty"`
-	RealPrefix          string             `json:"real_prefix"`
-	GatewayPeerID       string             `json:"gateway_peer_id,omitempty"`
-	AllowedUserIDs      []uint64           `json:"allowed_user_ids"`
-	Permissions         []TargetPermission `json:"permissions"`
-	Enabled             bool               `json:"enabled"`
-	LastConflict        bool               `json:"last_conflict,omitempty"`
-	LastRecommendedMode string             `json:"last_recommended_mode,omitempty"`
+// recomputes them from the current sites and access grants.
+type AccessGrantState struct {
+	ID                  uint64                  `json:"id"`
+	NetworkUID          uint64                  `json:"network_uid"`
+	Name                string                  `json:"name,omitempty"`
+	RealPrefix          string                  `json:"real_prefix"`
+	GatewayPeerID       string                  `json:"gateway_peer_id,omitempty"`
+	AllowedUserIDs      []uint64                `json:"allowed_user_ids"`
+	Permissions         []AccessGrantPermission `json:"permissions"`
+	Enabled             bool                    `json:"enabled"`
+	LastConflict        bool                    `json:"last_conflict,omitempty"`
+	LastRecommendedMode string                  `json:"last_recommended_mode,omitempty"`
 }
 
 // ACLState is the persisted form of protocol.OverlayAclRule. The network UID is
@@ -70,16 +72,16 @@ type ACLState struct {
 }
 
 type GatewayState struct {
-	NetworkUID     uint64        `json:"network_uid"`
-	PeerID         string        `json:"peer_id"`
-	Region         string        `json:"region,omitempty"`
-	Addrs          []string      `json:"addrs,omitempty"`
-	RelayAddrs     []string      `json:"relay_addrs,omitempty"`
-	Capabilities   []string      `json:"capabilities,omitempty"`
-	OverlayEnabled bool          `json:"overlay_enabled"`
-	ForwardMode    string        `json:"forward_mode,omitempty"`
-	Prefixes       []PrefixState `json:"prefixes"`
-	AllowedTargets []string      `json:"allowed_targets,omitempty"`
+	NetworkUID           uint64        `json:"network_uid"`
+	PeerID               string        `json:"peer_id"`
+	Region               string        `json:"region,omitempty"`
+	Addrs                []string      `json:"addrs,omitempty"`
+	RelayAddrs           []string      `json:"relay_addrs,omitempty"`
+	Capabilities         []string      `json:"capabilities,omitempty"`
+	OverlayEnabled       bool          `json:"overlay_enabled"`
+	ForwardMode          string        `json:"forward_mode,omitempty"`
+	Prefixes             []PrefixState `json:"prefixes"`
+	AllowedRealAddresses []string      `json:"allowed_real_addresses,omitempty"`
 	// PrefixModes and ConflictGroups are a diagnostic snapshot. Restore
 	// recomputes them from Prefixes and the site table.
 	PrefixModes    map[string]string `json:"prefix_modes,omitempty"`
@@ -153,8 +155,8 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 					snapshot.ConflictGroups[mode.real.String()] = mode.conflictGroup
 				}
 			}
-			for _, target := range gw.allowedTargets {
-				snapshot.AllowedTargets = append(snapshot.AllowedTargets, target.String())
+			for _, addr := range gw.allowedRealAddresses {
+				snapshot.AllowedRealAddresses = append(snapshot.AllowedRealAddresses, addr.String())
 			}
 			state.Gateways = append(state.Gateways, snapshot)
 		}
@@ -182,32 +184,32 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 		state.Clients = append(state.Clients, snapshot)
 	}
 
-	targetNetworks := make([]uint64, 0, len(c.targets))
-	for networkUID := range c.targets {
-		targetNetworks = append(targetNetworks, networkUID)
+	grantNetworks := make([]uint64, 0, len(c.accessGrants))
+	for networkUID := range c.accessGrants {
+		grantNetworks = append(grantNetworks, networkUID)
 	}
-	sort.Slice(targetNetworks, func(i, j int) bool { return targetNetworks[i] < targetNetworks[j] })
-	for _, networkUID := range targetNetworks {
-		targets := append([]*target(nil), c.targets[networkUID]...)
-		sort.Slice(targets, func(i, j int) bool { return targets[i].id < targets[j].id })
-		conflicts := c.conflictingTargetIDsLocked(networkUID, targets)
-		for _, entry := range targets {
-			view := c.targetViewLocked(networkUID, entry, conflicts[entry.id])
-			state.Targets = append(state.Targets, TargetState{
+	sort.Slice(grantNetworks, func(i, j int) bool { return grantNetworks[i] < grantNetworks[j] })
+	for _, networkUID := range grantNetworks {
+		grants := append([]*accessGrant(nil), c.accessGrants[networkUID]...)
+		sort.Slice(grants, func(i, j int) bool { return grants[i].id < grants[j].id })
+		conflicts := c.conflictingAccessGrantIDsLocked(networkUID, grants)
+		for _, entry := range grants {
+			view := c.accessGrantViewLocked(networkUID, entry, conflicts[entry.id])
+			state.AccessGrants = append(state.AccessGrants, AccessGrantState{
 				ID:                  entry.id,
 				NetworkUID:          entry.networkUID,
 				Name:                entry.name,
 				RealPrefix:          netip.PrefixFrom(entry.realAddr, 32).String(),
 				GatewayPeerID:       entry.gatewayPeer.String(),
 				AllowedUserIDs:      slices.Clone(entry.allowedUsers),
-				Permissions:         cloneTargetPermissions(entry.permissions),
+				Permissions:         cloneAccessGrantPermissions(entry.permissions),
 				Enabled:             entry.enabled,
 				LastConflict:        view.Conflict,
 				LastRecommendedMode: view.RecommendedMode,
 			})
 		}
 	}
-	state.NextTargetID = c.nextTargetID
+	state.NextAccessGrantID = c.nextAccessGrantID
 
 	aclRules := append([]*protocol.OverlayAclRule(nil), c.baseACL...)
 	sort.Slice(aclRules, func(i, j int) bool {
@@ -246,12 +248,28 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 // controller serves traffic (the maps must be empty); reservations are rolled
 // back if validation fails, so a failed restore leaves the pools unchanged.
 func (c *Controller) Restore(data []byte) error {
-	var state State
-	if err := json.Unmarshal(data, &state); err != nil {
+	// Read the version before strict decoding: old snapshots must fail with an
+	// actionable migration error instead of a generic unknown-field error.
+	var header struct {
+		Version int `json:"version"`
+	}
+	headerDecoder := json.NewDecoder(bytes.NewReader(data))
+	if err := headerDecoder.Decode(&header); err != nil {
 		return fmt.Errorf("overlay state: %w", err)
 	}
-	if state.Version != 1 && state.Version != stateVersion {
-		return fmt.Errorf("overlay state: unsupported version %d", state.Version)
+	var extra any
+	if err := headerDecoder.Decode(&extra); err != io.EOF {
+		return fmt.Errorf("overlay state: trailing data")
+	}
+	if header.Version != stateVersion {
+		return fmt.Errorf("overlay state: unsupported version %d (need %d): run store migration 0022 with the matching tcenter",
+			header.Version, stateVersion)
+	}
+	var state State
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&state); err != nil {
+		return fmt.Errorf("overlay state: version %d: %w", header.Version, err)
 	}
 
 	c.mu.Lock()
@@ -342,9 +360,9 @@ func (c *Controller) Restore(data []byte) error {
 					snapshot.NetworkUID, real))
 			}
 		}
-		allowedTargets, err := parseAllowedTargets(snapshot.AllowedTargets, sorted)
+		allowedRealAddresses, err := parseAllowedRealAddresses(snapshot.AllowedRealAddresses, sorted)
 		if err != nil {
-			return fail(fmt.Errorf("overlay state: gateway network %d allowed targets: %w", snapshot.NetworkUID, err))
+			return fail(fmt.Errorf("overlay state: gateway network %d allowed real addresses: %w", snapshot.NetworkUID, err))
 		}
 		capabilities, err := normalizeCapabilities(snapshot.Capabilities)
 		if err != nil {
@@ -362,17 +380,17 @@ func (c *Controller) Restore(data []byte) error {
 		// as now so each site gets one full lease to resume register/sync.
 		lastSeen := c.now()
 		byPeer[peerID] = &gateway{
-			networkUID:     snapshot.NetworkUID,
-			peerID:         peerID,
-			region:         snapshot.Region,
-			addrs:          append([]string(nil), snapshot.Addrs...),
-			relayAddrs:     append([]string(nil), snapshot.RelayAddrs...),
-			capabilities:   capabilities,
-			overlayEnabled: snapshot.OverlayEnabled,
-			forwardMode:    forward,
-			prefixes:       virtuals,
-			allowedTargets: allowedTargets,
-			lastSeen:       lastSeen,
+			networkUID:           snapshot.NetworkUID,
+			peerID:               peerID,
+			region:               snapshot.Region,
+			addrs:                append([]string(nil), snapshot.Addrs...),
+			relayAddrs:           append([]string(nil), snapshot.RelayAddrs...),
+			capabilities:         capabilities,
+			overlayEnabled:       snapshot.OverlayEnabled,
+			forwardMode:          forward,
+			prefixes:             virtuals,
+			allowedRealAddresses: allowedRealAddresses,
+			lastSeen:             lastSeen,
 		}
 	}
 
@@ -463,26 +481,26 @@ func (c *Controller) Restore(data []byte) error {
 		acl = append(acl, rule)
 	}
 
-	nextTargetID := state.NextTargetID
-	if nextTargetID == 0 {
-		nextTargetID = 1
+	nextAccessGrantID := state.NextAccessGrantID
+	if nextAccessGrantID == 0 {
+		nextAccessGrantID = 1
 	}
-	seenTargetIDs := make(map[uint64]struct{}, len(state.Targets))
-	seenTargetKeys := make(map[uint64]map[targetKey]struct{})
-	targets := make(map[uint64][]*target)
-	for i, snapshot := range state.Targets {
+	seenGrantIDs := make(map[uint64]struct{}, len(state.AccessGrants))
+	seenGrantKeys := make(map[uint64]map[accessGrantKey]struct{})
+	grants := make(map[uint64][]*accessGrant)
+	for i, snapshot := range state.AccessGrants {
 		if snapshot.NetworkUID == 0 {
-			return fail(fmt.Errorf("overlay state: target %d has no network_uid", i+1))
+			return fail(fmt.Errorf("overlay state: access grant %d has no network_uid", i+1))
 		}
-		// Snapshots written before target names were introduced have no name.
+		// Snapshots written before access grant names were introduced have no name.
 		// Keep them usable with a stable display name; new API writes require a
 		// non-empty name.
 		rawName := strings.TrimSpace(snapshot.Name)
 		nameForNormalize := rawName
 		if nameForNormalize == "" {
-			nameForNormalize = "target"
+			nameForNormalize = "access grant"
 		}
-		normalized, err := normalizeTarget(TargetSpec{
+		normalized, err := normalizeAccessGrant(AccessGrantSpec{
 			Name:           nameForNormalize,
 			RealPrefix:     snapshot.RealPrefix,
 			GatewayPeerID:  snapshot.GatewayPeerID,
@@ -491,68 +509,68 @@ func (c *Controller) Restore(data []byte) error {
 			Enabled:        snapshot.Enabled,
 		})
 		if err != nil {
-			return fail(fmt.Errorf("overlay state: target %d: %w", i+1, err))
+			return fail(fmt.Errorf("overlay state: access grant %d: %w", i+1, err))
 		}
 		if normalized.realAddr.IsMulticast() || normalized.realAddr.IsUnspecified() ||
 			normalized.realAddr.IsLoopback() || normalized.realAddr.IsLinkLocalUnicast() ||
 			normalized.realAddr.IsLinkLocalMulticast() {
-			return fail(fmt.Errorf("overlay state: target %d real address %s is not routable",
+			return fail(fmt.Errorf("overlay state: access grant %d real address %s is not routable",
 				i+1, normalized.realAddr))
 		}
 		if c.pools.Overlay().Contains(normalized.realAddr) {
-			return fail(fmt.Errorf("overlay state: target %d real address %s is inside the overlay pool",
+			return fail(fmt.Errorf("overlay state: access grant %d real address %s is inside the overlay pool",
 				i+1, normalized.realAddr))
 		}
-		owner := restoredTargetOwner(gateways[snapshot.NetworkUID], normalized.gatewayPeer, normalized.realAddr)
+		owner := restoredAccessGrantOwner(gateways[snapshot.NetworkUID], normalized.gatewayPeer, normalized.realAddr)
 		normalized.gatewayPeer = owner
-		keys := seenTargetKeys[snapshot.NetworkUID]
+		keys := seenGrantKeys[snapshot.NetworkUID]
 		if keys == nil {
-			keys = make(map[targetKey]struct{})
-			seenTargetKeys[snapshot.NetworkUID] = keys
+			keys = make(map[accessGrantKey]struct{})
+			seenGrantKeys[snapshot.NetworkUID] = keys
 		}
-		key := targetKey{gatewayPeer: owner, addr: normalized.realAddr}
+		key := accessGrantKey{gatewayPeer: owner, addr: normalized.realAddr}
 		if _, exists := keys[key]; exists {
-			return fail(fmt.Errorf("overlay state: target %d duplicates %s for gateway %q",
+			return fail(fmt.Errorf("overlay state: access grant %d duplicates %s for gateway %q",
 				i+1, normalized.realAddr, owner))
 		}
 		keys[key] = struct{}{}
 		id := snapshot.ID
 		if id == 0 {
 			for {
-				if _, used := seenTargetIDs[nextTargetID]; !used {
+				if _, used := seenGrantIDs[nextAccessGrantID]; !used {
 					break
 				}
-				nextTargetID++
+				nextAccessGrantID++
 			}
-			id = nextTargetID
-			nextTargetID++
+			id = nextAccessGrantID
+			nextAccessGrantID++
 		} else {
-			if _, used := seenTargetIDs[id]; used {
-				return fail(fmt.Errorf("overlay state: duplicate target id %d", id))
+			if _, used := seenGrantIDs[id]; used {
+				return fail(fmt.Errorf("overlay state: duplicate access grant id %d", id))
 			}
-			if id >= nextTargetID {
-				nextTargetID = id + 1
+			if id >= nextAccessGrantID {
+				nextAccessGrantID = id + 1
 			}
 		}
-		seenTargetIDs[id] = struct{}{}
+		seenGrantIDs[id] = struct{}{}
 		name := normalized.name
 		if rawName == "" {
-			name = fmt.Sprintf("Target #%d", id)
+			name = fmt.Sprintf("Access grant #%d", id)
 		}
-		targets[snapshot.NetworkUID] = append(targets[snapshot.NetworkUID], &target{
+		grants[snapshot.NetworkUID] = append(grants[snapshot.NetworkUID], &accessGrant{
 			id:           id,
 			name:         name,
 			networkUID:   snapshot.NetworkUID,
 			gatewayPeer:  owner,
 			realAddr:     normalized.realAddr,
 			allowedUsers: slices.Clone(normalized.allowedUsers),
-			permissions:  cloneTargetPermissions(normalized.permissions),
+			permissions:  cloneAccessGrantPermissions(normalized.permissions),
 			enabled:      normalized.enabled,
 		})
 	}
-	for networkUID := range targets {
-		sort.Slice(targets[networkUID], func(i, j int) bool {
-			return targets[networkUID][i].id < targets[networkUID][j].id
+	for networkUID := range grants {
+		sort.Slice(grants[networkUID], func(i, j int) bool {
+			return grants[networkUID][i].id < grants[networkUID][j].id
 		})
 	}
 
@@ -560,8 +578,8 @@ func (c *Controller) Restore(data []byte) error {
 	c.clients = clients
 	c.baseACL = acl
 	c.nextACLID = nextACLID
-	c.targets = targets
-	c.nextTargetID = nextTargetID
+	c.accessGrants = grants
+	c.nextAccessGrantID = nextAccessGrantID
 	c.revision = state.Revision
 	if c.revision == 0 {
 		c.revision = 1
@@ -576,11 +594,11 @@ func unixOrZero(t time.Time) int64 {
 	return t.Unix()
 }
 
-// restoredTargetOwner resolves a persisted target to an owner site. v1
+// restoredAccessGrantOwner resolves a saved access grant to an owner site.
 // snapshots have no owner, so a unique covering site is inferred. Missing,
 // ambiguous or mismatched owners are preserved as "no available owner" so the
-// target stays configured but unusable instead of blocking the whole restore.
-func restoredTargetOwner(byPeer map[peer.ID]*gateway, owner peer.ID, addr netip.Addr) peer.ID {
+// access grant stays configured but unusable instead of blocking the whole restore.
+func restoredAccessGrantOwner(byPeer map[peer.ID]*gateway, owner peer.ID, addr netip.Addr) peer.ID {
 	if owner != "" {
 		return owner
 	}

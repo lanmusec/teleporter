@@ -30,9 +30,9 @@ type activeCapture struct {
 	connMu sync.Mutex
 	conn   *netconduit.Conn
 
-	targetMu      sync.RWMutex
-	targetAddrs   map[netip.Addr]struct{}
-	targetResults []helperapi.TargetRouteResult
+	accessGrantMu      sync.RWMutex
+	accessGrantAddrs   map[netip.Addr]struct{}
+	accessGrantResults []helperapi.AccessGrantRouteResult
 
 	bytesUp     atomic.Uint64
 	bytesDown   atomic.Uint64
@@ -40,7 +40,7 @@ type activeCapture struct {
 	packetsDown atomic.Uint64
 }
 
-func (a *activeCapture) setTargetAccess(results []helperapi.TargetRouteResult) {
+func (a *activeCapture) setAccessGrantAccess(results []helperapi.AccessGrantRouteResult) {
 	addrs := make(map[netip.Addr]struct{}, len(results))
 	for _, result := range results {
 		addr, err := netip.ParseAddr(result.AccessAddress)
@@ -49,27 +49,27 @@ func (a *activeCapture) setTargetAccess(results []helperapi.TargetRouteResult) {
 		}
 		addrs[addr.Unmap()] = struct{}{}
 	}
-	a.targetMu.Lock()
-	a.targetAddrs = addrs
-	a.targetResults = append([]helperapi.TargetRouteResult(nil), results...)
-	a.targetMu.Unlock()
+	a.accessGrantMu.Lock()
+	a.accessGrantAddrs = addrs
+	a.accessGrantResults = append([]helperapi.AccessGrantRouteResult(nil), results...)
+	a.accessGrantMu.Unlock()
 }
 
-func (a *activeCapture) targetResultsSnapshot() []helperapi.TargetRouteResult {
-	a.targetMu.RLock()
-	defer a.targetMu.RUnlock()
-	return append([]helperapi.TargetRouteResult(nil), a.targetResults...)
+func (a *activeCapture) accessGrantResultsSnapshot() []helperapi.AccessGrantRouteResult {
+	a.accessGrantMu.RLock()
+	defer a.accessGrantMu.RUnlock()
+	return append([]helperapi.AccessGrantRouteResult(nil), a.accessGrantResults...)
 }
 
 // allowedAddr accepts base overlay prefixes plus the exact access addresses
-// selected for targets. Target real /32s are only installed when selected.
+// selected for access grants. Access-grant real /32s are only installed when selected.
 func (a *activeCapture) allowedAddr(addr netip.Addr) bool {
 	if a.cfg.dstAllowed(addr) {
 		return true
 	}
-	a.targetMu.RLock()
-	_, ok := a.targetAddrs[addr]
-	a.targetMu.RUnlock()
+	a.accessGrantMu.RLock()
+	_, ok := a.accessGrantAddrs[addr]
+	a.accessGrantMu.RUnlock()
 	return ok
 }
 
