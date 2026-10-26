@@ -265,6 +265,10 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 		s.log.Warn("gateway invite not consumed: peer bound to another network",
 			"peer", remote.String())
 		return 0, errResp("token_invalid", "peer is already enrolled in another network")
+	case errors.Is(err, store.ErrNameConflict):
+		s.log.Warn("gateway invite not consumed: display name conflict",
+			"peer", remote.String())
+		return 0, errResp("token_invalid", "gateway display name is already in use; rename the invite")
 	case err != nil:
 		s.log.Error("redeem gateway invite", "peer", remote.String(), "err", err)
 		return 0, errResp("internal", "store failure")

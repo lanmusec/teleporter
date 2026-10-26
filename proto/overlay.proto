@@ -58,6 +58,8 @@ message OverlayJoinResponse {
   bytes center_public_key = 8;
   // 当前用户被授权访问的资源（仅虚拟地址，不含真实 LAN 地址）。
   repeated OverlayAccessGrant access_grants = 9;
+  // 中心托管的中继名称；仅用于客户端展示，旧客户端忽略。
+  repeated OverlayRelay relays = 10;
 }
 
 message OverlaySyncRequest {
@@ -74,6 +76,8 @@ message OverlaySyncResponse {
   uint64 policy_revision = 6;
   bytes center_public_key = 7;
   repeated OverlayAccessGrant access_grants = 8;
+  // 中心托管的中继名称；仅用于客户端展示，旧客户端忽略。
+  repeated OverlayRelay relays = 9;
 }
 
 message OverlayHeartbeatRequest {
@@ -213,6 +217,12 @@ message OverlayClientBinding {
   int64 last_seen_unix = 5;
 }
 
+// OverlayRelay 是中心托管的中继展示名称，仅用于客户端 UI。
+message OverlayRelay {
+  bytes peer_id = 1;
+  string display_name = 2;
+}
+
 message OverlayRoute {
   string virtual_prefix = 1;
   uint64 network_uid = 2;
@@ -232,6 +242,8 @@ message OverlayGatewayEndpoint {
   // 站点能力（access-grant-real-v1/site-mesh-v1/site-mesh-virtual-v1）。
   // 旧客户端忽略该字段。
   repeated string capabilities = 9;
+  // 中心托管的网关名称；仅用于客户端展示，旧客户端忽略。
+  string display_name = 10;
 }
 
 message OverlayAclRule {

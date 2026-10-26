@@ -330,6 +330,30 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Controller:          overlayController,
 		AuthenticateClient:  overlayClientAuth(clientSrv, st),
 		AuthenticateGateway: overlayGatewayAuth(st),
+		ClientNames: func(ctx context.Context) (overlayapi.ClientDisplayNames, error) {
+			known, err := st.ListKnownPeers(ctx)
+			if err != nil {
+				return overlayapi.ClientDisplayNames{}, err
+			}
+			relays, err := st.ListRelays(ctx)
+			if err != nil {
+				return overlayapi.ClientDisplayNames{}, err
+			}
+			names := overlayapi.ClientDisplayNames{Gateways: make(map[string]string)}
+			for _, k := range known {
+				if k.DisplayName != "" {
+					names.Gateways[k.PeerID] = k.DisplayName
+				}
+			}
+			for _, r := range relays {
+				if r.DisplayName != "" {
+					names.Relays = append(names.Relays, overlayapi.DisplayName{
+						PeerID: r.PeerID, Name: r.DisplayName,
+					})
+				}
+			}
+			return names, nil
+		},
 		GatewaySeen: func(ctx context.Context, peerID peer.ID) error {
 			return st.TouchNodeSeen(ctx, peerID.String(), time.Now())
 		},

@@ -294,10 +294,15 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayM
 			storeErr(w, log, "list nodes", err)
 			return
 		}
-		out := make([]store.Node, 0, len(nodes))
+		names, err := gatewayDisplayNames(r.Context(), s, net.UID)
+		if err != nil {
+			storeErr(w, log, "load gateway display names", err)
+			return
+		}
+		out := make([]nodeView, 0, len(nodes))
 		for _, n := range nodes {
 			if n.NetworkUID == net.UID {
-				out = append(out, n)
+				out = append(out, nodeView{Node: n, DisplayName: names[n.PeerID]})
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})

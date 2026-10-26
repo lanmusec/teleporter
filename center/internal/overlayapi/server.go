@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sort"
 	"time"
 
 	"github.com/libp2p/go-libp2p/core/host"
@@ -24,12 +25,28 @@ type ClientAuthFunc func(ctx context.Context, remote peer.ID, auth *protocol.Dev
 // binds the peer to a Node/enrollment; the callback owns that policy.
 type GatewayAuthFunc func(ctx context.Context, remote peer.ID, req *protocol.OverlayGatewayRegisterRequest) error
 
+// DisplayName is one center-managed, display-only relay name.
+type DisplayName struct {
+	PeerID string
+	Name   string
+}
+
+// ClientDisplayNames is optional cosmetic name data attached to client
+// snapshots. It never participates in authorization or routing.
+type ClientDisplayNames struct {
+	Gateways map[string]string // peer ID -> gateway name
+	Relays   []DisplayName
+}
+
 // ServerOptions wires the overlay control stream.
 type ServerOptions struct {
 	Host                host.Host
 	Controller          *Controller
 	AuthenticateClient  ClientAuthFunc
 	AuthenticateGateway GatewayAuthFunc
+	// ClientNames supplies optional center-managed relay/gateway names for
+	// client join/sync responses. Errors are logged and names are omitted.
+	ClientNames func(ctx context.Context) (ClientDisplayNames, error)
 	// GatewaySeen is an optional liveness callback invoked after a successful
 	// gateway register/sync. It keeps the registry Node from expiring.
 	GatewaySeen func(ctx context.Context, peerID peer.ID) error
@@ -46,6 +63,7 @@ type Server struct {
 	controller  *Controller
 	authClient  ClientAuthFunc
 	authGW      GatewayAuthFunc
+	clientNames func(ctx context.Context) (ClientDisplayNames, error)
 	gatewaySeen func(ctx context.Context, peerID peer.ID) error
 	metrics     *overlayRPCMetrics
 	log         *slog.Logger
@@ -132,6 +150,7 @@ func NewServer(opts ServerOptions) (*Server, error) {
 		controller:  opts.Controller,
 		authClient:  opts.AuthenticateClient,
 		authGW:      opts.AuthenticateGateway,
+		clientNames: opts.ClientNames,
 		gatewaySeen: opts.GatewaySeen,
 		metrics:     metrics,
 		log:         logger,
@@ -207,6 +226,7 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 		if cErr != nil {
 			return errorFailure(cErr)
 		}
+		s.enrichJoinNames(ctx, resp)
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_Join{Join: resp}}
 
 	case *protocol.OverlayRequest_Sync:
@@ -218,6 +238,7 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 		if cErr != nil {
 			return errorFailure(cErr)
 		}
+		s.enrichSyncNames(ctx, resp)
 		return &protocol.OverlayResponse{Kind: &protocol.OverlayResponse_Sync{Sync: resp}}
 
 	case *protocol.OverlayRequest_Heartbeat:
@@ -284,6 +305,81 @@ func (s *Server) dispatch(ctx context.Context, remote peer.ID, req *protocol.Ove
 	default:
 		return errorFailure(newError(protocol.OverlayError_CODE_INVALID_REQUEST, "unsupported overlay request"))
 	}
+}
+
+func (s *Server) enrichJoinNames(ctx context.Context, resp *protocol.OverlayJoinResponse) {
+	if resp == nil {
+		return
+	}
+	names := s.loadClientDisplayNames(ctx)
+	applyGatewayDisplayNames(resp.GetGateways(), names.Gateways)
+	for _, route := range resp.GetRoutes() {
+		applyGatewayDisplayNames(route.GetCandidates(), names.Gateways)
+	}
+	resp.Relays = relayDisplayNames(names.Relays)
+}
+
+func (s *Server) enrichSyncNames(ctx context.Context, resp *protocol.OverlaySyncResponse) {
+	if resp == nil {
+		return
+	}
+	names := s.loadClientDisplayNames(ctx)
+	applyGatewayDisplayNames(resp.GetGateways(), names.Gateways)
+	for _, route := range resp.GetRoutes() {
+		applyGatewayDisplayNames(route.GetCandidates(), names.Gateways)
+	}
+	resp.Relays = relayDisplayNames(names.Relays)
+}
+
+func (s *Server) loadClientDisplayNames(ctx context.Context) ClientDisplayNames {
+	if s.clientNames == nil {
+		return ClientDisplayNames{}
+	}
+	names, err := s.clientNames(ctx)
+	if err != nil {
+		s.log.Warn("overlay client display names", "err", err)
+		return ClientDisplayNames{}
+	}
+	return names
+}
+
+func applyGatewayDisplayNames(endpoints []*protocol.OverlayGatewayEndpoint, names map[string]string) {
+	for _, ep := range endpoints {
+		if ep == nil || len(ep.GetPeerId()) == 0 {
+			continue
+		}
+		if name := names[peer.ID(ep.GetPeerId()).String()]; name != "" {
+			ep.DisplayName = name
+		}
+	}
+}
+
+func relayDisplayNames(names []DisplayName) []*protocol.OverlayRelay {
+	if len(names) == 0 {
+		return nil
+	}
+	sorted := append([]DisplayName(nil), names...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].PeerID < sorted[j].PeerID })
+	out := make([]*protocol.OverlayRelay, 0, len(sorted))
+	seen := make(map[string]struct{}, len(sorted))
+	for _, item := range sorted {
+		if item.PeerID == "" || item.Name == "" {
+			continue
+		}
+		id, err := peer.Decode(item.PeerID)
+		if err != nil {
+			continue
+		}
+		if _, ok := seen[id.String()]; ok {
+			continue
+		}
+		seen[id.String()] = struct{}{}
+		out = append(out, &protocol.OverlayRelay{
+			PeerId:      []byte(id),
+			DisplayName: item.Name,
+		})
+	}
+	return out
 }
 
 func (s *Server) touchGateway(ctx context.Context, remote peer.ID) {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -354,7 +355,29 @@ func (m *Mem) PutRelay(_ context.Context, r Relay) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	r.Addrs = append([]string(nil), r.Addrs...)
+	if old, ok := m.relays[r.PeerID]; ok {
+		r.DisplayName = old.DisplayName
+	}
 	m.relays[r.PeerID] = r
+	return nil
+}
+
+func (m *Mem) SetRelayDisplayName(_ context.Context, peerID, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r, ok := m.relays[peerID]
+	if !ok {
+		return ErrNotFound
+	}
+	if name != "" {
+		for id, other := range m.relays {
+			if id != peerID && other.DisplayName != "" && strings.EqualFold(other.DisplayName, name) {
+				return ErrNameConflict
+			}
+		}
+	}
+	r.DisplayName = name
+	m.relays[peerID] = r
 	return nil
 }
 
@@ -523,6 +546,15 @@ func (m *Mem) CreateGatewayInvite(_ context.Context, inv GatewayInvite, secretHa
 	if pending >= MaxPendingGatewayInvitesPerNetwork {
 		return ErrGatewayInviteLimit
 	}
+	if inv.DisplayName != "" {
+		// 与 Postgres 的唯一索引保持一致：未清理的过期邀请仍占用名称。
+		for _, other := range m.invites {
+			if other.inv.NetworkUID == inv.NetworkUID && other.inv.DisplayName != "" &&
+				strings.EqualFold(other.inv.DisplayName, inv.DisplayName) {
+				return ErrNameConflict
+			}
+		}
+	}
 	if _, ok := m.invites[inv.ID]; ok {
 		return ErrExists
 	}
@@ -589,9 +621,18 @@ func (m *Mem) RedeemGatewayInvite(_ context.Context, secretHash []byte, peerID s
 	if now.IsZero() {
 		now = time.Now()
 	}
+	if mi.inv.DisplayName != "" {
+		for id, other := range m.known {
+			if id != peerID && other.NetworkUID == mi.inv.NetworkUID && other.DisplayName != "" &&
+				strings.EqualFold(other.DisplayName, mi.inv.DisplayName) {
+				return GatewayInviteRedemption{}, ErrNameConflict
+			}
+		}
+	}
 	m.known[peerID] = KnownPeer{
 		PeerID:          peerID,
 		NetworkUID:      mi.inv.NetworkUID,
+		DisplayName:     mi.inv.DisplayName,
 		FirstEnrolledAt: now.UTC(),
 	}
 	delete(m.invites, mi.inv.ID)
@@ -620,12 +661,51 @@ func (m *Mem) PutKnownPeer(_ context.Context, k KnownPeer) error {
 		if old.NetworkUID != k.NetworkUID {
 			return ErrPeerEnrolledElsewhere
 		}
+		if k.DisplayName != "" {
+			if err := m.checkGatewayNameLocked(k.NetworkUID, k.PeerID, k.DisplayName); err != nil {
+				return err
+			}
+			old.DisplayName = k.DisplayName
+			m.known[k.PeerID] = old
+		}
 		return nil
+	}
+	if k.DisplayName != "" {
+		if err := m.checkGatewayNameLocked(k.NetworkUID, k.PeerID, k.DisplayName); err != nil {
+			return err
+		}
 	}
 	if k.FirstEnrolledAt.IsZero() {
 		k.FirstEnrolledAt = time.Now()
 	}
 	m.known[k.PeerID] = k
+	return nil
+}
+
+func (m *Mem) SetGatewayDisplayName(_ context.Context, networkUID uint64, peerID, name string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k, ok := m.known[peerID]
+	if !ok || k.NetworkUID != networkUID {
+		return ErrNotFound
+	}
+	if name != "" {
+		if err := m.checkGatewayNameLocked(networkUID, peerID, name); err != nil {
+			return err
+		}
+	}
+	k.DisplayName = name
+	m.known[peerID] = k
+	return nil
+}
+
+func (m *Mem) checkGatewayNameLocked(networkUID uint64, peerID, name string) error {
+	for id, other := range m.known {
+		if id != peerID && other.NetworkUID == networkUID && other.DisplayName != "" &&
+			strings.EqualFold(other.DisplayName, name) {
+			return ErrNameConflict
+		}
+	}
 	return nil
 }
 

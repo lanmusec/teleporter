@@ -41,7 +41,17 @@ func testEndpoint(t *testing.T, relayAddrs ...string) *proto.OverlayGatewayEndpo
 		RelayAddrs:     append([]string(nil), relayAddrs...),
 		OverlayEnabled: true,
 		ForwardMode:    "nat",
+		DisplayName:    "Edge Gateway",
 	}
+}
+
+func testPeerBytes(t *testing.T, raw string) []byte {
+	t.Helper()
+	id, err := peer.Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []byte(id)
 }
 
 func testRoute(prefix string, cands ...*proto.OverlayGatewayEndpoint) *proto.OverlayRoute {
@@ -71,12 +81,38 @@ func TestBuildSnapshot(t *testing.T) {
 		t.Fatalf("circuit = %q", got)
 	}
 	views := snap.routeViews()
-	if len(views) != 1 || views[0].VirtualPrefix != "10.241.1.0/24" || views[0].GatewayPeer != testGateway {
+	if len(views) != 1 || views[0].VirtualPrefix != "10.241.1.0/24" || views[0].GatewayPeer != testGateway ||
+		views[0].GatewayDisplayName != "Edge Gateway" {
 		t.Fatalf("route views = %+v", views)
 	}
 	gw := snap.gatewayViews()
-	if len(gw) != 1 || gw[0].NetworkUID != 7 || len(gw[0].RelayAddrs) != 2 {
+	if len(gw) != 1 || gw[0].NetworkUID != 7 || len(gw[0].RelayAddrs) != 2 ||
+		gw[0].DisplayName != "Edge Gateway" {
 		t.Fatalf("gateway views = %+v", gw)
+	}
+}
+
+func TestSnapshotRelayDisplayNames(t *testing.T) {
+	ra := relayAddr("203.0.113.7", testRelayA)
+	rb := relayAddr("203.0.113.8", testRelayB)
+	ep := testEndpoint(t, ra, rb)
+	snap, err := buildSnapshot("10.240.0.9",
+		[]*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
+		[]*proto.OverlayGatewayEndpoint{ep}, nil, 1, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap.relayNames = relayNamesFromProto([]*proto.OverlayRelay{
+		{PeerId: testPeerBytes(t, testRelayA), DisplayName: "  Tokyo Relay  "},
+		{PeerId: testPeerBytes(t, testRelayB), DisplayName: "Osaka Relay"},
+	})
+	names := snap.relayNamesByAddr()
+	if names[ra] != "Tokyo Relay" || names[rb] != "Osaka Relay" || len(names) != 2 {
+		t.Fatalf("relay names by address = %+v", names)
+	}
+	if relayNamesFromProto(nil) != nil ||
+		relayNamesFromProto([]*proto.OverlayRelay{{DisplayName: "empty peer"}}) != nil {
+		t.Fatal("invalid relay names should be ignored")
 	}
 }
 
@@ -130,6 +166,9 @@ func TestBuildSnapshotFallsBackToGatewayRelays(t *testing.T) {
 	}
 	if len(snap.endpoints[0].Candidates) != 1 {
 		t.Fatalf("candidates = %+v", snap.endpoints[0].Candidates)
+	}
+	if snap.endpoints[0].DisplayName != "Edge Gateway" {
+		t.Fatalf("fallback gateway name = %q", snap.endpoints[0].DisplayName)
 	}
 	if snap.renew != 30*time.Second {
 		t.Fatalf("default renew = %s", snap.renew)

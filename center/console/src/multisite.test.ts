@@ -65,13 +65,13 @@ describe('buildSiteRows', () => {
 })
 
 describe('siteOptions', () => {
-  it('labels sites with region and a shortened peer id', () => {
+  it('prefers the center-managed name and falls back to region and peer id', () => {
     const options = siteOptions([
-      gateway({ peer_id: 'peer-a', region: 'shanghai' }),
+      gateway({ peer_id: 'peer-a', region: 'shanghai', display_name: 'Shanghai office' }),
       gateway({ peer_id: 'peer-b' }),
     ])
     expect(options).toEqual([
-      { value: 'peer-a', label: 'shanghai · peer-a' },
+      { value: 'peer-a', label: 'Shanghai office' },
       { value: 'peer-b', label: 'peer-b' },
     ])
   })
@@ -103,8 +103,19 @@ describe('access-grant ownership helpers', () => {
     expect(defaultAccessGrantOwner([], 'peer-a')).toBe('peer-a')
   })
 
-  it('labels an access-grant site from region and owner without inventing one', () => {
+  it('labels an access-grant site from name, region and owner without inventing one', () => {
     expect(accessGrantSiteLabel(accessGrants[0])).toBe('a · peer-a')
+    expect(
+      accessGrantSiteLabel(
+        accessGrant({
+          name: 'x',
+          real_prefix: '10.0.0.1/32',
+          gateway_peer_id: 'peer-a',
+          gateway_display_name: 'Shanghai office',
+          region: 'remote',
+        }),
+      ),
+    ).toBe('Shanghai office')
     expect(accessGrantSiteLabel(accessGrant({ name: 'x', real_prefix: '10.0.0.1/32', region: 'remote' }))).toBe(
       'remote',
     )

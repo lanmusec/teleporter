@@ -9,3 +9,7 @@ func TestMemStore(t *testing.T) {
 func TestMemLastAdminConcurrent(t *testing.T) {
 	testLastAdminConcurrent(t, NewMem())
 }
+
+func TestMemDisplayNames(t *testing.T) {
+	testStoreDisplayNames(t, NewMem())
+}

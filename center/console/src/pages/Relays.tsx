@@ -7,13 +7,14 @@ import {
   Form,
   Input,
   InputNumber,
+  Modal,
   Table,
   Tag,
   Typography,
   message,
 } from 'antd'
 import { useTranslation } from 'react-i18next'
-import { api } from '../api'
+import { api, enc } from '../api'
 import PageHeader from '../components/PageHeader'
 import { useAuth } from '../auth'
 import { isSystemAdmin } from '../auth-utils'
@@ -38,6 +39,10 @@ export default function Relays() {
   const [cfg, setCfg] = useState<RelayConfig | null>(null)
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renamePeer, setRenamePeer] = useState('')
+  const [renameValue, setRenameValue] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
   const [form] = Form.useForm<ConfigFields>()
 
   const [health, setHealth] = useState<Healthz | null>(null)
@@ -62,6 +67,31 @@ export default function Relays() {
   useEffect(() => {
     void load()
   }, [load])
+
+
+  const openRename = (relay: Relay) => {
+    setRenamePeer(relay.peer_id)
+    setRenameValue(relay.display_name ?? '')
+    setRenameOpen(true)
+  }
+
+  const saveRename = async () => {
+    if (!renamePeer) return
+    setRenameBusy(true)
+    try {
+      await api(`/v1/relays/${enc(renamePeer)}/name`, {
+        method: 'PUT',
+        body: JSON.stringify({ display_name: renameValue }),
+      })
+      message.success(t('relays.nameSaved'))
+      setRenameOpen(false)
+      void load()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setRenameBusy(false)
+    }
+  }
 
   const openConfig = async () => {
     try {
@@ -118,6 +148,18 @@ export default function Relays() {
           locale={{ emptyText: <div className="kicker">{t('relays.empty')}</div> }}
           columns={[
             {
+              title: t('relays.displayName'),
+              dataIndex: 'display_name',
+              width: 180,
+              render: (v: string | undefined, relay: Relay) => {
+                if (v) return <span>{v}</span>
+                // 未命名时用「区域 · 短 PeerID」作为可读回退。
+                const peer = shortId(relay.peer_id, 12)
+                const label = relay.region ? `${relay.region} · ${peer}` : peer
+                return <span className="kicker mono">{label}</span>
+              },
+            },
+            {
               title: 'PeerID',
               dataIndex: 'peer_id',
               render: (v: string) => (
@@ -156,6 +198,20 @@ export default function Relays() {
               dataIndex: 'last_seen',
               render: (v: string) => <span className="kicker">{relTime(v)}</span>,
             },
+            ...(canConfig
+              ? [
+                  {
+                    title: '',
+                    key: 'ops',
+                    align: 'right' as const,
+                    render: (_: unknown, relay: Relay) => (
+                      <Button type="link" size="small" onClick={() => openRename(relay)}>
+                        {t('relays.rename')}
+                      </Button>
+                    ),
+                  },
+                ]
+              : []),
           ]}
         />
       </Card>
@@ -238,6 +294,30 @@ export default function Relays() {
           </Form.Item>
         </Form>
         </Drawer>
+      )}
+
+      {canConfig && (
+        <Modal
+          title={t('relays.renameTitle', { peer: shortId(renamePeer, 12) })}
+          open={renameOpen}
+          onCancel={() => setRenameOpen(false)}
+          onOk={() => void saveRename()}
+          okText={t('common.save')}
+          cancelText={t('common.cancel')}
+          confirmLoading={renameBusy}
+          destroyOnHidden
+        >
+          <div className="kicker" style={{ marginBottom: 6 }}>
+            {t('relays.nameHint')}
+          </div>
+          <Input
+            value={renameValue}
+            onChange={(e) => setRenameValue(e.target.value)}
+            maxLength={64}
+            placeholder={t('relays.namePlaceholder')}
+            onPressEnter={() => void saveRename()}
+          />
+        </Modal>
       )}
     </>
   )

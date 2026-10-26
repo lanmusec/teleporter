@@ -183,7 +183,7 @@ func doJSONNoOrigin(t *testing.T, client *http.Client, method, url, body string)
 
 func newJSONRequest(t *testing.T, method, url, body string) *http.Request {
 	t.Helper()
-	var rd io.Reader
+	var rd io.Reader = http.NoBody
 	if body != "" {
 		rd = strings.NewReader(body)
 	}

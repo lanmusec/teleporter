@@ -260,6 +260,167 @@ func TestPostgresMigration0021GatewayInvites(t *testing.T) {
 		VALUES ('tok-after-down', '\x0506'::bytea, $1, now() + interval '1 hour', 1)`, netUID)
 }
 
+func TestPostgresMigration0023DisplayNames(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 22); err != nil {
+		t.Fatalf("migrate to 0022: %v", err)
+	}
+
+	userID := mustQueryID(t, db,
+		`INSERT INTO teleporter_users (username, password_hash, role) VALUES ('display-mig', 'h', 'admin') RETURNING id`)
+	netA := mustQueryID(t, db, `
+		INSERT INTO teleporter_networks (id, name, owner_user_id)
+		VALUES ('display-mig-a', 'A', $1) RETURNING uid`, userID)
+	netB := mustQueryID(t, db, `
+		INSERT INTO teleporter_networks (id, name, owner_user_id)
+		VALUES ('display-mig-b', 'B', $1) RETURNING uid`, userID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_relays (peer_id, addrs, region, max_reservations, last_seen)
+		VALUES ('display-relay-a', '[]'::jsonb, 'tokyo', 1, now()),
+		       ('display-relay-b', '[]'::jsonb, 'osaka', 1, now())`)
+	mustExec(t, db, `
+		INSERT INTO teleporter_gateway_invites (id, secret_hash, network_uid, created_by, expires_at)
+		VALUES ('display-inv-a1', '\x0101'::bytea, $1, $2, now() + interval '1 hour'),
+		       ('display-inv-b1', '\x0102'::bytea, $3, $2, now() + interval '1 hour')`, netA, userID, netB)
+	mustExec(t, db, `
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
+		VALUES ('display-known-a1', $1, now()), ('display-known-b1', $2, now())`, netA, netB)
+
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("migrate to 0023: %v", err)
+	}
+
+	// 存量行获得空的未命名状态。
+	for table, want := range map[string]int{
+		"teleporter_relays": 2, "teleporter_gateway_invites": 2, "teleporter_known_peers": 2,
+	} {
+		var unnamed int
+		if err := db.QueryRowContext(ctx,
+			`SELECT count(*) FROM `+table+` WHERE display_name = ''`).Scan(&unnamed); err != nil {
+			t.Fatalf("count unnamed %s: %v", table, err)
+		}
+		if unnamed != want {
+			t.Fatalf("%s unnamed rows = %d, want %d", table, unnamed, want)
+		}
+	}
+
+	// 中继名称全局唯一（忽略大小写）；空名称不占用。
+	mustExec(t, db, `UPDATE teleporter_relays SET display_name = 'Edge' WHERE peer_id = 'display-relay-a'`)
+	if err := mustExecErr(t, db, `
+		INSERT INTO teleporter_relays (peer_id, addrs, region, max_reservations, last_seen, display_name)
+		VALUES ('display-relay-c', '[]'::jsonb, '', 1, now(), 'EDGE')`); constraintName(err) != "teleporter_relays_display_name_unique" {
+		t.Fatalf("relay duplicate name err = %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_relays (peer_id, addrs, region, max_reservations, last_seen, display_name)
+		VALUES ('display-relay-d', '[]'::jsonb, '', 1, now(), ''),
+		       ('display-relay-e', '[]'::jsonb, '', 1, now(), '')`)
+
+	// 网关名称在各自网络内唯一（忽略大小写），跨网络可同名。
+	mustExec(t, db, `UPDATE teleporter_gateway_invites SET display_name = 'Gate' WHERE id = 'display-inv-a1'`)
+	if err := mustExecErr(t, db, `
+		INSERT INTO teleporter_gateway_invites (id, secret_hash, network_uid, created_by, expires_at, display_name)
+		VALUES ('display-inv-a2', '\x0103'::bytea, $1, $2, now() + interval '1 hour', 'gate')`, netA, userID); constraintName(err) != "teleporter_gateway_invites_display_name_unique" {
+		t.Fatalf("invite duplicate name err = %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_gateway_invites (id, secret_hash, network_uid, created_by, expires_at, display_name)
+		VALUES ('display-inv-b2', '\x0104'::bytea, $1, $2, now() + interval '1 hour', 'Gate')`, netB, userID)
+	mustExec(t, db, `UPDATE teleporter_known_peers SET display_name = 'Site' WHERE peer_id = 'display-known-a1'`)
+	if err := mustExecErr(t, db, `
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at, display_name)
+		VALUES ('display-known-a2', $1, now(), 'SITE')`, netA); constraintName(err) != "teleporter_known_peers_display_name_unique" {
+		t.Fatalf("known peer duplicate name err = %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at, display_name)
+		VALUES ('display-known-b2', $1, now(), 'Site')`, netB)
+
+	// 重复执行 Up 是 no-op。
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("repeat migrate to 0023: %v", err)
+	}
+	var relayName string
+	if err := db.QueryRowContext(ctx,
+		`SELECT display_name FROM teleporter_relays WHERE peer_id = 'display-relay-a'`).Scan(&relayName); err != nil {
+		t.Fatal(err)
+	}
+	if relayName != "Edge" {
+		t.Fatalf("repeat migration changed relay name = %q", relayName)
+	}
+
+	// Down 移除名称列与索引，但保留其他列/行数据。
+	if err := goose.DownTo(db, "migrations", 22); err != nil {
+		t.Fatalf("rollback to 0022: %v", err)
+	}
+	for _, index := range []string{
+		"teleporter_relays_display_name_unique",
+		"teleporter_gateway_invites_display_name_unique",
+		"teleporter_known_peers_display_name_unique",
+	} {
+		var reg sql.NullString
+		if err := db.QueryRowContext(ctx, `SELECT to_regclass($1)::text`, index).Scan(&reg); err != nil {
+			t.Fatal(err)
+		}
+		if reg.Valid {
+			t.Fatalf("index %s survived down", index)
+		}
+	}
+	for _, column := range []struct{ table, name string }{
+		{"teleporter_relays", "display_name"},
+		{"teleporter_gateway_invites", "display_name"},
+		{"teleporter_known_peers", "display_name"},
+	} {
+		var n int
+		if err := db.QueryRowContext(ctx, `
+			SELECT count(*) FROM information_schema.columns
+			WHERE table_schema = current_schema() AND table_name = $1 AND column_name = $2`,
+			column.table, column.name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		if n != 0 {
+			t.Fatalf("%s.%s survived down", column.table, column.name)
+		}
+	}
+	var relayCount int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM teleporter_relays`).Scan(&relayCount); err != nil {
+		t.Fatal(err)
+	}
+	if relayCount != 4 {
+		t.Fatalf("relays after down = %d, want 4", relayCount)
+	}
+
+	// 再次 Up 成功，名称从空未命名状态重新开始。
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("re-migrate to 0023: %v", err)
+	}
+	if err := db.QueryRowContext(ctx,
+		`SELECT display_name FROM teleporter_relays WHERE peer_id = 'display-relay-a'`).Scan(&relayName); err != nil {
+		t.Fatal(err)
+	}
+	if relayName != "" {
+		t.Fatalf("relay name after re-migration = %q, want empty", relayName)
+	}
+}
+
+// mustExecErr 执行预期失败的 SQL，返回其错误。
+func mustExecErr(t *testing.T, db *sql.DB, q string, args ...any) error {
+	t.Helper()
+	_, err := db.ExecContext(context.Background(), q, args...)
+	if err == nil {
+		t.Fatalf("exec %q unexpectedly succeeded", q)
+	}
+	return err
+}
+
 func TestPostgresMigration0022OverlayAccessGrants(t *testing.T) {
 	dsn := pgDSN(t)
 	db := setUpTo16(t, createMigrationDB(t, dsn))
@@ -517,6 +678,18 @@ func jsonEqual(t *testing.T, a, b map[string]any) bool {
 		t.Fatal(err)
 	}
 	return string(left) == string(right)
+}
+
+func TestPostgresDisplayNames(t *testing.T) {
+	ctx := context.Background()
+	p, err := NewPostgres(ctx, pgDSN(t))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer p.Close()
+
+	resetPostgresStore(t, p)
+	testStoreDisplayNames(t, p)
 }
 
 func TestPostgresLastAdminConcurrent(t *testing.T) {

@@ -34,13 +34,19 @@ func TestOverlayContractFieldNumbers(t *testing.T) {
 	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "relay_addrs", 4)
 	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "forward_mode", 8)
 	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "capabilities", 9)
+	requireFieldNumber(t, &OverlayGatewayEndpoint{}, "display_name", 10)
+
+	requireFieldNumber(t, &OverlayRelay{}, "peer_id", 1)
+	requireFieldNumber(t, &OverlayRelay{}, "display_name", 2)
 
 	requireFieldNumber(t, &OverlaySite{}, "peer_id", 1)
 	requireFieldNumber(t, &OverlaySite{}, "prefixes", 4)
 	requireFieldNumber(t, &OverlaySite{}, "capabilities", 6)
 
 	requireFieldNumber(t, &OverlayJoinResponse{}, "access_grants", 9)
+	requireFieldNumber(t, &OverlayJoinResponse{}, "relays", 10)
 	requireFieldNumber(t, &OverlaySyncResponse{}, "access_grants", 8)
+	requireFieldNumber(t, &OverlaySyncResponse{}, "relays", 9)
 
 	requireFieldNumber(t, &OverlayAccessGrant{}, "virtual_address", 4)
 	requireFieldNumber(t, &OverlayAccessGrant{}, "real_address", 5)

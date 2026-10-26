@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { Alert, Breadcrumb, Button, Popconfirm, Space, Table, Tabs, Tag, Typography, message } from 'antd'
+import { Alert, Breadcrumb, Button, Input, Modal, Popconfirm, Space, Table, Tabs, Tag, Typography, message } from 'antd'
 import { useTranslation } from 'react-i18next'
 import { api, enc } from '../api'
 import { canWriteNetwork } from '../auth-utils'
@@ -45,6 +45,10 @@ export default function NetworkDetail() {
   const [err, setErr] = useState('')
   const [addGatewayOpen, setAddGatewayOpen] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [renameOpen, setRenameOpen] = useState(false)
+  const [renamePeer, setRenamePeer] = useState('')
+  const [renameValue, setRenameValue] = useState('')
+  const [renameBusy, setRenameBusy] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -78,6 +82,30 @@ export default function NetworkDetail() {
       void load()
     } catch (e) {
       message.error((e as Error).message)
+    }
+  }
+
+  const openRename = (peerID: string, current?: string) => {
+    setRenamePeer(peerID)
+    setRenameValue(current ?? '')
+    setRenameOpen(true)
+  }
+
+  const saveRename = async () => {
+    if (!renamePeer) return
+    setRenameBusy(true)
+    try {
+      await api(`/v1/networks/${enc(id)}/gateways/${enc(renamePeer)}/name`, {
+        method: 'PUT',
+        body: JSON.stringify({ display_name: renameValue }),
+      })
+      message.success(t('networkDetail.renameSaved'))
+      setRenameOpen(false)
+      void load()
+    } catch (e) {
+      message.error((e as Error).message)
+    } finally {
+      setRenameBusy(false)
     }
   }
 
@@ -115,6 +143,11 @@ export default function NetworkDetail() {
                 {shortId(v, 16)}
               </Typography.Text>
             ),
+          },
+          {
+            title: t('networkDetail.invites.name'),
+            dataIndex: 'display_name',
+            render: (v?: string) => v || <span className="kicker">—</span>,
           },
           {
             title: t('networkDetail.invites.creator'),
@@ -204,6 +237,13 @@ export default function NetworkDetail() {
             ),
           },
           {
+            title: t('networkDetail.nodes.name'),
+            dataIndex: 'display_name',
+            width: 150,
+            render: (v: string | undefined, r: GwNode) =>
+              v ? <span>{v}</span> : <span className="kicker mono">{shortId(r.peer_id, 12)}</span>,
+          },
+          {
             title: t('networkDetail.nodes.addrs'),
             dataIndex: 'addrs',
             render: (v: string[] | null) => <TagList arr={v} />,
@@ -230,7 +270,10 @@ export default function NetworkDetail() {
                   key: 'ops',
                   align: 'right' as const,
                   render: (_: unknown, r: GwNode) => (
-                    <>
+                    <Space size={0}>
+                      <Button type="link" size="small" onClick={() => openRename(r.peer_id, r.display_name)}>
+                        {t('networkDetail.rename')}
+                      </Button>
                       <Popconfirm
                         title={t('networkDetail.nodes.revokeConfirm', { peer: shortId(r.peer_id, 12) })}
                         okText={t('common.revoke')}
@@ -241,7 +284,7 @@ export default function NetworkDetail() {
                           {t('common.revoke')}
                         </Button>
                       </Popconfirm>
-                    </>
+                    </Space>
                   ),
                 },
               ]
@@ -280,6 +323,13 @@ export default function NetworkDetail() {
             ),
           },
           {
+            title: t('networkDetail.pending.name'),
+            dataIndex: 'display_name',
+            width: 150,
+            render: (v: string | undefined, r: KnownPeer) =>
+              v ? <span>{v}</span> : <span className="kicker mono">{shortId(r.peer_id, 12)}</span>,
+          },
+          {
             title: t('networkDetail.pending.firstEnrolled'),
             dataIndex: 'first_enrolled_at',
             render: (v: string) => <span className="kicker">{relTime(v)}</span>,
@@ -291,7 +341,11 @@ export default function NetworkDetail() {
                   key: 'ops',
                   align: 'right' as const,
                   render: (_: unknown, r: KnownPeer) => (
-                    <Popconfirm
+                    <Space size={0}>
+                      <Button type="link" size="small" onClick={() => openRename(r.peer_id, r.display_name)}>
+                        {t('networkDetail.rename')}
+                      </Button>
+                      <Popconfirm
                       title={t('networkDetail.pending.revokeConfirm', { peer: shortId(r.peer_id, 12) })}
                       okText={t('common.revoke')}
                       cancelText={t('common.cancel')}
@@ -301,6 +355,7 @@ export default function NetworkDetail() {
                         {t('common.revoke')}
                       </Button>
                     </Popconfirm>
+                    </Space>
                   ),
                 },
               ]
@@ -378,6 +433,28 @@ export default function NetworkDetail() {
           onCreated={() => void load()}
         />
       )}
+
+      <Modal
+        title={t('networkDetail.renameTitle', { peer: shortId(renamePeer, 12) })}
+        open={renameOpen}
+        onCancel={() => setRenameOpen(false)}
+        onOk={() => void saveRename()}
+        okText={t('common.save')}
+        cancelText={t('common.cancel')}
+        confirmLoading={renameBusy}
+        destroyOnHidden
+      >
+        <div className="kicker" style={{ marginBottom: 6 }}>
+          {t('networkDetail.renameHint')}
+        </div>
+        <Input
+          value={renameValue}
+          onChange={(e) => setRenameValue(e.target.value)}
+          maxLength={64}
+          placeholder={t('networkDetail.renamePlaceholder')}
+          onPressEnter={() => void saveRename()}
+        />
+      </Modal>
     </div>
   )
 }

@@ -40,8 +40,20 @@ const state: InitState = {
     virtual_ip: '10.240.0.9',
     networks: [{ uid: 7, id: 'net-office', name: 'Office overlay', policy_revision: 12 }],
     routes: [
-      { virtual_prefix: '10.241.1.0/24', network_uid: 7, gateway_peer: gateway, relay_addrs: [relayA] },
-      { virtual_prefix: '10.242.0.0/16', network_uid: 7, gateway_peer: gateway, relay_addrs: [relayA] },
+      {
+        virtual_prefix: '10.241.1.0/24',
+        network_uid: 7,
+        gateway_peer: gateway,
+        gateway_display_name: 'Office gateway',
+        relay_addrs: [relayA],
+      },
+      {
+        virtual_prefix: '10.242.0.0/16',
+        network_uid: 7,
+        gateway_peer: gateway,
+        gateway_display_name: 'Office gateway',
+        relay_addrs: [relayA],
+      },
     ],
     access_grants: [
       { id: 1, name: 'File server', virtual_address: '10.241.1.90', network_uid: 7 },
@@ -50,6 +62,7 @@ const state: InitState = {
     gateways: [
       {
         peer_id: gateway,
+        display_name: 'Office gateway',
         network_uid: 7,
         region: 'site-a',
         relay_addrs: [relayA],
@@ -58,6 +71,8 @@ const state: InitState = {
     ],
     policy_revision: 12,
     active_relay: relayA,
+    active_relay_name: 'Shanghai relay 1',
+    relay_names: { [relayA]: 'Shanghai relay 1' },
     capture_state: 'helper:tpovl0',
     traffic_up: 12_800_000,
     traffic_down: 48_200_000,

@@ -16,6 +16,7 @@ const status: EngineStatus = {
       virtual_prefix: '10.241.1.0/24',
       network_uid: 7,
       gateway_peer: '12D3KooWSGpuGgsQfXsgTkRwJ4FJvPzJz5FLpZQw7z6kKk4hM3nA',
+      gateway_display_name: 'Office gateway',
       relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
     },
   ],
@@ -48,6 +49,7 @@ const status: EngineStatus = {
   gateways: [
     {
       peer_id: '12D3KooWSGpuGgsQfXsgTkRwJ4FJvPzJz5FLpZQw7z6kKk4hM3nA',
+      display_name: 'Office gateway',
       network_uid: 7,
       region: 'site-a',
       relay_addrs: ['/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust'],
@@ -55,6 +57,10 @@ const status: EngineStatus = {
     },
   ],
   active_relay: '/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust',
+  active_relay_name: 'Edge Relay',
+  relay_names: {
+    '/ip4/203.0.113.7/udp/4001/quic-v1/p2p/12D3KooWQYV9dGMFoRzNStwpXztXaBUjtPqi6aU76ZgUriHhKust': 'Edge Relay',
+  },
   capture_state: 'helper:tpovl0',
   traffic_up: 1024,
   traffic_down: 2048,
@@ -77,10 +83,11 @@ function renderHome(helper: HelperState = { phase: 'ready' }, override: Partial<
 }
 
 describe('HomePage overlay view', () => {
-  it('shows the virtual IP, accessible resource/prefix and relay-only gateway', () => {
+  it('shows accessible resources and keeps overlay routes in technical details', () => {
     renderHome()
     expect(screen.getByText('Overlay connected')).toBeTruthy()
     expect(screen.getAllByText('10.240.0.9').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Accessible resources').length).toBeGreaterThan(0)
     expect(screen.getByText('File server')).toBeTruthy()
     expect(screen.getAllByText(/10\.241\.1\.90/).length).toBeGreaterThan(0)
     expect(screen.getAllByText(/192\.168\.1\.90/).length).toBeGreaterThan(0)
@@ -88,8 +95,21 @@ describe('HomePage overlay view', () => {
     expect(screen.getByText('Virtual 10.241.1.90')).toBeTruthy()
     expect(screen.getByText('10.241.1.0/24')).toBeTruthy()
     expect(screen.getAllByText('Office').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Office gateway').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Edge Relay').length).toBeGreaterThan(0)
+    expect(screen.getByText('Relay · Edge Relay')).toBeTruthy()
     expect(screen.getByText(/helper · tpovl0/)).toBeTruthy()
     expect(screen.getAllByText(/site-a/).length).toBeGreaterThan(0)
+
+    expect(screen.getByText('Technical details')).toBeTruthy()
+    const details = screen.getByText('Overlay virtual routes').closest('details') as HTMLDetailsElement | null
+    expect(details).toBeTruthy()
+    expect(details?.open).toBe(false)
+    expect(
+      screen.getByText(
+        'These are overlay routing ranges only. Actual access is determined by the access grants above.',
+      ),
+    ).toBeTruthy()
   })
 
   it('shows virtual fallback, real address and conflicts for affected accessible resources', () => {

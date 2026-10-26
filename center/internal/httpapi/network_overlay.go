@@ -19,6 +19,7 @@ type networkOverlayView struct {
 
 type overlayGatewayView struct {
 	PeerID       string               `json:"peer_id"`
+	DisplayName  string               `json:"display_name,omitempty"`
 	Region       string               `json:"region,omitempty"`
 	RelayAddrs   []string             `json:"relay_addrs,omitempty"`
 	Capabilities []string             `json:"capabilities,omitempty"`
@@ -101,6 +102,14 @@ func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector Ove
 			log.Error("parse network overlay snapshot", "network", net.ID, "err", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal"})
 			return
+		}
+		names, nameErr := gatewayDisplayNames(r.Context(), a.store, net.UID)
+		if nameErr != nil {
+			log.Warn("load gateway display names", "network", net.ID, "err", nameErr)
+		} else {
+			for i := range view.Gateways {
+				view.Gateways[i].DisplayName = names[view.Gateways[i].PeerID]
+			}
 		}
 		writeJSON(w, http.StatusOK, view)
 	})

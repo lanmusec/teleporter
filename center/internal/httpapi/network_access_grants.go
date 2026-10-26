@@ -28,6 +28,11 @@ func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr Over
 		if grants == nil {
 			grants = []overlayapi.AccessGrantView{}
 		}
+		if names, nameErr := gatewayDisplayNames(r.Context(), a.store, net.UID); nameErr != nil {
+			log.Warn("load gateway display names", "network", net.ID, "err", nameErr)
+		} else {
+			applyGatewayDisplayNames(grants, names)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"access_grants": grants,
 			"revision":      revision,
@@ -123,6 +128,11 @@ func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr Over
 		}
 		if saved == nil {
 			saved = []overlayapi.AccessGrantView{}
+		}
+		if names, nameErr := gatewayDisplayNames(r.Context(), a.store, net.UID); nameErr != nil {
+			log.Warn("load gateway display names", "network", net.ID, "err", nameErr)
+		} else {
+			applyGatewayDisplayNames(saved, names)
 		}
 		a.audit(r, "overlay_access_grants.put", "network:"+net.ID, map[string]any{
 			"network_uid":   net.UID,

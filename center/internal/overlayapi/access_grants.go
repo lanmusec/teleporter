@@ -67,6 +67,7 @@ type AccessGrantView struct {
 	RealPrefix         string                  `json:"real_prefix"`
 	VirtualPrefix      string                  `json:"virtual_prefix,omitempty"`
 	GatewayPeerID      string                  `json:"gateway_peer_id,omitempty"`
+	GatewayDisplayName string                  `json:"gateway_display_name,omitempty"`
 	Region             string                  `json:"region,omitempty"`
 	SiteOnline         bool                    `json:"site_online"`
 	Conflict           bool                    `json:"conflict"`

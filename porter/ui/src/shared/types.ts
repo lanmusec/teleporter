@@ -22,6 +22,7 @@ export interface RouteView {
   virtual_prefix: string
   network_uid: number
   gateway_peer?: string
+  gateway_display_name?: string
   relay_addrs?: string[]
 }
 
@@ -45,6 +46,7 @@ export interface AccessGrantView {
 
 export interface GatewayView {
   peer_id: string
+  display_name?: string
   network_uid: number
   region?: string
   addrs?: string[]
@@ -65,6 +67,9 @@ export interface EngineStatus {
   gateways?: GatewayView[]
   policy_revision?: number
   active_relay?: string
+  active_relay_name?: string
+  /** Full relay multiaddr -> center-managed display name. */
+  relay_names?: Record<string, string>
   /** disabled | restarting | tun:<iface> | helper:<iface> */
   capture_state?: string
   last_error?: string

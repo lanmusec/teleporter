@@ -745,3 +745,204 @@ func TestGatewayInviteRedeemAtomic(t *testing.T) {
 		t.Fatalf("known peers = %+v, want exactly one", peers)
 	}
 }
+
+// testStoreDisplayNames 覆盖中心托管名称的作用域、唯一性以及注册/兑换保留语义。
+func testStoreDisplayNames(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	ownerID := mustCreateUser(t, s, "display-owner", "")
+	netA := mustCreateNetwork(t, s, "display-net-a", ownerID)
+	netB := mustCreateNetwork(t, s, "display-net-b", ownerID)
+
+	// —— 中继：名称全局唯一，注册续期不得覆盖中心名称 ——
+	relayA := Relay{
+		PeerID: "display-relay-a", Addrs: []string{"/ip4/203.0.113.21/udp/4001/quic-v1"},
+		Region: "tokyo", MaxReservations: 10, LastSeen: now,
+	}
+	relayB := Relay{
+		PeerID: "display-relay-b", Addrs: []string{"/ip4/203.0.113.22/udp/4001/quic-v1"},
+		Region: "osaka", MaxReservations: 10, LastSeen: now,
+	}
+	for _, r := range []Relay{relayA, relayB} {
+		if err := s.PutRelay(ctx, r); err != nil {
+			t.Fatalf("PutRelay(%s): %v", r.PeerID, err)
+		}
+	}
+	if err := s.SetRelayDisplayName(ctx, "display-relay-missing", "nowhere"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetRelayDisplayName(missing) err = %v, want ErrNotFound", err)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayA.PeerID, "Tokyo Edge"); err != nil {
+		t.Fatalf("SetRelayDisplayName(relayA): %v", err)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayA.PeerID, "Tokyo Edge"); err != nil {
+		t.Fatalf("SetRelayDisplayName(relayA, idempotent): %v", err)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayB.PeerID, "tokyo EDGE"); !errors.Is(err, ErrNameConflict) {
+		t.Fatalf("SetRelayDisplayName(duplicate) err = %v, want ErrNameConflict", err)
+	}
+	relayB.Region = "osaka-renewed"
+	relayB.DisplayName = "registration overwrite"
+	if err := s.PutRelay(ctx, relayB); err != nil {
+		t.Fatalf("PutRelay(renew relayB): %v", err)
+	}
+	relays, err := s.ListRelays(ctx)
+	if err != nil || len(relays) != 2 {
+		t.Fatalf("ListRelays = %+v, %v", relays, err)
+	}
+	relayNames := make(map[string]string, len(relays))
+	for _, r := range relays {
+		relayNames[r.PeerID] = r.DisplayName
+	}
+	if relayNames[relayA.PeerID] != "Tokyo Edge" || relayNames[relayB.PeerID] != "" {
+		t.Fatalf("relay names after renew = %+v", relayNames)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayB.PeerID, "Osaka Edge"); err != nil {
+		t.Fatalf("SetRelayDisplayName(relayB): %v", err)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayA.PeerID, ""); err != nil {
+		t.Fatalf("SetRelayDisplayName(clear relayA): %v", err)
+	}
+	if err := s.SetRelayDisplayName(ctx, relayB.PeerID, "Tokyo Edge"); err != nil {
+		t.Fatalf("SetRelayDisplayName(reuse cleared name): %v", err)
+	}
+	relays, err = s.ListRelays(ctx)
+	if err != nil {
+		t.Fatalf("ListRelays: %v", err)
+	}
+	relayNames = make(map[string]string, len(relays))
+	for _, r := range relays {
+		relayNames[r.PeerID] = r.DisplayName
+	}
+	if relayNames[relayA.PeerID] != "" || relayNames[relayB.PeerID] != "Tokyo Edge" {
+		t.Fatalf("relay names after rename = %+v", relayNames)
+	}
+
+	// —— 邀请名称：同一网络忽略大小写唯一，跨网络可同名 ——
+	hashInviteA := sha256.Sum256([]byte("display-invite-a"))
+	invA := GatewayInvite{
+		ID: "display-invite-a", NetworkUID: netA.UID, DisplayName: "Gateway One",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+	}
+	if err := s.CreateGatewayInvite(ctx, invA, hashInviteA[:]); err != nil {
+		t.Fatalf("CreateGatewayInvite(named): %v", err)
+	}
+	hashDup := sha256.Sum256([]byte("display-invite-dup"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{
+		ID: "display-invite-dup", NetworkUID: netA.UID, DisplayName: "gateway ONE",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+	}, hashDup[:]); !errors.Is(err, ErrNameConflict) {
+		t.Fatalf("CreateGatewayInvite(duplicate name) err = %v, want ErrNameConflict", err)
+	}
+	hashInviteB := sha256.Sum256([]byte("display-invite-b"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{
+		ID: "display-invite-b", NetworkUID: netB.UID, DisplayName: "Gateway One",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+	}, hashInviteB[:]); err != nil {
+		t.Fatalf("CreateGatewayInvite(same name other network): %v", err)
+	}
+	invites, err := s.ListGatewayInvites(ctx, netA.UID, now)
+	if err != nil || len(invites) != 1 || invites[0].DisplayName != "Gateway One" {
+		t.Fatalf("ListGatewayInvites(netA) = %+v, %v", invites, err)
+	}
+
+	// 兑换邀请时把名称绑定到 known peer。
+	redemption, err := s.RedeemGatewayInvite(ctx, hashInviteA[:], "display-peer-a", now)
+	if err != nil || redemption.Invite.DisplayName != "Gateway One" {
+		t.Fatalf("RedeemGatewayInvite(netA) = %+v, %v", redemption, err)
+	}
+	peerA, err := s.GetKnownPeer(ctx, "display-peer-a")
+	if err != nil || peerA.DisplayName != "Gateway One" {
+		t.Fatalf("known peer after redeem = %+v, %v", peerA, err)
+	}
+	if _, err := s.RedeemGatewayInvite(ctx, hashInviteB[:], "display-peer-b", now); err != nil {
+		t.Fatalf("RedeemGatewayInvite(netB): %v", err)
+	}
+
+	// —— 网关名称：同一网络忽略大小写唯一，跨网络可同名 ——
+	if err := s.SetGatewayDisplayName(ctx, netB.UID, "display-peer-b", "tokyo gateway"); err != nil {
+		t.Fatalf("SetGatewayDisplayName(netB): %v", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-a", "Tokyo Gateway"); err != nil {
+		t.Fatalf("SetGatewayDisplayName(netA): %v", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-a", "Tokyo Gateway"); err != nil {
+		t.Fatalf("SetGatewayDisplayName(netA, idempotent): %v", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netB.UID, "display-peer-a", "wrong network"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetGatewayDisplayName(wrong network) err = %v, want ErrNotFound", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-missing", "nowhere"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("SetGatewayDisplayName(missing) err = %v, want ErrNotFound", err)
+	}
+	if err := s.PutKnownPeer(ctx, KnownPeer{
+		PeerID: "display-peer-c", NetworkUID: netA.UID, FirstEnrolledAt: now,
+	}); err != nil {
+		t.Fatalf("PutKnownPeer(peerC): %v", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-c", "TOKYO gateway"); !errors.Is(err, ErrNameConflict) {
+		t.Fatalf("SetGatewayDisplayName(duplicate in network) err = %v, want ErrNameConflict", err)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-c", "Osaka Gateway"); err != nil {
+		t.Fatalf("SetGatewayDisplayName(peerC): %v", err)
+	}
+	// 注册续期传入空名称时保留中心名称。
+	if err := s.PutKnownPeer(ctx, KnownPeer{
+		PeerID: "display-peer-c", NetworkUID: netA.UID, FirstEnrolledAt: now.Add(time.Hour),
+	}); err != nil {
+		t.Fatalf("PutKnownPeer(renew peerC): %v", err)
+	}
+	peerC, err := s.GetKnownPeer(ctx, "display-peer-c")
+	if err != nil || peerC.DisplayName != "Osaka Gateway" || !peerC.FirstEnrolledAt.Equal(now) {
+		t.Fatalf("known peer C after renew = %+v, %v", peerC, err)
+	}
+
+	// 兑换时与已有网关重名：失败且保留邀请；释放名称后可兑换。
+	hashConflict := sha256.Sum256([]byte("display-invite-conflict"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{
+		ID: "display-invite-conflict", NetworkUID: netA.UID, DisplayName: "Shared Gateway",
+		ExpiresAt: now.Add(time.Hour), CreatedAt: now,
+	}, hashConflict[:]); err != nil {
+		t.Fatalf("CreateGatewayInvite(conflict probe): %v", err)
+	}
+	if err := s.PutKnownPeer(ctx, KnownPeer{
+		PeerID: "display-peer-d", NetworkUID: netA.UID, DisplayName: "shared gateway", FirstEnrolledAt: now,
+	}); err != nil {
+		t.Fatalf("PutKnownPeer(peerD): %v", err)
+	}
+	if _, err := s.RedeemGatewayInvite(ctx, hashConflict[:], "display-peer-e", now); !errors.Is(err, ErrNameConflict) {
+		t.Fatalf("RedeemGatewayInvite(name conflict) err = %v, want ErrNameConflict", err)
+	}
+	invites, err = s.ListGatewayInvites(ctx, netA.UID, now)
+	if err != nil {
+		t.Fatalf("ListGatewayInvites after conflict: %v", err)
+	}
+	found := false
+	for _, inv := range invites {
+		if inv.ID == "display-invite-conflict" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("conflicting invite was consumed: %+v", invites)
+	}
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-d", ""); err != nil {
+		t.Fatalf("SetGatewayDisplayName(clear peerD): %v", err)
+	}
+	if _, err := s.RedeemGatewayInvite(ctx, hashConflict[:], "display-peer-e", now); err != nil {
+		t.Fatalf("RedeemGatewayInvite(after name release): %v", err)
+	}
+	peerE, err := s.GetKnownPeer(ctx, "display-peer-e")
+	if err != nil || peerE.DisplayName != "Shared Gateway" {
+		t.Fatalf("known peer E = %+v, %v", peerE, err)
+	}
+
+	// 清空名称后回退为未命名。
+	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-a", ""); err != nil {
+		t.Fatalf("SetGatewayDisplayName(clear peerA): %v", err)
+	}
+	peerA, err = s.GetKnownPeer(ctx, "display-peer-a")
+	if err != nil || peerA.DisplayName != "" {
+		t.Fatalf("known peer A after clear = %+v, %v", peerA, err)
+	}
+}

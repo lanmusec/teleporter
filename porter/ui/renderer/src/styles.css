@@ -214,6 +214,22 @@ p { line-height: 1.65; }
 }
 .panel-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px; margin-bottom: 16px; }
 .panel h2 { margin: 4px 0 10px; }
+.panel--details > summary {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+}
+.panel--details > summary::-webkit-details-marker { display: none; }
+.panel--details > summary::marker { content: ''; }
+.panel--details > summary > div { flex: 1; }
+.panel--details > summary h2 { margin: 4px 0 0; }
+.panel--details > summary::after { content: '▸'; color: var(--muted); font-size: 12px; line-height: 1; padding-bottom: 3px; }
+.panel--details[open] > summary::after { content: '▾'; }
+.panel--details[open] > summary { margin-bottom: 16px; }
+.panel-details__hint { margin: 0 0 14px; }
 
 .notice {
   display: flex;

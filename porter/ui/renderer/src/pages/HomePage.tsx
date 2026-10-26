@@ -28,6 +28,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const routes = status.routes ?? []
   const accessGrants = status.access_grants ?? []
   const gateways = status.gateways ?? []
+  const relayNames = status.relay_names ?? {}
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
   const captureOn = Boolean(
@@ -104,8 +105,11 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
           </div>
           <div className="mode-fact">
             <span className="kicker">{t('home.activeRelay')}</span>
-            <span className="mode-fact__value mono">
-              {status.active_relay ? shortID(status.active_relay, 24) : '—'}
+            <span
+              className="mode-fact__value"
+              title={status.active_relay_name ? status.active_relay : undefined}
+            >
+              {status.active_relay_name || (status.active_relay ? shortID(status.active_relay, 24) : '—')}
             </span>
           </div>
           <div className="mode-fact">
@@ -218,10 +222,63 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
       <section className="panel">
         <div className="panel-head">
           <div>
-            <div className="eyebrow">Authorized prefixes</div>
-            <h2>{t('home.routesTitle')}</h2>
+            <div className="eyebrow">Relay-only gateways</div>
+            <h2>{t('home.gateways')}</h2>
           </div>
         </div>
+        {gateways.length === 0 ? (
+          <div className="empty-state">{t('home.gatewaysEmpty')}</div>
+        ) : (
+          <div className="gateway-list">
+            {gateways.map((g) => (
+              <div className="gateway-row" key={g.peer_id}>
+                <div className="gateway-row__id">
+                  <span className="signal-dot" />
+                  <div>
+                    <div
+                      className={g.display_name ? undefined : 'mono'}
+                      title={g.display_name ? g.peer_id : undefined}
+                    >
+                      {g.display_name || shortID(g.peer_id, 20)}
+                    </div>
+                    <span className="kicker">
+                      {t('home.routeNetwork', { uid: g.network_uid })}
+                      {g.region ? ` · ${g.region}` : ''}
+                    </span>
+                  </div>
+                </div>
+                <div className="gateway-row__egress">
+                  {(g.relay_addrs ?? []).map((relay) => {
+                    const name = relayNames[relay]
+                    return (
+                      <Tag
+                        className={name ? undefined : 'mono'}
+                        key={relay}
+                        title={name ? relay : undefined}
+                      >
+                        {t('home.relayTag', { name: name || shortID(relay, 18) })}
+                      </Tag>
+                    )
+                  })}
+                </div>
+                <span className="kicker">{g.forward_mode || 'nat'}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <details className="panel panel--details">
+        <summary>
+          <div>
+            <div className="eyebrow">{t('home.diagnostics')}</div>
+            <h2>{t('home.routesTitle')}</h2>
+          </div>
+          <span className="kicker">
+            {t('home.routes')} · {routes.length}
+          </span>
+        </summary>
+        <p className="kicker panel-details__hint">{t('home.routesHint')}</p>
         {routes.length === 0 ? (
           <div className="empty-state">{t('home.routesEmpty')}</div>
         ) : (
@@ -231,44 +288,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
             ))}
           </div>
         )}
-      </section>
-
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <div className="eyebrow">Relay-only gateways</div>
-            <h2>{t('home.gateways')}</h2>
-          </div>
-        </div>
-        {gateways.length === 0 ? (
-          <div className="empty-state">{t('home.routesEmpty')}</div>
-        ) : (
-          <div className="gateway-list">
-            {gateways.map((g) => (
-              <div className="gateway-row" key={g.peer_id}>
-                <div className="gateway-row__id">
-                  <span className="signal-dot" />
-                  <div>
-                    <div className="mono">{shortID(g.peer_id, 20)}</div>
-                    <span className="kicker">
-                      {t('home.routeNetwork', { uid: g.network_uid })}
-                      {g.region ? ` · ${g.region}` : ''}
-                    </span>
-                  </div>
-                </div>
-                <div className="gateway-row__egress">
-                  {(g.relay_addrs ?? []).map((relay) => (
-                    <Tag className="mono" key={relay}>
-                      {shortID(relay, 18)}
-                    </Tag>
-                  ))}
-                </div>
-                <span className="kicker">{g.forward_mode || 'nat'}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
+      </details>
     </div>
   )
 }
@@ -293,7 +313,14 @@ function RouteRow({
       </div>
       <div className="gateway-row__egress">
         {route.gateway_peer && (
-          <Tag className="mono">{t('home.routeGateway', { id: shortID(route.gateway_peer, 16) })}</Tag>
+          <Tag
+            className={route.gateway_display_name ? undefined : 'mono'}
+            title={route.gateway_display_name ? route.gateway_peer : undefined}
+          >
+            {t('home.routeGateway', {
+              id: route.gateway_display_name || shortID(route.gateway_peer, 16),
+            })}
+          </Tag>
         )}
       </div>
       <span className="kicker">{route.relay_addrs?.length ? 'relay' : '—'}</span>

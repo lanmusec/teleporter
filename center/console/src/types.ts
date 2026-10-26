@@ -21,6 +21,7 @@ export interface NetworkMember {
 export interface GwNode {
   peer_id: string
   network_uid?: number
+  display_name?: string
   addrs: string[] | null
   relay_addrs: string[] | null
   version: string
@@ -37,6 +38,7 @@ export interface OverlayMapping {
 
 export interface OverlayGateway {
   peer_id: string
+  display_name?: string
   region?: string
   relay_addrs?: string[] | null
   // access-grant-real-v1 / site-mesh-v1 / site-mesh-virtual-v1.
@@ -78,6 +80,7 @@ export interface OverlayAccessGrant {
   virtual_prefix?: string
   // Owner gateway/site. Missing on a legacy access grant that could not be resolved.
   gateway_peer_id?: string
+  gateway_display_name?: string
   region?: string
   site_online?: boolean
   conflict?: boolean
@@ -94,6 +97,7 @@ export interface Relay {
   peer_id: string
   addrs: string[] | null
   region: string
+  display_name?: string
   max_reservations: number
   last_seen: string
 }
@@ -109,6 +113,7 @@ export interface Healthz {
 export interface GatewayInvite {
   id: string
   network: string
+  display_name?: string
   created_by?: number
   created_by_username?: string
   created_at: string
@@ -117,7 +122,8 @@ export interface GatewayInvite {
 
 export interface KnownPeer {
   peer_id: string
-  network: string
+  network_uid?: number
+  display_name?: string
   first_enrolled_at: string
 }
 

@@ -51,6 +51,8 @@ export function buildSiteRows(gateways: OverlayGateway[]): SiteRow[] {
 }
 
 export function siteOptionLabel(gateway: OverlayGateway): string {
+  const name = gateway.display_name?.trim()
+  if (name) return name
   const region = gateway.region?.trim()
   const peer = shortId(gateway.peer_id, 12)
   return region ? `${region} · ${peer}` : peer
@@ -82,6 +84,8 @@ export function defaultAccessGrantOwner(
 }
 
 export function accessGrantSiteLabel(grant: OverlayAccessGrant): string {
+  const name = grant.gateway_display_name?.trim()
+  if (name) return name
   const region = grant.region?.trim()
   const peer = grant.gateway_peer_id?.trim()
   if (region && peer) return `${region} · ${shortId(peer, 12)}`

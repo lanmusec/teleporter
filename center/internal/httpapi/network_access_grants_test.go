@@ -78,6 +78,16 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 		t.Fatalf("Join: %v", oerr)
 	}
 
+	if err := env.st.PutKnownPeer(context.Background(), store.KnownPeer{
+		PeerID: gateway.String(), NetworkUID: network.UID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.st.SetGatewayDisplayName(
+		context.Background(), network.UID, gateway.String(), "Grant Gateway"); err != nil {
+		t.Fatal(err)
+	}
+
 	h, err := Handler(Options{
 		Store:               env.st,
 		Log:                 discardLogger(),
@@ -110,7 +120,8 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	}
 	view := grants[0].(map[string]any)
 	virtual := view["virtual_prefix"].(string)
-	if virtual != expectedVirtual || view["id"].(float64) == 0 || view["name"] != "file-server" {
+	if virtual != expectedVirtual || view["id"].(float64) == 0 || view["name"] != "file-server" ||
+		view["gateway_display_name"] != "Grant Gateway" {
 		t.Fatalf("saved access grant view = %v, want virtual %s", view, expectedVirtual)
 	}
 	revision := resp["revision"].(float64)
@@ -120,7 +131,8 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 
 	code, resp = doJSON(t, admin, http.MethodGet, url, "")
 	if code != http.StatusOK || len(resp["access_grants"].([]any)) != 1 ||
-		resp["revision"].(float64) != revision {
+		resp["revision"].(float64) != revision ||
+		resp["access_grants"].([]any)[0].(map[string]any)["gateway_display_name"] != "Grant Gateway" {
 		t.Fatalf("get access grants = %d %v", code, resp)
 	}
 	code, _ = doJSON(t, readOnly, http.MethodGet, url, "")

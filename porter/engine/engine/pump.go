@@ -42,6 +42,7 @@ type accessGrantRoute struct {
 
 type gatewayEndpoint struct {
 	ID          peer.ID
+	DisplayName string
 	NetworkUID  uint64
 	Region      string
 	RelayAddrs  []string

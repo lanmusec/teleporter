@@ -127,6 +127,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerNetworkAccessGrantRoutes(mux, authState, opts.OverlayAccessGrants, log)
 	registerGatewayInviteRoutes(mux, authState, log)
+	registerDisplayNameRoutes(mux, authState, log)
 	registerAuditRoutes(mux, authState, log)
 
 	// —— 中继（列表登录可见；配置仅管理员）——

@@ -39,6 +39,7 @@ type centerSnapshot struct {
 	routes       []routeEntry
 	accessGrants []AccessGrantView
 	endpoints    []gatewayEndpoint
+	relayNames   map[string]string
 	revision     uint64
 	renew        time.Duration
 }
@@ -64,6 +65,7 @@ func (s *centerSnapshot) routeViews() []RouteView {
 	for _, r := range s.routes {
 		v := RouteView{VirtualPrefix: r.Prefix.String(), NetworkUID: r.NetworkUID, GatewayPeer: r.Gateway.String()}
 		if ep := s.endpoint(r.Gateway); ep != nil {
+			v.GatewayDisplayName = ep.DisplayName
 			v.RelayAddrs = append([]string(nil), ep.RelayAddrs...)
 		}
 		out = append(out, v)
@@ -75,6 +77,46 @@ func (s *centerSnapshot) accessGrantViews() []AccessGrantView {
 	return append([]AccessGrantView(nil), s.accessGrants...)
 }
 
+// relayNamesByAddr maps every usable relay address to its display name.
+func (s *centerSnapshot) relayNamesByAddr() map[string]string {
+	if len(s.relayNames) == 0 {
+		return nil
+	}
+	out := make(map[string]string)
+	for _, ep := range s.endpoints {
+		for _, candidate := range ep.Candidates {
+			if name := s.relayNames[candidate.RelayInfo.ID.String()]; name != "" {
+				out[candidate.Relay] = name
+			}
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func relayNamesFromProto(raw []*proto.OverlayRelay) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for _, relay := range raw {
+		if relay == nil || len(relay.GetPeerId()) == 0 {
+			continue
+		}
+		name := strings.TrimSpace(relay.GetDisplayName())
+		if name == "" {
+			continue
+		}
+		out[peer.ID(relay.GetPeerId()).String()] = name
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 func (s *centerSnapshot) gatewayViews() []GatewayView {
 	out := make([]GatewayView, 0, len(s.endpoints))
 	for _, ep := range s.endpoints {
@@ -83,7 +125,8 @@ func (s *centerSnapshot) gatewayViews() []GatewayView {
 			addrs = append(addrs, c.Circuit)
 		}
 		out = append(out, GatewayView{
-			PeerID: ep.ID.String(), NetworkUID: ep.NetworkUID, Region: ep.Region,
+			PeerID: ep.ID.String(), DisplayName: ep.DisplayName,
+			NetworkUID: ep.NetworkUID, Region: ep.Region,
 			RelayAddrs: append([]string(nil), ep.RelayAddrs...), Addrs: addrs,
 			ForwardMode: ep.ForwardMode,
 		})
@@ -237,6 +280,8 @@ func (e *Engine) watchSession(s *session) {
 	e.routes, e.accessGrants, e.gateways = nil, nil, nil
 	e.revision = 0
 	e.activeRelay = ""
+	e.activeRelayName = ""
+	e.relayNames = nil
 	state, msg := s.fatalState, s.fatalMsg
 	if state == "" {
 		state = StateError
@@ -314,6 +359,7 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 	s.e.state = StateConnecting
 	s.e.captureState = "restarting"
 	s.e.activeRelay = ""
+	s.e.activeRelayName = ""
 	s.e.lastErr = ""
 	s.e.mu.Unlock()
 	s.e.emitEvent("status.changed", s.e.Status())
@@ -516,6 +562,8 @@ func (s *session) publish(snap *centerSnapshot) {
 	s.e.routes = snap.routeViews()
 	s.e.accessGrants = overlayAccessGrantViews(snap.accessGrantViews(), results)
 	s.e.gateways = snap.gatewayViews()
+	s.e.relayNames = snap.relayNamesByAddr()
+	s.e.activeRelayName = s.e.relayNames[s.e.activeRelay]
 	s.e.revision = snap.revision
 	s.e.captureState = captureState
 	s.e.state = StateOnline
@@ -528,6 +576,7 @@ func (s *session) publish(snap *centerSnapshot) {
 func (s *session) onRelay(gateway peer.ID, relay string) {
 	s.e.mu.Lock()
 	s.e.activeRelay = relay
+	s.e.activeRelayName = s.e.relayNames[relay]
 	s.e.mu.Unlock()
 	s.e.emitEvent("status.changed", s.e.Status())
 }
@@ -579,8 +628,13 @@ func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
+	snap, err := buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
 		resp.GetPolicyRevision(), time.Duration(resp.GetRenewIntervalSec())*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	snap.relayNames = relayNamesFromProto(resp.GetRelays())
+	return snap, nil
 }
 
 func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSnapshot, error) {
@@ -600,8 +654,13 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
 		return nil, err
 	}
-	return buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
+	snap, err := buildSnapshot(resp.GetVirtualIp(), resp.GetRoutes(), resp.GetGateways(), resp.GetAccessGrants(),
 		resp.GetPolicyRevision(), renew)
+	if err != nil {
+		return nil, err
+	}
+	snap.relayNames = relayNamesFromProto(resp.GetRelays())
+	return snap, nil
 }
 
 func (s *session) sendUpdate(snap *centerSnapshot) bool {
@@ -851,16 +910,25 @@ func buildSnapshot(vipStr string, routes []*proto.OverlayRoute, gateways []*prot
 			if err != nil {
 				return nil, fmt.Errorf("engine: gateway %s relay addresses: %w", gwID, err)
 			}
+			displayName := cand.GetDisplayName()
+			if displayName == "" {
+				if fb := fallback[gwID]; fb != nil {
+					displayName = fb.GetDisplayName()
+				}
+			}
 			ep := byPeer[gwID]
 			if ep == nil {
 				ep = &gatewayEndpoint{
-					ID: gwID, NetworkUID: route.GetNetworkUid(), Region: cand.GetRegion(),
+					ID: gwID, DisplayName: displayName,
+					NetworkUID: route.GetNetworkUid(), Region: cand.GetRegion(),
 					ForwardMode: "nat",
 				}
 				if mode := cand.GetForwardMode(); mode != "" {
 					ep.ForwardMode = mode
 				}
 				byPeer[gwID] = ep
+			} else if ep.DisplayName == "" {
+				ep.DisplayName = displayName
 			}
 			mergeRelays(ep, relayAddrs, candidates)
 			chosen = ep

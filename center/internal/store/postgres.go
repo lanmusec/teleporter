@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 )
@@ -586,6 +587,25 @@ func (p *Postgres) PutRelay(ctx context.Context, r Relay) error {
 	return nil
 }
 
+func (p *Postgres) SetRelayDisplayName(ctx context.Context, peerID, name string) error {
+	res, err := p.db.ExecContext(ctx,
+		`UPDATE teleporter_relays SET display_name = $2 WHERE peer_id = $1`, peerID, name)
+	if err != nil {
+		if constraintName(err) == "teleporter_relays_display_name_unique" {
+			return ErrNameConflict
+		}
+		return fmt.Errorf("set relay display name: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 func (p *Postgres) ExpireRelays(ctx context.Context, before time.Time) ([]string, error) {
 	rows, err := p.db.QueryContext(ctx,
 		`DELETE FROM teleporter_relays WHERE last_seen < $1 RETURNING peer_id`, before)
@@ -613,7 +633,7 @@ func (p *Postgres) ExpireRelays(ctx context.Context, before time.Time) ([]string
 
 func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT peer_id, addrs, region, max_reservations, last_seen FROM teleporter_relays ORDER BY peer_id`)
+		`SELECT peer_id, addrs, region, display_name, max_reservations, last_seen FROM teleporter_relays ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +645,7 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 			r     Relay
 			addrs []byte
 		)
-		if err := rows.Scan(&r.PeerID, &addrs, &r.Region, &r.MaxReservations, &r.LastSeen); err != nil {
+		if err := rows.Scan(&r.PeerID, &addrs, &r.Region, &r.DisplayName, &r.MaxReservations, &r.LastSeen); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(addrs, &r.Addrs); err != nil {
@@ -867,13 +887,21 @@ func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, s
 	if inv.CreatedAt.IsZero() {
 		inv.CreatedAt = now
 	}
+	// 只吞掉可重试的 ID 冲突；secret_hash/名称唯一冲突必须显式归类，不能
+	// 被 ON CONFLICT DO NOTHING 静默转换成 ErrExists（否则调用方会误重试）。
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO teleporter_gateway_invites
-			(id, secret_hash, network_uid, created_by, expires_at, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT DO NOTHING`,
-		inv.ID, secretHash, inv.NetworkUID, nullUint64(inv.CreatedBy), inv.ExpiresAt, inv.CreatedAt)
+			(id, secret_hash, network_uid, created_by, display_name, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (id) DO NOTHING`,
+		inv.ID, secretHash, inv.NetworkUID, nullUint64(inv.CreatedBy), inv.DisplayName, inv.ExpiresAt, inv.CreatedAt)
 	if err != nil {
+		switch constraintName(err) {
+		case "teleporter_gateway_invites_display_name_unique":
+			return ErrNameConflict
+		case "teleporter_gateway_invites_secret_hash_key":
+			return ErrExists
+		}
 		return fmt.Errorf("create gateway invite: %w", err)
 	}
 	aff, err := res.RowsAffected()
@@ -891,7 +919,7 @@ func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, s
 
 func (p *Postgres) ListGatewayInvites(ctx context.Context, networkUID uint64, now time.Time) ([]GatewayInvite, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, network_uid, created_by, expires_at, created_at
+		SELECT id, network_uid, created_by, display_name, expires_at, created_at
 		FROM teleporter_gateway_invites
 		WHERE network_uid = $1 AND expires_at > $2
 		ORDER BY created_at, id`, networkUID, now)
@@ -906,7 +934,7 @@ func (p *Postgres) ListGatewayInvites(ctx context.Context, networkUID uint64, no
 			inv       GatewayInvite
 			createdBy sql.NullInt64
 		)
-		if err := rows.Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
+		if err := rows.Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.DisplayName, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
 			return nil, err
 		}
 		inv.CreatedBy = uint64OrZero(createdBy)
@@ -946,11 +974,11 @@ func (p *Postgres) RedeemGatewayInvite(ctx context.Context, secretHash []byte, p
 		createdBy sql.NullInt64
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT id, network_uid, created_by, expires_at, created_at
+		SELECT id, network_uid, created_by, display_name, expires_at, created_at
 		FROM teleporter_gateway_invites
 		WHERE secret_hash = $1
 		FOR UPDATE`, secretHash).
-		Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.ExpiresAt, &inv.CreatedAt)
+		Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.DisplayName, &inv.ExpiresAt, &inv.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return GatewayInviteRedemption{}, ErrNotFound
 	}
@@ -978,11 +1006,14 @@ func (p *Postgres) RedeemGatewayInvite(ctx context.Context, secretHash []byte, p
 	// 并发兑换：另一个邀请可能刚绑定同一 PeerID。ON CONFLICT 等待提交后
 	// 返回 0，再用新语句读取最终绑定，决定成功/已入网/跨网络拒绝。
 	res, err := tx.ExecContext(ctx, `
-		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
-		VALUES ($1, $2, $3)
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, display_name, first_enrolled_at)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (peer_id) DO NOTHING`,
-		peerID, inv.NetworkUID, now.UTC())
+		peerID, inv.NetworkUID, inv.DisplayName, now.UTC())
 	if err != nil {
+		if constraintName(err) == "teleporter_known_peers_display_name_unique" {
+			return GatewayInviteRedemption{}, ErrNameConflict
+		}
 		return GatewayInviteRedemption{}, fmt.Errorf("bind known peer: %w", err)
 	}
 	aff, err := res.RowsAffected()
@@ -1037,13 +1068,19 @@ func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
 		k.FirstEnrolledAt = time.Now()
 	}
 	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
-		VALUES ($1, $2, $3)
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, display_name, first_enrolled_at)
+		VALUES ($1, $2, $3, $4)
 		ON CONFLICT (peer_id) DO UPDATE
-		SET first_enrolled_at = teleporter_known_peers.first_enrolled_at
+		SET first_enrolled_at = teleporter_known_peers.first_enrolled_at,
+			display_name = CASE WHEN EXCLUDED.display_name <> ''
+				THEN EXCLUDED.display_name
+				ELSE teleporter_known_peers.display_name END
 		WHERE teleporter_known_peers.network_uid = EXCLUDED.network_uid`,
-		k.PeerID, k.NetworkUID, k.FirstEnrolledAt)
+		k.PeerID, k.NetworkUID, k.DisplayName, k.FirstEnrolledAt)
 	if err != nil {
+		if constraintName(err) == "teleporter_known_peers_display_name_unique" {
+			return ErrNameConflict
+		}
 		return fmt.Errorf("put known peer: %w", err)
 	}
 	n, err := res.RowsAffected()
@@ -1059,8 +1096,8 @@ func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
 func (p *Postgres) GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error) {
 	var k KnownPeer
 	err := p.db.QueryRowContext(ctx, `
-		SELECT peer_id, network_uid, first_enrolled_at FROM teleporter_known_peers WHERE peer_id = $1`, peerID).
-		Scan(&k.PeerID, &k.NetworkUID, &k.FirstEnrolledAt)
+		SELECT peer_id, network_uid, display_name, first_enrolled_at FROM teleporter_known_peers WHERE peer_id = $1`, peerID).
+		Scan(&k.PeerID, &k.NetworkUID, &k.DisplayName, &k.FirstEnrolledAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return KnownPeer{}, ErrNotFound
 	}
@@ -1068,6 +1105,26 @@ func (p *Postgres) GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, 
 		return KnownPeer{}, err
 	}
 	return k, nil
+}
+
+func (p *Postgres) SetGatewayDisplayName(ctx context.Context, networkUID uint64, peerID, name string) error {
+	res, err := p.db.ExecContext(ctx, `
+		UPDATE teleporter_known_peers SET display_name = $3
+		WHERE network_uid = $2 AND peer_id = $1`, peerID, networkUID, name)
+	if err != nil {
+		if constraintName(err) == "teleporter_known_peers_display_name_unique" {
+			return ErrNameConflict
+		}
+		return fmt.Errorf("set gateway display name: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func (p *Postgres) DeleteKnownPeer(ctx context.Context, peerID string) error {
@@ -1087,7 +1144,7 @@ func (p *Postgres) DeleteKnownPeer(ctx context.Context, peerID string) error {
 
 func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT peer_id, network_uid, first_enrolled_at FROM teleporter_known_peers ORDER BY peer_id`)
+		SELECT peer_id, network_uid, display_name, first_enrolled_at FROM teleporter_known_peers ORDER BY peer_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -1096,7 +1153,7 @@ func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 	var out []KnownPeer
 	for rows.Next() {
 		var k KnownPeer
-		if err := rows.Scan(&k.PeerID, &k.NetworkUID, &k.FirstEnrolledAt); err != nil {
+		if err := rows.Scan(&k.PeerID, &k.NetworkUID, &k.DisplayName, &k.FirstEnrolledAt); err != nil {
 			return nil, err
 		}
 		out = append(out, k)
@@ -1724,4 +1781,13 @@ func scanAuditRows(rows *sql.Rows) ([]AuditEvent, error) {
 		out = append(out, ev)
 	}
 	return out, rows.Err()
+}
+
+// constraintName returns the PostgreSQL unique-constraint name for 23505.
+func constraintName(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+		return pgErr.ConstraintName
+	}
+	return ""
 }

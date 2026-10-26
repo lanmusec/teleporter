@@ -22,6 +22,7 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
   const [health, setHealth] = useState<Healthz | null>(null)
   const [healthLoading, setHealthLoading] = useState(false)
   const [plaintext, setPlaintext] = useState<string | null>(null)
+  const [displayName, setDisplayName] = useState('')
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const openRef = useRef(open)
@@ -34,12 +35,14 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
     if (!open) {
       // 明文只保留在组件 state；关闭即清除，不写入浏览器存储或 URL。
       setPlaintext(null)
+      setDisplayName('')
       setHealth(null)
       setErr('')
       setBusy(false)
       return
     }
     setPlaintext(null)
+    setDisplayName('')
     setHealth(null)
     setErr('')
     setHealthLoading(true)
@@ -87,7 +90,10 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
     try {
       const res = await api<CreateResp>(
         `/v1/networks/${enc(network)}/gateway-invites`,
-        { method: 'POST', body: '{}' },
+        {
+          method: 'POST',
+          body: JSON.stringify({ display_name: displayName.trim() }),
+        },
       )
       if (!openRef.current) return
       setPlaintext(res.plaintext)
@@ -123,6 +129,23 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
       closable={!busy}
       maskClosable={false}
     >
+      {!plaintext && (
+        <div style={{ marginBottom: 16 }}>
+          <div className="kicker" style={{ marginBottom: 4 }}>
+            {t('addGateway.nameLabel')}
+          </div>
+          <Input
+            value={displayName}
+            onChange={(e) => setDisplayName(e.target.value)}
+            maxLength={64}
+            placeholder={t('addGateway.namePlaceholder')}
+            disabled={busy}
+          />
+          <div className="kicker" style={{ marginTop: 4 }}>
+            {t('addGateway.nameHint')}
+          </div>
+        </div>
+      )}
       {plaintext ? (
         <>
           <Alert

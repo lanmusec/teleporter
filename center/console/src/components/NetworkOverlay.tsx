@@ -108,6 +108,20 @@ export default function NetworkOverlayView({ network }: Props) {
                   ),
               },
               {
+                title: t('networkDetail.overlay.name'),
+                key: 'name',
+                width: 170,
+                render: (_, row) => {
+                  if (row.gateway.display_name) return <span>{row.gateway.display_name}</span>
+                  // 未命名时用「区域 · 短 PeerID」作为可读回退。
+                  const peer = shortId(row.gateway.peer_id, 12)
+                  const region = row.gateway.region?.trim()
+                  return (
+                    <span className="kicker mono">{region ? `${region} · ${peer}` : peer}</span>
+                  )
+                },
+              },
+              {
                 title: t('networkDetail.overlay.gatewayPeer'),
                 key: 'gateway',
                 width: 210,

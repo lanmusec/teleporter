@@ -187,6 +187,21 @@ func TestResolveEnrollmentRaceMapsToTokenInvalid(t *testing.T) {
 	}
 }
 
+func TestResolveEnrollmentNameConflictMapsToTokenInvalid(t *testing.T) {
+	base := store.NewMem()
+	s := &Server{
+		store: &raceEnrollmentStore{Store: base, redeemErr: store.ErrNameConflict},
+		log:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	}
+	_, resp := s.resolveEnrollment(context.Background(), peer.ID("peer-name"), "tp-enr-name")
+	if enrollmentErrorCode(resp) != "token_invalid" {
+		t.Fatalf("name conflict response = %v, want token_invalid", resp)
+	}
+	if msg := resp.GetError().GetMessage(); !strings.Contains(msg, "rename the invite") {
+		t.Fatalf("name conflict message = %q", msg)
+	}
+}
+
 func TestResolveEnrollmentInternalError(t *testing.T) {
 	base := store.NewMem()
 	s := &Server{

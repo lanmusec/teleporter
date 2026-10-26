@@ -79,10 +79,11 @@ type NetworkView struct {
 }
 
 type RouteView struct {
-	VirtualPrefix string   `json:"virtual_prefix"`
-	NetworkUID    uint64   `json:"network_uid"`
-	GatewayPeer   string   `json:"gateway_peer,omitempty"`
-	RelayAddrs    []string `json:"relay_addrs,omitempty"`
+	VirtualPrefix      string   `json:"virtual_prefix"`
+	NetworkUID         uint64   `json:"network_uid"`
+	GatewayPeer        string   `json:"gateway_peer,omitempty"`
+	GatewayDisplayName string   `json:"gateway_display_name,omitempty"`
+	RelayAddrs         []string `json:"relay_addrs,omitempty"`
 }
 
 // AccessGrantView is an administrator-named accessible resource visible to this device.
@@ -105,6 +106,7 @@ type AccessGrantView struct {
 
 type GatewayView struct {
 	PeerID      string   `json:"peer_id"`
+	DisplayName string   `json:"display_name,omitempty"`
 	NetworkUID  uint64   `json:"network_uid"`
 	Region      string   `json:"region,omitempty"`
 	Addrs       []string `json:"addrs,omitempty"`
@@ -125,10 +127,13 @@ type Status struct {
 	Gateways            []GatewayView     `json:"gateways,omitempty"`
 	PolicyRevision      uint64            `json:"policy_revision,omitempty"`
 	ActiveRelay         string            `json:"active_relay,omitempty"`
-	CaptureState        string            `json:"capture_state,omitempty"`
-	LastError           string            `json:"last_error,omitempty"`
-	TrafficUp           uint64            `json:"traffic_up"`
-	TrafficDown         uint64            `json:"traffic_down"`
+	ActiveRelayName     string            `json:"active_relay_name,omitempty"`
+	// RelayNames maps a full relay multiaddr to its center-managed display name.
+	RelayNames   map[string]string `json:"relay_names,omitempty"`
+	CaptureState string            `json:"capture_state,omitempty"`
+	LastError    string            `json:"last_error,omitempty"`
+	TrafficUp    uint64            `json:"traffic_up"`
+	TrafficDown  uint64            `json:"traffic_down"`
 	// Access-grant route counts describe the effective access mode: real /32
 	// routes installed by the helper, access grants reached through a virtual
 	// address, helper fallbacks and unavailable access grants. Conflicts counts
@@ -163,31 +168,33 @@ type Engine struct {
 	log      *slog.Logger
 	settings Settings
 
-	mu             sync.Mutex
-	emitMu         sync.RWMutex
-	state          string
-	lastErr        string
-	priv           crypto.PrivKey
-	cred           *proto.DeviceCredential
-	centerPub      crypto.PubKey
-	center         *center.Client
-	overlay        *overlayclient.Client
-	tr             *transport.Client
-	gater          *p2p.RelayOnlyGater
-	centerAddr     string
-	nets           []*proto.NetworkInfo
-	vip            netip.Addr
-	routes         []RouteView
-	accessGrants   []AccessGrantView
-	gateways       []GatewayView
-	revision       uint64
-	activeRelay    string
-	captureState   string
-	session        *session
-	cancel         context.CancelFunc
-	done           chan struct{}
-	emit           func(event string, data any)
-	policyRevision uint64
+	mu              sync.Mutex
+	emitMu          sync.RWMutex
+	state           string
+	lastErr         string
+	priv            crypto.PrivKey
+	cred            *proto.DeviceCredential
+	centerPub       crypto.PubKey
+	center          *center.Client
+	overlay         *overlayclient.Client
+	tr              *transport.Client
+	gater           *p2p.RelayOnlyGater
+	centerAddr      string
+	nets            []*proto.NetworkInfo
+	vip             netip.Addr
+	routes          []RouteView
+	accessGrants    []AccessGrantView
+	gateways        []GatewayView
+	revision        uint64
+	activeRelay     string
+	activeRelayName string
+	relayNames      map[string]string
+	captureState    string
+	session         *session
+	cancel          context.CancelFunc
+	done            chan struct{}
+	emit            func(event string, data any)
+	policyRevision  uint64
 
 	trafficUp   atomic.Uint64
 	trafficDown atomic.Uint64
@@ -266,18 +273,20 @@ func (e *Engine) Status() Status {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	st := Status{
-		State:          e.state,
-		VirtualIP:      e.vip.String(),
-		PolicyRevision: e.revision,
-		ActiveRelay:    e.activeRelay,
-		CaptureState:   e.captureState,
-		LastError:      e.lastErr,
-		TrafficUp:      e.trafficUp.Load(),
-		TrafficDown:    e.trafficDown.Load(),
-		Networks:       append([]NetworkView(nil), networkViews(e.nets)...),
-		Routes:         append([]RouteView(nil), e.routes...),
-		AccessGrants:   append([]AccessGrantView(nil), e.accessGrants...),
-		Gateways:       append([]GatewayView(nil), e.gateways...),
+		State:           e.state,
+		VirtualIP:       e.vip.String(),
+		PolicyRevision:  e.revision,
+		ActiveRelay:     e.activeRelay,
+		ActiveRelayName: e.activeRelayName,
+		RelayNames:      cloneStrings(e.relayNames),
+		CaptureState:    e.captureState,
+		LastError:       e.lastErr,
+		TrafficUp:       e.trafficUp.Load(),
+		TrafficDown:     e.trafficDown.Load(),
+		Networks:        append([]NetworkView(nil), networkViews(e.nets)...),
+		Routes:          append([]RouteView(nil), e.routes...),
+		AccessGrants:    append([]AccessGrantView(nil), e.accessGrants...),
+		Gateways:        append([]GatewayView(nil), e.gateways...),
 	}
 	if e.vip == (netip.Addr{}) {
 		st.VirtualIP = ""
@@ -295,6 +304,17 @@ func (e *Engine) Status() Status {
 	st.AccessGrantRoutesReal, st.AccessGrantRoutesVirtual, st.AccessGrantRouteFallbacks,
 		st.AccessGrantRouteFailures, st.AccessGrantConflicts = accessGrantRouteCounts(e.accessGrants)
 	return st
+}
+
+func cloneStrings(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 func networkViews(nets []*proto.NetworkInfo) []NetworkView {
@@ -530,6 +550,8 @@ func (e *Engine) teardown(keepIdentity bool, finalState string) {
 	e.routes, e.accessGrants, e.gateways = nil, nil, nil
 	e.revision, e.policyRevision = 0, 0
 	e.activeRelay = ""
+	e.activeRelayName = ""
+	e.relayNames = nil
 	e.captureState = "disabled"
 	e.state = finalState
 	e.lastErr = ""

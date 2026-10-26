@@ -52,6 +52,12 @@ func TestServerOverlayStream(t *testing.T) {
 		AuthenticateGateway: func(_ context.Context, _ peer.ID, _ *protocol.OverlayGatewayRegisterRequest) error {
 			return nil
 		},
+		ClientNames: func(_ context.Context) (ClientDisplayNames, error) {
+			return ClientDisplayNames{
+				Gateways: map[string]string{clientNode.Host.ID().String(): "Edge Gateway"},
+				Relays:   []DisplayName{{PeerID: serverNode.Host.ID().String(), Name: "Edge Relay"}},
+			}, nil
+		},
 		GatewaySeen: func(_ context.Context, peerID peer.ID) error {
 			if peerID != clientNode.Host.ID() {
 				t.Errorf("GatewaySeen peer = %s, want %s", peerID, clientNode.Host.ID())
@@ -140,6 +146,14 @@ func TestServerOverlayStream(t *testing.T) {
 	}
 	if string(joined.Gateways[0].PeerId) != string([]byte(clientNode.Host.ID())) {
 		t.Fatal("join gateway peer does not match registration")
+	}
+	if joined.Gateways[0].GetDisplayName() != "Edge Gateway" ||
+		joined.Routes[0].GetCandidates()[0].GetDisplayName() != "Edge Gateway" {
+		t.Fatalf("join gateway display name missing: %+v", joined)
+	}
+	if len(joined.Relays) != 1 || peer.ID(joined.Relays[0].GetPeerId()).String() != serverNode.Host.ID().String() ||
+		joined.Relays[0].GetDisplayName() != "Edge Relay" {
+		t.Fatalf("join relay display names = %+v", joined.Relays)
 	}
 
 	syncResp := call(&protocol.OverlayRequest{Kind: &protocol.OverlayRequest_Sync{

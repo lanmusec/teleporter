@@ -205,6 +205,11 @@ const en = {
   networkDetail: {
     breadcrumb: 'Networks',
     owner: 'Owner {{owner}}',
+    rename: 'Rename',
+    renameTitle: 'Rename gateway {{peer}}',
+    renameHint: 'The name is display-only; leave it empty to clear.',
+    renamePlaceholder: 'e.g. Shanghai office',
+    renameSaved: 'Gateway name saved',
     readOnly: 'Read-only',
     tabs: {
       nodes: 'Gateways',
@@ -219,6 +224,7 @@ const en = {
       add: 'Add gateway',
       empty:
         'No gateways registered in this network yet (a gateway appears after it enrolls with an invitation)',
+      name: 'Name',
       peerId: 'Gateway PeerID',
       addrs: 'Listen addresses',
       relay: 'Relay',
@@ -238,6 +244,7 @@ const en = {
       gatewayHint:
         'Each site registers its real prefixes; non-conflicting real prefixes route between sites, while conflicting prefixes use virtual prefixes for site-to-site virtual access.',
       gatewayEmpty: 'No gateway sites yet.',
+      name: 'Name',
       gatewayPeer: 'Gateway PeerID',
       realPrefix: 'Real prefix',
       virtualPrefix: 'Virtual prefix',
@@ -261,6 +268,7 @@ const en = {
     pending: {
       hint: 'Enrolled but unregistered nodes: the gateway is offline or has not started; entries appear here after the lease expires.',
       empty: 'No pending nodes',
+      name: 'Name',
       peerId: 'PeerID',
       firstEnrolled: 'First enrolled',
       revokeConfirm: 'Revoke {{peer}}? Re-enrollment requires a new invitation.',
@@ -268,6 +276,7 @@ const en = {
     invites: {
       title: 'Pending gateway invitations',
       hint: 'Each invitation is valid for 30 minutes and can enroll exactly one gateway.',
+      name: 'Name',
       id: 'Invitation ID',
       creator: 'Created by',
       createdAt: 'Created at',
@@ -339,6 +348,9 @@ const en = {
     titleCreated: 'Gateway invitation created',
     intro:
       'Generate a single-use invitation scoped to this network. The plaintext is shown only once.',
+    nameLabel: 'Gateway name (optional)',
+    nameHint: 'Shown in the gateway list; if empty, the gateway is shown by PeerID after enrollment.',
+    namePlaceholder: 'e.g. Shanghai office',
     networkLabel: 'Network',
     generate: 'Generate invitation',
     okSaved: 'I saved it',
@@ -391,6 +403,12 @@ const en = {
     cardTitle: 'Relay nodes',
     configButton: 'Relay configuration',
     empty: 'No relays registered',
+    displayName: 'Name',
+    rename: 'Rename',
+    renameTitle: 'Rename relay {{peer}}',
+    nameHint: 'Names are globally unique and display-only; leave empty to clear.',
+    namePlaceholder: 'e.g. Shanghai relay 1',
+    nameSaved: 'Relay name saved',
     region: 'Region',
     addrs: 'Addresses',
     maxReservations: 'Max reservations',

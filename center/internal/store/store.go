@@ -54,11 +54,12 @@ type Node struct {
 	LastSeen   time.Time `json:"last_seen"`
 }
 
-// Relay 是中继节点的登记记录。
+// Relay 是中继节点的登记记录。DisplayName 是中心托管名称；空值表示未命名。
 type Relay struct {
 	PeerID          string    `json:"peer_id"`
 	Addrs           []string  `json:"addrs"`
 	Region          string    `json:"region"`
+	DisplayName     string    `json:"display_name,omitempty"`
 	MaxReservations uint32    `json:"max_reservations"`
 	LastSeen        time.Time `json:"last_seen"`
 }
@@ -66,11 +67,12 @@ type Relay struct {
 // GatewayInvite 是网关首次入网的一次性邀请。明文仅创建时返回一次，服务端
 // 只存 sha256；兑换成功即删除，不保留 used_by/历史。
 type GatewayInvite struct {
-	ID         string
-	NetworkUID uint64
-	CreatedBy  uint64
-	ExpiresAt  time.Time
-	CreatedAt  time.Time
+	ID          string
+	NetworkUID  uint64
+	CreatedBy   uint64
+	DisplayName string
+	ExpiresAt   time.Time
+	CreatedAt   time.Time
 }
 
 // GatewayInviteRedemption 是一次邀请兑换结果。AlreadyEnrolled 表示该 PeerID
@@ -92,6 +94,7 @@ const (
 type KnownPeer struct {
 	PeerID          string    `json:"peer_id"`
 	NetworkUID      uint64    `json:"network_uid"`
+	DisplayName     string    `json:"display_name,omitempty"`
 	FirstEnrolledAt time.Time `json:"first_enrolled_at"`
 }
 
@@ -211,6 +214,9 @@ var (
 // ErrInvalidArgument 表示必填字段缺失或取值非法。
 var ErrInvalidArgument = errors.New("store: invalid argument")
 
+// ErrNameConflict 表示中心托管的可读名称在作用域内已被占用。
+var ErrNameConflict = errors.New("store: display name already in use")
+
 // ErrUserDisabled 表示目标用户已被禁用（如不能成为网络成员）。
 var ErrUserDisabled = errors.New("store: user is disabled")
 
@@ -300,7 +306,11 @@ type Store interface {
 	LoadOverlayState(ctx context.Context) (uint64, []byte, error)
 
 	// PutRelay 写入/替换中继登记（重复登记即续期；中继不参与 revision）。
+	// 已存在的中心托管名称不会被注册上报覆盖。
 	PutRelay(ctx context.Context, r Relay) error
+	// SetRelayDisplayName 设置/清除中继可读名称；全局唯一（忽略大小写）。
+	// 中继不存在 → ErrNotFound；名称冲突 → ErrNameConflict。
+	SetRelayDisplayName(ctx context.Context, peerID, name string) error
 	// ExpireRelays 摘除 LastSeen 早于 before 的中继，返回 PeerID（升序）。
 	ExpireRelays(ctx context.Context, before time.Time) ([]string, error)
 	ListRelays(ctx context.Context) ([]Relay, error)
@@ -327,6 +337,9 @@ type Store interface {
 	// PeerID 已绑定其他网络 → ErrPeerEnrolledElsewhere，不修改原绑定。
 	PutKnownPeer(ctx context.Context, k KnownPeer) error
 	GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error)
+	// SetGatewayDisplayName 设置/清除网关可读名称；同一网络内唯一（忽略大小写）。
+	// 网关不存在 → ErrNotFound；名称冲突 → ErrNameConflict。
+	SetGatewayDisplayName(ctx context.Context, networkUID uint64, peerID, name string) error
 	// DeleteKnownPeer 吊销绑定（再入网须新邀请）；不存在 → ErrNotFound。
 	DeleteKnownPeer(ctx context.Context, peerID string) error
 	ListKnownPeers(ctx context.Context) ([]KnownPeer, error)

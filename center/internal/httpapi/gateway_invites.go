@@ -1,14 +1,11 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -20,7 +17,6 @@ import (
 const (
 	maxGatewayInviteCreatesPerMinute = 10
 	gatewayInviteRateWindow          = time.Minute
-	maxGatewayInviteCreateBody       = 1024
 	gatewayInviteIDAttempts          = 3
 )
 
@@ -59,6 +55,7 @@ func (l *gatewayInviteRateLimiter) allow(userID uint64, now time.Time) bool {
 type gatewayInviteView struct {
 	ID                string    `json:"id"`
 	Network           string    `json:"network"`
+	DisplayName       string    `json:"display_name,omitempty"`
 	CreatedBy         uint64    `json:"created_by,omitempty"`
 	CreatedByUsername string    `json:"created_by_username,omitempty"`
 	ExpiresAt         time.Time `json:"expires_at"`
@@ -98,8 +95,9 @@ func registerGatewayInviteRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
 			return
 		}
-		if err := decodeEmptyJSONObject(w, r); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		displayName, err := decodeDisplayNameBody(w, r)
+		if err != nil {
+			writeDisplayNameDecodeError(w, err)
 			return
 		}
 
@@ -116,11 +114,12 @@ func registerGatewayInviteRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 			}
 			now := time.Now().UTC()
 			inv := store.GatewayInvite{
-				ID:         id,
-				NetworkUID: net.UID,
-				CreatedBy:  si.User.ID,
-				ExpiresAt:  now.Add(store.GatewayInviteTTL),
-				CreatedAt:  now,
+				ID:          id,
+				NetworkUID:  net.UID,
+				CreatedBy:   si.User.ID,
+				DisplayName: displayName,
+				ExpiresAt:   now.Add(store.GatewayInviteTTL),
+				CreatedAt:   now,
 			}
 			sum := sha256.Sum256([]byte(plaintext))
 			err = a.store.CreateGatewayInvite(r.Context(), inv, sum[:])
@@ -129,6 +128,12 @@ func registerGatewayInviteRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 				continue
 			case errors.Is(err, store.ErrGatewayInviteLimit):
 				writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "invite_limit"})
+				return
+			case errors.Is(err, store.ErrNameConflict):
+				writeJSON(w, http.StatusConflict, map[string]string{
+					"error":   "display_name_conflict",
+					"message": "display_name is already used in this network",
+				})
 				return
 			case errors.Is(err, store.ErrNotFound):
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
@@ -144,10 +149,11 @@ func registerGatewayInviteRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 				return
 			}
 			a.audit(r, "gateway_invite.create", "gateway_invite:"+inv.ID, map[string]any{
-				"network":     net.ID,
-				"network_uid": net.UID,
-				"expires_at":  inv.ExpiresAt,
-				"created_by":  inv.CreatedBy,
+				"network":      net.ID,
+				"network_uid":  net.UID,
+				"display_name": inv.DisplayName,
+				"expires_at":   inv.ExpiresAt,
+				"created_by":   inv.CreatedBy,
 			})
 			log.Info("gateway invite created",
 				"user", si.User.Username,
@@ -184,32 +190,6 @@ func registerGatewayInviteRoutes(mux *http.ServeMux, a *authState, log *slog.Log
 	})
 }
 
-// decodeEmptyJSONObject 只接受空体或空 JSON 对象，拒绝旧版的 ttl_sec/uses/
-// network 等字段，避免把旧调用静默解释为一次性邀请。
-func decodeEmptyJSONObject(w http.ResponseWriter, r *http.Request) error {
-	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayInviteCreateBody))
-	if err != nil {
-		return err
-	}
-	data = bytes.TrimSpace(data)
-	if len(data) == 0 {
-		return nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(data))
-	var req map[string]json.RawMessage
-	if err := dec.Decode(&req); err != nil {
-		return err
-	}
-	if req == nil || len(req) != 0 {
-		return errors.New("body must be an empty JSON object")
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errors.New("trailing JSON data")
-	}
-	return nil
-}
-
 func (a *authState) gatewayInviteView(ctx context.Context, net store.Network, inv store.GatewayInvite) (gatewayInviteView, error) {
 	views, err := a.gatewayInviteViews(ctx, net, []store.GatewayInvite{inv})
 	if err != nil {
@@ -244,6 +224,7 @@ func (a *authState) gatewayInviteViews(ctx context.Context, net store.Network, i
 		views = append(views, gatewayInviteView{
 			ID:                inv.ID,
 			Network:           net.ID,
+			DisplayName:       inv.DisplayName,
 			CreatedBy:         inv.CreatedBy,
 			CreatedByUsername: names[inv.CreatedBy],
 			ExpiresAt:         inv.ExpiresAt,

@@ -76,9 +76,10 @@ function NetworkCard({
                 </div>
               </div>
               <div className="gateway-row__egress">
-                <Tag className="mono">
+                <Tag className={route.gateway_display_name ? undefined : 'mono'}>
                   {t('networks.gateway')}{' '}
-                  {route.gateway_peer ? shortID(route.gateway_peer, 14) : t('common.none')}
+                  {route.gateway_display_name ||
+                    (route.gateway_peer ? shortID(route.gateway_peer, 14) : t('common.none'))}
                 </Tag>
               </div>
             </div>
@@ -87,7 +88,7 @@ function NetworkCard({
       )}
       {gateways.length > 0 && (
         <div className="kicker">
-          {gateways.map((g) => shortID(g.peer_id, 14)).join(' · ')}
+          {gateways.map((g) => g.display_name || shortID(g.peer_id, 14)).join(' · ')}
         </div>
       )}
     </section>

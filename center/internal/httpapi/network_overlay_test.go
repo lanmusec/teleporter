@@ -14,6 +14,15 @@ func TestNetworkOverlayShowsGatewayMappingsAndClientVIPs(t *testing.T) {
 	if !ok {
 		t.Fatal("fixture has no client binding")
 	}
+	if err := f.env.st.PutKnownPeer(context.Background(), store.KnownPeer{
+		PeerID: f.gatewayPeer.String(), NetworkUID: f.network.UID,
+	}); err != nil {
+		t.Fatalf("PutKnownPeer(gateway): %v", err)
+	}
+	if err := f.env.st.SetGatewayDisplayName(
+		context.Background(), f.network.UID, f.gatewayPeer.String(), "Member Gateway"); err != nil {
+		t.Fatalf("SetGatewayDisplayName: %v", err)
+	}
 
 	code, body := doJSON(t, f.admin, http.MethodGet,
 		f.server+"/v1/networks/member-net/overlay", "")
@@ -35,7 +44,7 @@ func TestNetworkOverlayShowsGatewayMappingsAndClientVIPs(t *testing.T) {
 		t.Fatalf("gateways = %#v", body["gateways"])
 	}
 	gw, ok := gateways[0].(map[string]any)
-	if !ok || gw["peer_id"] != f.gatewayPeer.String() {
+	if !ok || gw["peer_id"] != f.gatewayPeer.String() || gw["display_name"] != "Member Gateway" {
 		t.Fatalf("gateway = %#v", gateways[0])
 	}
 	mappings, ok := gw["mappings"].([]any)
