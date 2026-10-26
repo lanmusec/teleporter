@@ -213,7 +213,7 @@ const en = {
     readOnly: 'Read-only',
     tabs: {
       nodes: 'Gateways',
-      overlay: 'Virtual addresses',
+      overlay: 'Address mappings',
       accessGrants: 'Access grants',
       pending: 'Pending',
       members: 'Members',
@@ -240,7 +240,13 @@ const en = {
       networkUid: 'Network UID',
       revision: 'Overlay revision',
       onlineClients: 'Online clients',
-      gatewayMappings: 'Gateway sites',
+      gatewayMappings: 'Site address mappings',
+      site: 'Site',
+      mappings: 'Address mappings',
+      details: 'Details',
+      siteDetails: 'Site details',
+      forwardMode: 'Forward mode',
+      conflictGroup: 'Conflict group',
       gatewayHint:
         'Each site registers its real prefixes; non-conflicting real prefixes route between sites, while conflicting prefixes use virtual prefixes for site-to-site virtual access.',
       gatewayEmpty: 'No gateway sites yet.',
