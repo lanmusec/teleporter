@@ -1,0 +1,65 @@
+INFO: production listener baseline: 0 socket(s)
+== preflight complete; workdir /tmp/tp-same-address-e2e.Ibt4mH ==
+== creating isolated bridge and same-address namespaces ==
+PASS: two LAN namespaces share 192.168.121.0/24 and target 192.168.121.2
+PASS: LAN1 target server bound 192.168.121.2 (tcp/8080,tcp/22,udp/9090)
+PASS: LAN2 target server bound 192.168.121.2 (tcp/8080,tcp/22,udp/9090)
+== starting in-memory tcenter ==
+curl: (7) Failed to connect to 127.0.0.1 port 47202 after 1 ms: Couldn't connect to server
+PASS: tcenter ready peer=12D3KooW9zVnBgTDneWnG4aeK17fwuUe8SuQHSFXHaZhYFDhHvxL
+PASS: network ready; gateway invites are created per gateway (admin_user_id=1)
+== starting trelay ==
+PASS: trelay ready peer=12D3KooWCSvLbZzs3XidN18LAdL14BdfUpsXgZEXsJtt5D43PYFC
+PASS: gateway1 one-time invite created id=27bd3940d70faadd
+PASS: gateway1 ready region=site1 peer=12D3KooWGVD5MNSD4KTVaWkN7rTbXPkdH28G34JM5MGJAYyQ2W3p
+PASS: gateway2 one-time invite created id=15bcb9dbaacca6be
+PASS: gateway2 ready region=site2 peer=12D3KooWHAFzYCfU3bZFQ4B28XQRN3sQLg5jbNykynNR4LP8sTjE
+center overlay ok: 2 sites on the same real prefix with distinct virtual prefixes ['10.241.0.0/24', '10.241.1.0/24']
+PASS: center overlay: two sites share the real prefix with distinct virtual prefixes
+== creating two targets with the same real /32 but different owners ==
+center targets ok: 2 conflicting targets, both recommended virtual
+  site1-same-address: real=192.168.121.2/32 virtual=10.241.0.2/32 group=same-address:192.168.121.2/32 site=site1
+  site2-same-address: real=192.168.121.2/32 virtual=10.241.1.2/32 group=same-address:192.168.121.2/32 site=site2
+PASS: gateway 1 datapath has 1 real target
+PASS: gateway 2 datapath has 1 real target
+PASS: net-helper ready in client netns
+== starting tporter engine with net-helper capture ==
+PASS: client ready
+client targets ok: both conflicting targets use distinct virtual addresses
+  gw=12D3KooWGVD5MNSD4KTVaWkN7rTbXPkdH28G34JM5MGJAYyQ2W3p real=192.168.121.2 virtual=10.241.0.2 mode=virtual state=active
+  gw=12D3KooWHAFzYCfU3bZFQ4B28XQRN3sQLg5jbNykynNR4LP8sTjE real=192.168.121.2 virtual=10.241.1.2 mode=virtual state=active
+== checking client routes, no real /32 install and DNS stability ==
+PASS: client routes: 2 virtual prefixes, no real /32 or /24 route, no default route
+PASS: DNS unchanged: resolver files byte-identical and no overlay nameserver/search entry
+== checking gateway nft tables for the conflicting target ==
+PASS: gateway1 nft DNAT/ACL and local-real routing verified
+PASS: gateway2 nft DNAT/ACL and local-real routing verified
+== testing ICMP/TCP/UDP to both virtual addresses and gateway ACL default deny ==
+PASS: client ICMP virtual site1 10.241.0.2
+PASS: client TCP virtual site1 10.241.0.2:8080
+tcp-ok src=10.240.0.1 dst=10.241.0.2:8080 bytes=65536
+PASS: client UDP virtual site1 10.241.0.2:9090
+udp-ok src=10.240.0.1 dst=10.241.0.2:9090 bytes=512
+/tmp/tp-same-address-e2e.Ibt4mH/lan1-peer.log: tcp 192.168.121.1->192.168.121.2:8080 count=1
+/tmp/tp-same-address-e2e.Ibt4mH/lan1-peer.log: udp 192.168.121.1->192.168.121.2:9090 count=1
+PASS: client TCP deny virtual site1 10.241.0.2:22
+denied-by-gateway TimeoutError
+PASS: gateway1 default-deny dropped TCP/22 (acl-default 0 -> 3)
+PASS: site1 target saw no TCP/22 from the client
+PASS: client ICMP virtual site2 10.241.1.2
+PASS: client TCP virtual site2 10.241.1.2:8080
+tcp-ok src=10.240.0.1 dst=10.241.1.2:8080 bytes=65536
+PASS: client UDP virtual site2 10.241.1.2:9090
+udp-ok src=10.240.0.1 dst=10.241.1.2:9090 bytes=512
+/tmp/tp-same-address-e2e.Ibt4mH/lan2-peer.log: tcp 192.168.121.3->192.168.121.2:8080 count=1
+/tmp/tp-same-address-e2e.Ibt4mH/lan2-peer.log: udp 192.168.121.3->192.168.121.2:9090 count=1
+PASS: client TCP deny virtual site2 10.241.1.2:22
+denied-by-gateway TimeoutError
+PASS: gateway2 default-deny dropped TCP/22 (acl-default 0 -> 2)
+PASS: site2 target saw no TCP/22 from the client
+PASS: both same-address targets are reachable only through their distinct virtual addresses
+== verifying host isolation and cleanup ==
+INFO: no production listeners matched the expected 4001/4002/80/443/9101 snapshot
+PASS: host resolver files unchanged; isolated bridge/netns/links/ports removed
+== B-2 same-address conflict E2E complete ==
+SAME_ADDRESS_E2E_OK

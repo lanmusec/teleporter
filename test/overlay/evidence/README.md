@@ -2,11 +2,13 @@
 
 Hosts: Phase B/C logs were collected on the online-center host (CentOS Stream 9,
 Linux `5.14.0-742.el9.x86_64`, nftables `1.0.9`, iproute2 `6.2.0`). Phase D0,
-Phase E, and all release-gate rerun logs were collected on a disposable
+Phase E, and the earlier release-gate rerun logs were collected on a disposable
 Multipass Ubuntu 24.04 aarch64 VM (Linux `6.8.0-147-generic`, nftables `1.0.9`,
-iproute2 `6.1.0`, Python `3.12.3`, host `ip_forward=0`). All evidence logs were
-scanned for credential values before being stored; no DSN, password, token
-value, or key is present.
+iproute2 `6.1.0`, Python `3.12.3`, host `ip_forward=0`). The CentOS
+target-kernel reruns (`5.14.0-754.el9.aarch64`), deployment smoke, relay
+capacity, and uninstall sandbox runs are recorded in their own sections below.
+All evidence logs were scanned for credential values before being stored; no
+DSN, password, token value, or key is present.
 
 ## 2026-10-26 — Phase B/C initial run
 
@@ -109,9 +111,11 @@ value, or key is present.
   a documented unsupported boundary; the DF/PMTUD path (including translated
   ICMP frag-needed) is verified. This spike does not change the product framing.
 - Target-kernel scope: the production target is known to be CentOS Stream 9,
-  Linux `5.14.0-742.el9.x86_64`, nftables `1.0.9`, but this run was on the
-  disposable 6.8 VM. Formal target-host acceptance remains pending a separate
-  authorization; the D0 backend decision and implementation gate are satisfied.
+  Linux `5.14.0-742.el9.x86_64`, nftables `1.0.9`. This D0 run was on the
+  disposable 6.8 VM; the x86_64 742 host was used for the Phase B/C E2E above
+  but was not available for this prefix-NAT spike. A later 5.14.0-754 aarch64
+  run below closes the 5.14 kernel-family gap; the D0/prefix-NAT rerun on the
+  exact x86_64 production host remains pending.
 
 ## 2026-10-26 — Phase D conflict-site LAN-to-LAN virtual interop (E2E-D)
 
@@ -148,9 +152,10 @@ value, or key is present.
   as `inbound_unknown_site`, then the dialer retried successfully. The run
   asserted that both known-site inbound streams were accepted on every gateway
   and that the unknown-site rejection counters did not grow after convergence.
-- Not covered: real deployment, CentOS Stream 9 / Linux 5.14 target-host
-  acceptance, Postgres-backed tcenter restart for this specific scenario, relay
-  capacity/throughput, and legacy helper/gateway/client compatibility.
+- Not covered by this Ubuntu run: real deployment, the CentOS Stream 9 / Linux
+  5.14 target kernel (covered by the later CentOS run below), Postgres-backed
+  tcenter restart for this specific scenario, relay capacity/throughput, and
+  legacy helper/gateway/client compatibility.
 
 ## 2026-10-26 — Phase E failure/fail-closed continuation
 
@@ -230,6 +235,186 @@ value, or key is present.
   listener check reported "no production listeners matched" as expected.
 - Not covered: relay capacity, real deployment, and CentOS Stream 9 /
   Linux 5.14 target-host acceptance.
+
+## 2026-10-26 — CentOS Stream 9 / Linux 5.14 target-kernel acceptance
+
+Environment: disposable QEMU CentOS Stream 9 aarch64 VM (4 vCPU, 4 GiB),
+kernel `5.14.0-754.el9.aarch64`, nftables `1.0.9`, iproute2 `6.17.0`,
+Python `3.9.25`, SELinux enforcing, host `ip_forward=0`. The VM used an
+isolated user-mode network and unique ports; no production center, gateway,
+relay, DB, DNS, or firewall was contacted or changed. Kernel `5.14.0-754` is
+a later build of the same CentOS Stream 9 5.14 stream as the production
+`5.14.0-742`; the x86_64 production host was used for Phase B/C above but was
+not available for this D0/prefix-NAT and virtual-site rerun.
+
+- D0 prefix-NAT spike: [log](phase-d-nat-spike-centos9-5.14-2026-10-26.log),
+  SHA-256 `f438960a571145a69ce464eb45ab5585c3ac2dbc22b6dc44f1200a84b067bcea`;
+  `PHASE_D_NAT_SPIKE_OK`, 29 PASS, 0 FAIL. TCP/UDP/ICMP, checksums, conntrack,
+  host-bit offsets, 16 concurrent streams, 2 MiB TCP, near-MTU DF, fragment
+  characterization, and translated ICMP errors all passed. Kernel nft prefix
+  NAT remains the selected backend on the target kernel.
+- Multi-site E2E: [log](multi-site-e2e-centos9-5.14-2026-10-26.log),
+  SHA-256 `00b8db3c5d93419c1f3a39de887bbc5f139af859f30a37ec63baf0355585de43`;
+  `MULTI_SITE_E2E_OK`, 123 PASS, 0 FAIL, in-memory center. Relay baseline
+  LAN1→LAN2 2 MiB TCP 117 ms (~143.40 Mbit/s), ICMP average RTT 1.061 ms.
+- Postgres-backed E2E: [log](multi-site-e2e-centos9-5.14-postgres-2026-10-26.log),
+  SHA-256 `cc5719e19ab0b946ba4818e9b57ecc9d31a99beb487240cb5ede9d73f13a5076`;
+  `MULTI_SITE_E2E_OK`, 139 PASS, 0 FAIL. Postgres 13.23 with an isolated
+  role/database; tcenter restarted with a stable PeerID, restored overlay state,
+  3 gateways / 6 target views, and recovered client and LAN traffic. Test DB and
+  role were dropped after the run.
+- Conflict-site E2E: [log](multi-site-conflict-e2e-centos9-5.14-2026-10-26.log),
+  SHA-256 `957593ba1b5576de2793a1dbff646e974995259b64be7d6afe87ebad6e78dad9`;
+  `MULTI_SITE_CONFLICT_E2E_OK`, 97 PASS, 0 FAIL. Real/virtual/virtual
+  translation, mixed modes, host-bit preservation, 2 MiB TCP, ACL default-deny,
+  security boundaries, and revert-to-real all passed.
+- Conclusion: the Linux 5.14 / nftables 1.0.9 data plane passes the full
+  isolated target-kernel matrix. Formal deployment acceptance on the exact
+  x86_64 production host (kernel `5.14.0-742`) still requires that host; this
+  run does not authorize or perform a production deployment.
+
+## 2026-10-26 — v1/v2 snapshots and old-binary rollback drill
+
+The v1 deployment was produced with the old `a033ebe` binaries and a real
+isolated Postgres DB (state version 1, revision 7, 1 gateway, 2 clients,
+2 targets, no capabilities). The v2 snapshot came from the Postgres Phase E
+E2E (version 2, revision 9, 3 gateways, 1 client, 6 targets).
+
+- Old v1 gateway E2E (netns, HTTPS/DNS targets):
+  [log](old-v1-gateway-e2e-2026-10-26.log), SHA-256
+  `94e858b3c4fbb84e1a5f8758828b1e4522190d87b0baee874ebab42a5db5c44f`;
+  passed client access, target ACL, TCP/UDP/HTTPS, relay failover, and
+  restart/rejoin. The shipped old test expected `"acl_allow":3`; two clients
+  produced `"acl_allow":6`. A temporary VM-only copy changed the assertion to
+  `grep -Eq '"acl_allow":(3|6)'`; the repo test was not modified. This is a
+  test-assertion limitation, not a product failure.
+- Old v1 center on the real v2 database:
+  [log](old-v1-center-v2-db-direct-2026-10-26.log), SHA-256
+  `6af544c31a0381701b50b3f3e0262e0918a00d3bb9db5858f8c4cad4f7886753`;
+  exit 1 with `unsupported version 2`. An isolated v2 snapshot inserted into a
+  v1-created schema produced the same rejection:
+  [log](old-v1-center-v2-snapshot-reject-2026-10-26.log), SHA-256
+  `f4428adeb71bff0239fdeca90e363616b9757f7dad366ffa089f5893b9faa3c0`.
+- Upgrade/rollback drill: [log](v1-to-v2-upgrade-rollback-drill-2026-10-26.log),
+  SHA-256 `0cc82f752c7c6338c30b3c4e0c962f19b0fbe0f29e3126c7c86ae2ce3390bfb8`.
+  The new center restored the real v1 snapshot and immediately wrote version 2
+  (revision 7) while preserving 1 gateway, 2 clients, and targets `e2e-dns` /
+  `e2e-target`. The old binary refused the upgraded DB with
+  `unsupported version 2`. Restoring the pre-upgrade backup let the old v1
+  center start at version 1, revision 7 — the verified rollback path.
+- Pre-upgrade backup and snapshots remained outside the repository; no
+  credential or DSN is present in the logs.
+
+## 2026-10-26 — Relay capacity and desktop uninstall
+
+- Relay capacity: [log](relay-capacity-loopback-2026-10-26.log), SHA-256
+  `9988cb3357a80bceb59aacac0408a106231906c3dc3dd146ef8de0ddd317a5b4`.
+  Disposable Multipass Ubuntu 24.04 aarch64, loopback libp2p Circuit Relay v2
+  reservations with unlimited circuits. One relay measured 1.15–1.16 Gbit/s
+  for 1, 8, 32, and 64 concurrent streams (16–256 MiB total), with p50 latency
+  40–54 µs and p95 64–215 µs. Two relays: 8×16 MiB at ~1.00 Gbit/s; closing
+  relay 0, relay 1 was ready in 5 ms with a 620 µs probe. Raising the UDP
+  socket buffers from the default to 16 MiB did not materially change loopback
+  throughput. The default-run QUIC warning about receive buffer size is
+  recorded in the log. This is a functional/overhead baseline, not a WAN
+  throughput prediction or a relay deployment capacity guarantee.
+- Desktop uninstall (sandbox): [log](uninstall-sandbox-2026-10-26.log),
+  SHA-256 `841c8d5930c526889b8d623ca2453a1a6c7b2ffaebab77c3cac2259a5eff1323`.
+  The packaged arm64 bundle (`porter/dist/mac-arm64/tporter.app`) was copied
+  into a sandbox; a test-only copy of `porter/uninstall-macos.sh` pointed its
+  user/system/legacy paths, Keychain service, process names, and TMP path at
+  sandbox-only resources. Fake `tpsb-app`/`tpsb-engine`/`tpsb-helper` processes
+  were stopped by the uninstaller; App, user data, tokens, caches, legacy
+  helper files, sandbox TUN runtime directory, and the sandbox Keychain item
+  were removed. Exit 0, no residue, and the live app bundle, live
+  `identity.bin`, live Keychain item, and live PIDs were byte/PID-identical
+  before and after. Destructive uninstall of the user's live binding was not
+  performed because preserving it would require exporting the real
+  `tporter Safe Storage` secret; the user has not specifically authorized that
+  credential export. The sandbox validates the uninstaller’s removal logic and
+  artifact set, but a live uninstall/rebind acceptance remains outstanding.
+
+## 2026-10-26 — Manual deployment packaging smoke (isolated)
+
+Environment: the same disposable CentOS Stream 9 aarch64 VM (Linux
+`5.14.0-754.el9.aarch64`, nftables `1.0.9`, systemd 252, SELinux enforcing).
+The shipped `deploy/gateway/install.sh`, `uninstall.sh`, `tgateway.service`,
+`99-tgateway.conf` and an arm64 `tgateway` binary were installed as a real
+systemd service, against a temporary tcenter/trelay on the VM and an isolated
+LAN netns. No production host or service was contacted.
+
+- Log: [manual-deploy-smoke-centos9-5.14-2026-10-26.log](manual-deploy-smoke-centos9-5.14-2026-10-26.log),
+  SHA-256 `bbbde8e8b660201b23c48578f77bff146b9dd37ab55d8bca54b95d88f720f273`;
+  `DEPLOY_SMOKE_OK`.
+- `install.sh` validated config, created the `teleporter` user, installed the
+  binary/config/unit/sysctl file, enabled and started the service, and observed
+  `tgateway ready`. The service ran as `User=teleporter` with only
+  `CAP_NET_ADMIN` and `ProtectSystem=strict`.
+- readiness/status showed `ready=true`, TUN `tpsmoke0`, mapping
+  `10.241.0.0/24 -> 192.168.131.0/24`, and one relay. The center overlay API
+  showed the same site/mapping with `mode=real`. Config mode was `0640
+  root:teleporter`; state cache was present; TUN, `nft` table `ip tpgw`, and
+  `ip_forward=1` were installed.
+- `uninstall.sh` stopped/disabled the service and removed the binary, unit,
+  TUN, and nft table while preserving config/state; `ip_forward` remained 1 as
+  documented. `uninstall.sh --purge` removed config/state and kept the service
+  user. Cleanup removed the test user, netns/veth, TMP, sysctl file, and reset
+  `ip_forward=0`; no test process or port remained, and no SELinux AVC was
+  recorded.
+- Scope caveat: this is a single-site deployment/packaging smoke. The
+  three-site real/virtual/conflict behavior, target list vs ACL, gateway/relay
+  shutdown residue, and v2 backup/restore are covered by the isolated E2E and
+  Postgres restart runs above, not by three separately installed systemd
+  hosts. A production-style multi-host deployment acceptance remains
+  outstanding.
+
+## 2026-10-26 — Gateway invite enrollment (Scheme A) validation
+
+- Build: working tree `634bfcb` plus the uncommitted invite changes; the
+  binaries report `version=dev`. Local checks used Go `1.26.0` (macOS arm64)
+  and Node `26.7.0`. E2E ran on the disposable Multipass Ubuntu 24.04.5
+  aarch64 VM (Linux `6.8.0-147-generic`, nftables `1.0.9`, PostgreSQL
+  `16.15`). No production center, gateway, relay, DB, DNS, or firewall was
+  contacted.
+- Local gates: `gofmt -l` clean; `go test ./...` passed; the isolated
+  Postgres store/migration tests passed (atomic redemption and single winner,
+  pending-invite cap, migration `0021` Up/Down, `known_peers` retention);
+  console `vitest run` passed 62/62 and `tsc --noEmit && vite build` succeeded.
+- Invite lifecycle (Postgres):
+  [log](gateway-e2e-invite-postgres-2026-10-26.log), SHA-256
+  `f63c0f1fa908e14d61ffd0f29b3e3dfcc7e2eeaf2b4581af8b254b6fa7a10075`;
+  exit 0. A replayed invite was rejected while the enrolled gateway stayed
+  ready; a revoked invite was rejected; a SQL-forced expired invite was
+  rejected as `token_expired` and removed. Final state: pending invites 0,
+  `teleporter_gateway_invites` 0 rows, `teleporter_tokens` absent, one known
+  peer. Client ICMP/UDP/TCP/HTTPS, target ACL/default-deny, restart/rejoin,
+  and target-default routing passed (`gateway_e2e_ok`, two HTTPS targets
+  returned 200).
+- Multi-site, Postgres tcenter restart:
+  [log](multi-site-e2e-invite-postgres-2026-10-26.log), SHA-256
+  `ed6fe925187906f2227d94778a8ef1f97424e849387ee1ca4baed577c1273a96`;
+  `MULTI_SITE_E2E_OK`, exit 0, 142 `PASS`, 0 `FAIL`. Each of the three
+  gateways received its own invite. The Postgres-backed tcenter restarted with
+  a stable PeerID, restored overlay state, and recovered client and LAN
+  traffic.
+- Multi-site, in-memory:
+  [log](multi-site-e2e-invite-2026-10-26.log), SHA-256
+  `2b10111e290ff4399888e299b954f7e900d4dfabd8c08a01bb8594133afb0024`;
+  `MULTI_SITE_E2E_OK`, exit 0, 126 `PASS`, 0 `FAIL`, three per-gateway invites.
+- Same-address conflict:
+  [log](same-address-e2e-invite-2026-10-26.log), SHA-256
+  `2f225fb197a4c9de6c94215e47b3ae5a12ab86f70247fb14f34b1e79f162b995`;
+  `SAME_ADDRESS_E2E_OK`, exit 0, 33 `PASS`, 0 `FAIL`, two per-gateway invites.
+- Conflict-site LAN-to-LAN virtual:
+  [log](multi-site-conflict-e2e-invite-2026-10-26.log), SHA-256
+  `9922897764199341f2e40a818d7468b067e50e175edc7902d94ddc0f28301d3d`;
+  `MULTI_SITE_CONFLICT_E2E_OK`, exit 0, 100 `PASS`, 0 `FAIL`, three
+  per-gateway invites (including site3 joining later).
+- Secret scan: all five logs were checked for `tp-enr-` plaintext, DSNs, and
+  the test center/Postgres passwords; no match is present and only invite
+  IDs are recorded. The logs were copied here before the disposable VM was
+  deleted. Test databases/role were dropped and no commit, push, or deploy
+  was performed.
 
 ## Isolation-policy note
 

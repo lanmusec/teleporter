@@ -237,6 +237,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	// T4-D 审计 outbox 分发器：每 5s 将关键操作串行追链（失败重试/多实例安全）。
 	go runAuditOutboxDispatcher(ctx, st, log)
+	// 网关邀请过期清理：启动即清理一次，之后每 5 分钟一次。
+	go runGatewayInviteCleanup(ctx, st, log)
 
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:   cfg.IdentityKey,
@@ -612,6 +614,34 @@ func overlayAuthError(err error) error {
 // —— 审计 outbox 分发 ——
 
 const auditOutboxInterval = 5 * time.Second
+
+// gatewayInviteCleanupInterval 是网关邀请过期清理周期。启动即清理一次，
+// 失败只记日志，不影响注册、列表或其他维护循环。
+const gatewayInviteCleanupInterval = 5 * time.Minute
+
+func runGatewayInviteCleanup(ctx context.Context, st store.Store, log *slog.Logger) {
+	cleanup := func() {
+		n, err := st.ExpireGatewayInvites(ctx, time.Now())
+		if err != nil {
+			log.Warn("gateway invite cleanup failed", "err", err)
+			return
+		}
+		if n > 0 {
+			log.Info("gateway invites expired", "count", n)
+		}
+	}
+	cleanup()
+	t := time.NewTicker(gatewayInviteCleanupInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			cleanup()
+		}
+	}
+}
 
 // runAuditOutboxDispatcher 每 5s 处理一批 pending outbox；启动即执行一次追赶。
 // 处理为逐行原子事务（链化 + 标记 processed），多实例由 SKIP LOCKED/链头锁

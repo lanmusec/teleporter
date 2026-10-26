@@ -8,7 +8,7 @@ import (
 )
 
 // Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 存在性、
-// 网络全局 slug、last-admin、令牌原子扣减等）；Postgres 通过外键提供的引用
+// 网络全局 slug、last-admin、邀请原子兑换等）；Postgres 通过外键提供的引用
 // 完整性在 Mem 中做显式校验。
 type Mem struct {
 	mu             sync.RWMutex
@@ -24,9 +24,9 @@ type Mem struct {
 	overlayState    []byte
 	overlayRevision uint64
 
-	tokens   map[string]*memToken // id → token
-	tokenIdx map[string]*memToken // string(tokenHash) → token（同一记录指针）
-	known    map[string]KnownPeer
+	invites   map[string]*memGatewayInvite // id → invite
+	inviteIdx map[string]*memGatewayInvite // string(secretHash) → invite（同一记录指针）
+	known     map[string]KnownPeer
 
 	relayConfig *RelayConfig // nil = 无行/系统默认
 
@@ -58,8 +58,8 @@ type memAuditOutbox struct {
 	lastError string
 }
 
-type memToken struct {
-	tok  Token
+type memGatewayInvite struct {
+	inv  GatewayInvite
 	hash string
 }
 
@@ -70,8 +70,8 @@ func NewMem() *Mem {
 		relays:         make(map[string]Relay),
 		devices:        make(map[uint64]ClientDevice),
 		nextDevice:     1,
-		tokens:         make(map[string]*memToken),
-		tokenIdx:       make(map[string]*memToken),
+		invites:        make(map[string]*memGatewayInvite),
+		inviteIdx:      make(map[string]*memGatewayInvite),
 		known:          make(map[string]KnownPeer),
 		users:          make(map[uint64]User),
 		networkMembers: make(map[uint64]map[uint64]NetworkMember),
@@ -166,7 +166,7 @@ func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	return nil
 }
 
-// deleteNetworkLocked 删除网络及其节点/令牌/known_peers/成员
+// deleteNetworkLocked 删除网络及其节点/邀请/known_peers/成员
 // （调用方持写锁）。
 func (m *Mem) deleteNetworkLocked(uid uint64) {
 	delete(m.networks, uid)
@@ -175,10 +175,10 @@ func (m *Mem) deleteNetworkLocked(uid uint64) {
 			delete(m.nodes, id)
 		}
 	}
-	for id, mt := range m.tokens {
-		if mt.tok.NetworkUID == uid {
-			delete(m.tokens, id)
-			delete(m.tokenIdx, mt.hash)
+	for id, mi := range m.invites {
+		if mi.inv.NetworkUID == uid {
+			delete(m.invites, id)
+			delete(m.inviteIdx, mi.hash)
 		}
 	}
 	for id, k := range m.known {
@@ -505,93 +505,125 @@ func cloneNode(n Node) Node {
 	return n
 }
 
-// —— 准入：enroll token 与 known_peers ——
+// —— 准入：网关邀请与 known_peers ——
 
-func (m *Mem) CreateToken(_ context.Context, t Token, tokenHash []byte) error {
+func (m *Mem) CreateGatewayInvite(_ context.Context, inv GatewayInvite, secretHash []byte) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if _, ok := m.tokens[t.ID]; ok {
-		return ErrExists
-	}
-	key := string(tokenHash)
-	if _, ok := m.tokenIdx[key]; ok {
-		return ErrExists
-	}
-	t.UsedBy = append([]string(nil), t.UsedBy...)
-	if t.UsedBy == nil {
-		t.UsedBy = []string{}
-	}
-	mt := &memToken{tok: t, hash: key}
-	m.tokens[t.ID] = mt
-	m.tokenIdx[key] = mt
-	return nil
-}
-
-func (m *Mem) ListTokens(_ context.Context) ([]Token, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	out := make([]Token, 0, len(m.tokens))
-	for _, mt := range m.tokens {
-		t := mt.tok
-		t.UsedBy = append([]string{}, t.UsedBy...)
-		out = append(out, t)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.Before(out[j].CreatedAt) })
-	return out, nil
-}
-
-func (m *Mem) GetTokenByHash(_ context.Context, tokenHash []byte) (Token, error) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	mt, ok := m.tokenIdx[string(tokenHash)]
-	if !ok {
-		return Token{}, ErrNotFound
-	}
-	t := mt.tok
-	t.UsedBy = append([]string{}, t.UsedBy...)
-	return t, nil
-}
-
-func (m *Mem) ConsumeToken(_ context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	mt, ok := m.tokenIdx[string(tokenHash)]
-	if !ok {
-		return Token{}, ErrNotFound
-	}
-	if now.After(mt.tok.ExpiresAt) {
-		return Token{}, ErrTokenExpired
-	}
-	if mt.tok.UsesLeft <= 0 {
-		return Token{}, ErrTokenExhausted
-	}
-	mt.tok.UsesLeft--
-	mt.tok.UsedBy = append(mt.tok.UsedBy, peerID)
-	out := mt.tok
-	out.UsedBy = append([]string{}, mt.tok.UsedBy...)
-	return out, nil
-}
-
-func (m *Mem) DeleteToken(_ context.Context, id string) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	mt, ok := m.tokens[id]
-	if !ok {
+	if _, ok := m.networks[inv.NetworkUID]; !ok {
 		return ErrNotFound
 	}
-	delete(m.tokens, id)
-	delete(m.tokenIdx, mt.hash)
+	now := time.Now()
+	pending := 0
+	for _, mi := range m.invites {
+		if mi.inv.NetworkUID == inv.NetworkUID && mi.inv.ExpiresAt.After(now) {
+			pending++
+		}
+	}
+	if pending >= MaxPendingGatewayInvitesPerNetwork {
+		return ErrGatewayInviteLimit
+	}
+	if _, ok := m.invites[inv.ID]; ok {
+		return ErrExists
+	}
+	key := string(secretHash)
+	if _, ok := m.inviteIdx[key]; ok {
+		return ErrExists
+	}
+	if inv.CreatedAt.IsZero() {
+		inv.CreatedAt = now
+	}
+	mi := &memGatewayInvite{inv: inv, hash: key}
+	m.invites[inv.ID] = mi
+	m.inviteIdx[key] = mi
 	return nil
+}
+
+func (m *Mem) ListGatewayInvites(_ context.Context, networkUID uint64, now time.Time) ([]GatewayInvite, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]GatewayInvite, 0, len(m.invites))
+	for _, mi := range m.invites {
+		if mi.inv.NetworkUID != networkUID || !mi.inv.ExpiresAt.After(now) {
+			continue
+		}
+		out = append(out, mi.inv)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].CreatedAt.Equal(out[j].CreatedAt) {
+			return out[i].CreatedAt.Before(out[j].CreatedAt)
+		}
+		return out[i].ID < out[j].ID
+	})
+	return out, nil
+}
+
+func (m *Mem) DeleteGatewayInvite(_ context.Context, networkUID uint64, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mi, ok := m.invites[id]
+	if !ok || mi.inv.NetworkUID != networkUID {
+		return ErrNotFound
+	}
+	delete(m.invites, id)
+	delete(m.inviteIdx, mi.hash)
+	return nil
+}
+
+func (m *Mem) RedeemGatewayInvite(_ context.Context, secretHash []byte, peerID string, now time.Time) (GatewayInviteRedemption, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	mi, ok := m.inviteIdx[string(secretHash)]
+	if !ok {
+		return GatewayInviteRedemption{}, ErrNotFound
+	}
+	if !now.Before(mi.inv.ExpiresAt) {
+		return GatewayInviteRedemption{}, ErrGatewayInviteExpired
+	}
+	if existing, ok := m.known[peerID]; ok {
+		if existing.NetworkUID == mi.inv.NetworkUID {
+			return GatewayInviteRedemption{Invite: mi.inv, AlreadyEnrolled: true}, nil
+		}
+		return GatewayInviteRedemption{}, ErrPeerEnrolledElsewhere
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	m.known[peerID] = KnownPeer{
+		PeerID:          peerID,
+		NetworkUID:      mi.inv.NetworkUID,
+		FirstEnrolledAt: now.UTC(),
+	}
+	delete(m.invites, mi.inv.ID)
+	delete(m.inviteIdx, mi.hash)
+	return GatewayInviteRedemption{Invite: mi.inv}, nil
+}
+
+func (m *Mem) ExpireGatewayInvites(_ context.Context, now time.Time) (int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var n int64
+	for id, mi := range m.invites {
+		if !now.Before(mi.inv.ExpiresAt) {
+			delete(m.invites, id)
+			delete(m.inviteIdx, mi.hash)
+			n++
+		}
+	}
+	return n, nil
 }
 
 func (m *Mem) PutKnownPeer(_ context.Context, k KnownPeer) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if old, ok := m.known[k.PeerID]; ok {
+		if old.NetworkUID != k.NetworkUID {
+			return ErrPeerEnrolledElsewhere
+		}
+		return nil
+	}
 	if k.FirstEnrolledAt.IsZero() {
 		k.FirstEnrolledAt = time.Now()
-	}
-	if old, ok := m.known[k.PeerID]; ok && !old.FirstEnrolledAt.IsZero() {
-		k.FirstEnrolledAt = old.FirstEnrolledAt
 	}
 	m.known[k.PeerID] = k
 	return nil

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -196,7 +195,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		{http.MethodPost, "/v1/networks/net-a/members", `{"username":"carol"}`},
 		{http.MethodDelete, "/v1/networks/net-a/members/" + itoa(alice.ID), ""},
 		{http.MethodDelete, "/v1/networks/net-a", ""},
-		{http.MethodPost, "/v1/tokens", `{"network":"net-a","ttl_sec":60,"uses":1}`},
+		{http.MethodPost, "/v1/networks/net-a/gateway-invites", `{}`},
 	}
 	for _, tc := range writeCases {
 		code, body := doJSON(t, bobClient, tc.method, base+tc.path, tc.body)
@@ -249,105 +248,6 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		if !actions[want] {
 			t.Errorf("audit missing %s (got %v)", want, actions)
 		}
-	}
-}
-
-func TestTokensVisibilityAndPermissions(t *testing.T) {
-	env := newAuthedEnv(t)
-	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
-	bob := mustCreateUser(t, env.st, "bob", store.UserRoleUser)
-	carol := mustCreateUser(t, env.st, "carol", store.UserRoleUser)
-	netA := createNetworkFor(t, env.st, alice.ID, "net-a")
-	createNetworkFor(t, env.st, bob.ID, "net-b")
-	addNetworkMemberFor(t, env.st, netA.UID, carol.ID, alice.ID)
-
-	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
-	bobClient, _ := loginAs(t, env.srv, "bob", testPassword)
-	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
-	base := env.srv.URL
-
-	create := func(client *http.Client, network string) (string, map[string]any) {
-		t.Helper()
-		code, body := doJSON(t, client, http.MethodPost, base+"/v1/tokens",
-			`{"network":`+quote(network)+`,"ttl_sec":3600,"uses":2}`)
-		if code != http.StatusOK {
-			t.Fatalf("create token on %s = %d %v", network, code, body)
-		}
-		tv := body["token"].(map[string]any)
-		if !strings.HasPrefix(body["plaintext"].(string), "tp-enr-") {
-			t.Fatalf("plaintext = %v", body["plaintext"])
-		}
-		if tv["network"] != network || tv["created_by_username"] == nil {
-			t.Fatalf("token view = %v", tv)
-		}
-		return tv["id"].(string), tv
-	}
-	tokenA, _ := create(aliceClient, "net-a")
-	tokenB, _ := create(bobClient, "net-b")
-
-	listIDs := func(client *http.Client) []string {
-		t.Helper()
-		code, body := doJSON(t, client, http.MethodGet, base+"/v1/tokens", "")
-		if code != http.StatusOK {
-			t.Fatalf("list tokens = %d", code)
-		}
-		var ids []string
-		for _, raw := range body["tokens"].([]any) {
-			ids = append(ids, raw.(map[string]any)["id"].(string))
-		}
-		return ids
-	}
-	if got := listIDs(aliceClient); len(got) != 1 || got[0] != tokenA {
-		t.Fatalf("alice tokens = %v", got)
-	}
-	if got := listIDs(bobClient); len(got) != 1 || got[0] != tokenB {
-		t.Fatalf("bob tokens = %v", got)
-	}
-	if got := listIDs(carolClient); len(got) != 1 || got[0] != tokenA {
-		t.Fatalf("carol tokens = %v", got)
-	}
-	if got := listIDs(env.client); len(got) != 2 {
-		t.Fatalf("admin tokens = %v", got)
-	}
-
-	// 只读成员不能创建/吊销；非成员 404。
-	if code, _ := doJSON(t, carolClient, http.MethodPost, base+"/v1/tokens",
-		`{"network":"net-a","ttl_sec":60,"uses":1}`); code != http.StatusForbidden {
-		t.Fatalf("member create token = %d, want 403", code)
-	}
-	if code, _ := doJSON(t, carolClient, http.MethodPost, base+"/v1/tokens",
-		`{"network":"net-b","ttl_sec":60,"uses":1}`); code != http.StatusNotFound {
-		t.Fatalf("non-member create token = %d, want 404", code)
-	}
-	if code, _ := doJSON(t, carolClient, http.MethodDelete, base+"/v1/tokens/"+tokenA, ""); code != http.StatusForbidden {
-		t.Fatalf("member delete token = %d, want 403", code)
-	}
-	if code, _ := doJSON(t, carolClient, http.MethodDelete, base+"/v1/tokens/"+tokenB, ""); code != http.StatusNotFound {
-		t.Fatalf("non-member delete token = %d, want 404", code)
-	}
-	if code, _ := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/tokens/does-not-exist", ""); code != http.StatusNotFound {
-		t.Fatalf("unknown token delete = %d", code)
-	}
-
-	// owner 吊销自己的令牌；admin 吊销任意网络令牌。
-	if code, body := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/tokens/"+tokenA, ""); code != http.StatusOK {
-		t.Fatalf("owner delete token = %d %v", code, body)
-	}
-	if code, body := doJSON(t, env.client, http.MethodDelete, base+"/v1/tokens/"+tokenB, ""); code != http.StatusOK {
-		t.Fatalf("admin delete token = %d %v", code, body)
-	}
-	// 参数校验。
-	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
-		`{"network":"net-a","ttl_sec":0,"uses":1}`); code != http.StatusBadRequest {
-		t.Fatalf("zero ttl = %d", code)
-	}
-	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
-		`{"network":"net-a","ttl_sec":60,"uses":0}`); code != http.StatusBadRequest {
-		t.Fatalf("zero uses = %d", code)
-	}
-	if code, _ := doJSON(t, aliceClient, http.MethodPost, base+"/v1/tokens",
-		`{"ttl_sec":60,"uses":1}`); code != http.StatusBadRequest {
-		t.Fatalf("missing network = %d", code)
 	}
 }
 

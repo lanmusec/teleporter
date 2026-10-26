@@ -105,18 +105,13 @@ export interface Healthz {
   enroll_endpoints?: string[]
 }
 
-export interface Token {
+export interface GatewayInvite {
   id: string
-  // 新契约：network 为组网 slug，created_by_username 为签发者用户名。
-  // 旧后端可能只返回 network_uid/created_by，前端降级展示。
-  network?: string
-  network_uid?: number
-  expires_at: string
-  uses_left: number
-  used_by: string[] | null
+  network: string
   created_by?: number
   created_by_username?: string
   created_at: string
+  expires_at: string
 }
 
 export interface KnownPeer {

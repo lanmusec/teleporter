@@ -424,54 +424,92 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("ListClientDevices = %+v, %v", devices, err)
 	}
 
-	// —— enroll token 与 known_peers ——
+	// —— 网关邀请与 known_peers ——
 	hashA := sha256.Sum256([]byte("tp-enr-aaa"))
-	if err := s.CreateToken(ctx, Token{ID: "tok-1", NetworkUID: netA.UID, CreatedBy: aliceID, ExpiresAt: now.Add(time.Hour), UsesLeft: 2, CreatedAt: now}, hashA[:]); err != nil {
-		t.Fatalf("CreateToken: %v", err)
+	invA := GatewayInvite{ID: "inv-1", NetworkUID: netA.UID, CreatedBy: aliceID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}
+	if err := s.CreateGatewayInvite(ctx, invA, hashA[:]); err != nil {
+		t.Fatalf("CreateGatewayInvite: %v", err)
 	}
-	if err := s.CreateToken(ctx, Token{ID: "tok-1", NetworkUID: netA.UID, ExpiresAt: now.Add(time.Hour), UsesLeft: 1}, hashA[:]); !errors.Is(err, ErrExists) {
-		t.Fatalf("CreateToken(dup id) err = %v, want ErrExists", err)
+	hashDupID := sha256.Sum256([]byte("tp-enr-dup-id"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-1", NetworkUID: netA.UID, ExpiresAt: now.Add(time.Hour)}, hashDupID[:]); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateGatewayInvite(dup id) err = %v, want ErrExists", err)
 	}
-	if toks, err := s.ListTokens(ctx); err != nil || len(toks) != 1 || toks[0].ID != "tok-1" || toks[0].UsesLeft != 2 || toks[0].NetworkUID != netA.UID || toks[0].CreatedBy != aliceID {
-		t.Fatalf("ListTokens = %+v, %v", toks, err)
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-dup-hash", NetworkUID: netA.UID, ExpiresAt: now.Add(time.Hour)}, hashA[:]); !errors.Is(err, ErrExists) {
+		t.Fatalf("CreateGatewayInvite(dup hash) err = %v, want ErrExists", err)
 	}
-	pre, err := s.GetTokenByHash(ctx, hashA[:])
-	if err != nil || pre.ID != "tok-1" || pre.UsesLeft != 2 || pre.NetworkUID != netA.UID || pre.CreatedBy != aliceID {
-		t.Fatalf("GetTokenByHash = %+v, %v（须不消费）", pre, err)
+	if invites, err := s.ListGatewayInvites(ctx, netA.UID, now); err != nil || len(invites) != 1 ||
+		invites[0].ID != "inv-1" || invites[0].NetworkUID != netA.UID || invites[0].CreatedBy != aliceID {
+		t.Fatalf("ListGatewayInvites = %+v, %v", invites, err)
 	}
-	got1, err := s.ConsumeToken(ctx, hashA[:], "peer1", now)
-	if err != nil || got1.UsesLeft != 1 || len(got1.UsedBy) != 1 || got1.UsedBy[0] != "peer1" || got1.CreatedBy != aliceID {
-		t.Fatalf("ConsumeToken#1 = %+v, %v", got1, err)
+	if _, err := s.RedeemGatewayInvite(ctx, hashDupID[:], "peer-unknown", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemGatewayInvite(unknown) err = %v, want ErrNotFound", err)
 	}
-	got2, err := s.ConsumeToken(ctx, hashA[:], "peer2", now)
-	if err != nil || got2.UsesLeft != 0 || len(got2.UsedBy) != 2 {
-		t.Fatalf("ConsumeToken#2 = %+v, %v", got2, err)
+
+	redemption, err := s.RedeemGatewayInvite(ctx, hashA[:], "peer1", now)
+	if err != nil || redemption.AlreadyEnrolled || redemption.Invite.ID != "inv-1" || redemption.Invite.NetworkUID != netA.UID {
+		t.Fatalf("RedeemGatewayInvite = %+v, %v", redemption, err)
 	}
-	if _, err := s.ConsumeToken(ctx, hashA[:], "peer3", now); !errors.Is(err, ErrTokenExhausted) {
-		t.Fatalf("ConsumeToken(exhausted) err = %v, want ErrTokenExhausted", err)
+	known, err := s.GetKnownPeer(ctx, "peer1")
+	if err != nil || known.NetworkUID != netA.UID || !known.FirstEnrolledAt.Equal(now) {
+		t.Fatalf("known peer after redeem = %+v, %v", known, err)
 	}
+	if _, err := s.RedeemGatewayInvite(ctx, hashA[:], "peer2", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemGatewayInvite(replay) err = %v, want ErrNotFound", err)
+	}
+
+	// 已绑定同网络的 PeerID 兑换新邀请：不消费邀请。
+	hashSame := sha256.Sum256([]byte("tp-enr-same-peer"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-same", NetworkUID: netA.UID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}, hashSame[:]); err != nil {
+		t.Fatal(err)
+	}
+	redemption, err = s.RedeemGatewayInvite(ctx, hashSame[:], "peer1", now)
+	if err != nil || !redemption.AlreadyEnrolled {
+		t.Fatalf("RedeemGatewayInvite(same network) = %+v, %v", redemption, err)
+	}
+	if invites, _ := s.ListGatewayInvites(ctx, netA.UID, now); len(invites) != 1 || invites[0].ID != "inv-same" {
+		t.Fatalf("same-network redemption consumed invite: %+v", invites)
+	}
+	if err := s.DeleteGatewayInvite(ctx, netA.UID, "inv-same"); err != nil {
+		t.Fatalf("DeleteGatewayInvite(same) = %v", err)
+	}
+
+	// 已绑定其他网络的 PeerID：不消费邀请，也不能静默改绑。
 	hashB := sha256.Sum256([]byte("tp-enr-bbb"))
-	if err := s.CreateToken(ctx, Token{ID: "tok-2", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Minute), UsesLeft: 1, CreatedAt: now}, hashB[:]); err != nil {
-		t.Fatalf("CreateToken(expired): %v", err)
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-b", NetworkUID: netB.UID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}, hashB[:]); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.ConsumeToken(ctx, hashB[:], "peer1", now); !errors.Is(err, ErrTokenExpired) {
-		t.Fatalf("ConsumeToken(expired) err = %v, want ErrTokenExpired", err)
+	if _, err := s.RedeemGatewayInvite(ctx, hashB[:], "peer1", now); !errors.Is(err, ErrPeerEnrolledElsewhere) {
+		t.Fatalf("RedeemGatewayInvite(cross-network) err = %v, want ErrPeerEnrolledElsewhere", err)
 	}
-	hashC := sha256.Sum256([]byte("tp-enr-ccc"))
-	if _, err := s.ConsumeToken(ctx, hashC[:], "peer1", now); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ConsumeToken(unknown) err = %v, want ErrNotFound", err)
+	if invites, _ := s.ListGatewayInvites(ctx, netB.UID, now); len(invites) != 1 || invites[0].ID != "inv-b" {
+		t.Fatalf("cross-network redemption consumed invite: %+v", invites)
 	}
-	if _, err := s.GetTokenByHash(ctx, hashC[:]); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("GetTokenByHash(unknown) err = %v, want ErrNotFound", err)
+	if err := s.DeleteGatewayInvite(ctx, netA.UID, "inv-b"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("DeleteGatewayInvite(wrong network) err = %v, want ErrNotFound", err)
 	}
-	if err := s.DeleteToken(ctx, "tok-1"); err != nil {
-		t.Fatalf("DeleteToken: %v", err)
+
+	// 过期邀请：兑换返回 expired 且保留记录供清理/撤销。
+	hashExpired := sha256.Sum256([]byte("tp-enr-expired"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-expired", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Minute), CreatedAt: now.Add(-2 * time.Minute)}, hashExpired[:]); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := s.ConsumeToken(ctx, hashA[:], "peer4", now); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("ConsumeToken(revoked) err = %v, want ErrNotFound", err)
+	if _, err := s.RedeemGatewayInvite(ctx, hashExpired[:], "peer-expired", now); !errors.Is(err, ErrGatewayInviteExpired) {
+		t.Fatalf("RedeemGatewayInvite(expired) err = %v, want ErrGatewayInviteExpired", err)
 	}
-	if err := s.DeleteToken(ctx, "tok-1"); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("DeleteToken(again) err = %v, want ErrNotFound", err)
+	if err := s.DeleteGatewayInvite(ctx, netA.UID, "inv-expired"); err != nil {
+		t.Fatalf("DeleteGatewayInvite(expired) = %v", err)
+	}
+
+	// 清理任务删除过期邀请。
+	hashClean := sha256.Sum256([]byte("tp-enr-clean"))
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-clean", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Second), CreatedAt: now.Add(-time.Hour)}, hashClean[:]); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.ExpireGatewayInvites(ctx, now); err != nil || n != 1 {
+		t.Fatalf("ExpireGatewayInvites = %d, %v, want 1", n, err)
+	}
+	if _, err := s.RedeemGatewayInvite(ctx, hashClean[:], "peer-clean", now); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("RedeemGatewayInvite(cleaned) err = %v, want ErrNotFound", err)
 	}
 
 	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peerK", NetworkUID: netA.UID, FirstEnrolledAt: now}); err != nil {
@@ -484,7 +522,10 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || k.NetworkUID != netA.UID || !k.FirstEnrolledAt.Equal(now) {
 		t.Fatalf("GetKnownPeer = %+v, %v（须保留首次入网时间）", k, err)
 	}
-	if ks, err := s.ListKnownPeers(ctx); err != nil || len(ks) != 1 || ks[0].PeerID != "peerK" {
+	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peerK", NetworkUID: netB.UID, FirstEnrolledAt: later}); !errors.Is(err, ErrPeerEnrolledElsewhere) {
+		t.Fatalf("PutKnownPeer(cross-network) err = %v, want ErrPeerEnrolledElsewhere", err)
+	}
+	if ks, err := s.ListKnownPeers(ctx); err != nil || len(ks) != 2 {
 		t.Fatalf("ListKnownPeers = %+v, %v", ks, err)
 	}
 	if err := s.DeleteKnownPeer(ctx, "peerK"); err != nil {
@@ -523,7 +564,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("GetRelayConfig = %+v, %v", rc, err)
 	}
 
-	// —— 删除网络级联：节点/令牌/known_peers/成员随网络删除 ——
+	// —— 删除网络级联：节点/邀请/known_peers/成员随网络删除 ——
 	netGC := mustCreateNetwork(t, s, "net-gc", aliceID)
 	if err := s.AddNetworkMember(ctx, netGC.UID, bobID, aliceID); err != nil {
 		t.Fatalf("AddNetworkMember(gc): %v", err)
@@ -532,8 +573,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("PutNode(cascade): %v", err)
 	}
 	hashD := sha256.Sum256([]byte("tp-enr-cascade"))
-	if err := s.CreateToken(ctx, Token{ID: "tok-cascade", NetworkUID: netGC.UID, ExpiresAt: now.Add(time.Hour), UsesLeft: 1, CreatedAt: now}, hashD[:]); err != nil {
-		t.Fatalf("CreateToken(cascade): %v", err)
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-cascade", NetworkUID: netGC.UID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}, hashD[:]); err != nil {
+		t.Fatalf("CreateGatewayInvite(cascade): %v", err)
 	}
 	if err := s.PutKnownPeer(ctx, KnownPeer{PeerID: "peer-cascade", NetworkUID: netGC.UID, FirstEnrolledAt: now}); err != nil {
 		t.Fatalf("PutKnownPeer(cascade): %v", err)
@@ -554,8 +595,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.GetKnownPeer(ctx, "peer-cascade"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("known peer after network delete: %v", err)
 	}
-	if toks, _ := s.ListTokens(ctx); len(toks) != 1 || toks[0].ID != "tok-2" {
-		t.Fatalf("tokens after network delete = %+v", toks)
+	if invites, _ := s.ListGatewayInvites(ctx, netGC.UID, now); len(invites) != 0 {
+		t.Fatalf("invites after network delete = %+v", invites)
 	}
 	if _, err := s.GetNetworkMember(ctx, netGC.UID, bobID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("member after network delete: %v", err)
@@ -663,7 +704,7 @@ func testLastAdminConcurrent(t *testing.T, s Store) {
 	}
 }
 
-func TestTokenConsumeAtomic(t *testing.T) {
+func TestGatewayInviteRedeemAtomic(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()
 	ownerID, err := s.CreateUser(ctx, User{Username: "atomic-owner"})
@@ -678,7 +719,7 @@ func TestTokenConsumeAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256([]byte("tp-enr-concurrent"))
-	if err := s.CreateToken(ctx, Token{ID: "tok-c", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 10, CreatedAt: time.Now()}, hash[:]); err != nil {
+	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-c", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now()}, hash[:]); err != nil {
 		t.Fatal(err)
 	}
 	const workers = 40
@@ -688,13 +729,19 @@ func TestTokenConsumeAtomic(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := s.ConsumeToken(ctx, hash[:], fmt.Sprintf("peer-%d", i), time.Now()); err == nil {
+			if _, err := s.RedeemGatewayInvite(ctx, hash[:], fmt.Sprintf("peer-%d", i), time.Now()); err == nil {
 				atomic.AddInt64(&ok, 1)
 			}
 		}(i)
 	}
 	wg.Wait()
-	if ok != 10 {
-		t.Fatalf("successful consumes = %d, want 10", ok)
+	if ok != 1 {
+		t.Fatalf("successful redemptions = %d, want 1", ok)
+	}
+	if invites, _ := s.ListGatewayInvites(ctx, net.UID, time.Now()); len(invites) != 0 {
+		t.Fatalf("invite remains after redemption: %+v", invites)
+	}
+	if peers, _ := s.ListKnownPeers(ctx); len(peers) != 1 {
+		t.Fatalf("known peers = %+v, want exactly one", peers)
 	}
 }

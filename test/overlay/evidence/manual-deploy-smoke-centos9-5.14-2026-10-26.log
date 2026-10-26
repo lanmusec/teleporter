@@ -1,0 +1,61 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+== environment ==
+5.14.0-754.el9.aarch64
+nftables v1.0.9 (Old Doc Yak #3)
+systemd 252 (252-78.el9)
+Enforcing
+VM_IP=10.0.2.15
+== isolated LAN netns ==
+PASS: isolated LAN 192.168.131.0/24 host=192.168.131.90
+PASS: tcenter ready peer=12D3KooWDKJbGgv5NDX4F5gZeF2xFJyAZBcqAtxFt12zMRWj9cVE
+PASS: network and enroll token created
+PASS: trelay ready
+== install.sh ==
+== validating config ==
+tgateway config ok
+== installing user, binary, config and systemd unit ==
+== starting tgateway ==
+Created symlink /etc/systemd/system/multi-user.target.wants/tgateway.service → /etc/systemd/system/tgateway.service.
+
+tgateway is ready.
+  status : systemctl status tgateway
+  journal: journalctl -u tgateway -f
+  health : curl http://127.0.0.1:9103/readyz
+  metrics: curl http://127.0.0.1:9102/metrics
+After first enrollment, remove enroll_token from /etc/teleporter/tgateway.yaml;
+the center identifies this gateway by its persistent PeerID in known_peers.
+PASS: install.sh exited 0 and reported ready
+== post-install checks ==
+PASS: systemd service active
+PASS: readyz ok
+status ready tun=tpsmoke0 mappings=['10.241.0.0/24 -> 192.168.131.0/24'] relays=1
+PASS: binary installed
+PASS: config installed
+config mode=640 owner=root:teleporter
+PASS: state cache written
+PASS: TUN tpsmoke0 present
+PASS: nft table ip tpgw present
+PASS: ip_forward=1 via installer sysctl
+center site: peer=12D3KooWLJWNMzKANBEWCFPAE1radnHGDB2bpqGKJhPF85DwRK3e mapping=192.168.131.0/24->10.241.0.0/24 mode=real
+== uninstall.sh (preserve config/state) ==
+kept /etc/teleporter/tgateway.yaml and /var/lib/teleporter
+If the service was killed uncleanly, check for leftover tpgw0/nft table ip tpgw.
+PASS: service stopped and disabled
+PASS: binary removed
+PASS: unit removed
+PASS: config preserved
+PASS: state preserved
+PASS: TUN removed
+PASS: nft table removed
+PASS: ip_forward left at 1 (documented behavior)
+== uninstall.sh --purge ==
+removed config and state (user teleporter kept)
+If the service was killed uncleanly, check for leftover tpgw0/nft table ip tpgw.
+PASS: config purged
+PASS: state purged
+PASS: service user kept (documented behavior)
+== result ==
+DEPLOY_SMOKE_OK
+== cleanup ==

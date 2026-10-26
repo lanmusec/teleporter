@@ -1,0 +1,7 @@
+NOTICE:  database "tp_v1_reject" does not exist, skipping
+== starting old v1 tcenter on a fresh database to create the v1 schema ==
+FAIL: old tcenter did not start on fresh DB
+{"time":"2026-10-26T14:44:48.983199809+08:00","level":"INFO","msg":"postgres store ready"}
+{"time":"2026-10-26T14:44:48.983649897+08:00","level":"INFO","msg":"startup check ok","enabled_admins":1}
+{"time":"2026-10-26T14:44:48.987998651+08:00","level":"INFO","msg":"tcenter host ready","peer_id":"12D3KooWLqx9VmXJFdpyib7bYrgfeWdiPLFzcfoHeDbEDb3c1AFh","addrs":["/ip4/127.0.0.1/udp/47201/quic-v1"]}
+tcenter: restore overlay state: overlay state: unsupported version 2

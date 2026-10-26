@@ -266,10 +266,6 @@ export default function Overview() {
                   <span>{t('overview.quickNetworks')}</span>
                   <span>→</span>
                 </Link>
-                <Link className="quick-link" to="/tokens">
-                  <span>{t('overview.quickTokens')}</span>
-                  <span>→</span>
-                </Link>
                 <Link className="quick-link" to="/relays">
                   <span>{t('overview.quickRelays')}</span>
                   <span>→</span>

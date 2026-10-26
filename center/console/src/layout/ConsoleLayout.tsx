@@ -9,7 +9,6 @@ import {
   DashboardOutlined,
   DesktopOutlined,
   DownOutlined,
-  KeyOutlined,
   LockOutlined,
   LogoutOutlined,
   MenuOutlined,
@@ -29,7 +28,6 @@ import { APP_VERSION } from '../version'
 
 function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
-  if (pathname.startsWith('/tokens')) return '/tokens'
   if (pathname.startsWith('/relays')) return '/relays'
   if (pathname.startsWith('/devices')) return '/devices'
   if (pathname.startsWith('/users')) return '/users'
@@ -109,7 +107,6 @@ export default function ConsoleLayout() {
   const navItems: NavItem[] = [
     { key: '/', icon: <DashboardOutlined />, label: t('nav.overview') },
     { key: '/networks', icon: <ClusterOutlined />, label: t('nav.networks') },
-    { key: '/tokens', icon: <KeyOutlined />, label: t('nav.tokens') },
     { key: '/relays', icon: <ApiOutlined />, label: t('nav.relays') },
     ...(admin
       ? [

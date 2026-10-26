@@ -167,10 +167,11 @@ func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID ui
 }
 
 // criticalAuditActions 的关键动作前缀/精确集合（outbox 必达）：用户/网络/
-// 成员/token/密码/ACL 等生命周期写操作。登录/读取/导出保持 best-effort
+// 成员/网关邀请/密码/ACL 等生命周期写操作。登录/读取/导出保持 best-effort
 // 直接追链（不承诺完整性）。
 var criticalAuditPrefixes = []string{
-	"token.", "password.", "acl.",
+	"gateway_invite.",
+	"password.", "acl.",
 	"network.create", "network.delete", "network.config",
 }
 
@@ -184,7 +185,6 @@ func criticalAuditAction(action string) bool {
 	case "member.add", "member.remove",
 		"user.create", "user.disable", "user.enable", "user.role", "user.reset_password",
 		"admin.reset_password", "admin.ensure_admin",
-		"enroll_token.create", "enroll_token.delete",
 		"node.revoke", "relay.config":
 		return true
 	}

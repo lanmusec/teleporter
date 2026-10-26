@@ -1,0 +1,19 @@
+== starting old v1 tcenter on a fresh database to create the v1 schema ==
+== schema created by the old binary ==
+id:smallint
+revision:bigint
+state:jsonb
+updated_at:timestamp with time zone
+== inserting the real v2 snapshot exported from the Postgres Phase E run ==
+ERROR:  function max(jsonb) does not exist
+LINE 1: ...ce(max((state->>'version')::int),0), jsonb_typeof(max(state-...
+                                                             ^
+HINT:  No function matches the given name and argument types. You might need to add explicit type casts.
+2|9|3|1
+== restarting the old binary against the v2 snapshot ==
+old tcenter exit code: 1
+{"time":"2026-10-26T14:48:31.5830015+08:00","level":"INFO","msg":"postgres store ready"}
+{"time":"2026-10-26T14:48:31.583814049+08:00","level":"INFO","msg":"startup check ok","enabled_admins":1}
+{"time":"2026-10-26T14:48:31.588285919+08:00","level":"INFO","msg":"tcenter host ready","peer_id":"12D3KooWMkaxmZrVWLKp8KJdyTC7e4nGr8t4troF2WyVPtPsQuyb","addrs":["/ip4/127.0.0.1/udp/47201/quic-v1"]}
+tcenter: restore overlay state: overlay state: unsupported version 2
+PASS: old v1-only tcenter rejects the real v2 snapshot with unsupported version 2

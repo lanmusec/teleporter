@@ -6,12 +6,12 @@ import { api, enc } from '../api'
 import { canWriteNetwork } from '../auth-utils'
 import AccessTag from '../components/AccessTag'
 import PageHeader from '../components/PageHeader'
-import EnrollCommandModal from '../components/EnrollCommandModal'
+import AddGatewayModal from '../components/AddGatewayModal'
 import NetworkMembers from '../components/NetworkMembers'
 import NetworkOverlay from '../components/NetworkOverlay'
 import NetworkTargets from '../components/NetworkTargets'
-import type { GwNode, KnownPeer, Network, NetworkAccess } from '../types'
-import { relTime, shortId } from '../utils'
+import type { GatewayInvite, GwNode, KnownPeer, Network, NetworkAccess } from '../types'
+import { fmtTime, relTime, shortId } from '../utils'
 
 function TagList({ arr }: { arr?: string[] | null }) {
   if (!arr || arr.length === 0) return <span className="kicker">—</span>
@@ -41,21 +41,24 @@ export default function NetworkDetail() {
   const [tab, setTab] = useState('nodes')
   const [nodes, setNodes] = useState<GwNode[]>([])
   const [pending, setPending] = useState<KnownPeer[]>([])
+  const [invites, setInvites] = useState<GatewayInvite[]>([])
   const [err, setErr] = useState('')
-  const [enrollOpen, setEnrollOpen] = useState(false)
+  const [addGatewayOpen, setAddGatewayOpen] = useState(false)
   const [loading, setLoading] = useState(true)
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [detail, nd, pd] = await Promise.all([
+      const [detail, nd, pd, iv] = await Promise.all([
         api<{ network: Network; access: NetworkAccess }>(`/v1/networks/${enc(id)}`),
         api<{ nodes: GwNode[] }>(`/v1/networks/${enc(id)}/nodes`),
         api<{ pending: KnownPeer[] }>(`/v1/networks/${enc(id)}/pending`),
+        api<{ invites: GatewayInvite[] }>(`/v1/networks/${enc(id)}/gateway-invites`),
       ])
       setNetwork({ ...detail.network, access: detail.access ?? detail.network.access })
       setNodes(nd.nodes ?? [])
       setPending(pd.pending ?? [])
+      setInvites(iv.invites ?? [])
       setErr('')
     } catch (e) {
       setErr((e as Error).message)
@@ -78,8 +81,86 @@ export default function NetworkDetail() {
     }
   }
 
+  const revokeInvite = async (inviteID: string) => {
+    try {
+      await api(`/v1/networks/${enc(id)}/gateway-invites/${enc(inviteID)}`, { method: 'DELETE' })
+      message.success(t('networkDetail.invites.revoked'))
+      void load()
+    } catch (e) {
+      message.error((e as Error).message)
+    }
+  }
+
+  const invitesBlock = invites.length > 0 && (
+    <div style={{ marginBottom: 20 }}>
+      <div style={{ marginBottom: 8 }}>
+        <div className="eyebrow">{t('networkDetail.invites.title')}</div>
+        <div className="kicker">{t('networkDetail.invites.hint')}</div>
+      </div>
+      <Table<GatewayInvite>
+        scroll={{ x: 640 }}
+        rowKey="id"
+        size="small"
+        pagination={false}
+        dataSource={invites}
+        columns={[
+          {
+            title: t('networkDetail.invites.id'),
+            dataIndex: 'id',
+            render: (v: string) => (
+              <Typography.Text
+                className="mono"
+                copyable={{ text: v, tooltips: [t('common.copy'), t('common.copied')] }}
+              >
+                {shortId(v, 16)}
+              </Typography.Text>
+            ),
+          },
+          {
+            title: t('networkDetail.invites.creator'),
+            key: 'creator',
+            render: (_, r) =>
+              r.created_by_username || (r.created_by ? `#${r.created_by}` : t('common.none')),
+          },
+          {
+            title: t('networkDetail.invites.createdAt'),
+            dataIndex: 'created_at',
+            render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
+          },
+          {
+            title: t('networkDetail.invites.expiresAt'),
+            dataIndex: 'expires_at',
+            render: (v: string) => <span className="kicker">{fmtTime(v)}</span>,
+          },
+          ...(writable
+            ? [
+                {
+                  title: '',
+                  key: 'ops',
+                  align: 'right' as const,
+                  render: (_: unknown, r: GatewayInvite) => (
+                    <Popconfirm
+                      title={t('networkDetail.invites.revokeConfirm', { id: shortId(r.id, 12) })}
+                      okText={t('common.revoke')}
+                      cancelText={t('common.cancel')}
+                      onConfirm={() => void revokeInvite(r.id)}
+                    >
+                      <Button type="link" size="small" danger>
+                        {t('common.revoke')}
+                      </Button>
+                    </Popconfirm>
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      />
+    </div>
+  )
+
   const nodesTable = (
     <>
+      {invitesBlock}
       <div
         style={{
           display: 'flex',
@@ -94,7 +175,7 @@ export default function NetworkDetail() {
           {!writable && t('networkDetail.nodes.readOnlySuffix')}
         </span>
         {writable && (
-          <Button type="primary" size="small" onClick={() => setEnrollOpen(true)}>
+          <Button type="primary" size="small" onClick={() => setAddGatewayOpen(true)}>
             {t('networkDetail.nodes.add')}
           </Button>
         )}
@@ -290,14 +371,12 @@ export default function NetworkDetail() {
       </section>
 
       {writable && (
-        <>
-          <EnrollCommandModal
-            open={enrollOpen}
-            network={id}
-            onClose={() => setEnrollOpen(false)}
-            onCreated={() => void load()}
-          />
-        </>
+        <AddGatewayModal
+          open={addGatewayOpen}
+          network={id}
+          onClose={() => setAddGatewayOpen(false)}
+          onCreated={() => void load()}
+        />
       )}
     </div>
   )

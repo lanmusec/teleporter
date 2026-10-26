@@ -10,9 +10,10 @@
 - 启用站点互访时：Linux ≥ 5.8，nftables 支持 prefix NAT
 - 能出站访问 `tcenter`（UDP 4001）和 `trelay`（UDP 4002）
 - 一个可路由的真实 LAN 网段和 LAN 接口
-- `tcenter` 已注册 relay，并有一个可用的网络的 enroll token
-- 多站点首次入网时使用多用途 token（`uses` ≥ 网关数），或提前在中心登记各网关
-  known peer；token 耗尽后新站点无法入网
+- `tcenter` 已注册 relay，且管理员可在目标网络生成一次性网关邀请
+- 每个网关使用自己在目标网络生成的邀请（30 分钟有效、兑换一次即失效）；
+  多站点部署需逐个生成，不能复用同一个邀请
+- 邀请上限为每网络 20 个待兑换、每用户每分钟 10 次创建
 
 v1 网关使用 **前缀级 DNAT/SNAT + 中心 overlay ACL**：不要求逐个枚举真实目标；
 ACL 默认拒绝，需在控制台为对应网络添加 allow 规则。
@@ -25,8 +26,10 @@ cd tgateway-<version>-linux-amd64
 sudo ./install.sh --config /path/to/tgateway.yaml
 ```
 
-首次启动需要 `enroll_token`；入网成功后中心按持久化 PeerID 记录 known_peers，
-可从配置中移除 token 并重启。`install.sh` 会：
+首次启动需要在 `enroll_token` 中填入网络详情页“添加网关”生成的一次性邀请；
+兑换成功后中心按持久化 PeerID 记录 known_peers，邀请立即失效。之后可从配置中
+移除邀请或保留旧值重启，中心对已入网 PeerID 直接使用 known_peers。不要复用一个
+已兑换或已撤销的邀请。`install.sh` 会：
 
 - 校验配置和 `/dev/net/tun`/nft/iproute2
 - 安装 `/usr/local/bin/tgateway`
@@ -83,10 +86,13 @@ sudo ./install.sh --config /path/to/tgateway.yaml
 虚拟互访使用内核 nftables prefix NAT（`snat/dnat ip prefix to ip ... map`），
 最低要求 Linux 5.8。D0 已在 Ubuntu 24.04 / Linux `6.8.0-147-generic` /
 nftables `1.0.9` 的隔离环境通过 29 项验证（TCP/UDP/ICMP、checksum、conntrack、
-主机偏移、MSS、并发、2 MiB、DF/ICMP error）。启用 `site_mesh` 时网关启动会
-执行同一语法的 `nft -c` 与临时表安装/删除预检；失败则拒绝启动且不广告
-`site-mesh-virtual-v1`。生产目标 CentOS Stream 9 / Linux
-`5.14.0-742.el9.x86_64` 尚未实机复验，部署前必须单独验收。
+主机偏移、MSS、并发、2 MiB、DF/ICMP error）。2026-10-26 又在一次性
+CentOS Stream 9 aarch64 VM（Linux `5.14.0-754.el9.aarch64`、nftables
+`1.0.9`、SELinux enforcing）复验：D0 29/29、多站点 E2E 123/123、
+Postgres E2E 139/139、冲突站点 E2E 97/97 全部通过。启用 `site_mesh` 时网关
+启动会执行同一语法的 `nft -c` 与临时表安装/删除预检；失败则拒绝启动且不广告
+`site-mesh-virtual-v1`。生产目标 x86_64 `5.14.0-742.el9.x86_64` 的部署验收
+仍需在该目标机单独执行（当前 aarch64 5.14 验证不能替代 x86_64 宿主验收）。
 
 IPv4 分片不在支持范围内（`overlaydata` 拒绝分片），大包依赖 DF/PMTUD；nft 会将
 DF 过大的 ICMP frag-needed 正确翻译回源主机。

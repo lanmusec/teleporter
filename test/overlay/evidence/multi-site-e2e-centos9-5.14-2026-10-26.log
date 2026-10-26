@@ -1,0 +1,260 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+INFO: production listener baseline: 0 socket(s)
+INFO: tcenter restart test disabled (no STORE_DSN)
+== preflight complete; workdir /tmp/tp-multisite-e2e.v2AgVe ==
+== creating isolated bridge and namespaces ==
+PASS: LAN1 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+PASS: LAN2 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+PASS: LAN3 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+== starting tcenter (store=memory) ==
+curl: (7) Failed to connect to 127.0.0.1 port 47102: Connection refused
+PASS: tcenter ready peer=12D3KooWRnrR1YVYrRxVyDSjfyudE1qCsEmauzuunYSa1UbHhyFj
+PASS: network and multi-use enroll token ready (admin_user_id=1)
+== starting trelay ==
+PASS: trelay ready peer=12D3KooWGdg2YYdipV8G4ZgQ7ZjpKrM1VPstTG519nv9NZ6FkoPN
+PASS: gateway1 ready region=site1 peer=12D3KooWAbguEJPhKeEL82dejsWi6PJ75jVXNvTVxkZyKbGzfb6Z
+PASS: gateway2 ready region=site2 peer=12D3KooWDhLoF6cg7YtUedHM3EcsHj8XrQLhvJ7T7S6hrYvkYowH
+PASS: gateway3 ready region=site3 peer=12D3KooWMNj8WydM4kPuyv8KSn45m9TkUDh1rcn1tyDpvgq2wVLJ
+center overlay ok: 3 sites, all real mappings and relay-only relay addrs
+  site1: 12D3KooWAbguEJPhKeEL82dejsWi6PJ75jVXNvTVxkZyKbGzfb6Z 192.168.101.0/24 -> 10.241.0.0/24 caps=site-mesh-v1,site-mesh-virtual-v1,target-real-v1 relay=/ip4/10.249.0.1/udp/47103/quic-v1/p2p/12D3KooWGdg2YYdipV8G4ZgQ7ZjpKrM1VPstTG519nv9NZ6FkoPN
+  site2: 12D3KooWDhLoF6cg7YtUedHM3EcsHj8XrQLhvJ7T7S6hrYvkYowH 192.168.102.0/24 -> 10.241.1.0/24 caps=site-mesh-v1,site-mesh-virtual-v1,target-real-v1 relay=/ip4/10.249.0.1/udp/47103/quic-v1/p2p/12D3KooWGdg2YYdipV8G4ZgQ7ZjpKrM1VPstTG519nv9NZ6FkoPN
+  site3: 12D3KooWMNj8WydM4kPuyv8KSn45m9TkUDh1rcn1tyDpvgq2wVLJ 192.168.103.0/24 -> 10.241.2.0/24 caps=site-mesh-v1,site-mesh-virtual-v1,target-real-v1 relay=/ip4/10.249.0.1/udp/47103/quic-v1/p2p/12D3KooWGdg2YYdipV8G4ZgQ7ZjpKrM1VPstTG519nv9NZ6FkoPN
+PASS: center overlay: 3 sites, real mappings, relay-pinned addresses
+PASS: gateway 1 has 2 relayed site streams and 2 remote prefix routes
+PASS: gateway 2 has 2 relayed site streams and 2 remote prefix routes
+PASS: gateway 3 has 2 relayed site streams and 2 remote prefix routes
+== creating six Phase B targets (real .2 and virtual-fallback .4 per site) ==
+center targets ok: 6 targets, all recommended real/virtual-fallback-ready
+  site1-real: 192.168.101.2/32 / 10.241.0.2/32 site=site1 mode=real online=True
+  site1-fallback: 192.168.101.4/32 / 10.241.0.4/32 site=site1 mode=real online=True
+  site2-real: 192.168.102.2/32 / 10.241.1.2/32 site=site2 mode=real online=True
+  site2-fallback: 192.168.102.4/32 / 10.241.1.4/32 site=site2 mode=real online=True
+  site3-real: 192.168.103.2/32 / 10.241.2.2/32 site=site3 mode=real online=True
+  site3-fallback: 192.168.103.4/32 / 10.241.2.4/32 site=site3 mode=real online=True
+PASS: center target views: six real recommendations, no conflicts, all sites online
+PASS: gateway1 datapath has 2 real targets and remote site ACLs
+PASS: gateway2 datapath has 2 real targets and remote site ACLs
+PASS: gateway3 datapath has 2 real targets and remote site ACLs
+PASS: net-helper ready in client netns
+== starting tporter engine with net-helper capture ==
+PASS: client ready
+client targets ok: 6 targets, 3 prefixes, 3 gateways
+  site1-real: real=192.168.101.2 virtual=10.241.0.2 access=192.168.101.2 mode=real state=active gw=12D3KooWAbguEJPhKeEL82dejsWi6PJ75jVXNvTVxkZyKbGzfb6Z region=site1
+  site1-fallback: real=192.168.101.4 virtual=10.241.0.4 access=10.241.0.4 mode=virtual state=fallback gw=12D3KooWAbguEJPhKeEL82dejsWi6PJ75jVXNvTVxkZyKbGzfb6Z region=site1
+  site2-real: real=192.168.102.2 virtual=10.241.1.2 access=192.168.102.2 mode=real state=active gw=12D3KooWDhLoF6cg7YtUedHM3EcsHj8XrQLhvJ7T7S6hrYvkYowH region=site2
+  site2-fallback: real=192.168.102.4 virtual=10.241.1.4 access=10.241.1.4 mode=virtual state=fallback gw=12D3KooWDhLoF6cg7YtUedHM3EcsHj8XrQLhvJ7T7S6hrYvkYowH region=site2
+  site3-real: real=192.168.103.2 virtual=10.241.2.2 access=192.168.103.2 mode=real state=active gw=12D3KooWMNj8WydM4kPuyv8KSn45m9TkUDh1rcn1tyDpvgq2wVLJ region=site3
+  site3-fallback: real=192.168.103.4 virtual=10.241.2.4 access=10.241.2.4 mode=virtual state=fallback gw=12D3KooWMNj8WydM4kPuyv8KSn45m9TkUDh1rcn1tyDpvgq2wVLJ region=site3
+== checking client routes, target list and controller join view ==
+PASS: client routes: 3 real .2 /32 routes, 3 virtual prefix routes, fallback stays virtual, no default route
+PASS: DNS unchanged: resolver files byte-identical and no overlay nameserver/search entry
+10.241.0.0/24 dev tporter0 scope link src 10.240.0.1 
+10.241.1.0/24 dev tporter0 scope link src 10.240.0.1 
+10.241.2.0/24 dev tporter0 scope link src 10.240.0.1 
+192.168.101.2 dev tporter0 scope link src 10.240.0.1 
+192.168.101.4 via 10.249.0.1 dev transit0 
+192.168.102.2 dev tporter0 scope link src 10.240.0.1 
+192.168.102.4 via 10.249.0.1 dev transit0 
+192.168.103.2 dev tporter0 scope link src 10.240.0.1 
+192.168.103.4 via 10.249.0.1 dev transit0 
+PASS: all 3 gateways have the client session
+center joined view: online_clients=1 vip=10.240.0.1 peer=12D3KooWDvUM9dUSj7mnZc7MeqKPEy4KN6bXaTBD8u15N53s8UcY
+== checking gateway nft sets, ACLs and default-deny counters ==
+PASS: gateway1 nft local/remote sets, target admission and 2 remote TUN routes verified
+PASS: gateway2 nft local/remote sets, target admission and 2 remote TUN routes verified
+PASS: gateway3 nft local/remote sets, target admission and 2 remote TUN routes verified
+== testing tporter real access, virtual fallback and gateway-enforced ACL ==
+PASS: client ICMP real site1 192.168.101.2
+PASS: client TCP real site1 192.168.101.2:8080
+tcp-ok src=10.240.0.1 dst=192.168.101.2:8080 bytes=131072
+PASS: client UDP real site1 192.168.101.2:9090
+udp-ok src=10.240.0.1 dst=192.168.101.2:9090 bytes=512
+PASS: client ICMP virtual fallback site1 10.241.0.4
+PASS: client TCP virtual fallback site1 10.241.0.4:8080
+tcp-ok src=10.240.0.1 dst=10.241.0.4:8080 bytes=65536
+PASS: client UDP virtual fallback site1 10.241.0.4:9090
+udp-ok src=10.240.0.1 dst=10.241.0.4:9090 bytes=512
+PASS: client ICMP real site2 192.168.102.2
+PASS: client TCP real site2 192.168.102.2:8080
+tcp-ok src=10.240.0.1 dst=192.168.102.2:8080 bytes=131072
+PASS: client UDP real site2 192.168.102.2:9090
+udp-ok src=10.240.0.1 dst=192.168.102.2:9090 bytes=512
+PASS: client ICMP virtual fallback site2 10.241.1.4
+PASS: client TCP virtual fallback site2 10.241.1.4:8080
+tcp-ok src=10.240.0.1 dst=10.241.1.4:8080 bytes=65536
+PASS: client UDP virtual fallback site2 10.241.1.4:9090
+udp-ok src=10.240.0.1 dst=10.241.1.4:9090 bytes=512
+PASS: client ICMP real site3 192.168.103.2
+PASS: client TCP real site3 192.168.103.2:8080
+tcp-ok src=10.240.0.1 dst=192.168.103.2:8080 bytes=131072
+PASS: client UDP real site3 192.168.103.2:9090
+udp-ok src=10.240.0.1 dst=192.168.103.2:9090 bytes=512
+PASS: client ICMP virtual fallback site3 10.241.2.4
+PASS: client TCP virtual fallback site3 10.241.2.4:8080
+tcp-ok src=10.240.0.1 dst=10.241.2.4:8080 bytes=65536
+PASS: client UDP virtual fallback site3 10.241.2.4:9090
+udp-ok src=10.240.0.1 dst=10.241.2.4:9090 bytes=512
+PASS: client TCP deny site1 192.168.101.2:22
+denied-by-gateway timeout
+PASS: gateway1 default-deny dropped TCP/22 (acl-default 0 -> 2)
+PASS: site1 target saw no TCP/22 from the client
+PASS: client TCP deny site2 192.168.102.2:22
+denied-by-gateway timeout
+PASS: gateway2 default-deny dropped TCP/22 (acl-default 0 -> 2)
+PASS: site2 target saw no TCP/22 from the client
+PASS: client TCP deny site3 192.168.103.2:22
+denied-by-gateway timeout
+PASS: gateway3 default-deny dropped TCP/22 (acl-default 0 -> 2)
+PASS: site3 target saw no TCP/22 from the client
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: tcp 192.168.101.1->192.168.101.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: udp 192.168.101.1->192.168.101.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: tcp 192.168.101.1->192.168.101.4:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: udp 192.168.101.1->192.168.101.4:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: tcp 192.168.102.1->192.168.102.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: udp 192.168.102.1->192.168.102.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: tcp 192.168.102.1->192.168.102.4:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: udp 192.168.102.1->192.168.102.4:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: tcp 192.168.103.1->192.168.103.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: udp 192.168.103.1->192.168.103.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: tcp 192.168.103.1->192.168.103.4:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: udp 192.168.103.1->192.168.103.4:9090 count=1
+PASS: client access is SNATed to the owner gateway and virtual access is DNATed to .4
+== testing LAN-to-LAN real routing (ICMP/TCP/UDP, all ordered pairs, source preservation) ==
+PASS: LAN1 192.168.101.2 -> LAN2 192.168.102.2 ICMP
+PASS: LAN1 -> LAN2 TCP 8080
+tcp-ok src=192.168.101.2 dst=192.168.102.2:8080 bytes=65536
+PASS: LAN1 -> LAN2 UDP 9090
+udp-ok src=192.168.101.2 dst=192.168.102.2:9090 bytes=512
+PASS: LAN1 192.168.101.2 -> LAN3 192.168.103.2 ICMP
+PASS: LAN1 -> LAN3 TCP 8080
+tcp-ok src=192.168.101.2 dst=192.168.103.2:8080 bytes=65536
+PASS: LAN1 -> LAN3 UDP 9090
+udp-ok src=192.168.101.2 dst=192.168.103.2:9090 bytes=512
+PASS: LAN2 192.168.102.2 -> LAN1 192.168.101.2 ICMP
+PASS: LAN2 -> LAN1 TCP 8080
+tcp-ok src=192.168.102.2 dst=192.168.101.2:8080 bytes=65536
+PASS: LAN2 -> LAN1 UDP 9090
+udp-ok src=192.168.102.2 dst=192.168.101.2:9090 bytes=512
+PASS: LAN2 192.168.102.2 -> LAN3 192.168.103.2 ICMP
+PASS: LAN2 -> LAN3 TCP 8080
+tcp-ok src=192.168.102.2 dst=192.168.103.2:8080 bytes=65536
+PASS: LAN2 -> LAN3 UDP 9090
+udp-ok src=192.168.102.2 dst=192.168.103.2:9090 bytes=512
+PASS: LAN3 192.168.103.2 -> LAN1 192.168.101.2 ICMP
+PASS: LAN3 -> LAN1 TCP 8080
+tcp-ok src=192.168.103.2 dst=192.168.101.2:8080 bytes=65536
+PASS: LAN3 -> LAN1 UDP 9090
+udp-ok src=192.168.103.2 dst=192.168.101.2:9090 bytes=512
+PASS: LAN3 192.168.103.2 -> LAN2 192.168.102.2 ICMP
+PASS: LAN3 -> LAN2 TCP 8080
+tcp-ok src=192.168.103.2 dst=192.168.102.2:8080 bytes=65536
+PASS: LAN3 -> LAN2 UDP 9090
+udp-ok src=192.168.103.2 dst=192.168.102.2:9090 bytes=512
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: tcp 192.168.102.2->192.168.101.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: udp 192.168.102.2->192.168.101.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: tcp 192.168.103.2->192.168.101.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan1-peer.log: udp 192.168.103.2->192.168.101.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: tcp 192.168.101.2->192.168.102.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: udp 192.168.101.2->192.168.102.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: tcp 192.168.103.2->192.168.102.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan2-peer.log: udp 192.168.103.2->192.168.102.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: tcp 192.168.101.2->192.168.103.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: udp 192.168.101.2->192.168.103.2:9090 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: tcp 192.168.102.2->192.168.103.2:8080 count=1
+/tmp/tp-multisite-e2e.v2AgVe/lan3-peer.log: udp 192.168.102.2->192.168.103.2:9090 count=1
+PASS: all ordered LAN pairs passed; target servers observed the original LAN source addresses
+== testing MTU/MSS with a 2 MiB transfer and a 1200-byte DF ICMP probe ==
+PASS: site1 -> site2 2 MiB TCP
+tcp-ok src=192.168.101.2 dst=192.168.102.2:8080 bytes=2097152
+PASS: large TCP and 1200-byte DF ICMP passed the relay/TUN path
+== testing spoofed site source rejection ==
+PASS: gateway rejected the spoofed site source at the nft forward boundary (0 -> 1)
+== recording relay throughput/latency baseline (not a capacity acceptance) ==
+tcp-ok src=192.168.101.2 dst=192.168.102.2:8080 bytes=2097152
+INFO: relay baseline: LAN1->LAN2 2 MiB TCP 117 ms (~143.40 Mbit/s), ICMP avg RTT 1.061 ms
+PASS: relay throughput/latency baseline recorded
+== SIGKILLing net-helper and verifying capture plus target plan recovery ==
+/root/tp-centos/test/multi-site-e2e.sh: line 183: 18281 Killed                  ip netns exec "$CLI_NS" "$NETHELPER_BIN" run --state-dir "$HELPER_STATE" --socket "$HELPER_SOCK" --token-file "$HELPER_TOKEN" --allow-uid 0 --log-level debug >> "$HELPER_LOG" 2>&1
+PASS: net-helper ready in client netns
+PASS: client real site1 after helper crash
+PASS: client real site2 after helper crash
+PASS: client virtual site1 after helper crash
+PASS: client virtual site2 after helper crash
+PASS: client virtual site3 after helper crash
+PASS: helper restarted, rebuilt capture/target routes, preserved unrelated routes and carried real+virtual traffic
+== freezing gateway2 and verifying immediate fail-closed behavior ==
+PASS: unaffected site3 still reachable from LAN1
+PASS: unaffected site1 still reachable from the client
+PASS: site2 traffic fail-closed while site1/site3 stayed available
+== waiting for the center gateway lease to expire site2 ==
+PASS: center expired site2, released its mapping and kept 2 targets unavailable (revision 6 -> 7)
+PASS: gateway1/3 removed the expired site route and nft entries
+PASS: client target list/routes updated and expired site traffic stayed fail-closed
+== resuming gateway2 and verifying automatic re-registration after expiry ==
+INFO: site2 target virtual address before lease expiry=10.241.1.2 after re-registration=10.241.1.2 (may change)
+== checking client routes, target list and controller join view ==
+PASS: client routes: 3 real .2 /32 routes, 3 virtual prefix routes, fallback stays virtual, no default route
+PASS: DNS unchanged: resolver files byte-identical and no overlay nameserver/search entry
+10.241.0.0/24 dev tporter0 scope link src 10.240.0.1 
+10.241.1.0/24 dev tporter0 scope link src 10.240.0.1 
+10.241.2.0/24 dev tporter0 scope link src 10.240.0.1 
+192.168.101.2 dev tporter0 scope link src 10.240.0.1 
+192.168.101.4 via 10.249.0.1 dev transit0 
+192.168.102.2 dev tporter0 scope link src 10.240.0.1 
+192.168.102.4 via 10.249.0.1 dev transit0 
+192.168.103.2 dev tporter0 scope link src 10.240.0.1 
+192.168.103.4 via 10.249.0.1 dev transit0 
+PASS: all 3 gateways have the client session
+center joined view: online_clients=1 vip=10.240.0.1 peer=12D3KooWDvUM9dUSj7mnZc7MeqKPEy4KN6bXaTBD8u15N53s8UcY
+PASS: LAN1 -> LAN2 recovered after lease expiry
+PASS: LAN3 -> LAN2 TCP recovered after lease expiry
+tcp-ok src=192.168.103.2 dst=192.168.102.2:8080 bytes=32768
+PASS: client real site2 recovered after lease expiry
+PASS: client real site2 TCP recovered after lease expiry
+tcp-ok src=10.240.0.1 dst=192.168.102.2:8080 bytes=32768
+PASS: gateway2 re-registered without restart and client/site traffic recovered
+== restarting gateway2 and verifying clean datapath rebuild ==
+PASS: gateway1/3 withdrew the site2 stream and traffic stayed fail-closed
+PASS: gateway2 ready region=site2 peer=12D3KooWDhLoF6cg7YtUedHM3EcsHj8XrQLhvJ7T7S6hrYvkYowH
+PASS: LAN1 -> LAN2 after gateway2 restart
+PASS: client real site2 after gateway2 restart
+tcp-ok src=10.240.0.1 dst=192.168.102.2:8080 bytes=32768
+PASS: gateway2 restarted with rebuilt site routes and working target traffic
+== restarting trelay and verifying re-reservation plus relayed stream recovery ==
+INFO: site stream ready baseline=17 client stream baseline=12
+== starting trelay ==
+PASS: trelay ready peer=12D3KooWGdg2YYdipV8G4ZgQ7ZjpKrM1VPstTG519nv9NZ6FkoPN
+PASS: all gateways re-reserved the restarted relay
+PASS: site streams re-established after relay restart (17 -> 25)
+PASS: client relayed data stream re-established (12 -> 13)
+PASS: client real site1 after relay restart
+PASS: client real site2 after relay restart
+PASS: client real site3 after relay restart
+PASS: LAN1 -> LAN3 after relay restart
+PASS: client and LAN traffic recovered after relay restart
+INFO: skipping tcenter restart test (disabled)
+== disabling site mesh on gateway3 and verifying remote route/NAT cleanup ==
+PASS: gateway3 ready region=site3 peer=12D3KooWMNj8WydM4kPuyv8KSn45m9TkUDh1rcn1tyDpvgq2wVLJ
+PASS: gateway3 withdrew all remote site routes and prefix NAT; local target path remains
+PASS: client target site3 after site mesh disable
+PASS: client target site3 TCP after site mesh disable
+tcp-ok src=10.240.0.1 dst=192.168.103.2:8080 bytes=32768
+PASS: tporter target access kept working while site mesh was disabled
+== stopping the in-memory tcenter and verifying the installed policy keeps working ==
+PASS: client real site1 during center outage
+PASS: LAN1 -> LAN2 during center outage
+PASS: client TCP site2 during center outage
+tcp-ok src=10.240.0.1 dst=192.168.102.2:8080 bytes=16384
+PASS: installed ACL/routes stayed active while tcenter was unavailable; no new policy could be applied
+== stopping tporter with SIGTERM and verifying local resource cleanup ==
+PASS: tporter shutdown removed the TUN, target routes, conduit, and journal; helper stayed running inactive
+INFO: client VIP 10.240.0.1 and target state remained only in center policy; no host resolver or default route was installed
+kept logs in /tmp/tp-multisite-e2e.v2AgVe
+== verifying host isolation and cleanup ==
+PASS: host resolver files unchanged
+INFO: no production listeners matched the expected 4001/4002/80/443/9101 snapshot
+PASS: isolated bridge/netns/links/ports removed; host firewall and sysctls untouched
+== Phase B/C multi-site E2E complete ==
+MULTI_SITE_E2E_OK

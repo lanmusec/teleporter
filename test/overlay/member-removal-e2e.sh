@@ -1,7 +1,7 @@
 #!/bin/bash
 # Network-member removal E2E on the real tcenter:
-#   admin creates network/token/member and adds the member
-#   -> gateway enrolls with the token
+#   admin creates network/invite/member and adds the member
+#   -> gateway enrolls with a one-time invite
 #   -> client enrolls as the member, joins, data path works
 #   -> admin removes the member: overlay binding released, gateway drops it
 #   -> re-add member: signed heartbeat/re-join recovers
@@ -133,11 +133,11 @@ if [ "$LOGIN_CODE" != "200" ]; then echo "admin login failed: $LOGIN_CODE"; cat 
 NETWORK_CODE=$(post_json "$ADMIN_BASE/v1/networks" "$COOKIE" POST \
   "$(json_body 'import json,sys;print(json.dumps({"id":sys.argv[1],"name":"Member E2E"}))' "$NETWORK_ID")")
 if [ "$NETWORK_CODE" != "200" ]; then echo "network create failed: $NETWORK_CODE"; cat "$RESP"; exit 1; fi
-TOKEN_CODE=$(post_json "$ADMIN_BASE/v1/tokens" "$COOKIE" POST \
-  "$(json_body 'import json,sys;print(json.dumps({"network":sys.argv[1],"ttl_sec":300,"uses":2}))' "$NETWORK_ID")")
-if [ "$TOKEN_CODE" != "200" ]; then echo "token create failed: $TOKEN_CODE"; cat "$RESP"; exit 1; fi
+INVITE_CODE=$(post_json "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites" "$COOKIE" POST '{}')
+if [ "$INVITE_CODE" != "201" ]; then echo "gateway invite create failed: $INVITE_CODE"; cat "$RESP"; exit 1; fi
 ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$RESP")
-echo "tcenter ready peer=$PEER_ID network=$NETWORK_ID"
+GATEWAY_INVITE_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["invite"]["id"])' "$RESP")
+echo "tcenter ready peer=$PEER_ID network=$NETWORK_ID invite_id=$GATEWAY_INVITE_ID"
 
 # Create a normal member; admin-created users must change their password.
 USER_CODE=$(post_json "$ADMIN_BASE/v1/users" "$COOKIE" POST \

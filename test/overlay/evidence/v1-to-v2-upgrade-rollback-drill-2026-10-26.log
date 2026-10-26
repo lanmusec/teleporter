@@ -1,0 +1,24 @@
+== copying the pre-upgrade backup into an isolated upgrade database ==
+1|7|1|2|2
+== starting the new tcenter against the v1 database ==
+{"time":"2026-10-26T14:53:02.935027621+08:00","level":"INFO","msg":"tcenter host ready","peer_id":"12D3KooWCWaWJ9YFD3HvHG5DtfQiKdEMHY3aSeEepMvFiFM13pBR","addrs":["/ip4/127.0.0.1/udp/47211/quic-v1"]}
+{"time":"2026-10-26T14:53:02.93574846+08:00","level":"INFO","msg":"overlay state restored","revision":7,"bytes":1834}
+== checking the new center rewrote state v2 without losing v1 entities ==
+upgraded state: version=2 revision=7 gateways=1 clients=2 targets=2
+target: e2e-dns
+target: e2e-target
+PASS: new center restored the real v1 deployment snapshot and wrote state v2 with all gateways/clients/targets intact
+== attempting old-binary downgrade against the upgraded database ==
+old tcenter on upgraded DB exit code: 1
+{"time":"2026-10-26T14:53:05.431781383+08:00","level":"INFO","msg":"postgres store ready"}
+{"time":"2026-10-26T14:53:05.43227197+08:00","level":"INFO","msg":"startup check ok","enabled_admins":1}
+{"time":"2026-10-26T14:53:05.437703257+08:00","level":"INFO","msg":"tcenter host ready","peer_id":"12D3KooWApAicZmrhQN9sXkUTYjaV3un7QgbZJTNXwdTtTprUxSx","addrs":["/ip4/127.0.0.1/udp/47221/quic-v1"]}
+tcenter: restore overlay state: overlay state: unsupported version 2
+PASS: old binary cannot run on the v2 database; pre-upgrade backup restore is required
+== restoring the pre-upgrade backup and starting the old binary ==
+NOTICE:  database "tp_v1_rollback" does not exist, skipping
+1|7
+{"time":"2026-10-26T14:53:05.739066882+08:00","level":"INFO","msg":"tcenter host ready","peer_id":"12D3KooWFrHjeJK5j8FGRNtjyqPLTBdKG9i621ue4tuxkWZNCtpr","addrs":["/ip4/127.0.0.1/udp/47231/quic-v1"]}
+{"time":"2026-10-26T14:53:05.739483843+08:00","level":"INFO","msg":"overlay state restored","revision":7,"bytes":1834}
+rolled-back state: version=1 revision=7
+PASS: restoring the pre-upgrade backup lets the old v1-only center start; rollback path verified

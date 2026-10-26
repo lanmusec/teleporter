@@ -53,11 +53,12 @@ const (
 )
 
 type authState struct {
-	secure   bool
-	log      *slog.Logger
-	store    store.Store
-	sessions sharedstate.SessionStore
-	limiter  sharedstate.Limiter
+	secure        bool
+	log           *slog.Logger
+	store         store.Store
+	sessions      sharedstate.SessionStore
+	limiter       sharedstate.Limiter
+	inviteLimiter *gatewayInviteRateLimiter
 }
 
 // session 是会话记录（sharedstate.Session 别名）。用户角色/禁用状态不写入
@@ -92,9 +93,10 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 		return nil, errors.New("httpapi: store required")
 	}
 	a := &authState{
-		secure: cfg.CookieSecure,
-		log:    log,
-		store:  st,
+		secure:        cfg.CookieSecure,
+		log:           log,
+		store:         st,
+		inviteLimiter: newGatewayInviteRateLimiter(),
 	}
 	switch strings.TrimSpace(cfg.SessionBackend) {
 	case "", SessionBackendMemory:

@@ -835,24 +835,46 @@ func (p *Postgres) RevocationEpoch(ctx context.Context) (uint64, error) {
 	return epoch, nil
 }
 
-// —— 准入：enroll token 与 known_peers ——
+// —— 准入：网关邀请与 known_peers ——
 
-func (p *Postgres) CreateToken(ctx context.Context, t Token, tokenHash []byte) error {
-	usedBy := t.UsedBy
-	if usedBy == nil {
-		usedBy = []string{}
-	}
-	usedByJSON, err := json.Marshal(usedBy)
+func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, secretHash []byte) error {
+	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	res, err := p.db.ExecContext(ctx, `
-		INSERT INTO teleporter_tokens (id, token_hash, network_uid, created_by, expires_at, uses_left, used_by, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-		ON CONFLICT DO NOTHING`,
-		t.ID, tokenHash, t.NetworkUID, nullUint64(t.CreatedBy), t.ExpiresAt, t.UsesLeft, usedByJSON, t.CreatedAt)
+	defer tx.Rollback()
+
+	// 锁定网络行，串行化同一网络的待接入上限检查。
+	var exists bool
+	err = tx.QueryRowContext(ctx,
+		`SELECT TRUE FROM teleporter_networks WHERE uid = $1 FOR UPDATE`, inv.NetworkUID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
 	if err != nil {
-		return fmt.Errorf("create token: %w", err)
+		return fmt.Errorf("lock invite network: %w", err)
+	}
+	now := time.Now().UTC()
+	var pending int
+	if err := tx.QueryRowContext(ctx, `
+		SELECT count(*) FROM teleporter_gateway_invites
+		WHERE network_uid = $1 AND expires_at > $2`, inv.NetworkUID, now).Scan(&pending); err != nil {
+		return fmt.Errorf("count gateway invites: %w", err)
+	}
+	if pending >= MaxPendingGatewayInvitesPerNetwork {
+		return ErrGatewayInviteLimit
+	}
+	if inv.CreatedAt.IsZero() {
+		inv.CreatedAt = now
+	}
+	res, err := tx.ExecContext(ctx, `
+		INSERT INTO teleporter_gateway_invites
+			(id, secret_hash, network_uid, created_by, expires_at, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT DO NOTHING`,
+		inv.ID, secretHash, inv.NetworkUID, nullUint64(inv.CreatedBy), inv.ExpiresAt, inv.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("create gateway invite: %w", err)
 	}
 	aff, err := res.RowsAffected()
 	if err != nil {
@@ -861,105 +883,43 @@ func (p *Postgres) CreateToken(ctx context.Context, t Token, tokenHash []byte) e
 	if aff == 0 {
 		return ErrExists
 	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit gateway invite: %w", err)
+	}
 	return nil
 }
 
-func (p *Postgres) ListTokens(ctx context.Context) ([]Token, error) {
+func (p *Postgres) ListGatewayInvites(ctx context.Context, networkUID uint64, now time.Time) ([]GatewayInvite, error) {
 	rows, err := p.db.QueryContext(ctx, `
-		SELECT id, network_uid, created_by, expires_at, uses_left, used_by, created_at
-		FROM teleporter_tokens ORDER BY created_at, id`)
+		SELECT id, network_uid, created_by, expires_at, created_at
+		FROM teleporter_gateway_invites
+		WHERE network_uid = $1 AND expires_at > $2
+		ORDER BY created_at, id`, networkUID, now)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var out []Token
+	out := make([]GatewayInvite, 0)
 	for rows.Next() {
 		var (
-			t         Token
+			inv       GatewayInvite
 			createdBy sql.NullInt64
-			usedBy    []byte
 		)
-		if err := rows.Scan(&t.ID, &t.NetworkUID, &createdBy, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt); err != nil {
+		if err := rows.Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.ExpiresAt, &inv.CreatedAt); err != nil {
 			return nil, err
 		}
-		t.CreatedBy = uint64OrZero(createdBy)
-		if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
-			return nil, fmt.Errorf("decode used_by: %w", err)
-		}
-		out = append(out, t)
+		inv.CreatedBy = uint64OrZero(createdBy)
+		out = append(out, inv)
 	}
 	return out, rows.Err()
 }
 
-func (p *Postgres) GetTokenByHash(ctx context.Context, tokenHash []byte) (Token, error) {
-	var (
-		t         Token
-		createdBy sql.NullInt64
-		usedBy    []byte
-	)
-	err := p.db.QueryRowContext(ctx, `
-		SELECT id, network_uid, created_by, expires_at, uses_left, used_by, created_at
-		FROM teleporter_tokens WHERE token_hash = $1`, tokenHash).
-		Scan(&t.ID, &t.NetworkUID, &createdBy, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Token{}, ErrNotFound
-	}
+func (p *Postgres) DeleteGatewayInvite(ctx context.Context, networkUID uint64, id string) error {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM teleporter_gateway_invites WHERE id = $1 AND network_uid = $2`, id, networkUID)
 	if err != nil {
-		return Token{}, fmt.Errorf("get token by hash: %w", err)
-	}
-	t.CreatedBy = uint64OrZero(createdBy)
-	if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
-		return Token{}, fmt.Errorf("decode used_by: %w", err)
-	}
-	return t, nil
-}
-
-func (p *Postgres) ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error) {
-	var (
-		t         Token
-		createdBy sql.NullInt64
-		usedBy    []byte
-	)
-	err := p.db.QueryRowContext(ctx, `
-		UPDATE teleporter_tokens
-		SET uses_left = uses_left - 1, used_by = used_by || to_jsonb($2::text)
-		WHERE token_hash = $1 AND uses_left > 0 AND expires_at > $3
-		RETURNING id, network_uid, created_by, expires_at, uses_left, used_by, created_at`,
-		tokenHash, peerID, now).
-		Scan(&t.ID, &t.NetworkUID, &createdBy, &t.ExpiresAt, &t.UsesLeft, &usedBy, &t.CreatedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		// 区分 未知/已吊销、过期与耗尽（供服务端返回精确错误码）
-		var expiresAt time.Time
-		var usesLeft int
-		err2 := p.db.QueryRowContext(ctx,
-			`SELECT expires_at, uses_left FROM teleporter_tokens WHERE token_hash = $1`, tokenHash).
-			Scan(&expiresAt, &usesLeft)
-		if errors.Is(err2, sql.ErrNoRows) {
-			return Token{}, ErrNotFound
-		}
-		if err2 != nil {
-			return Token{}, err2
-		}
-		if !now.Before(expiresAt) {
-			return Token{}, ErrTokenExpired
-		}
-		return Token{}, ErrTokenExhausted
-	}
-	if err != nil {
-		return Token{}, fmt.Errorf("consume token: %w", err)
-	}
-	t.CreatedBy = uint64OrZero(createdBy)
-	if err := json.Unmarshal(usedBy, &t.UsedBy); err != nil {
-		return Token{}, fmt.Errorf("decode used_by: %w", err)
-	}
-	return t, nil
-}
-
-func (p *Postgres) DeleteToken(ctx context.Context, id string) error {
-	res, err := p.db.ExecContext(ctx, `DELETE FROM teleporter_tokens WHERE id = $1`, id)
-	if err != nil {
-		return fmt.Errorf("delete token: %w", err)
+		return fmt.Errorf("delete gateway invite: %w", err)
 	}
 	n, err := res.RowsAffected()
 	if err != nil {
@@ -971,14 +931,127 @@ func (p *Postgres) DeleteToken(ctx context.Context, id string) error {
 	return nil
 }
 
-func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
-	_, err := p.db.ExecContext(ctx, `
+func (p *Postgres) RedeemGatewayInvite(ctx context.Context, secretHash []byte, peerID string, now time.Time) (GatewayInviteRedemption, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	tx, err := p.db.BeginTx(ctx, nil)
+	if err != nil {
+		return GatewayInviteRedemption{}, err
+	}
+	defer tx.Rollback()
+
+	var (
+		inv       GatewayInvite
+		createdBy sql.NullInt64
+	)
+	err = tx.QueryRowContext(ctx, `
+		SELECT id, network_uid, created_by, expires_at, created_at
+		FROM teleporter_gateway_invites
+		WHERE secret_hash = $1
+		FOR UPDATE`, secretHash).
+		Scan(&inv.ID, &inv.NetworkUID, &createdBy, &inv.ExpiresAt, &inv.CreatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return GatewayInviteRedemption{}, ErrNotFound
+	}
+	if err != nil {
+		return GatewayInviteRedemption{}, fmt.Errorf("load gateway invite: %w", err)
+	}
+	inv.CreatedBy = uint64OrZero(createdBy)
+	if !now.Before(inv.ExpiresAt) {
+		return GatewayInviteRedemption{}, ErrGatewayInviteExpired
+	}
+
+	var existing uint64
+	err = tx.QueryRowContext(ctx,
+		`SELECT network_uid FROM teleporter_known_peers WHERE peer_id = $1`, peerID).Scan(&existing)
+	switch {
+	case err == nil:
+		if existing == inv.NetworkUID {
+			return GatewayInviteRedemption{Invite: inv, AlreadyEnrolled: true}, nil
+		}
+		return GatewayInviteRedemption{}, ErrPeerEnrolledElsewhere
+	case !errors.Is(err, sql.ErrNoRows):
+		return GatewayInviteRedemption{}, fmt.Errorf("load known peer: %w", err)
+	}
+
+	// 并发兑换：另一个邀请可能刚绑定同一 PeerID。ON CONFLICT 等待提交后
+	// 返回 0，再用新语句读取最终绑定，决定成功/已入网/跨网络拒绝。
+	res, err := tx.ExecContext(ctx, `
 		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
 		VALUES ($1, $2, $3)
-		ON CONFLICT (peer_id) DO UPDATE SET network_uid = EXCLUDED.network_uid`,
+		ON CONFLICT (peer_id) DO NOTHING`,
+		peerID, inv.NetworkUID, now.UTC())
+	if err != nil {
+		return GatewayInviteRedemption{}, fmt.Errorf("bind known peer: %w", err)
+	}
+	aff, err := res.RowsAffected()
+	if err != nil {
+		return GatewayInviteRedemption{}, err
+	}
+	if aff == 0 {
+		var raced uint64
+		err := tx.QueryRowContext(ctx,
+			`SELECT network_uid FROM teleporter_known_peers WHERE peer_id = $1`, peerID).Scan(&raced)
+		if errors.Is(err, sql.ErrNoRows) {
+			return GatewayInviteRedemption{}, errors.New("store: known peer conflict without row")
+		}
+		if err != nil {
+			return GatewayInviteRedemption{}, err
+		}
+		if raced == inv.NetworkUID {
+			return GatewayInviteRedemption{Invite: inv, AlreadyEnrolled: true}, nil
+		}
+		return GatewayInviteRedemption{}, ErrPeerEnrolledElsewhere
+	}
+
+	res, err = tx.ExecContext(ctx,
+		`DELETE FROM teleporter_gateway_invites WHERE id = $1`, inv.ID)
+	if err != nil {
+		return GatewayInviteRedemption{}, fmt.Errorf("consume gateway invite: %w", err)
+	}
+	aff, err = res.RowsAffected()
+	if err != nil {
+		return GatewayInviteRedemption{}, err
+	}
+	if aff != 1 {
+		return GatewayInviteRedemption{}, errors.New("store: gateway invite vanished during redemption")
+	}
+	if err := tx.Commit(); err != nil {
+		return GatewayInviteRedemption{}, fmt.Errorf("commit gateway invite redemption: %w", err)
+	}
+	return GatewayInviteRedemption{Invite: inv}, nil
+}
+
+func (p *Postgres) ExpireGatewayInvites(ctx context.Context, now time.Time) (int64, error) {
+	res, err := p.db.ExecContext(ctx,
+		`DELETE FROM teleporter_gateway_invites WHERE expires_at <= $1`, now)
+	if err != nil {
+		return 0, fmt.Errorf("expire gateway invites: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+func (p *Postgres) PutKnownPeer(ctx context.Context, k KnownPeer) error {
+	if k.FirstEnrolledAt.IsZero() {
+		k.FirstEnrolledAt = time.Now()
+	}
+	res, err := p.db.ExecContext(ctx, `
+		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at)
+		VALUES ($1, $2, $3)
+		ON CONFLICT (peer_id) DO UPDATE
+		SET first_enrolled_at = teleporter_known_peers.first_enrolled_at
+		WHERE teleporter_known_peers.network_uid = EXCLUDED.network_uid`,
 		k.PeerID, k.NetworkUID, k.FirstEnrolledAt)
 	if err != nil {
 		return fmt.Errorf("put known peer: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrPeerEnrolledElsewhere
 	}
 	return nil
 }

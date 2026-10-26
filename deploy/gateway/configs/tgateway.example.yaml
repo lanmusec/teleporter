@@ -1,8 +1,10 @@
 # tgateway: L3 overlay gateway (Linux, TUN + nftables NAT).
 # Copy to /etc/teleporter/tgateway.yaml, fill placeholders, then run install.sh.
 tgateway:
-  # First enrollment only. After the center binds this PeerID in known_peers,
-  # the token may be removed; restarts re-register without it.
+  # One-time, 30-minute, network-scoped invite from Console > network >
+  # "Add gateway". Each gateway needs its own invite; it is consumed on first
+  # enrollment. After the center binds this PeerID in known_peers, restarts use
+  # known_peers and a remaining value is ignored.
   enroll_token: "tp-enr-REPLACE_ME"
 
   identity_key: /var/lib/teleporter/tgateway.key

@@ -1,0 +1,46 @@
+tporter 卸载器
+  用户: zgq (uid=502)
+  App : /tmp/tp-uninst-sandbox/Applications/tporter.app
+  本地身份/token: /tmp/tp-uninst-sandbox/home/Library/Application Support/tporter
+  Keychain: tporter Safe Storage / tporter Key
+  旧代理 helper: io.lanmusec.teleporter.sandbox.helper, io.lanmusec.teleporter.sandbox.nethelper
+
+
+== 停止 App、engine 和 net-helper ==
+  向 root net-helper 发送 SIGTERM
+
+== 卸载旧代理 helper 服务 ==
+  bootout /tmp/tp-uninst-sandbox/legacy/daemons/io.lanmusec.teleporter.sandbox.helper.plist
+  bootout /tmp/tp-uninst-sandbox/legacy/daemons/io.lanmusec.teleporter.sandbox.nethelper.plist
+  删除 /tmp/tp-uninst-sandbox/legacy/daemons/io.lanmusec.teleporter.sandbox.helper.plist
+  删除 /tmp/tp-uninst-sandbox/legacy/daemons/io.lanmusec.teleporter.sandbox.nethelper.plist
+  删除 /tmp/tp-uninst-sandbox/legacy/bin/io.lanmusec.teleporter.sandbox.helper
+  删除 /tmp/tp-uninst-sandbox/legacy/bin/io.lanmusec.teleporter.sandbox.nethelper
+  删除 /tmp/tp-uninst-sandbox/legacy/run/io.lanmusec.teleporter.sandbox.helper.sock
+  删除 /tmp/tp-uninst-sandbox/legacy/run/io.lanmusec.teleporter.sandbox.nethelper.sock
+  删除 /tmp/tp-uninst-sandbox/legacy/state/helper
+  删除 /tmp/tp-uninst-sandbox/legacy/state/nethelper
+  删除 /tmp/tp-uninst-sandbox/legacy/logs/io.lanmusec.teleporter.sandbox.helper.log
+  删除 /tmp/tp-uninst-sandbox/legacy/logs/io.lanmusec.teleporter.sandbox.nethelper.log
+
+== 删除 App 和本地数据 ==
+  删除 /tmp/tp-uninst-sandbox/Applications/tporter.app
+  删除 /tmp/tp-uninst-sandbox/home/Library/Application Support/tporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/Preferences/io.lanmusec.teleporter.plist
+  删除 /tmp/tp-uninst-sandbox/home/Library/Caches/tporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/Caches/io.lanmusec.teleporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/Saved Application State/io.lanmusec.teleporter.savedState
+  删除 /tmp/tp-uninst-sandbox/home/Library/Logs/tporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/Logs/io.lanmusec.teleporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/WebKit/io.lanmusec.teleporter
+  删除 /tmp/tp-uninst-sandbox/home/Library/HTTPStorages/io.lanmusec.teleporter
+  删除 /tmp/tp-uninst-sandbox/system/Application Support/tporter
+  删除 /tmp/tp-uninst-sandbox/system/Preferences/io.lanmusec.teleporter.plist
+  删除 Keychain: tporter Safe Storage / tporter Key
+  删除 /tmp/tp-uninst-sandbox/tmp/tpsb-helper-502
+
+== 检查残留 ==
+  默认路由接口: en0
+
+tporter 已卸载完成。
+中心设备记录仍需在控制台设备页撤销（本机身份已删除，无法自动撤销）。

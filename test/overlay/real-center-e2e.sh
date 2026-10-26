@@ -1,7 +1,7 @@
 #!/bin/bash
 # Real tcenter-driven L3 overlay E2E:
 #   tcenter (DeviceAuth enrollment + registry Node auth)
-#     -> gateway enrolls with a network token (registry protocol)
+#     -> gateway enrolls with a one-time network invite (registry protocol)
 #     -> client enrolls with username/password (ClientID) and signs overlay join/heartbeat
 #     -> client TUN -> relay -> gateway TUN -> DNAT/SNAT -> LAN target
 #
@@ -102,7 +102,7 @@ HEALTH=$TMP/health.json
 COOKIE=$TMP/cookies.txt
 LOGIN=$TMP/login.json
 NETWORK_JSON=$TMP/network.json
-TOKEN_JSON=$TMP/token.json
+INVITE_JSON=$TMP/gateway-invite.json
 TARGETS_JSON=$TMP/overlay-targets.json
 TARGETS_AFTER=$TMP/overlay-targets-after.json
 REVOKE_JSON=$TMP/revoke.json
@@ -184,7 +184,7 @@ trap cleanup EXIT
 
 cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
-  "$NETWORK_JSON" "$TOKEN_JSON" "$TARGETS_JSON" "$TARGETS_AFTER" "$REVOKE_JSON" \
+  "$NETWORK_JSON" "$INVITE_JSON" "$TARGETS_JSON" "$TARGETS_AFTER" "$REVOKE_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
   "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
   "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
@@ -252,14 +252,15 @@ NETWORK_CODE=$(curl -sS -o "$NETWORK_JSON" -w '%{http_code}' -b "$COOKIE" \
 if [ "$NETWORK_CODE" != "200" ]; then
   echo "network create failed: $NETWORK_CODE"; cat "$NETWORK_JSON"; exit 1
 fi
-TOKEN_BODY=$(python3 -c 'import json,sys;print(json.dumps({"network":sys.argv[1],"ttl_sec":300,"uses":2}))' "$NETWORK_ID")
-TOKEN_CODE=$(curl -sS -o "$TOKEN_JSON" -w '%{http_code}' -b "$COOKIE" \
+INVITE_CODE=$(curl -sS -o "$INVITE_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -d "$TOKEN_BODY" "$ADMIN_BASE/v1/tokens")
-if [ "$TOKEN_CODE" != "200" ]; then
-  echo "token create failed: $TOKEN_CODE"; cat "$TOKEN_JSON"; exit 1
+  -d '{}' "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites")
+if [ "$INVITE_CODE" != "201" ]; then
+  echo "gateway invite create failed: $INVITE_CODE"; cat "$INVITE_JSON"; exit 1
 fi
-ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$TOKEN_JSON")
+ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$INVITE_JSON")
+GATEWAY_INVITE_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["invite"]["id"])' "$INVITE_JSON")
+echo "gateway invite ready id=$GATEWAY_INVITE_ID"
 echo "tcenter ready peer=$PEER_ID network=$NETWORK_ID"
 NETWORK_DETAIL=$(curl -sS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID")
 ADMIN_USER_ID=$(printf '%s' "$NETWORK_DETAIL" | python3 -c 'import json,sys;print(json.load(sys.stdin)["network"]["owner_user_id"])')

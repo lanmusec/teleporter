@@ -8,7 +8,6 @@ import NetworkDetail from './pages/NetworkDetail'
 import Networks from './pages/Networks'
 import Overview from './pages/Overview'
 import Relays from './pages/Relays'
-import Tokens from './pages/Tokens'
 import Users from './pages/Users'
 
 export default function App() {
@@ -26,7 +25,7 @@ export default function App() {
           <Route index element={<Overview />} />
           <Route path="/networks" element={<Networks />} />
           <Route path="/networks/:id" element={<NetworkDetail />} />
-          <Route path="/tokens" element={<Tokens />} />
+          <Route path="/tokens" element={<Navigate to="/networks" replace />} />
           <Route path="/relays" element={<Relays />} />
           <Route
             path="/devices"

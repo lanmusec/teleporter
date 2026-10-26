@@ -33,7 +33,7 @@ const ERROR_KEYS: Record<string, string> = {
   cannot_disable_last_admin: 'errors.lastAdmin',
   cannot_demote_last_admin: 'errors.lastAdmin',
   network_exists: 'errors.networkExists',
-  token_exists: 'errors.tokenExists',
+  invite_limit: 'errors.inviteLimit',
   peer_not_found: 'errors.peerNotFound',
   peer_not_found_in_network: 'errors.peerNotFound',
   owner_remove: 'errors.ownerRemove',

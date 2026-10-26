@@ -1,0 +1,214 @@
+** WARNING: connection is not using a post-quantum key exchange algorithm.
+** This session may be vulnerable to "store now, decrypt later" attacks.
+** The server may need to be upgraded. See https://openssh.com/pq.html
+INFO: production listener baseline: 0 socket(s)
+== preflight complete; workdir /tmp/tp-conflict-e2e.m9011x ==
+== creating isolated bridge and namespaces ==
+PASS: LAN1 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+PASS: LAN2 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+PASS: LAN3 target server bound .2 and .4 (tcp/8080,tcp/22,udp/9090)
+== starting in-memory tcenter ==
+curl: (7) Failed to connect to 127.0.0.1 port 47202: Connection refused
+PASS: tcenter ready peer=12D3KooWN78bXqXG8Zv3eByPYJryQN7QnrVeWhzvWdg59zNkyvi7
+PASS: network and multi-use enroll token ready (admin_user_id=1)
+== starting trelay ==
+PASS: trelay ready peer=12D3KooWBZD9GLgYwwjBSnezoroDX8Ui5ioJ9pLpxASNi3cY4kTE
+PASS: gateway1 ready region=site1 peer=12D3KooWE9UNXf8AX51cPytb34FWn86fiPJUEDPRDJoMWD5WsLo6
+PASS: gateway2 ready region=site2 peer=12D3KooWNhPuJNLdC5nGb6oKJvuUir17LnnWBqodnCtTyj8Y4UqT
+PASS: gateway 1 has one relayed site stream and real local mode
+PASS: gateway 2 has one relayed site stream and real local mode
+center overlay ok (initial): 2 sites, modes and relay pinning verified
+mapping site1: 192.168.121.0/24 -> 10.241.0.0/24 mode=real
+PASS: center overlay: 2 real sites, revision=3, virtual prefixes 10.241.0.0/24 and 10.241.1.0/24
+== installing targets (initial) ==
+center targets ok (initial): 4 targets
+  site1-host2: real=192.168.121.2/32 virtual=10.241.0.2/32 mode=real access=192.168.121.2 conflict=False group=None site=site1
+  site1-host4: real=192.168.121.4/32 virtual=10.241.0.4/32 mode=real access=192.168.121.4 conflict=False group=None site=site1
+  site2-host2: real=192.168.122.2/32 virtual=10.241.1.2/32 mode=real access=192.168.122.2 conflict=False group=None site=site2
+  site2-host4: real=192.168.122.4/32 virtual=10.241.1.4/32 mode=real access=192.168.122.4 conflict=False group=None site=site2
+PASS: center targets (initial) match expected modes and host-preserving virtual addresses
+PASS: net-helper ready in client netns
+== starting tporter engine with net-helper capture ==
+PASS: client ready
+== verifying initial tporter target state and routes ==
+client ok: 4 targets, 2 prefixes, 2 gateways
+  site1-host2: real=192.168.121.2 virtual=10.241.0.2 access=192.168.121.2 mode=real state=active conflict=None gw=12D3KooWE9UNXf8AX51cPytb34FWn86fiPJUEDPRDJoMWD5WsLo6
+  site1-host4: real=192.168.121.4 virtual=10.241.0.4 access=192.168.121.4 mode=real state=active conflict=None gw=12D3KooWE9UNXf8AX51cPytb34FWn86fiPJUEDPRDJoMWD5WsLo6
+  site2-host2: real=192.168.122.2 virtual=10.241.1.2 access=192.168.122.2 mode=real state=active conflict=None gw=12D3KooWNhPuJNLdC5nGb6oKJvuUir17LnnWBqodnCtTyj8Y4UqT
+  site2-host4: real=192.168.122.4 virtual=10.241.1.4 access=192.168.122.4 mode=real state=active conflict=None gw=12D3KooWNhPuJNLdC5nGb6oKJvuUir17LnnWBqodnCtTyj8Y4UqT
+PASS: client initial state: 4 real targets, 2 virtual prefixes, 2 gateways
+PASS: client routes: 2 virtual prefixes and 4 real /32 routes, no default route
+== verifying initial real gateway routing and nft state ==
+PASS: gateway 1 real local mode with one remote site
+PASS: gateway 2 real local mode with one remote site
+PASS: initial nft: no site SNAT, real remote sets and routes only
+== testing initial real tporter and LAN-to-LAN traffic ==
+PASS: client real site1 192.168.121.2
+PASS: client TCP site1
+tcp-ok src=10.240.0.1 dst=192.168.121.2:8080 bytes=65536
+PASS: client UDP site1
+udp-ok src=10.240.0.1 dst=192.168.121.2:9090 bytes=512
+PASS: client real site2 192.168.122.2
+PASS: client TCP site2
+tcp-ok src=10.240.0.1 dst=192.168.122.2:8080 bytes=65536
+PASS: client UDP site2
+udp-ok src=10.240.0.1 dst=192.168.122.2:9090 bytes=512
+PASS: LAN1 real -> LAN2
+PASS: LAN1 -> LAN2 real TCP
+tcp-ok src=192.168.121.2 dst=192.168.122.2:8080 bytes=65536
+PASS: LAN1 -> LAN2 real UDP
+udp-ok src=192.168.121.2 dst=192.168.122.2:9090 bytes=512
+PASS: LAN2 -> LAN1 real TCP
+tcp-ok src=192.168.122.2 dst=192.168.121.2:8080 bytes=65536
+/tmp/tp-conflict-e2e.m9011x/lan2-peer.log: tcp 192.168.121.2->192.168.122.2:8080 count=1
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: tcp 192.168.122.2->192.168.121.2:8080 count=1
+PASS: initial real LAN1<->LAN2 traffic preserved source addresses
+== starting site3 with the same real prefix as site1 ==
+PASS: gateway3 ready region=site3 peer=12D3KooWGLzHM5T2D3Yr3b9U8avHLQks9JsAngafSn62yYmEXYgU
+center overlay ok (conflict): 3 sites, modes and relay pinning verified
+mapping site1: 192.168.121.0/24 -> 10.241.0.0/24 mode=virtual group=conflict-1 host2=10.241.0.2 host4=10.241.0.4
+mapping site3: 192.168.121.0/24 -> 10.241.2.0/24 mode=virtual group=conflict-1 host2=10.241.2.2 host4=10.241.2.4
+mapping site2: 192.168.122.0/24 -> 10.241.1.0/24 mode=real
+PASS: conflict contract: site1 10.241.0.0/24, site3 10.241.2.0/24, site2 10.241.1.0/24, revision 3 -> 6
+== installing targets (conflict) ==
+center targets ok (conflict): 6 targets
+  site1-host2: real=192.168.121.2/32 virtual=10.241.0.2/32 mode=virtual access=10.241.0.2 conflict=True group=same-address:192.168.121.2/32 site=site1
+  site1-host4: real=192.168.121.4/32 virtual=10.241.0.4/32 mode=virtual access=10.241.0.4 conflict=True group=same-address:192.168.121.4/32 site=site1
+  site3-host2: real=192.168.121.2/32 virtual=10.241.2.2/32 mode=virtual access=10.241.2.2 conflict=True group=same-address:192.168.121.2/32 site=site3
+  site3-host4: real=192.168.121.4/32 virtual=10.241.2.4/32 mode=virtual access=10.241.2.4 conflict=True group=same-address:192.168.121.4/32 site=site3
+  site2-host2: real=192.168.122.2/32 virtual=10.241.1.2/32 mode=real access=192.168.122.2 conflict=False group=None site=site2
+  site2-host4: real=192.168.122.4/32 virtual=10.241.1.4/32 mode=real access=192.168.122.4 conflict=False group=None site=site2
+PASS: center targets (conflict) match expected modes and host-preserving virtual addresses
+client ok: 6 targets, 3 prefixes, 3 gateways
+  site1-host2: real=192.168.121.2 virtual=10.241.0.2 access=10.241.0.2 mode=virtual state=active conflict=True gw=12D3KooWE9UNXf8AX51cPytb34FWn86fiPJUEDPRDJoMWD5WsLo6
+  site3-host2: real=192.168.121.2 virtual=10.241.2.2 access=10.241.2.2 mode=virtual state=active conflict=True gw=12D3KooWGLzHM5T2D3Yr3b9U8avHLQks9JsAngafSn62yYmEXYgU
+  site1-host4: real=192.168.121.4 virtual=10.241.0.4 access=10.241.0.4 mode=virtual state=active conflict=True gw=12D3KooWE9UNXf8AX51cPytb34FWn86fiPJUEDPRDJoMWD5WsLo6
+  site3-host4: real=192.168.121.4 virtual=10.241.2.4 access=10.241.2.4 mode=virtual state=active conflict=True gw=12D3KooWGLzHM5T2D3Yr3b9U8avHLQks9JsAngafSn62yYmEXYgU
+  site2-host2: real=192.168.122.2 virtual=10.241.1.2 access=192.168.122.2 mode=real state=active conflict=None gw=12D3KooWNhPuJNLdC5nGb6oKJvuUir17LnnWBqodnCtTyj8Y4UqT
+  site2-host4: real=192.168.122.4 virtual=10.241.1.4 access=192.168.122.4 mode=real state=active conflict=None gw=12D3KooWNhPuJNLdC5nGb6oKJvuUir17LnnWBqodnCtTyj8Y4UqT
+== verifying client conflict route plan ==
+PASS: client routes: 3 virtual prefixes, site2 real /32s only, no conflicting real /32
+== verifying virtual endpoint modes, wire routes and nft translation ==
+PASS: gateway 1 conflict mode and two remote sites
+PASS: gateway 2 conflict mode and two remote sites
+PASS: gateway 3 conflict mode and two remote sites
+PASS: conflict nft: per-mode SNAT/DNAT maps, wire sets and no conflicting real routes
+PASS: gateway site prefix, wire route and apply-error metrics match conflict modes
+== testing LAN1<->LAN3 virtual ICMP/TCP/UDP in both directions ==
+PASS: LAN1 192.168.121.2 -> LAN3 virtual 10.241.2.2
+PASS: LAN1 -> LAN3 virtual TCP .2
+tcp-ok src=192.168.121.2 dst=10.241.2.2:8080 bytes=65536
+PASS: LAN1 -> LAN3 virtual UDP .2
+udp-ok src=192.168.121.2 dst=10.241.2.2:9090 bytes=512
+PASS: LAN3 -> LAN1 virtual TCP .2
+tcp-ok src=192.168.121.2 dst=10.241.0.2:8080 bytes=65536
+PASS: LAN3 -> LAN1 virtual UDP .2
+udp-ok src=192.168.121.2 dst=10.241.0.2:9090 bytes=512
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: tcp 10.241.0.2->192.168.121.2:8080 count=1
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: udp 10.241.0.2->192.168.121.2:9090 count=1
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: tcp 10.241.2.2->192.168.121.2:8080 count=1
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: udp 10.241.2.2->192.168.121.2:9090 count=1
+PASS: LAN1/LAN3 targets observed only virtual peer sources (.2 offset)
+PASS: LAN1 .4 -> LAN3 virtual .4
+PASS: LAN1 .4 -> LAN3 virtual .4 TCP
+tcp-ok src=192.168.121.4 dst=10.241.2.4:8080 bytes=32768
+PASS: LAN3 .4 -> LAN1 virtual .4 TCP
+tcp-ok src=192.168.121.4 dst=10.241.0.4:8080 bytes=32768
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: tcp 10.241.0.4->192.168.121.4:8080 count=1
+PASS: host-bit offsets .4 mapped 1:1 on both conflicting sites
+== testing concurrent virtual flows ==
+PASS: 4 concurrent virtual flows across both directions and host offsets
+== testing MTU/MSS on the virtual path ==
+PASS: LAN1 -> LAN3 virtual 2 MiB TCP
+tcp-ok src=192.168.121.2 dst=10.241.2.2:8080 bytes=2097152
+PASS: 2 MiB TCP and 1200-byte DF ICMP passed the virtual NAT/relay path
+PASS: virtual translation counters increased on gateway1
+== testing mixed real/virtual endpoint combinations ==
+PASS: LAN1 virtual-local -> LAN2 real
+PASS: LAN1 -> LAN2 mixed TCP
+tcp-ok src=192.168.121.2 dst=192.168.122.2:8080 bytes=65536
+PASS: LAN1 -> LAN2 mixed UDP
+udp-ok src=192.168.121.2 dst=192.168.122.2:9090 bytes=512
+/tmp/tp-conflict-e2e.m9011x/lan2-peer.log: tcp 10.241.0.2->192.168.122.2:8080 count=1
+/tmp/tp-conflict-e2e.m9011x/lan2-peer.log: udp 10.241.0.2->192.168.122.2:9090 count=1
+PASS: LAN2 real -> LAN1 virtual-local TCP
+tcp-ok src=192.168.122.2 dst=10.241.0.2:8080 bytes=65536
+PASS: LAN2 real -> LAN1 virtual-local UDP
+udp-ok src=192.168.122.2 dst=10.241.0.2:9090 bytes=512
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: tcp 192.168.122.2->192.168.121.2:8080 count=2
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: udp 192.168.122.2->192.168.121.2:9090 count=1
+PASS: LAN3 virtual-local -> LAN2 real TCP
+tcp-ok src=192.168.121.2 dst=192.168.122.2:8080 bytes=65536
+/tmp/tp-conflict-e2e.m9011x/lan2-peer.log: tcp 10.241.2.2->192.168.122.2:8080 count=1
+PASS: LAN2 real -> LAN3 virtual-local TCP
+tcp-ok src=192.168.122.2 dst=10.241.2.2:8080 bytes=65536
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: tcp 192.168.122.2->192.168.121.2:8080 count=1
+PASS: mixed real/virtual flows: virtual sources SNATed, real sources preserved
+== testing tporter access to conflicting targets via virtual addresses ==
+PASS: client virtual target site1 10.241.0.2
+PASS: client TCP virtual target site1
+tcp-ok src=10.240.0.1 dst=10.241.0.2:8080 bytes=65536
+PASS: client UDP virtual target site1
+udp-ok src=10.240.0.1 dst=10.241.0.2:9090 bytes=512
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: tcp 192.168.121.1->192.168.121.2:8080 count=2
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: udp 192.168.121.1->192.168.121.2:9090 count=2
+PASS: client virtual target site3 10.241.2.2
+PASS: client TCP virtual target site3
+tcp-ok src=10.240.0.1 dst=10.241.2.2:8080 bytes=65536
+PASS: client UDP virtual target site3
+udp-ok src=10.240.0.1 dst=10.241.2.2:9090 bytes=512
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: tcp 192.168.121.3->192.168.121.2:8080 count=1
+/tmp/tp-conflict-e2e.m9011x/lan3-peer.log: udp 192.168.121.3->192.168.121.2:9090 count=1
+PASS: tporter conflict targets used virtual addresses and DNATed to real .2
+PASS: client real target site2
+PASS: client real site2 TCP
+tcp-ok src=10.240.0.1 dst=192.168.122.2:8080 bytes=65536
+PASS: tporter site2 real target remains unaffected
+PASS: client TCP deny site1 :22
+denied-by-gateway timeout
+PASS: gateway1 default-denied TCP/22 on the conflict target (0 -> 2)
+PASS: client TCP deny site3 :22
+denied-by-gateway timeout
+PASS: gateway3 default-denied TCP/22 on the conflict target (0 -> 2)
+PASS: client virtual target 2 MiB TCP
+tcp-ok src=10.240.0.1 dst=10.241.0.2:8080 bytes=2097152
+PASS: client virtual target large TCP passed MTU/MSS
+== testing conflicting-address, unknown-prefix and spoofing boundaries ==
+PASS: LAN1 same-address TCP
+tcp-ok src=192.168.121.2 dst=192.168.121.4:8080 bytes=4096
+/tmp/tp-conflict-e2e.m9011x/lan1-peer.log: tcp 192.168.121.2->192.168.121.4:8080 count=1
+PASS: LAN1 same-address real traffic stays on LAN1 and never reaches site3
+PASS: unknown virtual prefix has no route and is dropped at the forward boundary (0 -> 1)
+PASS: spoofed local virtual source dropped at the forward boundary (1 -> 2)
+PASS: spoofed remote virtual source dropped at the forward boundary (2 -> 3)
+PASS: cross-site real source dropped at the forward boundary (3 -> 4)
+PASS: site streams stayed relayed; known-site inbound streams accepted and no unknown-site stream arrived after convergence
+== stopping and revoking site3 to remove the conflict ==
+center overlay ok (reverted): 2 sites, modes and relay pinning verified
+mapping site1: 192.168.121.0/24 -> 10.241.0.0/24 mode=real
+PASS: site3 revoked; revision 6 -> 8, site1 back to real, virtual prefixes stable
+PASS: gateway 1 returned to real mode with one remote site
+PASS: gateway 2 returned to real mode with one remote site
+PASS: old virtual routes/SNAT withdrawn; only the real wire route remains
+== installing targets (reverted) ==
+center targets ok (reverted): 4 targets
+  site1-host2: real=192.168.121.2/32 virtual=10.241.0.2/32 mode=real access=192.168.121.2 conflict=False group=None site=site1
+  site1-host4: real=192.168.121.4/32 virtual=10.241.0.4/32 mode=real access=192.168.121.4 conflict=False group=None site=site1
+  site2-host2: real=192.168.122.2/32 virtual=10.241.1.2/32 mode=real access=192.168.122.2 conflict=False group=None site=site2
+  site2-host4: real=192.168.122.4/32 virtual=10.241.1.4/32 mode=real access=192.168.122.4 conflict=False group=None site=site2
+PASS: center targets (reverted) match expected modes and host-preserving virtual addresses
+PASS: client conflict targets reverted to real addresses
+PASS: LAN1 -> LAN2 real TCP after revert
+tcp-ok src=192.168.121.2 dst=192.168.122.2:8080 bytes=65536
+PASS: client real site1 after revert
+PASS: client real site1 TCP after revert
+tcp-ok src=10.240.0.1 dst=192.168.121.2:8080 bytes=32768
+PASS: new real connections recover; removed site3 virtual address is unreachable
+PASS: metrics reverted to a single real wire route
+kept logs in /tmp/tp-conflict-e2e.m9011x
+== verifying host isolation and cleanup ==
+PASS: host resolver files unchanged
+INFO: no production listeners matched the expected 4001/4002/80/443/9101 snapshot
+PASS: isolated bridge/netns/links/ports removed; host firewall and sysctls untouched
+== Phase D conflict multi-site E2E complete ==
+MULTI_SITE_CONFLICT_E2E_OK

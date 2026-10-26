@@ -12,7 +12,7 @@ PG_IMG=postgres:16-alpine
 NGX_IMG=nginx:1.27-alpine
 REDIS_IMG=redis:7-alpine
 
-echo "== 离线包 $PKG（COMMIT=$COMMIT） =="
+echo "== 离线包 ${PKG}（COMMIT=${COMMIT}） =="
 rm -rf "$OUT"
 mkdir -p "$OUT"/{images,configs,nginx,web/dist}
 

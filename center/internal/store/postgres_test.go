@@ -30,7 +30,7 @@ func resetPostgresStore(t *testing.T, p *Postgres) {
 	t.Helper()
 	if _, err := p.db.ExecContext(context.Background(),
 		`TRUNCATE teleporter_nodes, teleporter_proxy_acl, teleporter_client_devices,
-			teleporter_networks, teleporter_tokens,
+			teleporter_networks, teleporter_gateway_invites,
 			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
 			teleporter_users, teleporter_network_members,
 			teleporter_audit, teleporter_audit_heads, teleporter_audit_outbox,
@@ -149,8 +149,8 @@ func TestPostgresProxyEraNodesCompatible(t *testing.T) {
 	}
 }
 
-// TestPostgresTokenConsumeAtomic 并发扣减在 PG 侧同样不允许超发。
-func TestPostgresTokenConsumeAtomic(t *testing.T) {
+// TestPostgresGatewayInviteRedeemAtomic 并发兑换同一邀请只允许一个 PeerID 成功。
+func TestPostgresGatewayInviteRedeemAtomic(t *testing.T) {
 	ctx := context.Background()
 	p, err := NewPostgres(ctx, pgDSN(t))
 	if err != nil {
@@ -171,7 +171,7 @@ func TestPostgresTokenConsumeAtomic(t *testing.T) {
 		t.Fatal(err)
 	}
 	hash := sha256.Sum256([]byte("tp-enr-concurrent-pg"))
-	if err := p.CreateToken(ctx, Token{ID: "tok-pg", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), UsesLeft: 10, CreatedAt: time.Now()}, hash[:]); err != nil {
+	if err := p.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-pg", NetworkUID: net.UID, ExpiresAt: time.Now().Add(time.Hour), CreatedAt: time.Now()}, hash[:]); err != nil {
 		t.Fatal(err)
 	}
 	const workers = 40
@@ -181,15 +181,83 @@ func TestPostgresTokenConsumeAtomic(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			if _, err := p.ConsumeToken(ctx, hash[:], fmt.Sprintf("peer-%d", i), time.Now()); err == nil {
+			if _, err := p.RedeemGatewayInvite(ctx, hash[:], fmt.Sprintf("peer-%d", i), time.Now()); err == nil {
 				atomic.AddInt64(&ok, 1)
 			}
 		}(i)
 	}
 	wg.Wait()
-	if ok != 10 {
-		t.Fatalf("successful consumes = %d, want 10", ok)
+	if ok != 1 {
+		t.Fatalf("successful redemptions = %d, want 1", ok)
 	}
+	if invites, _ := p.ListGatewayInvites(ctx, net.UID, time.Now()); len(invites) != 0 {
+		t.Fatalf("invite remains after redemption: %+v", invites)
+	}
+	if peers, _ := p.ListKnownPeers(ctx); len(peers) != 1 {
+		t.Fatalf("known peers = %+v, want exactly one", peers)
+	}
+}
+
+func TestPostgresMigration0021GatewayInvites(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 20); err != nil {
+		t.Fatalf("migrate to 0020: %v", err)
+	}
+
+	userID := mustQueryID(t, db,
+		`INSERT INTO teleporter_users (username, password_hash, role) VALUES ('invite-owner', 'h', 'admin') RETURNING id`)
+	netUID := mustQueryID(t, db, `
+		INSERT INTO teleporter_networks (id, name, owner_user_id)
+		VALUES ('net-invite', 'Invite', $1) RETURNING uid`, userID)
+	mustExec(t, db, `
+		INSERT INTO teleporter_tokens (id, token_hash, network_uid, expires_at, uses_left)
+		VALUES ('tok-legacy', '\x0102'::bytea, $1, now() + interval '1 hour', 2)`, netUID)
+
+	if err := goose.UpTo(db, "migrations", 21); err != nil {
+		t.Fatalf("migrate to 0021: %v", err)
+	}
+	var inviteTable, tokenTable sql.NullString
+	if err := db.QueryRowContext(ctx, `
+		SELECT to_regclass('teleporter_gateway_invites')::text,
+		       to_regclass('teleporter_tokens')::text`).Scan(&inviteTable, &tokenTable); err != nil {
+		t.Fatal(err)
+	}
+	if !inviteTable.Valid || tokenTable.Valid {
+		t.Fatalf("after 0021: invites=%v tokens=%v", inviteTable, tokenTable)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_gateway_invites (id, secret_hash, network_uid, created_by, expires_at)
+		VALUES ('inv-mig', '\x0304'::bytea, $1, $2, now() + interval '30 minutes')`, netUID, userID)
+
+	if err := goose.DownTo(db, "migrations", 20); err != nil {
+		t.Fatalf("rollback to 0020: %v", err)
+	}
+	if err := db.QueryRowContext(ctx, `
+		SELECT to_regclass('teleporter_gateway_invites')::text,
+		       to_regclass('teleporter_tokens')::text`).Scan(&inviteTable, &tokenTable); err != nil {
+		t.Fatal(err)
+	}
+	if inviteTable.Valid || !tokenTable.Valid {
+		t.Fatalf("after rollback: invites=%v tokens=%v", inviteTable, tokenTable)
+	}
+	var oldTokens int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM teleporter_tokens`).Scan(&oldTokens); err != nil {
+		t.Fatal(err)
+	}
+	if oldTokens != 0 {
+		t.Fatalf("old token table should be recreated empty, got %d rows", oldTokens)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_tokens (id, token_hash, network_uid, expires_at, uses_left)
+		VALUES ('tok-after-down', '\x0506'::bytea, $1, now() + interval '1 hour', 1)`, netUID)
 }
 
 func TestPostgresLastAdminConcurrent(t *testing.T) {

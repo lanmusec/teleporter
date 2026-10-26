@@ -55,6 +55,7 @@ LAN_NS=()
 GW_PIDS=()
 GW_LOG=()
 GW_PEER=()
+ENROLL_TOKENS=()
 SERVER_PIDS=()
 CENTER_PID=
 RELAY_PID=
@@ -753,16 +754,23 @@ provision_center() {
     -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
     -d "{\"id\":\"$NETWORK_ID\",\"name\":\"$NETWORK_NAME\"}" "$ADMIN_BASE/v1/networks")
   [ "$code" = "200" ] || fail "network create failed: $code $(cat "$TMP/network.json")"
-  code=$(curl -sS -o "$TMP/token.json" -w '%{http_code}' -b "$COOKIE" \
-    -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-    -d "{\"network\":\"$NETWORK_ID\",\"ttl_sec\":900,\"uses\":10}" "$ADMIN_BASE/v1/tokens")
-  [ "$code" = "200" ] || fail "token create failed: $code $(cat "$TMP/token.json")"
-  ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$TMP/token.json")
-  [ -n "$ENROLL_TOKEN" ] || fail "empty enroll token"
   curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID" > "$TMP/network-detail.json" || fail "network detail failed"
   ADMIN_USER_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["network"]["owner_user_id"])' "$TMP/network-detail.json")
   [ -n "$ADMIN_USER_ID" ] || fail "admin user id missing"
-  pass "network and multi-use enroll token ready (admin_user_id=$ADMIN_USER_ID)"
+  pass "network ready; gateway invites are created per gateway (admin_user_id=$ADMIN_USER_ID)"
+}
+
+create_gateway_invite() {
+  local idx=$1 code id out
+  out=$TMP/gateway-invite-$((idx + 1)).json
+  code=$(curl -sS -o "$out" -w '%{http_code}' -b "$COOKIE" \
+    -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+    -d '{}' "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites")
+  [ "$code" = "201" ] || fail "gateway$((idx + 1)) invite create failed: $code $(cat "$out")"
+  ENROLL_TOKENS[$idx]=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$out")
+  id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["invite"]["id"])' "$out")
+  [ -n "${ENROLL_TOKENS[$idx]}" ] && [ -n "$id" ] || fail "gateway$((idx + 1)) invite response incomplete"
+  pass "gateway$((idx + 1)) one-time invite created id=$id"
 }
 
 start_center() {
@@ -845,10 +853,11 @@ EOF
 gateway_config() {
   local idx=$1 mesh=${2:-true} n=$(( $1 + 1 )) gw=${GW_NS[$1]} logf=$TMP/gateway$(( $1 + 1 )).log dir=$TMP/gateway$n
   mkdir -p "$dir" || fail "create gateway$n state dir"
+  [ -n "${ENROLL_TOKENS[$idx]:-}" ] || create_gateway_invite "$idx"
   GW_LOG[$idx]=$logf
   cat > "$TMP/gateway$n.yaml" <<EOF
 tgateway:
-  enroll_token: "$ENROLL_TOKEN"
+  enroll_token: "${ENROLL_TOKENS[$idx]}"
   identity_key: $dir/identity.key
   listen: [/ip4/${TRANSITS[$idx]}/udp/${GW_P2P_PORTS[$idx]}/quic-v1]
   tcenter_endpoints: [/ip4/$HOST_IP/udp/$CENTER_PORT/quic-v1/p2p/$CENTER_PEER]

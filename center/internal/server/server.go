@@ -233,15 +233,15 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	}}}
 }
 
-// resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭 enroll token
-// （校验并原子扣减、绑定 known_peers）；此后一律凭 known_peers 免 token 重注册。
-// 两者皆无 → 拒绝（不静默绕过准入）。返回网络内部标识（network_uid）。
+// resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭一次性网关
+// 邀请（校验并原子兑换、绑定 known_peers）；此后一律凭 known_peers 免邀请
+// 重注册。两者皆无 → 拒绝（不静默绕过准入）。返回网络内部标识（network_uid）。
 func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token string) (uint64, *protocol.Response) {
 	known, err := s.store.GetKnownPeer(ctx, remote.String())
 	if err == nil {
 		if token != "" {
 			// 已入网节点携 token 重注册：不重复消耗（支持配置中保留 token 的部署）
-			s.log.Debug("enroll token ignored: peer already enrolled",
+			s.log.Debug("gateway invite ignored: peer already enrolled",
 				"peer", remote.String(), "network_uid", known.NetworkUID)
 		}
 		return known.NetworkUID, nil
@@ -251,37 +251,58 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 		return 0, errResp("internal", "store failure")
 	}
 	if token == "" {
-		return 0, errResp("not_enrolled", "peer is not enrolled; provide an enroll token issued via the admin API")
+		return 0, errResp("not_enrolled", "peer is not enrolled; generate a gateway invite in the target network")
 	}
 
 	sum := sha256.Sum256([]byte(token))
-	consumed, err := s.store.ConsumeToken(ctx, sum[:], remote.String(), time.Now())
+	redemption, err := s.store.RedeemGatewayInvite(ctx, sum[:], remote.String(), time.Now())
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return 0, errResp("token_invalid", "enroll token is invalid or revoked")
-	case errors.Is(err, store.ErrTokenExpired):
-		return 0, errResp("token_expired", "enroll token has expired")
-	case errors.Is(err, store.ErrTokenExhausted):
-		return 0, errResp("token_exhausted", "enroll token has no uses left")
+		return 0, errResp("token_invalid", "gateway invite is invalid or revoked")
+	case errors.Is(err, store.ErrGatewayInviteExpired):
+		return 0, errResp("token_expired", "gateway invite has expired")
+	case errors.Is(err, store.ErrPeerEnrolledElsewhere):
+		s.log.Warn("gateway invite not consumed: peer bound to another network",
+			"peer", remote.String())
+		return 0, errResp("token_invalid", "peer is already enrolled in another network")
 	case err != nil:
-		s.log.Error("consume token", "peer", remote.String(), "err", err)
+		s.log.Error("redeem gateway invite", "peer", remote.String(), "err", err)
 		return 0, errResp("internal", "store failure")
 	}
-	if err := s.store.PutKnownPeer(ctx, store.KnownPeer{
-		PeerID:          remote.String(),
-		NetworkUID:      consumed.NetworkUID,
-		FirstEnrolledAt: time.Now(),
-	}); err != nil {
-		s.log.Error("bind known peer", "peer", remote.String(), "err", err)
-		return 0, errResp("internal", "store failure")
+	invite := redemption.Invite
+	if !redemption.AlreadyEnrolled {
+		s.auditGatewayInviteRedeem(ctx, invite, remote.String())
 	}
 	s.log.Info("peer enrolled",
 		"peer", remote.String(),
-		"network_uid", consumed.NetworkUID,
-		"token", consumed.ID,
-		"uses_left", consumed.UsesLeft,
+		"network_uid", invite.NetworkUID,
+		"invite_id", invite.ID,
 	)
-	return consumed.NetworkUID, nil
+	return invite.NetworkUID, nil
+}
+
+// auditGatewayInviteRedeem 尽力记录兑换事件；失败不回滚已完成的入网绑定。
+func (s *Server) auditGatewayInviteRedeem(ctx context.Context, invite store.GatewayInvite, peerID string) {
+	detail := map[string]any{
+		"network_uid": invite.NetworkUID,
+		"invite_id":   invite.ID,
+		"peer_id":     peerID,
+	}
+	if net, err := s.store.GetNetworkByUID(ctx, invite.NetworkUID); err == nil {
+		detail["network"] = net.ID
+	}
+	ev := store.AuditEvent{
+		At:     time.Now().UTC(),
+		Actor:  "system",
+		Roles:  []string{},
+		Method: "REGISTER",
+		Action: "gateway_invite.redeem",
+		Target: "gateway_invite:" + invite.ID,
+		Detail: detail,
+	}
+	if err := s.store.AppendAudit(ctx, ev); err != nil {
+		s.log.Error("append gateway invite audit", "invite_id", invite.ID, "peer", peerID, "err", err)
+	}
 }
 
 func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {

@@ -332,8 +332,7 @@ func TestCriticalAuditClassification(t *testing.T) {
 		"user.reset_password", "admin.reset_password", "admin.ensure_admin",
 		"node.revoke", "relay.config",
 		"acl.put", "acl.delete", "acl.trust",
-		"token.create", "token.delete",
-		"enroll_token.create", "enroll_token.delete",
+		"gateway_invite.create", "gateway_invite.revoke", "gateway_invite.redeem",
 		"password.change", "password.reset",
 	}
 	for _, action := range critical {

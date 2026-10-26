@@ -1,0 +1,207 @@
+gateway invite ready id=fe8475468c90bde3
+replayed invite rejected; enrolled gateway remained ready
+gateway invite ready id=2297ebe603048a94
+gateway invite revoked id=2297ebe603048a94
+revoked invite rejected id=2297ebe603048a94
+gateway invite ready id=bfbea3459f610644
+gateway invite revoked id=bfbea3459f610644
+expired invite rejected and removed id=bfbea3459f610644
+gateway invite rows cleaned up
+invite lifecycle checks passed (pending invites=0)
+== gateway status ==
+{"lan_iface":"tplan0","last_error":"","last_sync":"2026-10-26T08:56:08.314685677Z","local_prefixes":null,"mappings":["10.241.0.0/24 -\u003e 192.168.31.0/24"],"network":"tp-gw-e2e","network_uid":1,"peer_id":"12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT","ready":true,"real_prefixes":["192.168.31.0/24"],"relays":["/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb","/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN"],"revision":7,"sessions":0,"site_mesh":false,"site_routes":0,"site_translation":"disabled","sites":null,"targets":["192.168.31.53 (10.241.0.53)","192.168.31.80 (10.241.0.80)"],"tun":"tpgw0"}
+
+== nft ==
+table ip tpgw {
+	set active_src {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.240.0.1-10.240.0.2 }
+	}
+
+	set allowed_dst {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.241.0.0/24, 192.168.31.53,
+			     192.168.31.80 }
+	}
+
+	set local_real {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 192.168.31.0/24 }
+	}
+
+	set local_virtual {
+		type ipv4_addr
+		flags interval
+		auto-merge
+		elements = { 10.241.0.0/24 }
+	}
+
+	set local_virtual_mode_real {
+		type ipv4_addr
+		flags interval
+		auto-merge
+	}
+
+	set remote_real {
+		type ipv4_addr
+		flags interval
+		auto-merge
+	}
+
+	set remote_virtual {
+		type ipv4_addr
+		flags interval
+		auto-merge
+	}
+
+	chain acl_dynamic {
+		ip saddr 10.240.0.1 ip daddr 10.241.0.80 ip protocol icmp counter packets 2 bytes 168 accept comment "acl-allow-1"
+		ip saddr 10.240.0.2 ip daddr 10.241.0.80 ip protocol icmp counter packets 1 bytes 84 accept comment "acl-allow-1"
+		ip saddr 10.240.0.1 ip daddr 10.241.0.80 tcp dport 443 counter packets 0 bytes 0 accept comment "acl-allow-2"
+		ip saddr 10.240.0.2 ip daddr 10.241.0.80 tcp dport 443 counter packets 0 bytes 0 accept comment "acl-allow-2"
+		ip saddr 10.240.0.1 ip daddr 192.168.31.80 ip protocol icmp counter packets 0 bytes 0 accept comment "acl-allow-3"
+		ip saddr 10.240.0.2 ip daddr 192.168.31.80 ip protocol icmp counter packets 0 bytes 0 accept comment "acl-allow-3"
+		ip saddr 10.240.0.1 ip daddr 192.168.31.80 tcp dport 443 counter packets 0 bytes 0 accept comment "acl-allow-4"
+		ip saddr 10.240.0.2 ip daddr 192.168.31.80 tcp dport 443 counter packets 0 bytes 0 accept comment "acl-allow-4"
+		ip saddr 10.240.0.1 ip daddr 10.241.0.53 udp dport 53 counter packets 0 bytes 0 accept comment "acl-allow-5"
+		ip saddr 10.240.0.2 ip daddr 10.241.0.53 udp dport 53 counter packets 0 bytes 0 accept comment "acl-allow-5"
+		ip saddr 10.240.0.1 ip daddr 192.168.31.53 udp dport 53 counter packets 0 bytes 0 accept comment "acl-allow-6"
+		ip saddr 10.240.0.2 ip daddr 192.168.31.53 udp dport 53 counter packets 0 bytes 0 accept comment "acl-allow-6"
+	}
+
+	chain site_acl {
+		ip daddr @local_real counter packets 0 bytes 0 accept
+		ip daddr @local_virtual counter packets 0 bytes 0 accept
+		counter packets 0 bytes 0 drop comment "site-dst-not-local"
+	}
+
+	chain acl {
+		type filter hook prerouting priority raw; policy accept;
+		iifname "tpgw0" ip saddr @active_src jump acl_dynamic
+		iifname "tpgw0" ip saddr @active_src ip daddr != @allowed_dst counter packets 0 bytes 0 drop comment "deny-unmapped-dst"
+		iifname "tpgw0" ip saddr @active_src counter packets 0 bytes 0 drop comment "acl-default"
+		iifname "tpgw0" ip saddr @remote_real jump site_acl
+		iifname "tpgw0" ip saddr @remote_virtual jump site_acl
+		iifname "tpgw0" counter packets 0 bytes 0 drop comment "deny-unbound-src"
+	}
+
+	chain dnat_chain {
+		type nat hook prerouting priority dstnat; policy accept;
+		iifname "tpgw0" ip daddr 10.241.0.0/24 counter packets 3 bytes 252 dnat ip prefix to ip daddr map { 10.241.0.0/24 : 192.168.31.0/24 }
+	}
+
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		ct state established,related counter packets 8 bytes 672 accept
+		iifname "tpgw0" oifname "tplan0" ip saddr @active_src ip daddr @local_real counter packets 8 bytes 672 accept comment "tporter-inbound"
+		iifname "tpgw0" oifname "tplan0" ip saddr @remote_real ip daddr @local_real counter packets 0 bytes 0 accept comment "site-inbound-real"
+		iifname "tpgw0" oifname "tplan0" ip saddr @remote_virtual ip daddr @local_real counter packets 0 bytes 0 accept comment "site-inbound-virtual"
+		iifname "tpgw0" oifname "tplan0" counter packets 0 bytes 0 drop comment "deny-tun-to-lan"
+		iifname "tplan0" oifname "tpgw0" ip saddr @local_real ip daddr @remote_real counter packets 0 bytes 0 accept comment "site-outbound-real"
+		iifname "tplan0" oifname "tpgw0" ip saddr @local_real ip daddr @remote_virtual counter packets 0 bytes 0 accept comment "site-outbound-virtual"
+		iifname "tplan0" oifname "tpgw0" counter packets 0 bytes 0 drop comment "deny-new-inbound"
+	}
+
+	chain mss {
+		type filter hook forward priority mangle; policy accept;
+		iifname "tpgw0" oifname "tplan0" tcp flags syn tcp option maxseg size set 1310
+		iifname "tplan0" oifname "tpgw0" tcp flags syn tcp option maxseg size set 1310
+	}
+
+	chain snat_chain {
+		type nat hook postrouting priority srcnat; policy accept;
+		ip saddr @active_src oifname "tplan0" counter packets 3 bytes 252 snat to 192.168.31.90
+	}
+}
+== client routes ==
+default via 192.168.99.1 dev tp-cl-e2e 
+192.168.99.0/24 dev tp-cl-e2e proto kernel scope link src 192.168.99.2 
+== client log ==
+time=2026-10-26T16:55:48.863+08:00 level=DEBUG msg="center refresh" center=12D3KooWH2dDxCUkbbtKxrStjEiiFjXDdjGXhv4YRVg9qgoaV8m2 device_id=1
+time=2026-10-26T16:55:50.916+08:00 level=INFO msg="overlay capture ready" vip=10.240.0.1 routes=1 targets=2
+time=2026-10-26T16:55:50.917+08:00 level=INFO msg="overlay client unlocked" vip=10.240.0.1 peer=12D3KooWHUmxRruihxUMysAJoTwzySGfXXNKYFhmCsjuSppGW6c9
+time=2026-10-26T16:55:50.935+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:55:51.027+08:00 level=INFO msg="overlay client ready" vip=10.240.0.1 relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:56:01.130+08:00 level=WARN msg="overlay data stream ended" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT err=EOF
+time=2026-10-26T16:56:01.138+08:00 level=WARN msg="overlay lease expired; re-joining"
+time=2026-10-26T16:56:01.142+08:00 level=INFO msg="overlay re-joined after lease expiry"
+time=2026-10-26T16:56:03.213+08:00 level=INFO msg="overlay data plane updated" routes=1 gateways=1 targets=2
+time=2026-10-26T16:56:05.215+08:00 level=INFO msg="overlay data plane updated" routes=1 gateways=1 targets=2
+time=2026-10-26T16:56:06.147+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] error opening hop stream to relay: failed to dial: failed to dial 12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb: all dials failed\n  * [/ip4/192.168.31.90/udp/47031/quic-v1] context deadline exceeded"
+time=2026-10-26T16:56:06.172+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:56:07.898+08:00 level=WARN msg="local capture failed; rebuilding" err="engine: capture read: EOF"
+time=2026-10-26T16:56:07.904+08:00 level=WARN msg="capture rebuild failed; retrying" err="engine: dial net-helper: dial unix /tmp/tp-gw-e2e.KIFNHR/helper.sock: connect: connection refused" backoff=500ms
+time=2026-10-26T16:56:08.446+08:00 level=INFO msg="local capture recovered"
+time=2026-10-26T16:56:08.447+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:56:08.588+08:00 level=INFO msg="overlay client stopped"
+== client 2 log ==
+time=2026-10-26T16:54:51.965+08:00 level=WARN msg="overlay data stream ended" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT err=EOF
+time=2026-10-26T16:54:51.970+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb
+time=2026-10-26T16:54:51.971+08:00 level=WARN msg="overlay data stream ended" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT err=<nil>
+time=2026-10-26T16:54:52.483+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] error opening relay circuit: NO_RESERVATION (204)"
+time=2026-10-26T16:54:52.484+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] error opening relay circuit: NO_RESERVATION (204)\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] dial backoff"
+time=2026-10-26T16:54:52.485+08:00 level=WARN msg="all relay candidates failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT
+time=2026-10-26T16:54:53.487+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] dial backoff\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] dial backoff"
+time=2026-10-26T16:54:53.487+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] dial backoff\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] dial backoff"
+time=2026-10-26T16:54:53.487+08:00 level=WARN msg="all relay candidates failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT
+time=2026-10-26T16:54:55.490+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] dial backoff\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] dial backoff"
+time=2026-10-26T16:54:55.490+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] dial backoff\n  * [/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN/p2p-circuit] dial backoff"
+time=2026-10-26T16:54:55.490+08:00 level=WARN msg="all relay candidates failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT
+time=2026-10-26T16:54:59.521+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:55:01.269+08:00 level=WARN msg="overlay data stream ended" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT err=<nil>
+time=2026-10-26T16:55:01.870+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb
+time=2026-10-26T16:55:20.593+08:00 level=INFO msg="overlay data plane updated" routes=1 gateways=1 targets=2
+time=2026-10-26T16:55:41.894+08:00 level=WARN msg="overlay data stream ended" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT err=<nil>
+time=2026-10-26T16:55:48.661+08:00 level=DEBUG msg="gateway relay attempt failed" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb err="transport: connect 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: failed to dial: failed to dial 12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT: all dials failed\n  * [/ip4/192.168.31.90/udp/45031/quic-v1] gater disallows connection to peer\n  * [/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb/p2p-circuit] timeout: no recent network activity"
+time=2026-10-26T16:55:48.680+08:00 level=INFO msg="overlay data stream ready" gateway=12D3KooWEXdaQrQ9CrNxmdeeZ4gxFqBCA8rMXVaEmAKc4jw8yJwT relay=/ip4/192.168.31.90/udp/47032/quic-v1/p2p/12D3KooWNvwA7Gnm3Juev6qS9gUkZfDoQVryTRD3k4no7hV8MoLN
+time=2026-10-26T16:56:08.584+08:00 level=INFO msg="overlay client stopped"
+== helper log ==
+time=2026-10-26T16:54:48.489+08:00 level=INFO msg="tporter net-helper started" endpoint=/tmp/tp-gw-e2e.KIFNHR/helper.sock conduit=/tmp/tp-gw-e2e.KIFNHR/conduit.sock version=dev
+time=2026-10-26T16:54:48.866+08:00 level=INFO msg="net-helper capture active" interface=tpovl0 vip=10.240.0.1 routes=[10.241.0.0/24] targets=0
+time=2026-10-26T16:54:48.867+08:00 level=INFO msg="net-helper conduit connected"
+time=2026-10-26T16:54:49.926+08:00 level=INFO msg="net-helper target routes updated" interface=tpovl0 targets=2
+time=2026-10-26T16:55:48.699+08:00 level=INFO msg="net-helper conduit disconnected"
+time=2026-10-26T16:55:48.707+08:00 level=INFO msg="net-helper capture stopped" interface=tpovl0 reason="client request"
+time=2026-10-26T16:55:48.886+08:00 level=INFO msg="net-helper capture active" interface=tpovl0 vip=10.240.0.1 routes=[10.241.0.0/24] targets=2
+time=2026-10-26T16:55:48.887+08:00 level=INFO msg="net-helper conduit connected"
+time=2026-10-26T16:56:08.008+08:00 level=WARN msg="recovering stale net-helper capture" interface=tpovl0 routes=[10.241.0.0/24] target_routes="[192.168.31.80/32 192.168.31.53/32]" state=active
+time=2026-10-26T16:56:08.008+08:00 level=INFO msg="tporter net-helper started" endpoint=/tmp/tp-gw-e2e.KIFNHR/helper.sock conduit=/tmp/tp-gw-e2e.KIFNHR/conduit.sock version=dev
+time=2026-10-26T16:56:08.445+08:00 level=INFO msg="net-helper capture active" interface=tpovl0 vip=10.240.0.1 routes=[10.241.0.0/24] targets=2
+time=2026-10-26T16:56:08.445+08:00 level=INFO msg="net-helper conduit connected"
+time=2026-10-26T16:56:08.575+08:00 level=INFO msg="net-helper conduit disconnected"
+time=2026-10-26T16:56:08.587+08:00 level=INFO msg="net-helper capture stopped" interface=tpovl0 reason="client request"
+== helper 2 log ==
+time=2026-10-26T16:54:48.666+08:00 level=INFO msg="tporter net-helper started" endpoint=/tmp/tp-gw-e2e.KIFNHR/helper2.sock conduit=/tmp/tp-gw-e2e.KIFNHR/conduit2.sock version=dev
+time=2026-10-26T16:54:49.069+08:00 level=INFO msg="net-helper capture active" interface=tpovl0 vip=10.240.0.2 routes=[10.241.0.0/24] targets=0
+time=2026-10-26T16:54:49.069+08:00 level=INFO msg="net-helper conduit connected"
+time=2026-10-26T16:54:50.117+08:00 level=INFO msg="net-helper target routes updated" interface=tpovl0 targets=2
+time=2026-10-26T16:56:08.575+08:00 level=INFO msg="net-helper conduit disconnected"
+time=2026-10-26T16:56:08.583+08:00 level=INFO msg="net-helper capture stopped" interface=tpovl0 reason="client request"
+== gateway tail ==
+{"time":"2026-10-26T16:56:01.157192022+08:00","level":"INFO","msg":"site mesh applied","enabled":false,"local_prefixes":0,"sites":0,"site_wire_prefixes":0,"excluded":0}
+{"time":"2026-10-26T16:56:01.157366761+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:01.192539485+08:00","level":"INFO","msg":"registered with tcenter","network":"tp-gw-e2e","network_uid":1,"relay_addrs":2,"revision":5}
+{"time":"2026-10-26T16:56:01.192551651+08:00","level":"DEBUG","msg":"registry keepalive ok","relays":2}
+{"time":"2026-10-26T16:56:02.216913617+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:03.222946431+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:04.271703604+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:04.28897361+08:00","level":"WARN","msg":"relay reservation refresh failed; keeping current reservation until expiry","relay":"/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb"}
+{"time":"2026-10-26T16:56:04.28967978+08:00","level":"WARN","msg":"relay reservation refresh failed; keeping current reservation until expiry","relay":"/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb"}
+{"time":"2026-10-26T16:56:05.202367077+08:00","level":"WARN","msg":"relay reservation refresh failed; keeping current reservation until expiry","relay":"/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb"}
+{"time":"2026-10-26T16:56:05.287631574+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:06.174410035+08:00","level":"INFO","msg":"overlay client stream opened","peer":"12D3KooWHUmxRruihxUMysAJoTwzySGfXXNKYFhmCsjuSppGW6c9"}
+{"time":"2026-10-26T16:56:06.297705389+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":2}
+{"time":"2026-10-26T16:56:07.237891339+08:00","level":"WARN","msg":"relay reservation refresh failed; keeping current reservation until expiry","relay":"/ip4/192.168.31.90/udp/47031/quic-v1/p2p/12D3KooWM5HkuKc2WSDgvPP6xjawdND9VZghTsYUgwd6m31xYJdb"}
+{"time":"2026-10-26T16:56:07.306518402+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":2}
+{"time":"2026-10-26T16:56:07.899132922+08:00","level":"INFO","msg":"overlay client stream closed","peer":"12D3KooWHUmxRruihxUMysAJoTwzySGfXXNKYFhmCsjuSppGW6c9","reason":"read loop ended"}
+{"time":"2026-10-26T16:56:08.31577621+08:00","level":"DEBUG","msg":"gateway policy applied","revision":7,"clients":2,"targets":2,"acl":6,"sites":1,"sessions":1}
+{"time":"2026-10-26T16:56:08.447798089+08:00","level":"INFO","msg":"overlay client stream opened","peer":"12D3KooWHUmxRruihxUMysAJoTwzySGfXXNKYFhmCsjuSppGW6c9"}
+{"time":"2026-10-26T16:56:08.575116643+08:00","level":"INFO","msg":"overlay client stream closed","peer":"12D3KooWHUmxRruihxUMysAJoTwzySGfXXNKYFhmCsjuSppGW6c9","reason":"read loop ended"}
+{"time":"2026-10-26T16:56:08.576329629+08:00","level":"INFO","msg":"overlay client stream closed","peer":"12D3KooWKKbMb3DZCXskz78EW7De6P78er4AmcJtY5sxEinJhoBo","reason":"read loop ended"}
+gateway_e2e_ok vip=10.240.0.1 vip2=10.240.0.2 target=10.241.0.80 udp=1 curl=200 curl2=200 target_default_hits=2

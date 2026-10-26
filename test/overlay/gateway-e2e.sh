@@ -43,6 +43,13 @@ NS2=${NS2:-tp-gw-e2e-ns2}
 HOST_VETH2=${HOST_VETH2:-tp-gw-e2e2}
 CLIENT_VETH2=${CLIENT_VETH2:-tp-cl-e2e2}
 VETH_PREFIX2=${VETH_PREFIX2:-192.168.98}
+ENROLL_NS=${ENROLL_NS:-tp-gw-enroll-ns}
+ENROLL_HOST_VETH=${ENROLL_HOST_VETH:-tp-gw-enroll}
+ENROLL_CLIENT_VETH=${ENROLL_CLIENT_VETH:-tp-cl-enroll}
+ENROLL_VETH_PREFIX=${ENROLL_VETH_PREFIX:-192.168.96}
+BAD_GW_PORT=${BAD_GW_PORT:-45032}
+BAD_GW_METRICS_PORT=${BAD_GW_METRICS_PORT:-19122}
+BAD_GW_HEALTH_PORT=${BAD_GW_HEALTH_PORT:-19123}
 SRC_PREFIX=${SRC_PREFIX:-10.240.0.0/16}
 DNS_REAL=${DNS_REAL:-192.168.31.1}
 TARGET_OFFSET=${TARGET_OFFSET:-80}
@@ -97,7 +104,9 @@ HELPER2_CONDUIT=$TMP/conduit2.sock
 HELPER2_STATE=$TMP/helper2-state
 HELPER2_TOKEN=$TMP/helper2.token
 COOKIE=$TMP/cookies.txt
-TOKEN_JSON=$TMP/token.json
+INVITE_JSON=$TMP/gateway-invite.json
+REVOKE_INVITE_JSON=$TMP/revoked-invite.json
+EXPIRED_INVITE_JSON=$TMP/expired-invite.json
 TARGETS_JSON=$TMP/targets.json
 HEALTH=$TMP/health.json
 OLD_FORWARD=$(sysctl -n net.ipv4.ip_forward 2>/dev/null || echo 0)
@@ -105,6 +114,7 @@ CENTER_PID=
 RELAY_PID=
 RELAY2_PID=
 GW_PID=
+BAD_GW_PID=
 CLIENT_PID=
 CLIENT2_PID=
 HELPER_PID=
@@ -116,19 +126,23 @@ cleanup() {
     echo "DEBUG_HOLD: leaving processes/resources for inspection; tmp=$TMP"
     return 0
   fi
-  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
+  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$BAD_GW_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
     [ -n "$pid" ] && kill "$pid" 2>/dev/null
   done
   sleep 1
-  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
+  for pid in "$CLIENT_PID" "$CLIENT2_PID" "$HELPER_PID" "$HELPER2_PID" "$BAD_GW_PID" "$GW_PID" "$RELAY_PID" "$RELAY2_PID" "$CENTER_PID"; do
     [ -n "$pid" ] && kill -9 "$pid" 2>/dev/null
   done
   ip netns del "$NS" 2>/dev/null
   ip netns del "$NS2" 2>/dev/null
+  ip netns del "$ENROLL_NS" 2>/dev/null
   ip link del "$HOST_VETH" 2>/dev/null
   ip link del "$HOST_VETH2" 2>/dev/null
+  ip link del "$ENROLL_HOST_VETH" 2>/dev/null
   nft delete table ip tpgw 2>/dev/null
+  nft delete table ip tpgwbad 2>/dev/null
   ip link del tpgw0 2>/dev/null
+  ip link del tpgwbad 2>/dev/null
   sysctl -qw net.ipv4.ip_forward="$OLD_FORWARD" 2>/dev/null
   rm -rf "$TMP"
 }
@@ -245,6 +259,82 @@ https_client() {
   return 1
 }
 
+create_gateway_invite() {
+  local out=$1 code id
+  code=$(curl -sS -o "$out" -w '%{http_code}' -b "$COOKIE" \
+    -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
+    -d '{}' "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites")
+  if [ "$code" != "201" ]; then
+    echo "gateway invite create failed: $code"; cat "$out"; return 1
+  fi
+  ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$out")
+  INVITE_ID=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["invite"]["id"])' "$out")
+  if [ -z "$ENROLL_TOKEN" ] || [ -z "$INVITE_ID" ]; then
+    echo "gateway invite response incomplete"; cat "$out"; return 1
+  fi
+  echo "gateway invite ready id=$INVITE_ID"
+}
+
+revoke_gateway_invite() {
+  local id=$1 code
+  code=$(curl -sS -o /dev/null -w '%{http_code}' -b "$COOKIE" \
+    -H "Origin: $ADMIN_BASE" -X DELETE \
+    "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites/$id")
+  if [ "$code" != "200" ]; then echo "gateway invite revoke failed: $code"; return 1; fi
+  echo "gateway invite revoked id=$id"
+}
+
+# reject_enrollment starts a gateway with a fresh identity in an isolated
+# namespace and requires enrollment to fail fast with the expected registry
+# error. The invite plaintext is only written to a temporary config which is
+# removed before returning.
+reject_enrollment() {
+  local name=$1 token=$2 expected=$3 port=$4
+  local dir=$TMP/reject-$name
+  local cfg=$dir/tgateway.yaml identity=$dir/tgateway.key
+  local state=$dir/state.json log=$dir/gateway.log
+  local pid exited=0
+  # The state directory also holds the gateway's single-instance lock. A
+  # dedicated directory lets the rejected gateway start alongside the main
+  # instance.
+  mkdir -p "$dir"
+  cat > "$cfg" <<EOF
+tgateway:
+  enroll_token: "$token"
+  identity_key: $identity
+  listen: [/ip4/$ENROLL_VETH_PREFIX.2/udp/$port/quic-v1]
+  tcenter_endpoints: [/ip4/$GATEWAY_IP/udp/$CENTER_PORT/quic-v1/p2p/$PEER_ID]
+  region: rejected
+  real_prefixes: [198.18.0.0/24]
+  lan_iface: $ENROLL_CLIENT_VETH
+  snat_address: $ENROLL_VETH_PREFIX.2
+  tun: {name: tpgwbad, mtu: $MTU}
+  relay: {max_reservations: 1, discovery_interval: 5s, health_interval: 2s}
+  sync: {wait: 1s, retry_interval: 500ms}
+  state_cache: $state
+  metrics_listen: 127.0.0.1:$BAD_GW_METRICS_PORT
+  health_listen: 127.0.0.1:$BAD_GW_HEALTH_PORT
+  log: {level: debug}
+EOF
+  ip netns exec "$ENROLL_NS" "$TGATEWAY_BIN" -c "$cfg" > "$log" 2>&1 &
+  BAD_GW_PID=$!
+  pid=$BAD_GW_PID
+  for _ in $(seq 1 300); do
+    if ! kill -0 "$pid" 2>/dev/null; then exited=1; break; fi
+    sleep 0.1
+  done
+  if [ "$exited" -ne 1 ]; then
+    kill -9 "$pid" 2>/dev/null; wait "$pid" 2>/dev/null; BAD_GW_PID=
+    echo "enrollment $name was not rejected (gateway still running)"; tail -40 "$log"; return 1
+  fi
+  wait "$pid" 2>/dev/null; BAD_GW_PID=
+  if ! grep -q "$expected" "$log"; then
+    echo "enrollment $name did not fail with $expected"; tail -40 "$log"; return 1
+  fi
+  rm -rf "$dir"
+  return 0
+}
+
 cat > "$CONFIG" <<EOF
 tcenter:
   listen: [/ip4/0.0.0.0/udp/$CENTER_PORT/quic-v1]
@@ -288,11 +378,7 @@ NETWORK_CODE=$(curl -sS -o /dev/null -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
   -d "{\"id\":\"$NETWORK_ID\",\"name\":\"Gateway E2E\"}" "$ADMIN_BASE/v1/networks")
 if [ "$NETWORK_CODE" != "200" ]; then echo "network create failed: $NETWORK_CODE"; exit 1; fi
-TOKEN_CODE=$(curl -sS -o "$TOKEN_JSON" -w '%{http_code}' -b "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
-  -d "{\"network\":\"$NETWORK_ID\",\"ttl_sec\":300,\"uses\":2}" "$ADMIN_BASE/v1/tokens")
-if [ "$TOKEN_CODE" != "200" ]; then echo "token create failed: $TOKEN_CODE"; cat "$TOKEN_JSON"; exit 1; fi
-ENROLL_TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["plaintext"])' "$TOKEN_JSON")
+create_gateway_invite "$INVITE_JSON" || exit 1
 NETWORK_DETAIL=$(curl -sS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID")
 ADMIN_USER_ID=$(printf '%s' "$NETWORK_DETAIL" | python3 -c 'import json,sys;print(json.load(sys.stdin)["network"]["owner_user_id"])')
 if [ -z "$ADMIN_USER_ID" ]; then echo "admin user id missing"; exit 1; fi
@@ -381,6 +467,44 @@ if [ "$RELAYS_OK" -ne 1 ]; then
   echo "gateway did not reserve both relays (count=${RELAY_COUNT:-0})"; tail -80 "$GW_LOG"; exit 1
 fi
 
+# The gateway consumed its one-time invite. A second gateway with a fresh
+# identity/state/netns/port presenting the same invite must be rejected.
+setup_client_net "$ENROLL_NS" "$ENROLL_HOST_VETH" "$ENROLL_CLIENT_VETH" "$ENROLL_VETH_PREFIX" || exit 1
+reject_enrollment replay "$ENROLL_TOKEN" token_invalid "$BAD_GW_PORT" || exit 1
+if ! curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/readyz" >/dev/null 2>&1; then
+  echo "enrolled gateway lost readiness after a replayed invite"; tail -40 "$GW_LOG"; exit 1
+fi
+echo "replayed invite rejected; enrolled gateway remained ready"
+
+# A revoked unused invite must not enroll a new gateway.
+create_gateway_invite "$REVOKE_INVITE_JSON" || exit 1
+REVOKED_ID=$INVITE_ID
+REVOKED_TOKEN=$ENROLL_TOKEN
+revoke_gateway_invite "$REVOKED_ID" || exit 1
+reject_enrollment revoked "$REVOKED_TOKEN" token_invalid "$((BAD_GW_PORT + 1))" || exit 1
+echo "revoked invite rejected id=$REVOKED_ID"
+
+# Expiry is forced in Postgres so the test never waits for the 30-minute TTL.
+if [ -n "$STORE_DSN" ]; then
+  if command -v psql >/dev/null 2>&1; then
+    create_gateway_invite "$EXPIRED_INVITE_JSON" || exit 1
+    EXPIRED_ID=$INVITE_ID
+    EXPIRED_TOKEN=$ENROLL_TOKEN
+    if ! psql "$STORE_DSN" -q -v ON_ERROR_STOP=1 \
+      -c "UPDATE teleporter_gateway_invites SET expires_at = now() - interval '1 minute' WHERE id = '$EXPIRED_ID'" \
+      >/dev/null 2>&1; then
+      echo "failed to force gateway invite expiry for id=$EXPIRED_ID"; exit 1
+    fi
+    reject_enrollment expired "$EXPIRED_TOKEN" token_expired "$((BAD_GW_PORT + 2))" || exit 1
+    revoke_gateway_invite "$EXPIRED_ID" || exit 1
+    echo "expired invite rejected and removed id=$EXPIRED_ID"
+  else
+    echo "NOTE: psql unavailable; skipping forced gateway invite expiry test"
+  fi
+else
+  echo "NOTE: memory store; skipping forced gateway invite expiry test"
+fi
+
 setup_client_net "$NS" "$HOST_VETH" "$CLIENT_VETH" "$VETH_PREFIX" || exit 1
 setup_client_net "$NS2" "$HOST_VETH2" "$CLIENT_VETH2" "$VETH_PREFIX2" || exit 1
 
@@ -425,7 +549,12 @@ if [ "$TARGETS_CODE" != "200" ]; then echo "overlay targets update failed: $TARG
 
 TARGETS_APPLIED=0
 for _ in $(seq 1 200); do
-  if grep -q '"acl_allow":3' "$GW_LOG" && grep -q 'datapath policy applied' "$GW_LOG"; then TARGETS_APPLIED=1; break; fi
+  # The allow-rule count grows with client/device expansion, so only require
+  # that both targets and at least one allow rule were applied; allowed and
+  # denied traffic are asserted explicitly below.
+  if grep -q '"real_targets":2' "$GW_LOG" &&
+    grep -qE '"acl_allow":[1-9][0-9]*' "$GW_LOG" &&
+    grep -q 'datapath policy applied' "$GW_LOG"; then TARGETS_APPLIED=1; break; fi
   sleep 0.1
 done
 if [ "$TARGETS_APPLIED" -ne 1 ]; then echo "gateway did not apply target ACL"; tail -80 "$GW_LOG"; exit 1; fi
@@ -486,8 +615,10 @@ for ns in "$NS" "$NS2"; do
   fi
 done
 
-# Graceful gateway restart: identity/mappings/target ACL are retained and the test
-# client reconnects through the relay.
+# Graceful gateway restart: identity/mappings/target ACL are retained and the
+# test client reconnects through the relay. The config still contains the
+# already-consumed invite; the center resolves the known PeerID from
+# known_peers, so restart must succeed without generating another invite.
 PEER_BEFORE=$(curl -fsS "http://127.0.0.1:$GW_HEALTH_PORT/status" | python3 -c 'import json,sys;print(json.load(sys.stdin)["peer_id"])')
 kill "$GW_PID"; wait "$GW_PID" 2>/dev/null; GW_PID=
 sleep 1
@@ -616,6 +747,27 @@ if ! grep -q 'recovering stale net-helper capture' "$HELPER_LOG"; then
   echo "restarted net-helper did not recover its stale journal"; tail -80 "$HELPER_LOG"; exit 1
 fi
 if ! wait_ping "$NS2" "$VIP2"; then echo "client 2 lost traffic after helper restart"; exit 1; fi
+
+# Every invite must be consumed or revoked by the end of the test.
+PENDING_INVITES=$(curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/networks/$NETWORK_ID/gateway-invites" |
+  python3 -c 'import json,sys;print(len(json.load(sys.stdin).get("invites") or []))')
+if [ "$PENDING_INVITES" != "0" ]; then
+  echo "pending gateway invites remain: $PENDING_INVITES"; exit 1
+fi
+if [ -n "$STORE_DSN" ]; then
+  if command -v psql >/dev/null 2>&1; then
+    INVITE_ROWS=$(psql "$STORE_DSN" -qAt -v ON_ERROR_STOP=1 -c \
+      "SELECT count(*) FROM teleporter_gateway_invites i JOIN teleporter_networks n ON n.uid = i.network_uid WHERE n.id = '$NETWORK_ID'") || {
+      echo "failed to count gateway invite rows"; exit 1; }
+    if [ "$INVITE_ROWS" != "0" ]; then
+      echo "gateway invite rows remain: $INVITE_ROWS"; exit 1
+    fi
+    echo "gateway invite rows cleaned up"
+  else
+    echo "NOTE: psql unavailable; skipped database invite-row cleanup check"
+  fi
+fi
+echo "invite lifecycle checks passed (pending invites=0)"
 
 # Graceful engine shutdown must stop both helpers and remove TUN, routes and
 # journals for both clients.

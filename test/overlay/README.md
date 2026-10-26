@@ -29,7 +29,7 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
 | `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：target 用户授权/协议端口、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
 | `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个生产 engine 客户端 + 特权 net-helper：TCP/UDP/ICMP、target 用户授权、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
-| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；使用 `uses=10` 多用途 token；真实/虚拟 target、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
+| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；每个网关首次生成配置时单独创建一次性邀请；真实/虚拟 target、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
 | `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个 target 均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、ACL 默认拒绝、DNS 不变与清理 |
 | `multi-site-conflict-e2e.sh` | E2E-D：三站点隔离拓扑，site1/site3 共享 `192.168.121.0/24`、site2 为 `192.168.122.0/24`；验证中心冲突组/虚拟前缀主机位、virtual/virtual 与 real/virtual 混合互访、源/目的 nft prefix NAT、目标端可见性、安全边界、tporter 冲突 target、撤销后回到 real、DNS 与宿主机清理 |
 | `phase-d-nat-spike.sh` | D0 阻塞门禁：隔离 netns/TUN 中验证内核 nft prefix SNAT/DNAT（TCP/UDP/ICMP、checksum、conntrack、主机偏移、MSS、并发、2 MiB、DF/分片、ICMP error），并断言宿主机路由/nft 不变 |
@@ -38,15 +38,20 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 TUN 和专用 nft 表外不修改宿主机。`TUN_MTU` 可覆盖（默认 1400），`KEEP_LOGS=1`
 保留 `/tmp/tp-phase-d0.*` 现场。2026-10-26 在 Ubuntu 24.04 / Linux
 `6.8.0-147-generic` / nftables `1.0.9` 上 29 项 PASS，结论为采用内核
-nft prefix NAT；生产目标 CentOS Stream 9 / Linux 5.14 的正式验收仍需单独授权，
-见 `evidence/README.md`。
+nft prefix NAT；同日又在一次性 CentOS Stream 9 aarch64 VM（Linux
+`5.14.0-754.el9.aarch64`、nftables `1.0.9`）复验 D0 29/29、多站点 E2E
+123/123、Postgres E2E 139/139 和冲突 E2E 97/97。生产目标 x86_64
+`5.14.0-742.el9.x86_64` 的部署验收仍需在该宿主执行，见
+`evidence/README.md`。
 
 
 `multi-site-e2e.sh` 设置 `STORE_DSN` 时使用隔离 Postgres，并默认执行 tcenter
 重启恢复（稳定 PeerID、overlay state restore、gateway/client 重新同步）；
-`RUN_CENTER_RESTART=0/1` 可显式覆盖。三个网关和客户端共用一个 `uses=10` 的入网
-token，因此中心 token 必须在所有重连/重新注册场景中仍有余量；若手工缩短 `uses`，
-租约到期后的重新注册会失败。`RUN_FAILURE=1`（默认）执行 gateway 租约 6 秒到期、
+`RUN_CENTER_RESTART=0/1` 可显式覆盖。每个网关在首次生成配置时通过
+`POST /v1/networks/{network}/gateway-invites` 单独创建 30 分钟、单次兑换的
+入网邀请；兑换后邀请立即失效，已入网网关重启时凭 known_peers 重新注册，
+配置中保留的旧邀请会被忽略。中心限制每网络 20 个待兑换邀请、每用户每分钟
+10 次创建，因此脚本按网关懒创建，不共享邀请。`RUN_FAILURE=1`（默认）执行 gateway 租约 6 秒到期、
 站点移除/虚拟前缀释放/target 保留不可用/revision bump、gateway 与 relay 重启以及
 net-helper SIGKILL 后的恢复检查；`RUN_RELAY_RESTART` 可单独关闭 relay 重启。
 冻结的 gateway 进程会保留 relayed 站点流，因此该场景以中心租约为存活兜底：先断言
@@ -94,7 +99,10 @@ TUN/netns/nft，退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（�
 用户授权与协议/端口、默认拒绝、两个 relay 的预留与故障切换、网关优雅重启/
 SIGKILL（journal 恢复）、engine 优雅重启后使用已保存凭据 unlock、冻结客户端越过
 overlay lease TTL 后自动 re-join、net-helper SIGKILL 后 engine 重建 capture、
-客户端正常退出后两个 helper 都删除 TUN/路由/journal。
+客户端正常退出后两个 helper 都删除 TUN/路由/journal。设置 `STORE_DSN` 时还会
+强制把待兑换邀请的 `expires_at` 改为过去并断言兑换返回 `token_expired`；
+内存模式跳过该用例。脚本同时断言已兑换邀请重放、已撤销邀请均无法入网，
+结束后 API 与 Postgres 中都没有残留邀请；日志只输出邀请 ID，不输出明文。
 
 UDP 用例访问 `DNS_REAL`（默认 `192.168.31.1:53`），该地址必须落在
 `REAL_PREFIX` 内且能从测试主机收到 DNS 响应；两个 relay 默认端口

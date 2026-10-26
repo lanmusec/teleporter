@@ -168,6 +168,10 @@ func TestCookieOnlyAuthAndRemovedRoutes(t *testing.T) {
 		{http.MethodGet, "/v1/platform/teams"},
 		{http.MethodGet, "/v1/api-tokens"},
 		{http.MethodGet, "/v1/user/tokens"},
+		{http.MethodPost, "/v1/tokens"},
+		{http.MethodGet, "/v1/tokens"},
+		{http.MethodDelete, "/v1/tokens/any"},
+		{http.MethodPost, "/v1/tokens/any"},
 		{http.MethodGet, "/v1/vnet-placements"},
 		{http.MethodGet, "/v1/networks/net-a/peerings"},
 	}

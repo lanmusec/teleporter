@@ -63,20 +63,32 @@ type Relay struct {
 	LastSeen        time.Time `json:"last_seen"`
 }
 
-// Token 是入网令牌（enroll token）。明文仅生成时返回一次，服务端只存 sha256。
-// CreatedBy 是签发者用户 ID；0 表示未知（存量令牌）。
-type Token struct {
-	ID         string    `json:"id"`
-	NetworkUID uint64    `json:"network_uid"`
-	CreatedBy  uint64    `json:"created_by,omitempty"`
-	ExpiresAt  time.Time `json:"expires_at"`
-	UsesLeft   int       `json:"uses_left"`
-	UsedBy     []string  `json:"used_by"` // 使用过该令牌的 PeerID（按使用顺序）
-	CreatedAt  time.Time `json:"created_at"`
+// GatewayInvite 是网关首次入网的一次性邀请。明文仅创建时返回一次，服务端
+// 只存 sha256；兑换成功即删除，不保留 used_by/历史。
+type GatewayInvite struct {
+	ID         string
+	NetworkUID uint64
+	CreatedBy  uint64
+	ExpiresAt  time.Time
+	CreatedAt  time.Time
 }
 
+// GatewayInviteRedemption 是一次邀请兑换结果。AlreadyEnrolled 表示该 PeerID
+// 已绑定同一网络，邀请未被消费。
+type GatewayInviteRedemption struct {
+	Invite          GatewayInvite
+	AlreadyEnrolled bool
+}
+
+const (
+	// GatewayInviteTTL 是网关邀请的固定有效期。
+	GatewayInviteTTL = 30 * time.Minute
+	// MaxPendingGatewayInvitesPerNetwork 是单网络待接入邀请上限。
+	MaxPendingGatewayInvitesPerNetwork = 20
+)
+
 // KnownPeer 是"曾入网"凭据：首次入网时由中心绑定身份与归属；
-// 删除即吊销（再入网须新 token）。不随租约过期。
+// 删除即吊销（再入网须新邀请）。不随租约过期。
 type KnownPeer struct {
 	PeerID          string    `json:"peer_id"`
 	NetworkUID      uint64    `json:"network_uid"`
@@ -187,10 +199,13 @@ var ErrNotFound = errors.New("store: not found")
 // ErrExists 表示目标（如组网 slug、用户名、网络成员）已存在。
 var ErrExists = errors.New("store: already exists")
 
-// ErrTokenExpired / ErrTokenExhausted 是令牌校验失败的分类结果。
+// ErrGatewayInviteExpired 表示邀请已过期；ErrGatewayInviteLimit 表示当前网络
+// 待接入邀请已达上限；ErrPeerEnrolledElsewhere 表示 PeerID 已绑定其他网络，
+// 不允许静默改绑。
 var (
-	ErrTokenExpired   = errors.New("store: token expired")
-	ErrTokenExhausted = errors.New("store: token exhausted")
+	ErrGatewayInviteExpired  = errors.New("store: gateway invite expired")
+	ErrGatewayInviteLimit    = errors.New("store: gateway invite limit reached")
+	ErrPeerEnrolledElsewhere = errors.New("store: peer already enrolled in another network")
 )
 
 // ErrInvalidArgument 表示必填字段缺失或取值非法。
@@ -290,24 +305,29 @@ type Store interface {
 	ExpireRelays(ctx context.Context, before time.Time) ([]string, error)
 	ListRelays(ctx context.Context) ([]Relay, error)
 
-	// —— 准入（enroll token 与 known_peers）——
+	// —— 准入（网关邀请与 known_peers）——
 
-	// CreateToken 写入令牌记录；tokenHash 为明文令牌的 sha256。
-	CreateToken(ctx context.Context, t Token, tokenHash []byte) error
-	// ListTokens 返回全部令牌（不含 hash 与明文）。
-	ListTokens(ctx context.Context) ([]Token, error)
-	// GetTokenByHash 按 hash 读取令牌但不消费；未知/已吊销 → ErrNotFound。
-	GetTokenByHash(ctx context.Context, tokenHash []byte) (Token, error)
-	// ConsumeToken 按 hash 原子扣减一次使用并追加使用 PeerID。
-	// 未知/已吊销 → ErrNotFound；过期 → ErrTokenExpired；耗尽 → ErrTokenExhausted。
-	ConsumeToken(ctx context.Context, tokenHash []byte, peerID string, now time.Time) (Token, error)
-	// DeleteToken 吊销令牌（物理删除）；不存在 → ErrNotFound。
-	DeleteToken(ctx context.Context, id string) error
+	// CreateGatewayInvite 写入一次性邀请；secretHash 为明文邀请的 sha256。
+	// 同一网络待接入（未过期）邀请达到上限 → ErrGatewayInviteLimit。
+	CreateGatewayInvite(ctx context.Context, inv GatewayInvite, secretHash []byte) error
+	// ListGatewayInvites 返回指定网络未过期邀请（按 created_at、id 升序），
+	// 不含 hash/明文。
+	ListGatewayInvites(ctx context.Context, networkUID uint64, now time.Time) ([]GatewayInvite, error)
+	// DeleteGatewayInvite 删除该网络下的邀请；不存在/跨网络 → ErrNotFound。
+	DeleteGatewayInvite(ctx context.Context, networkUID uint64, id string) error
+	// RedeemGatewayInvite 原子校验邀请、绑定 known_peers 并删除邀请。
+	// 未知/已兑换 → ErrNotFound；过期 → ErrGatewayInviteExpired；
+	// PeerID 已绑定其他网络 → ErrPeerEnrolledElsewhere（邀请保留）。
+	// 已绑定同一网络 → AlreadyEnrolled=true（邀请保留）。
+	RedeemGatewayInvite(ctx context.Context, secretHash []byte, peerID string, now time.Time) (GatewayInviteRedemption, error)
+	// ExpireGatewayInvites 删除 expires_at <= now 的邀请，返回删除行数。
+	ExpireGatewayInvites(ctx context.Context, now time.Time) (int64, error)
 
-	// PutKnownPeer 记录/更新"曾入网"绑定（幂等；保留首次入网时间）。
+	// PutKnownPeer 记录"曾入网"绑定（幂等；保留首次入网时间）。
+	// PeerID 已绑定其他网络 → ErrPeerEnrolledElsewhere，不修改原绑定。
 	PutKnownPeer(ctx context.Context, k KnownPeer) error
 	GetKnownPeer(ctx context.Context, peerID string) (KnownPeer, error)
-	// DeleteKnownPeer 吊销绑定（再入网须新 token）；不存在 → ErrNotFound。
+	// DeleteKnownPeer 吊销绑定（再入网须新邀请）；不存在 → ErrNotFound。
 	DeleteKnownPeer(ctx context.Context, peerID string) error
 	ListKnownPeers(ctx context.Context) ([]KnownPeer, error)
 

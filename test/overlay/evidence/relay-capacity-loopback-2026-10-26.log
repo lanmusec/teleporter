@@ -1,0 +1,37 @@
+1024
+2
+               total        used        free      shared  buff/cache   available
+Mem:            1955         340         100          62        1672        1614
+6.8.0-147-generic
+### 2026-10-26T06:56:28Z -relays 1 -streams 8 -bytes 16777216 -latency 100
+relays=1 streams=8 frame=1350 bytes/stream=16777216
+2026/10/26 14:56:29 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+bulk: total=128.00 MiB elapsed=936ms throughput=136.78 MiB/s (1147.4 Mbit/s)
+latency: n=100 p50=40.041µs p95=92.959µs max=609.629µs
+exit=0
+### 2026-10-26T06:56:29Z -relays 1 -streams 32 -bytes 8388608 -latency 100
+relays=1 streams=32 frame=1350 bytes/stream=8388608
+2026/10/26 14:56:30 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+bulk: total=256.00 MiB elapsed=1.943s throughput=131.79 MiB/s (1105.5 Mbit/s)
+latency: n=100 p50=40.375µs p95=178.292µs max=380.502µs
+exit=0
+### 2026-10-26T06:56:31Z -relays 1 -streams 64 -bytes 4194304 -latency 100
+relays=1 streams=64 frame=1350 bytes/stream=4194304
+2026/10/26 14:56:32 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+bulk: total=256.00 MiB elapsed=1.86s throughput=137.61 MiB/s (1154.4 Mbit/s)
+latency: n=100 p50=42.292µs p95=99.292µs max=201.209µs
+exit=0
+### 2026-10-26T06:56:33Z -relays 2 -streams 8 -bytes 16777216 -latency 100
+relays=2 streams=8 frame=1350 bytes/stream=16777216
+2026/10/26 14:56:34 failed to sufficiently increase receive buffer size (was: 208 kiB, wanted: 7168 kiB, got: 416 kiB). See https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes for details.
+bulk: total=128.00 MiB elapsed=1.071s throughput=119.51 MiB/s (1002.5 Mbit/s)
+latency: n=100 p50=41.584µs p95=63.709µs max=168.126µs
+failover: relay 0 closed, relay 1 ready in 5ms, rtt=619.962µs
+exit=0
+### buffers raised to 16MiB and rerun 32x8MiB
+### 2026-10-26T06:56:35Z -relays 1 -streams 32 -bytes 8388608 -latency 100
+relays=1 streams=32 frame=1350 bytes/stream=8388608
+bulk: total=256.00 MiB elapsed=1.844s throughput=138.79 MiB/s (1164.3 Mbit/s)
+latency: n=100 p50=51.459µs p95=215.043µs max=468.211µs
+exit=0
+8f2c5fe3ae8d39d93f371f9e792c90fddea515f5220126d9d5a55469d92dbc08  /tmp/tp-relay-capacity.log
