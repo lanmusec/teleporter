@@ -18,7 +18,7 @@ const ClientID = "/teleporter/client/1.0.0"
 const OverlayID = "/teleporter/overlay/1.0.0"
 
 // OverlayDataID 是客户端与网关的 overlay 数据面协议（P0 使用自定义
-// length-prefixed IPv4 帧；v1 设计见 docs/l3-overlay-client-access-design.md）。
+// length-prefixed IPv4 帧；协议约定见 docs/reference/protocols.md）。
 const OverlayDataID = "/teleporter/overlay-data/1.0.0"
 
 // SiteDataID 是 gateway 之间的站点数据面协议，复用 overlaydata 的

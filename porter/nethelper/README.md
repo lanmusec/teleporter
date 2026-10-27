@@ -1,8 +1,9 @@
 # tporter-net-helper
 
 特权 TUN 组件：由 Electron 主进程安装/提权，engine 通过本地控制 API 驱动。
-它只负责创建 TUN、配置客户端虚拟 IP 与中心授权的虚拟前缀路由，并在 TUN 与
-engine 之间搬运完整 IPv4 包；不做代理、DNS、fake-IP、默认路由或系统代理。
+它只负责创建 TUN、配置客户端虚拟 IP、中心授权的虚拟前缀和访问授权 `/32` 路由，
+并在 TUN 与 engine 之间搬运完整 IPv4 包；不做代理、DNS、fake-IP、默认路由或
+系统代理。
 
 ## 组件与协议
 
@@ -14,13 +15,14 @@ tporter-engine ── JSON-RPC over UDS ──> tporter-net-helper
 ```
 
 - 控制通道：`porter/engine/rpc` 帧格式（4B 长度 + JSON），方法
-  `hello` / `start` / `stop` / `status` / `shutdown`。
+  `hello` / `start` / `update_access_grant_routes` / `stop` / `status` / `shutdown`。
 - 数据通道：独立的 Unix socket，使用 `shared/netconduit`：
   - 先做 `TPORTER-CONDUIT/1 <per-session-token>` 握手；
   - 之后每帧为 `uint32 body_len | version=1 | type=1 | IPv4 packet`，
     与 `/teleporter/overlay-data/1.0.0` 相同。
-- 控制 token 由 token 文件提供（SHA-256 存储于内存）；数据 token 每次 `start`
-  随机生成，只在控制响应中返回，不落盘。
+- 控制 token 文件会被读取并保存 SHA-256，但当前控制握手尚未携带或校验 token；
+  实际控制边界是 socket 权限和 UID。数据 token 每次 `start` 随机生成，只在控制
+  响应中返回，不落盘。
 - Linux 下同时校验 `SO_PEERCRED` UID（默认取 token 文件 owner，可用
   `--allow-uid` 覆盖）。控制/数据 socket 均为 `0600`；运行时目录为 `0700` 且
   归授权 UID 所有，使该用户的 engine 能连接，而 journal 所在的 `--state-dir`
@@ -44,7 +46,7 @@ tporter-engine --helper-socket /run/teleporter-nethelper/control.sock \
   --helper-token-file /etc/teleporter/nethelper.token
 ```
 
-无特权开发/测试可继续使用 engine 内置 `--capture`；该路径与 net-helper 互斥。
+engine 内置 `--capture` 需要 root，仅用于无头测试；该路径与 net-helper 互斥。
 
 ## 路由与恢复
 

@@ -1,7 +1,8 @@
 # teleporter 控制面离线包
 
 自包含的控制面部署包（tcenter 注册中心 + trelay 中继 + PostgreSQL + 控制台），
-目标机**无需外网**，仅需已安装 docker 与 compose 插件。
+目标机**无需外网**，仅需已安装 docker 与 compose 插件；使用自签证书时还需要
+`openssl`。
 
 ## 内容
 
@@ -20,10 +21,14 @@ up.sh              一键：加载镜像 → 起 postgres/tcenter → 渲染 tre
 # 目标机（解包后可删除 tar.gz）
 tar xzf teleporter-control-*.tar.gz
 cd teleporter-control-*
+# 先按下方“管理入口”配置管理员密码来源，再首次启动
 ./up.sh
 ```
 
-- 数据持久化在本目录 `data/`（tcenter/trelay 身份密钥、PG 数据卷）——**升级/迁移请保留该目录**。
+- 数据持久化：tcenter/trelay 身份密钥和生成的 relay 配置在本目录 `data/`；
+  PostgreSQL 数据在 `pgdata` 卷，Redis 在 `redisdata` 卷。升级/迁移请保留
+  `data/`、`certs/`、`.env` 和人工修改的配置；跨主机迁移 PostgreSQL 需额外
+  导出/恢复数据库，不能只复制 `data/`。
 - 端口（默认仅本机绑定，见 docker-compose.yml）：
   - `4001/udp` tcenter libp2p：网关/客户端注册与 overlay 控制（对网关与客户端开放）
   - `4002/udp` trelay：overlay 必选中继数据面（对网关与客户端开放）
@@ -38,15 +43,16 @@ cd teleporter-control-*
   `CONSOLE_BIND_HTTPS=443`，`docker compose up -d console`，即监听
   `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露前必须完成管理员配置**。
 - 管理入口只有控制台（内部 `/v1` 由 nginx 同源反代，8090 不对主机暴露）。
-  首启必须在 `configs/tcenter.compose.yaml` 配置 `admin_password_hash` 与
-  `admin_cookie_secure: true`（生成方式见仓库 deploy/README.md），然后
-  `docker compose up -d --force-recreate tcenter`。管理员在控制台创建其他用户；
-  网络 owner 可把已有用户加为只读成员。
-- overlay 网关由独立的 `deploy/gateway/` 包安装；客户端 app 安装包仍在迁移中。
-  旧 tgateway/PC 客户端与 overlay-only tcenter 不兼容，切换见
-  `docs/proxy-removal-cutover.md`。
-- 控制台网络 ACL 使用 overlay ACL（设备/源/目的/协议/端口/allow/deny/优先级/时间窗，
-  默认拒绝）；代理 ACL 不会自动转换。设备在控制台“设备”页管理/吊销。
+  首启前必须在 `configs/tcenter.compose.yaml` 配置 `admin_password_hash`（或仅
+  开发用的 `admin_password`）与 `admin_cookie_secure: true`（生成方式见仓库
+  deploy/README.md），否则 tcenter 会 fail-closed 退出，`up.sh` 无法完成。
+  管理员在控制台创建其他用户；网络 owner 可把已有用户加为只读成员。
+- overlay 网关由独立的 `deploy/gateway/` 包安装；客户端安装包由
+  `porter/README.md` 中的脚本构建（Linux/macOS 可用，Windows capture/服务尚未实现）。
+  旧 tgateway/PC 客户端与 overlay-only tcenter 不兼容，升级与回滚见
+  `docs/operations/upgrade.md`。
+- 控制台使用访问授权（AccessGrant）配置允许用户、目标与协议/端口；底层 ACL
+  默认拒绝，代理 ACL 不会自动转换。设备在控制台“设备”页管理/吊销。
 
 ## 多实例 HA（Redis）
 
@@ -76,7 +82,7 @@ nginx 上游指向全部实例，见仓库 `deploy/README.md` 的 HA 一节。Re
 证书；不在包内，勿删除）；重新解包会覆盖前两个文件（升级前先备份、解包后还原）。
 
 > **兼容性变更**：新 tcenter 不再支持旧代理网关/客户端的注册与代理 ACL。
-> 线上切换前必须按 `docs/proxy-removal-cutover.md` 备份、迁移 real prefixes
+> 线上切换前必须按 `docs/operations/upgrade.md` 备份、迁移 real prefixes
 > 与 overlay ACL，并确认旧客户端已下线。
 
 ## 卸载

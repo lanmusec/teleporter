@@ -40,7 +40,7 @@ export interface AccessGrantView {
   /** Another authorized access grant exposes the same real /32 on this device. */
   conflict?: boolean
   route_state?: 'pending' | 'active' | 'fallback' | 'unavailable'
-  /** Local fallback reason, e.g. local_route_conflict or helper_unsupported. */
+  /** Local fallback reason, e.g. local_route_conflict or capture_unsupported. */
   reason?: string
 }
 

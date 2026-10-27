@@ -125,7 +125,13 @@ make build-all
 make gateway
 make client-driver
 make nethelper
+make overlay-poc
+go build -o bin/overlay-center-poc ./center/cmd/overlay-center-poc
 ```
+
+PoC 脚本需要 `BIN`（`bin/overlay-gateway-poc`）和 `CENTER_BIN`
+（`bin/overlay-center-poc`）。`make overlay-poc` 只构建网关 PoC，中心 PoC 需单独
+`go build`。
 
 生产 overlay 网关在 `gateway/`（`make gateway`）；`make client-driver` 构建
 `test/overlay/client-driver`，直接驱动生产 `porter/engine`（enroll/unlock、

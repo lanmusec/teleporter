@@ -48,7 +48,8 @@ TPORTER_NETHELPER_BIN=/path/to/tporter-net-helper \
 ```
 
 Windows 对应环境变量为 `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN`。
-也可以先执行 `make engine nethelper-host`，脚本会直接使用 `bin/` 下的二进制。
+构建脚本默认会重新编译 Go 二进制；只有设置上述变量时才跳过编译。若二进制已由
+`make engine nethelper-host` 生成在 `bin/`，staging 脚本会回退使用它们。
 
 ## macOS 卸载
 
