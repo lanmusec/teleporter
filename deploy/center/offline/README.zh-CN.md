@@ -81,7 +81,9 @@ nginx 上游指向全部实例，见仓库 `../../README.zh-CN.md` 的 HA 一节
 不同版本 tag 可直接 `./up.sh`；compose 会以新镜像重建容器，PG 迁移自动执行。
 注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/tcenter.compose.yaml`
 中的人工配置（如 `admin_password_hash`、`admin_cookie_secure`）与 `certs/`（自签或自备
-证书；不在包内，勿删除）；重新解包会覆盖前两个文件（升级前先备份、解包后还原）。
+证书；不在包内，勿删除）；重新解包会覆盖包内自带的 `configs/tcenter.compose.yaml`
+等文件（升级前先备份、解包后还原人工配置）。`.env` 和 `certs/` 不在包内，
+不会被覆盖。
 
 > **兼容性变更**：新 tcenter 不再支持旧代理网关/客户端的注册与代理 ACL。
 > 线上切换前必须按 `../../../docs/operations/upgrade.zh-CN.md` 备份、迁移 real prefixes
@@ -90,4 +92,6 @@ nginx 上游指向全部实例，见仓库 `../../README.zh-CN.md` 的 HA 一节
 ## 卸载
 
 `cd teleporter-control-* && docker compose down`
-（数据保留在 `data/`；彻底删除含 `data/`、镜像用 `docker rmi teleporter:<版本>`）。
+（tcenter/trelay 身份和生成的配置保留在 `data/`；PostgreSQL 和 Redis 数据保留在
+`pgdata`、`redisdata` 卷中。`docker compose down` 不会删除卷，彻底删除数据用
+`docker compose down -v`；删除镜像用 `docker rmi teleporter:<版本>`。）

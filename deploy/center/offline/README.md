@@ -10,7 +10,7 @@ also requires `openssl`.
 ## Contents
 
 ```
-images/            Four images (docker save output, gzip): teleporter (tcenter+trelay binaries), postgres, nginx, redis (for the HA profile; up.sh loads it when detected)
+images/            Four images (gzipped `docker save` output): teleporter (tcenter+trelay binaries), postgres, nginx, redis (for the HA profile; up.sh loads it when detected)
 configs/           tcenter/trelay configuration (used by compose)
 nginx/             Console site configuration (static hosting of web/dist + same-origin reverse proxy of /v1 to tcenter)
 web/dist/          Console frontend build output
@@ -90,8 +90,8 @@ docker compose --profile ha up -d redis      # works offline (the image was alre
 ```
 
 By default, the offline package runs only one tcenter; multiple instances require
-your own orchestration (separate ports/data directories per instance) and
-pointing the nginx upstream at all instances; see the HA section of
+you to orchestrate them yourself (separate ports/data directories per instance)
+and to point the nginx upstream at all instances; see the HA section of
 `../../README.md` in the repository. When Redis is unavailable, authentication
 returns 503 `storage_unavailable` (fail-closed; no fallback to memory).
 
@@ -107,8 +107,10 @@ migrations run automatically. Be sure to keep this directory's `.env` (e.g.
 `CONSOLE_BIND_HTTP/HTTPS`), the manual configuration in
 `configs/tcenter.compose.yaml` (e.g. `admin_password_hash`,
 `admin_cookie_secure`), and `certs/` (self-signed or your own certificate; it is
-not in the package, do not delete it); re-extracting overwrites the first two
-files (back them up before upgrading and restore them after extraction).
+not in the package, do not delete it); re-extracting overwrites package-provided
+files such as `configs/tcenter.compose.yaml` (back up manual configuration before
+upgrading and restore it after extraction). `.env` and `certs/` are not in the
+package and are not overwritten.
 
 > **Compatibility change**: the new tcenter no longer supports registration or
 > proxy ACLs from legacy proxy gateways/clients. Before switching production,
@@ -119,5 +121,7 @@ files (back them up before upgrading and restore them after extraction).
 ## Uninstall
 
 `cd teleporter-control-* && docker compose down`
-(data is preserved in `data/`; for complete removal, including `data/`, use
-`docker rmi teleporter:<version>` for the images).
+(tcenter/trelay identities and generated configuration remain in `data/`;
+PostgreSQL and Redis data remain in the `pgdata` and `redisdata` volumes.
+`docker compose down` does not remove volumes; use `docker compose down -v` to
+remove them. To remove the images, use `docker rmi teleporter:<version>`.)

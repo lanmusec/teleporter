@@ -70,7 +70,7 @@ Windows 对应环境变量为 `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN`。
   `io.lanmusec.teleporter.nethelper` LaunchDaemon
 - 删除 App、`~/Library/Application Support/tporter`、token、缓存和
   `tporter Safe Storage` Keychain 项
-- 检查残留进程、LaunchService、Keychain 和 `10.240/10.241` 路由
+- 检查残留进程、LaunchServices、Keychain 和 `10.240/10.241` 路由
 
 不会修改其他 utun/VPN、默认路由或系统 DNS，也不会删除 tcenter 侧设备记录；
 如需彻底移除设备，请在控制台设备页撤销。

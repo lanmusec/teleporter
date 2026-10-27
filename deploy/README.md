@@ -13,7 +13,7 @@ The main branch has removed the proxy stack and retains only:
 
 The legacy proxy client and tgateway have been archived (`archive/proxy-stack` /
 `proxy-stack-05dfd46`); the overlay client has completed full E2E on Linux,
-passes a privileged helper smoke test on macOS, and can be packaged; Windows
+has passed a privileged helper smoke test on macOS, and can be packaged; Windows
 capture/service is not yet implemented. See
 [`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for switching,
 upgrading, and rollback.
@@ -35,8 +35,10 @@ tgateway (standalone Linux host) ──libp2p──> tcenter
 
 v1 does not need to expose tcenter's 8090 management HTTP API (nginx
 reverse-proxies `/v1` on the same origin). Cloud hosts must allow UDP 4001/4002
-in the security group/firewall; if only TCP 443 is allowed, the console can be
-opened, but gateways/clients cannot register and the relay cannot be used.
+in the security group/firewall. The console listens on loopback 8443 by default;
+if you explicitly expose it on TCP 443 via `CONSOLE_BIND_HTTPS=443`, allow TCP
+443 as well. With TCP 443 alone, gateways and clients cannot register and the
+relay cannot be used.
 
 ## Control plane (tcenter + PostgreSQL + trelay + console)
 

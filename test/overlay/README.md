@@ -33,8 +33,8 @@ forbidden.**
 
 - Linux root, `iproute2`, nftables, python3; real-center E2E also requires
   Postgres and `PSQL`/`coreutils`.
-- The scripts create dedicated TUN/veth/netns/nft tables and clean them up on
-  exit; there must be no resources with the same names.
+- The scripts create dedicated TUN/veth/netns resources and nft tables and clean
+  them up on exit; there must be no resources with the same names.
 - No existing tgateway/production service should be stopped/modified.
 - Real-center scripts take parameters via environment variables; test
   credentials must not be written into the repository or script files.
@@ -150,8 +150,8 @@ both fail to join, and that no invitations remain in the API or Postgres
 afterwards; logs output only invitation IDs, not plaintext.
 
 The UDP case accesses `DNS_REAL` (default `192.168.31.1:53`), which must fall
-within `REAL_PREFIX` and receive a DNS response from the test host; the two
-relays default to ports `47031`/`47032`.
+within `REAL_PREFIX` and return a DNS response to the test host; the two relays
+default to ports `47031`/`47032`.
 
 Build before running:
 

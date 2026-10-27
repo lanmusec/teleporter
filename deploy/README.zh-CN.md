@@ -30,8 +30,9 @@ tgateway（独立 Linux 主机） ──libp2p──> tcenter
 | `127.0.0.1:9101` | 指标 | loopback |
 
 v1 不需要暴露 tcenter 的 8090 管理 HTTP API（由 nginx 同源反代 `/v1`）。
-云主机需在安全组/防火墙放行 UDP 4001/4002；仅放行 TCP 443 时控制台可打开，
-但网关/客户端无法注册，也无法使用中继。
+云主机需在安全组/防火墙放行 UDP 4001/4002。控制台默认只监听本机 8443；
+如果通过 `CONSOLE_BIND_HTTPS=443` 显式暴露到 TCP 443，则还需放行 TCP 443。
+仅放行 TCP 443 时，网关/客户端无法注册，也无法使用中继。
 
 ## 控制面（tcenter + PostgreSQL + trelay + 控制台）
 

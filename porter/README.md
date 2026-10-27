@@ -79,7 +79,7 @@ non-interactive execution. The script will:
   `io.lanmusec.teleporter.nethelper` LaunchDaemons left by legacy proxy versions
 - delete the App, `~/Library/Application Support/tporter`, tokens, caches, and
   the `tporter Safe Storage` Keychain item
-- check for residual processes, LaunchService, Keychain items, and
+- check for residual processes, LaunchServices entries, Keychain items, and
   `10.240/10.241` routes
 
 It does not modify other utun/VPNs, the default route, or system DNS, nor does it
