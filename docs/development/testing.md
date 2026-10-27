@@ -1,30 +1,32 @@
-# 测试
+# Testing
 
-## 分层
+[English](testing.md) | [简体中文](testing.zh-CN.md)
 
-| 层 | 命令 | 说明 |
+## Layers
+
+| Layer | Command | Description |
 | --- | --- | --- |
-| Go 单元/集成 | `make test` | `go test ./...`；部分包使用内存 store |
-| PostgreSQL | `TELEPORTER_TEST_PG_DSN=... go test ./...` | 迁移、并发、恢复；必须使用一次性数据库 |
-| 静态检查 | `make vet`、`make check-layout` | vet 与导入边界 |
-| 控制台 | `cd center/console && npm ci && npm test && npm run build` | Vitest + 类型检查 + 构建 |
-| Electron | `cd porter/ui && npm ci && npm test && npm run typecheck && npm run build` | UI/主进程测试 |
-| 隔离 E2E | `test/overlay/*.sh` | Linux root、TUN/netns/nft/路由；仅在一次性环境 |
-| macOS 冒烟 | `test/platform/macos-smoke.sh` | 特权 utun helper |
+| Go unit/integration | `make test` | `go test ./...`; some packages use an in-memory store |
+| PostgreSQL | `TELEPORTER_TEST_PG_DSN=... go test ./...` | Migrations, concurrency, recovery; must use a disposable database |
+| Static checks | `make vet`, `make check-layout` | vet and import boundaries |
+| Console | `cd center/console && npm ci && npm test && npm run build` | Vitest + type checking + build |
+| Electron | `cd porter/ui && npm ci && npm test && npm run typecheck && npm run build` | UI/main process tests |
+| Isolated E2E | `test/overlay/*.sh` | Linux root, TUN/netns/nft/routes; disposable environments only |
+| macOS smoke | `test/platform/macos-smoke.sh` | Privileged utun helper |
 
-## PostgreSQL 测试
+## PostgreSQL tests
 
 ```bash
 TELEPORTER_TEST_PG_DSN='postgres://user:pass@127.0.0.1:5432/teleporter_test?sslmode=disable' \
   go test ./... -count=1
 ```
 
-- 使用临时数据库/角色，不要把生产 DSN 写入仓库或 shell 历史。
-- PostgreSQL 测试会对固定表执行 `TRUNCATE`；绝不能指向生产数据库。
-- 测试结束后删除测试数据库/角色。
-- 迁移测试会执行 Goose Up/Down；不要把测试库指向已有生产数据。
+- Use a temporary database/role; do not write the production DSN into the repository or shell history.
+- PostgreSQL tests run `TRUNCATE` on fixed tables; they must never be pointed at a production database.
+- Delete the test database/role after testing.
+- Migration tests run Goose Up/Down; do not point the test database at existing production data.
 
-## 控制台与 UI
+## Console and UI
 
 ```bash
 cd center/console
@@ -40,22 +42,22 @@ npm run typecheck
 npm run build
 ```
 
-UI 平台测试如不需要弹出提权，可设置 `TPORTER_DISABLE_HELPER=1`；引擎仍会入网并展示
-路由，但 capture 关闭。已有外部 helper 时可用
-`TPORTER_NETHELPER_ENDPOINT`/`TPORTER_NETHELPER_TOKEN_FILE` 复用。
+If UI platform tests do not need to display a privilege escalation prompt, you can set `TPORTER_DISABLE_HELPER=1`; the
+engine still joins the network and shows routes, but capture is disabled. If an external helper already exists, it can be
+reused via `TPORTER_NETHELPER_ENDPOINT`/`TPORTER_NETHELPER_TOKEN_FILE`.
 
-## 隔离 E2E
+## Isolated E2E
 
-### 前提
+### Prerequisites
 
-- Linux root；`iproute2`、nftables、python3。
-- `/dev/net/tun`；允许创建 netns/veth/TUN/nft 和修改 `ip_forward`。
-- 真实中心脚本需要 PostgreSQL。
-- 通过环境变量提供测试凭据和二进制路径；不要把凭据写入仓库。
-- 脚本使用专用 TUN/netns/nft 表和唯一端口，退出时清理。
-- 运行前后对比 DNS 与宿主机监听快照。
+- Linux root; `iproute2`, nftables, and python3.
+- `/dev/net/tun`; permission to create netns/veth/TUN/nft and modify `ip_forward`.
+- The real-center scripts require PostgreSQL.
+- Provide test credentials and binary paths via environment variables; do not write credentials into the repository.
+- Scripts use dedicated TUN, netns, and nft tables, and unique ports, and clean up on exit.
+- Compare DNS and host listener snapshots before and after the run.
 
-### 构建
+### Build
 
 ```bash
 make build-all
@@ -66,64 +68,63 @@ make overlay-poc
 go build -o bin/overlay-center-poc ./center/cmd/overlay-center-poc
 ```
 
-PoC 脚本还需要 `BIN`（overlay-gateway-poc）和 `CENTER_BIN`
-（overlay-center-poc）；`make overlay-poc` 只构建网关 PoC，中心 PoC 需要单独
-`go build`。
+PoC scripts also require `BIN` (overlay-gateway-poc) and `CENTER_BIN` (overlay-center-poc); `make overlay-poc` builds
+only the gateway PoC, and the center PoC must be built separately with `go build`.
 
-### 脚本
+### Scripts
 
-| 脚本 | 内容 |
+| Script | Contents |
 | --- | --- |
-| `center-e2e.sh` | PoC 中心：join/ACL/租约/撤销 |
-| `center-rehydrate-e2e.sh` | PoC 文件快照重启/rehydrate |
-| `netns-e2e.sh` | 静态 netns 回归 |
-| `two-region-e2e.sh` | 双区域重叠 LAN |
-| `member-removal-e2e.sh` | 成员/用户/设备回收 |
-| `real-center-e2e.sh` | 真实 tcenter + PostgreSQL + 可选 trelay：访问授权、租约/rejoin、重启、撤销、relay 切换 |
-| `gateway-e2e.sh` | 生产 tgateway + 真实中心 + 2×trelay + 2 个 engine/helper 客户端：TCP/UDP/ICMP、ACL、默认拒绝、relay 切换、租约、网关/engine/helper 重启与清理 |
-| `multi-site-e2e.sh` | 多站点：3×tgateway + 3×LAN、真实/虚拟访问、站点互访、重启、租约、helper 崩溃恢复、清理 |
-| `same-address-e2e.sh` | 两个站点共享真实前缀和同一 `/32`，全部使用虚拟地址 |
-| `multi-site-conflict-e2e.sh` | 三站点冲突拓扑、virtual/virtual 与 real/virtual 互访、prefix NAT、撤销与清理 |
-| `phase-d-nat-spike.sh` | nft prefix NAT 门禁：TCP/UDP/ICMP、checksum、conntrack、MSS、分片/DF、并发 |
+| `center-e2e.sh` | PoC center: join/ACL/lease/revocation |
+| `center-rehydrate-e2e.sh` | PoC file snapshot restart/rehydrate |
+| `netns-e2e.sh` | Static netns regression |
+| `two-region-e2e.sh` | Two-region overlapping LAN |
+| `member-removal-e2e.sh` | Member/user/device reclamation |
+| `real-center-e2e.sh` | Real tcenter + PostgreSQL + optional trelay: access grants, lease/rejoin, restart, revocation, relay switchover |
+| `gateway-e2e.sh` | Production tgateway + real center + 2×trelay + 2 engine/helper clients: TCP/UDP/ICMP, ACL, default deny, relay switchover, lease, gateway/engine/helper restart, and cleanup |
+| `multi-site-e2e.sh` | Multi-site: 3×tgateway + 3×LAN, real/virtual access, site-to-site communication, restart, lease, helper crash recovery, and cleanup |
+| `same-address-e2e.sh` | Two sites share a real prefix and the same `/32`; all use virtual addresses |
+| `multi-site-conflict-e2e.sh` | Three-site conflict topology, virtual/virtual and real/virtual communication, prefix NAT, revocation, and cleanup |
+| `phase-d-nat-spike.sh` | nft prefix NAT gate: TCP/UDP/ICMP, checksum, conntrack, MSS, fragmentation/DF, and concurrency |
 
-`multi-site-conflict-e2e.sh` 和 `phase-d-nat-spike.sh` 在仓库中不是可执行位，
-用 `bash <script>` 运行。PoC 脚本需要 `BIN`/`CENTER_BIN`；真实中心脚本需要
-`TCENTER_BIN` 和 `TP_CENTER_PASS`。
+`multi-site-conflict-e2e.sh` and `phase-d-nat-spike.sh` do not have the executable bit set in the repository; run them
+with `bash <script>`. PoC scripts require `BIN`/`CENTER_BIN`; real-center scripts require
+`BIN`, `TCENTER_BIN`, and `TP_CENTER_PASS`.
 
-### 常用环境变量
+### Common environment variables
 
-具体变量以各脚本头部注释为准。常见变量：
+Specific variables are defined in the header comments of each script. Common variables:
 
-- `TCENTER_BIN`、`TRELAY_BIN`、`TGATEWAY_BIN`、`CLIENT_BIN`、`NETHELPER_BIN`
-- `BIN`（real-center 脚本的二进制目录）
-- `STORE_DSN`（隔离 PostgreSQL）
-- `TP_CENTER_PASS`（测试中心管理员密码）
-- `RELAY_COUNT`、`RUN_CENTER_RESTART`、`RUN_FAILURE`、`RUN_RELAY_RESTART`
-- `KEEP_LOGS=1`（保留 `/tmp` 现场，排障后必须手工清理）
-- `DEBUG_HOLD=1`（保留现场，之后必须手工清理）
+- `TCENTER_BIN`, `TRELAY_BIN`, `TGATEWAY_BIN`, `CLIENT_BIN`, `NETHELPER_BIN`
+- `BIN` (path to the PoC gateway `overlay-gateway-poc`; `gateway-e2e.sh` also falls back to it when `CLIENT_BIN` is unset)
+- `STORE_DSN` (isolated PostgreSQL)
+- `TP_CENTER_PASS` (test center administrator password)
+- `RELAY_COUNT`, `RUN_CENTER_RESTART`, `RUN_FAILURE`, `RUN_RELAY_RESTART`
+- `KEEP_LOGS=1` (preserve the `/tmp` artifacts; must clean up manually after troubleshooting)
+- `DEBUG_HOLD=1` (preserve artifacts; must clean up manually afterward)
 
-### 安全约束
+### Security constraints
 
-E2E 会创建 TUN、netns、veth、nft 表和路由，并修改 `ip_forward`。
+E2E creates TUN, netns, veth, nft tables, and routes, and modifies `ip_forward`.
 
-- **只能在一次性测试主机或隔离环境运行**；禁止对线上中心、生产网关或共享主机执行。
-- 不要停止/修改已有 tgateway、VPN、容器或无关服务。
-- 测试凭据只通过环境变量传入；日志中不要输出明文邀请/密码。
-- 结束后删除测试数据库/角色、TUN、路由、nft 表、进程和临时目录。
-- 真实主机验收必须单独授权，不能把测试脚本当作日常运维工具。
+- **Run only on disposable test hosts or in isolated environments**; do not run against online centers, production gateways, or shared hosts.
+- Do not stop or modify existing tgateway instances, VPNs, containers, or unrelated services.
+- Pass test credentials only via environment variables; do not output plaintext invitations/passwords in logs.
+- After finishing, delete the test database/roles, TUN interfaces, routes, nft tables, processes, and temporary directories.
+- Acceptance on real hosts requires separate authorization; do not treat test scripts as routine operations tools.
 
-更多脚本说明、现场清理和验收记录见
-[`test/overlay/README.md`](../../test/overlay/README.md)。
+For more script details, artifact cleanup, and acceptance records, see
+[`../../test/overlay/README.md`](../../test/overlay/README.md).
 
-## 平台冒烟
+## Platform smoke tests
 
-macOS：
+macOS:
 
 ```bash
 test/platform/macos-smoke.sh
 ```
 
-需要真实测试中心和特权授权；验证 utun 创建、VIP/路由、默认路由不变、ICMP/HTTPS/
-UDP DNS 和退出清理。主要环境变量为 `CENTER`、`TP_CENTER_PASS`、`DRIVER_BIN`、
-`HELPER_BIN`；脚本还依赖 `openssl`、`curl`、`ping`、`route`、`ifconfig` 和 sudo。
-Windows helper/capture 尚未实现，无法做等价冒烟。
+Requires a real test center and privileged authorization; it verifies utun creation, VIP/routes, an unchanged default
+route, ICMP/HTTPS/UDP DNS, and cleanup on exit. The main environment variables are `CENTER`, `TP_CENTER_PASS`, `DRIVER_BIN`,
+and `HELPER_BIN`; the script also depends on `openssl`, `curl`, `ping`, `route`, `ifconfig`, and sudo.
+The Windows helper/capture has not been implemented, so an equivalent smoke test cannot be performed.

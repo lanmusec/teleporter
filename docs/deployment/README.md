@@ -1,6 +1,8 @@
-# 部署
+# Deployment
 
-## 最小拓扑
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+## Minimal Topology
 
 ```text
 tcenter + PostgreSQL + nginx/console
@@ -12,52 +14,60 @@ tcenter + PostgreSQL + nginx/console
         tporter 客户端
 ```
 
-至少需要：
+At a minimum, you need:
 
-1. 一台能运行 Docker/Compose（或 systemd）的控制面主机。
-2. 一个可达的 trelay（可以与控制面同机）。
-3. 每个真实 LAN 一台 Linux tgateway。
-4. 用户设备安装 tporter 客户端。
+1. A control plane host capable of running Docker/Compose (or systemd).
+2. A reachable trelay (it can be on the same host as the control plane).
+3. One Linux tgateway per real LAN.
+4. The tporter client installed on user devices.
 
-## 选择部署方式
+## Choosing a Deployment Method
 
-| 组件 | 方式 | 说明 |
+| Component | Method | Notes |
 | --- | --- | --- |
-| 控制面 | `deploy/up.sh` + Docker Compose | 推荐；包含 PostgreSQL、tcenter、trelay、nginx 控制台 |
-| 控制面 | systemd + 二进制 | 适合已有 PostgreSQL/nginx 的环境 |
-| 控制面 | 离线包 | `make control-pkg`，目标机只需 Docker/Compose |
-| 网关 | 离线安装包 | `make gw-pkg`，systemd 安装 |
-| 客户端 | 安装包 | Linux/macOS 可打包；Windows 构建/UI 验证 |
+| Control plane | `deploy/up.sh` + Docker Compose | Recommended; includes PostgreSQL, tcenter, trelay, and the nginx console |
+| Control plane | systemd + binaries | Suitable for environments with existing PostgreSQL/nginx |
+| Control plane | Offline package | `make control-pkg`; the target host only needs Docker/Compose |
+| Gateway | Offline installer | `make gw-pkg`, systemd installation |
+| Client | Installation package | Linux/macOS can be packaged; Windows build/UI verification |
 
-## 页面
+## Pages
 
-| 页面 | 内容 |
+| Page | Contents |
 | --- | --- |
-| [control-plane.md](control-plane.md) | tcenter/trelay/PostgreSQL/Redis/控制台、端口、HA、离线包 |
-| [gateway.md](gateway.md) | tgateway 安装、邀请、配置、site mesh、内核前提 |
-| [client.md](client.md) | 客户端构建、helper 提权、平台状态、卸载 |
+| [control-plane.md](control-plane.md) | tcenter/trelay/PostgreSQL/Redis/console, ports, HA, offline packages |
+| [gateway.md](gateway.md) | tgateway installation, invitations, configuration, site mesh, kernel prerequisites |
+| [client.md](client.md) | Client build, helper elevation, platform status, uninstall |
 
-## 端口
+## Ports
 
-| 端口 | 组件 | 暴露范围 |
+| Port | Component | Exposure |
 | --- | --- | --- |
-| `4001/udp` | tcenter | 网关与客户端可达 |
-| `4002/udp` | trelay（compose 部署） | 网关与客户端可达 |
-| `8090/tcp` | tcenter 管理 HTTP | 仅本机/容器网络，由 nginx 反代 |
-| `9101/tcp` | tcenter 指标 | loopback |
-| `8443/tcp` | 控制台 HTTPS | 默认 loopback |
-| `9102/tcp` | tgateway 指标 | loopback |
-| `9103/tcp` | tgateway 健康/状态 | loopback |
+| `4001/udp` | tcenter | Reachable by gateways and clients |
+| `4002/udp` | trelay (compose deployment) | Reachable by gateways and clients |
+| `8090/tcp` | tcenter management HTTP | Local/container network only, reverse-proxied by nginx |
+| `9101/tcp` | tcenter metrics | loopback |
+| `8443/tcp` | Console HTTPS | loopback by default |
+| `9102/tcp` | tgateway metrics | loopback |
+| `9103/tcp` | tgateway health/status | loopback |
 
-云主机需放行 UDP 4001/4002；只放行 TCP 443 时控制台可打开，但网关/客户端无法注册，
-数据面也不可用。
+Cloud hosts must allow UDP 4001/4002; if only TCP 443 is allowed, the console
+can be opened, but gateways/clients cannot register and the data plane is
+unavailable.
 
-## 部署前检查
+## Pre-Deployment Checklist
 
-- [ ] 控制面有固定域名/地址和可用 TLS 证书（或使用自签 + SSH 隧道）。
-- [ ] 已规划 overlay 地址池，不与任何真实 LAN 冲突。
-- [ ] 每个网关的真实前缀、LAN 接口和 SNAT 地址已确认。
-- [ ] 网关主机有 `/dev/net/tun`、`nft`、`iproute2`，并能出站访问 4001/4002。
-- [ ] 使用 prefix NAT（虚拟前缀/site mesh）时，内核 ≥ 5.8 且 nftables 支持。
-- [ ] 已准备 PostgreSQL 备份方案和中心/网关身份备份位置。
-- [ ] 已确认每个网关使用独立的一次性邀请，不共用。
+- [ ] The control plane has a fixed domain/address and a usable TLS certificate
+  (or use self-signed certificates + an SSH tunnel).
+- [ ] The overlay address pools have been planned and do not conflict with any
+  real LAN.
+- [ ] Each gateway's real prefixes, LAN interface, and SNAT address have been
+  confirmed.
+- [ ] The gateway host has `/dev/net/tun`, `nft`, `iproute2`, and outbound access
+  to 4001/4002.
+- [ ] When using prefix NAT (virtual prefixes/site mesh), the kernel is ≥ 5.8 and
+  nftables is supported.
+- [ ] A PostgreSQL backup plan and backup locations for center/gateway identities
+  have been prepared.
+- [ ] Each gateway has been confirmed to use its own separate one-time
+  invitation, not a shared one.

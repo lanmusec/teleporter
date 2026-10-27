@@ -1,79 +1,82 @@
-# 升级与回滚
+# Upgrade and rollback
 
-## 兼容原则
+[English](upgrade.md) | [简体中文](upgrade.zh-CN.md)
 
-teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper 必须使用同一版本，
-不支持滚动升级或混合版本。旧协议、旧状态和旧配置会被明确拒绝，不会静默降级。
+## Compatibility principles
 
-主要原因：
+teleporter uses **hard-cutover** upgrades: the center, console, gateway, engine, and helper must all use the same version.
+Rolling upgrades and mixed versions are not supported. Old protocols, old state, and old configuration are explicitly
+rejected; there is no silent downgrade.
 
-- libp2p 协议 ID 固定为 `1.0.0`，没有版本协商；
-- helper 控制协议只接受 `1.2`，engine 控制只接受 `1.1`；
-- 中心 overlay state 只接受 v3；
-- 配置使用严格 YAML，旧键会导致启动失败；
-- helper journal v3 与旧 `target_routes` 不兼容。
+Main reasons:
 
-## 升级前
+- The libp2p protocol ID is fixed at `1.0.0`, with no version negotiation;
+- The helper control protocol accepts only `1.2`, and engine control accepts only `1.1`;
+- The center overlay state accepts only v3;
+- Configuration uses strict YAML, and old keys cause startup failure;
+- helper journal v3 is incompatible with the old `target_routes`.
 
-1. **停止所有旧组件**：中心、控制台、所有网关、所有客户端/helper。不能只停一部分。
-2. 备份：
-   - PostgreSQL：`pg_dump -Fc`，至少包含 `teleporter_overlay_state`、用户/网络/设备、
-     邀请和审计；
-   - 控制面 `deploy/data/`、`deploy/certs/`、compose/config；
-   - 每个网关的 `identity_key`、`state_cache`、`<state_cache>.datapath`、配置和
-     systemd/sysctl 单元；
-   - 每个 relay 的 `identity_key` 和配置；
-   - 客户端设备身份/设置（如需要保留绑定）。
-3. 记录当前版本、PeerID、网络/网关/访问授权数量和审计链状态。
-4. 准备回滚所需的旧二进制和旧配置。
+## Before upgrading
 
-## 升级顺序
+1. **Stop all old components**: the center, console, all gateways, and all clients/helpers. Stopping only some components is not sufficient.
+2. Back up:
+   - PostgreSQL: `pg_dump -Fc`, including at least `teleporter_overlay_state`, users/networks/devices,
+     invitations, and audit data;
+   - control plane `deploy/data/`, `deploy/certs/`, and compose/config;
+   - each gateway's `identity_key`, `state_cache`, `<state_cache>.datapath`, configuration, and
+     systemd/sysctl units;
+   - each relay's `identity_key` and configuration;
+   - client device identity/settings (if bindings need to be preserved).
+3. Record the current versions, PeerIDs, counts of networks/gateways/access grants, and audit chain status.
+4. Prepare the old binaries and old configuration needed for rollback.
+
+## Upgrade order
 
 1. **tcenter + PostgreSQL**
-   - 部署新二进制/镜像；
-   - 启动时 Goose 自动执行迁移（包括 `0022_overlay_access_grants`）；
-   - 确认 `/v1/healthz`、`/v1/networks`、访问授权数量和审计链正常；
-   - 迁移失败或 state 非 v3 时中心 fail-closed 退出，不要跳过备份重试。
-2. **控制台**
-   - 部署与 tcenter 同版本的 `center/console/dist`；
-   - 版本不一致时 UI 会显示横幅。
+   - Deploy the new binary/image;
+   - Goose runs migrations automatically on startup (including `0022_overlay_access_grants`);
+   - Confirm that `/v1/healthz`, `/v1/networks`, the access grant count, and the audit chain are normal;
+   - If migration fails or state is not v3, the center exits fail-closed; do not skip the backup and retry.
+2. **Console**
+   - Deploy `center/console/dist` at the same version as tcenter;
+   - The UI displays a banner when versions do not match.
 3. **trelay**
-   - 更新二进制/配置；确认向中心注册并出现在 relay 列表。
+   - Update the binary/configuration; confirm that it registers with the center and appears in the relay list.
 4. **tgateway**
-   - 逐台停止、备份、替换二进制和配置、启动；
-   - 确认 `readyz`、relay 预留、真实/虚拟前缀和访问授权同步；
-   - 启用 `site_mesh` 的网关先复核内核/nft 预检。
-5. **客户端与 helper**
-   - 一起升级 engine 和 net-helper；旧 helper 不能读取 v3 journal；
-   - 确认客户端重新入网、VIP/路由正确、真实/虚拟访问符合预期。
+   - For each gateway, stop it, back it up, replace the binary and configuration, and start it;
+   - Confirm `readyz`, relay reservations, real/virtual prefixes, and access grant synchronization;
+   - For gateways with `site_mesh` enabled, re-check the kernel/nft preflight first.
+5. **Clients and helper**
+   - Upgrade the engine and net-helper together; old helpers cannot read the v3 journal;
+   - Confirm that clients rejoin the network, VIP/routes are correct, and real/virtual access behaves as expected.
 
-## 迁移与配置变化
+## Migrations and configuration changes
 
-- overlay state：v2 → v3（Goose `0022`），`targets` → `access_grants`，
-  `next_target_id` → `next_access_grant_id`，gateway `allowed_targets` →
-  `allowed_real_addresses`。
-- 网关 cache：version 2；当前启动不读取它，升级时保留用于诊断即可。
-- helper journal：version 3；旧 v1/v2 仅用于清理，不能作为新 helper 的恢复来源。
-- 配置键：`overlay.target_real_access` → `overlay.access_grant_real_access`；
-  tgateway 的 `proxy*`/`egress_cidrs` 等已移除；trelay 本地 region/配额已移到中心。
-- `/v1/networks/{network}/targets` 和旧 `{"targets":...}` 请求体不再兼容。
-- 旧 `teleporter_tokens` 已由迁移 `0021` 删除；每个网关需要单独的一次性邀请。
+- overlay state: v2 → v3 (Goose `0022`), `targets` → `access_grants`,
+  `next_target_id` → `next_access_grant_id`, gateway `allowed_targets` →
+  `allowed_real_addresses`.
+- Gateway cache: version 2; current startup does not read it, so simply retain it for diagnostics during upgrades.
+- helper journal: version 3; old v1/v2 are only for cleanup and cannot be used as a recovery source for the new helper.
+- Configuration keys: `overlay.target_real_access` → `overlay.access_grant_real_access`;
+  tgateway `proxy*`/`egress_cidrs` and similar keys have been removed; trelay local region/quota settings have moved to the center.
+- `/v1/networks/{network}/targets` and the old `{"targets":...}` request body are no longer compatible.
+- The old `teleporter_tokens` were removed by migration `0021`; each gateway needs a separate single-use invitation.
 
-## 回滚
+## Rollback
 
-回滚同样要求停止所有新组件：
+Rollback likewise requires stopping all new components:
 
-1. 停止新中心、控制台、网关、relay 和客户端。
-2. 恢复升级前的 PostgreSQL 备份；或在确认备份完整后手工执行 Goose Down 到
-   `0022` 之前（state 回到 v2）。
-3. 恢复升级前的配置、中心/中继/网关身份、gateway cache/journal。
-4. 启动旧二进制和旧控制台。
-5. 旧 helper 不能读取 v3 journal；必须清理新 helper 的资源或恢复升级前备份。
-6. 验证注册、VIP、relay、ACL、审计和客户端访问。
+1. Stop the new center, console, gateways, relays, and clients.
+2. Restore the pre-upgrade PostgreSQL backup; or, after confirming the backup is complete, manually run Goose Down to
+   before `0022` (state returns to v2).
+3. Restore the pre-upgrade configuration, center/relay/gateway identities, and gateway cache/journal.
+4. Start the old binaries and old console.
+5. Old helpers cannot read the v3 journal; you must clean up the new helper's resources or restore the pre-upgrade backup.
+6. Verify registration, VIP, relay, ACL, audit, and client access.
 
-不要只回滚部分组件；旧中心/旧网关/旧客户端与新协议不兼容。
+Do not roll back only some components; an old center, gateway, or client is incompatible with the new protocol.
 
-## 离线包升级
+## Offline package upgrade
 
 ```bash
 # 解包新控制面包，保留 data/、certs/ 和人工配置
@@ -82,15 +85,15 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 FORCE_LOAD=1 ./up.sh
 ```
 
-网关使用新 `tgateway-<version>-linux-<arch>.tar.gz` 重新执行 `install.sh`，保留
-`identity_key` 和配置。
+For gateways, use the new `tgateway-<version>-linux-<arch>.tar.gz` to rerun `install.sh`, preserving
+`identity_key` and configuration.
 
-## 升级后检查
+## Post-upgrade checks
 
-- [ ] `/v1/healthz` 正常，`overlay` 计数符合预期。
-- [ ] 控制台可登录，版本横幅不显示不一致。
-- [ ] 每个网关 `readyz` 为 200，relay 预留存在。
-- [ ] 访问授权数量不归零，真实/虚拟推荐地址合理。
-- [ ] 客户端重新入网，VIP/路由正确，真实目标无异常回退。
-- [ ] `tcenter audit verify` 通过。
-- [ ] 旧配置键/旧协议没有出现在日志中。
+- [ ] `/v1/healthz` is healthy, and the `overlay` counts match expectations.
+- [ ] The console can log in, and the version banner does not show a mismatch.
+- [ ] `readyz` returns 200 on every gateway, and relay reservations exist.
+- [ ] The access grant count is not zero, and the recommended real/virtual addresses are reasonable.
+- [ ] Clients rejoin the network, VIP/routes are correct, and there is no unexpected fallback for real targets.
+- [ ] `tcenter audit verify` passes.
+- [ ] Old configuration keys/old protocols do not appear in the logs.

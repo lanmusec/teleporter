@@ -1,102 +1,132 @@
-# teleporter 部署说明（overlay-only）
+# teleporter deployment (overlay-only)
 
-当前主分支已移除代理栈，只保留：
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-- `tcenter`：注册/设备认证、网络/节点/网关邀请/审计、L3 overlay 控制面（join/sync/heartbeat/ACL）
-- `trelay`：Circuit Relay v2，overlay v1 的必选数据面
-- `tgateway`：Linux overlay 网关（TUN + nft 前缀 NAT/ACL，独立安装包）
-- 控制台：tcenter 管理入口
+The main branch has removed the proxy stack and retains only:
 
-旧代理客户端/tgateway 已归档（`archive/proxy-stack` / `proxy-stack-05dfd46`）；
-overlay 客户端已在 Linux 完成完整 E2E，macOS 通过特权 helper smoke 并可打包；
-Windows capture/服务尚未实现。切换、升级与回滚见
-[`docs/operations/upgrade.md`](../docs/operations/upgrade.md)。
+- `tcenter`: registration/device authentication, networks/nodes/gateway
+  invitations/audit, and the L3 overlay control plane (join/sync/heartbeat/ACL)
+- `trelay`: Circuit Relay v2, the mandatory data plane for overlay v1
+- `tgateway`: Linux overlay gateway (TUN + nft prefix NAT/ACL, standalone
+  installer package)
+- Console: the tcenter management entry point
+
+The legacy proxy client and tgateway have been archived (`archive/proxy-stack` /
+`proxy-stack-05dfd46`); the overlay client has completed full E2E on Linux,
+has passed a privileged helper smoke test on macOS, and can be packaged; Windows
+capture/service is not yet implemented. See
+[`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for switching,
+upgrading, and rollback.
 
 ```
-tgateway（独立 Linux 主机） ──libp2p──> tcenter
+tgateway (standalone Linux host) ──libp2p──> tcenter
         │
-        └── 经 trelay ──> overlay 客户端
+        └── via trelay ──> overlay client
 ```
 
-## 端口
+## Ports
 
-| 端口 | 用途 | 暴露范围 |
+| Port | Purpose | Exposure |
 | --- | --- | --- |
-| `4001/udp` | tcenter libp2p：网关/客户端注册与 overlay 控制 | 网关与客户端可达 |
-| `4002/udp` | trelay Circuit Relay v2：overlay 必选数据面 | 网关与客户端可达 |
-| `127.0.0.1:8443` | 控制台 HTTPS（`:8080` 跳转） | 默认仅本机；跨机用 SSH 隧道 |
-| `127.0.0.1:9101` | 指标 | loopback |
+| `4001/udp` | tcenter libp2p: gateway/client registration and overlay control | Reachable by gateways and clients |
+| `4002/udp` | trelay Circuit Relay v2: mandatory data plane for overlay | Reachable by gateways and clients |
+| `127.0.0.1:8443` | Console HTTPS (`:8080` redirect) | Local host only by default; use an SSH tunnel for remote access |
+| `127.0.0.1:9101` | Metrics | loopback |
 
-v1 不需要暴露 tcenter 的 8090 管理 HTTP API（由 nginx 同源反代 `/v1`）。
-云主机需在安全组/防火墙放行 UDP 4001/4002；仅放行 TCP 443 时控制台可打开，
-但网关/客户端无法注册，也无法使用中继。
+v1 does not need to expose tcenter's 8090 management HTTP API (nginx
+reverse-proxies `/v1` on the same origin). Cloud hosts must allow UDP 4001/4002
+in the security group/firewall. The console listens on loopback 8443 by default;
+if you explicitly expose it on TCP 443 via `CONSOLE_BIND_HTTPS=443`, allow TCP
+443 as well. With TCP 443 alone, gateways and clients cannot register and the
+relay cannot be used.
 
-## 控制面（tcenter + PostgreSQL + trelay + 控制台）
+## Control plane (tcenter + PostgreSQL + trelay + console)
 
 ```bash
 sudo deploy/up.sh
 ```
 
-- `up.sh` 构建镜像、拉起 postgres/tcenter，从日志提取 tcenter PeerID 后渲染
-  `data/trelay.yaml` 并启动 trelay。tcenter/trelay 身份和生成的 relay 配置在
-  `deploy/data/`；PostgreSQL 数据在 `pgdata` 卷，Redis 在 `redisdata` 卷，
-  `docker compose down` 不会删除卷。
-- 控制台：`https://127.0.0.1:8443`（自签证书）；管理入口只有控制台。
-- 首次启动前先在 `deploy/center/configs/tcenter.compose.yaml` 配置
-  `admin_password_hash`（或仅开发用的 `admin_password`）与
-  `admin_cookie_secure: true`，再执行 `up.sh`。生成方式：
-  `htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'`。没有用户且没有密码来源时
-  tcenter 会 fail-closed 退出。
-- 云主机/EIP/NAT 后的 trelay 需要在 `configs/trelay.compose.yaml.tpl` 或生成的
-  `data/trelay.yaml` 中配置公网 `announce_addrs`，例如
-  `/ip4/203.0.113.10/udp/4002/quic-v1`。
+- `up.sh` builds the images, starts postgres/tcenter, extracts the tcenter
+  PeerID from the logs, then renders `data/trelay.yaml` and starts trelay. The
+  tcenter/trelay identities and generated relay configuration are in
+  `deploy/data/`; PostgreSQL data is in the `pgdata` volume and Redis in the
+  `redisdata` volume. `docker compose down` does not delete the volumes.
+- Console: `https://127.0.0.1:8443` (self-signed certificate); the console is
+  the only management entry point.
+- Before the first start, configure `admin_password_hash` (or the
+  development-only `admin_password`) and `admin_cookie_secure: true` in
+  `deploy/center/configs/tcenter.compose.yaml`, then run `up.sh`. To generate
+  the hash: `htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'`. With no users
+  and no password source, tcenter exits fail-closed.
+- A trelay behind a cloud host/EIP/NAT must configure public `announce_addrs`
+  in `configs/trelay.compose.yaml.tpl` or the generated `data/trelay.yaml`, for
+  example `/ip4/203.0.113.10/udp/4002/quic-v1`.
 
-## 账号、网络与设备
+## Accounts, networks, and devices
 
-- 全局角色：`admin`（系统管理员）、`user`（可创建网络并成为 owner）。
-- 网络 owner 管理成员、网关邀请、节点/访问授权（AccessGrant）和网络删除；只读成员仅可查看。
-- 至少保留一个启用管理员；禁止禁用/降级最后一个管理员。
-- 全局审计在控制台“审计”页查看/导出，仅系统管理员可见。
-- 设备页（仅管理员）管理 PC 设备绑定/吊销；吊销会释放 overlay 绑定。
+- Global roles: `admin` (system administrator), `user` (can create networks and
+  become an owner).
+- Network owners manage members, gateway invitations, nodes/access grants
+  (AccessGrant), and network deletion; read-only members can only view.
+- Keep at least one enabled administrator; disabling/demoting the last
+  administrator is forbidden.
+- Global audit is viewed/exported on the console's "Audit" page and is visible
+  only to system administrators.
+- The Devices page (administrators only) manages PC device binding/revocation;
+  revocation releases the overlay binding.
 
-### Overlay 访问授权
+### Overlay access grants
 
-控制台网络详情的“访问授权”页使用 `GET/PUT /v1/networks/{network}/access-grants`，
-请求与响应字段均为 `access_grants`。每条访问授权（API/领域对象为 `AccessGrant`）
-带一个必填名称，对应一个真实 LAN `/32` 主机；中心按网关映射自动推导唯一虚拟
-`/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户的已加入设备能访问
-该主机，未授权流量默认拒绝。中心在 gateway sync 时把用户展开为当前设备并生成虚拟
-目的 ACL；同时把允许用户可访问资源的名称与虚拟地址下发到客户端首页。旧
-`/v1/networks/{network}/targets` 路由返回 404，旧 `{"targets":...}` 请求体返回
-400，不做别名兼容。客户端只会收到本人访问授权范围内的真实地址；未授权地址不会
-下发。原按网络手工编辑 Overlay ACL 的 API/UI 已移除；底层 ACL 编译器和默认拒绝
-不变。
+The "Access Grants" page in the console's network details uses
+`GET/PUT /v1/networks/{network}/access-grants`; both the request and response
+field are `access_grants`. Each access grant (the API/domain object is
+`AccessGrant`) has a required name and corresponds to one real LAN `/32` host;
+the center automatically derives a unique virtual `/32` from the gateway
+mapping and configures allowed users plus multiple protocol/port sets. Only
+joined devices belonging to allowed users can access that host; unauthorized
+traffic is denied by default. During gateway sync, the center expands users
+into their current devices and generates virtual destination ACLs; it also
+delivers the names and virtual addresses of resources accessible to allowed
+users to the client home page. The old
+`/v1/networks/{network}/targets` route returns 404, and the old
+`{"targets":...}` request body returns 400; no alias compatibility is provided.
+Clients receive only the real addresses within their own access grants;
+unauthorized addresses are not delivered. The API/UI for manually editing
+overlay ACLs per network has been removed; the underlying ACL compiler and
+default deny are unchanged.
 
-### 网关与客户端
+### Gateways and clients
 
-网关安装包由 `deploy/gateway/` 构建（`make gw-pkg`），见
-[`deploy/gateway/README.md`](gateway/README.md)。客户端安装包由
-[`porter/README.md`](../porter/README.md) 中的脚本构建：Linux/macOS 可用，
-Windows 可打包但 capture/服务尚未实现。现有旧 tgateway/PC 客户端不兼容新
-tcenter；迁移前不要直接把新控制面部署到仍服务旧客户端的线上中心。
+The gateway installer package is built from `deploy/gateway/` (`make gw-pkg`);
+see [`gateway/README.md`](gateway/README.md). The client installer package is
+built by the scripts in [`../porter/README.md`](../porter/README.md): Linux/macOS
+are usable, while Windows can be packaged but capture/service is not yet
+implemented. Existing legacy tgateway/PC clients are incompatible with the new
+tcenter; before migration, do not deploy the new control plane directly to an
+online center that still serves legacy clients.
 
-## 控制台
+## Console
 
-前端工程在 `center/console/`（React + Vite + TS + Ant Design）。`up.sh` 在
-`center/console/dist` 缺失时自动构建，nginx 托管 dist 并把 `/v1` 反代到 tcenter。
-`make web` 可单独构建。
+The frontend project is in `center/console/` (React + Vite + TS + Ant Design).
+`up.sh` automatically builds when `center/console/dist` is missing; nginx
+serves dist and reverse-proxies `/v1` to tcenter. `make web` can build it
+separately.
 
-- 入口：`https://127.0.0.1:8443`；证书可用 `CERT_EXTRA_IPS=<公网IP>` 追加 SAN，
-  或放置自备证书后 `docker compose up -d --force-recreate console`。
-- 对公网暴露：compose 目录 `.env` 设置 `CONSOLE_BIND_HTTP=80`、
-  `CONSOLE_BIND_HTTPS=443` 后 `docker compose up -d console`。
-- 前端开发：`cd center/console && npm install && npm run dev`。
+- Entry point: `https://127.0.0.1:8443`; use `CERT_EXTRA_IPS=<public IP>` to
+  append SANs to the certificate, or place your own certificate and run
+  `docker compose up -d --force-recreate console`.
+- Exposing to the public network: set `CONSOLE_BIND_HTTP=80` and
+  `CONSOLE_BIND_HTTPS=443` in `.env` in the compose directory, then run
+  `docker compose up -d console`.
+- Frontend development: `cd center/console && npm install && npm run dev`.
 
-## 控制面 HA（多 tcenter + Redis）
+## Control-plane HA (multiple tcenters + Redis)
 
-默认 `session_backend: memory`。多实例前置负载均衡时必须共享 Redis（及同一
-PostgreSQL），无需会话粘滞。compose 配置使用 `depends_on.required`，需要较新的
-Compose v2；旧版本请改用 systemd 部署或手动编排。
+The default is `session_backend: memory`. With multiple instances behind a load
+balancer, they must share Redis (and the same PostgreSQL); session stickiness is
+not required. The compose configuration uses `depends_on.required`, which
+requires a relatively recent Compose v2; for older versions, use a systemd
+deployment or orchestrate manually.
 
 ```bash
 docker compose --profile ha up -d redis
@@ -108,61 +138,75 @@ redis:
   addr: redis:6379
   password: ""
   db: 0
-  tls: false       # 生产建议内网 + 认证/TLS
+  tls: false       # production: private network + auth/TLS recommended
 ```
 
-Redis 不可用时认证端点 503 `storage_unavailable`（fail-closed）。Redis 只保存
-运行态键，不保存原始 Cookie。
+When Redis is unavailable, authentication endpoints return 503
+`storage_unavailable` (fail-closed). Redis stores only runtime keys, never raw
+cookies.
 
-## 离线包
+## Offline package
 
 ```bash
 make control-pkg    # dist/teleporter-control-<version>.tar.gz
 ```
 
-包含 tcenter/trelay 镜像、postgres/nginx/redis 镜像、控制台 dist、离线 compose 与
-一键 `up.sh`；目标机只需 docker + compose。解包后 `./up.sh`，升级保留 `data/`、
-人工配置和 `certs/`，同版本 tag 用 `FORCE_LOAD=1`。详见包内 README。
+It contains the tcenter/trelay images, the postgres/nginx/redis images, the
+console dist, offline compose, and a one-command `up.sh`; the target host needs
+only docker + compose. After extraction, run `./up.sh`; upgrades preserve
+`data/`, manual configuration, and `certs/`; use `FORCE_LOAD=1` for the same
+version tag. See the README inside the package for details.
 
-## tcenter / trelay systemd（非容器部署）
+## tcenter / trelay systemd (non-container deployment)
 
-复制 `deploy/center/systemd/tcenter.service` 与
-`deploy/relay/systemd/trelay.service`，配置 `/etc/teleporter/{tcenter,trelay}.yaml`
-（参考 `deploy/{center,relay}/configs/*.example.yaml`），`useradd --system teleporter`
-后启用。
+Copy `deploy/center/systemd/tcenter.service` and
+`deploy/relay/systemd/trelay.service`, configure
+`/etc/teleporter/{tcenter,trelay}.yaml` (see
+`deploy/{center,relay}/configs/*.example.yaml`), and enable the services after
+running `useradd --system teleporter`.
 
-## 升级与迁移
+## Upgrade and migration
 
-- 现有旧代理栈和新主分支不兼容；升级、迁移与回滚见
-  [`docs/operations/upgrade.md`](../docs/operations/upgrade.md)。
-- 不要删除历史迁移及审计链；代理表/字段保持 dormant，未来删除需单独备份、
-  导出和回滚演练。
-- 旧代理 ACL/egress 不是 overlay ACL/real_prefixes，必须人工按语义重建。
-- AccessGrant 切换是硬切：中心、控制台、gateway、app 与 net-helper 必须一起升级，
-  不能混合版本。旧 `/targets`、旧 JSON 键、旧配置键、旧 capability 和旧 helper
-  协议都会明确失败。
-- 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、gateway
-  cache/journal、relay 配置和旧配置文件。启动新中心时 Goose 自动执行 0022，
-  将 overlay state 从 v2 迁移为 v3，再加载/恢复；旧 v2 快照或迁移失败时中心
-  fail-closed 退出，不会静默丢失访问授权。
-- 配置键改为 `overlay.access_grant_real_access`；严格 YAML 下旧
-  `target_real_access` 会阻止启动。gateway cache 升为 version 2
-  （`access_grants`），helper journal 升为 version 3
-  （`access_grant_routes`），helper 协议只接受 1.2，engine 控制通道只接受 1.1。
-- 回滚：停止所有新组件 → 恢复部署前备份，或在备份后手工执行 Goose Down 22
-  （state 回到 v2）→ 恢复旧配置、gateway cache/journal → 启动旧二进制。旧 helper
-  不能读取 v3 journal，必须清理新 helper 的资源或恢复升级前备份。完整流程见
-  [`docs/operations/upgrade.md`](../docs/operations/upgrade.md)；真实部署回滚需单独授权。
+- The existing legacy proxy stack and the new main branch are incompatible; see
+  [`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for upgrade,
+  migration, and rollback.
+- Do not delete historical migrations or the audit chain; proxy tables/fields
+  remain dormant; future removal requires separate backup, export, and rollback
+  drills.
+- Legacy proxy ACLs/egress are not overlay ACLs/real_prefixes and must be
+  manually rebuilt according to their semantics.
+- The AccessGrant switch is a hard cutover: center, console, gateway, app, and
+  net-helper must all be upgraded together; versions cannot be mixed. Old
+  `/targets`, old JSON keys, old configuration keys, old capabilities, and the
+  old helper protocol all fail explicitly.
+- Before upgrading, back up PostgreSQL (including
+  `teleporter_overlay_state`), the center identity, gateway cache/journal, relay
+  configuration, and old configuration files. When the new center starts, Goose
+  automatically runs 0022 to migrate overlay state from v2 to v3, then
+  loads/restores it; with an old v2 snapshot or a failed migration, the center
+  exits fail-closed and does not silently lose access grants.
+- The configuration key is now `overlay.access_grant_real_access`; under strict
+  YAML, the old `target_real_access` prevents startup. Gateway cache is raised
+  to version 2 (`access_grants`) and helper journal to version 3
+  (`access_grant_routes`); the helper protocol accepts only 1.2, and the engine
+  control channel accepts only 1.1.
+- Rollback: stop all new components → restore the pre-deployment backup, or
+  after backup manually run Goose Down 22 (state returns to v2) → restore old
+  configuration, gateway cache/journal → start old binaries. Old helpers cannot
+  read v3 journals; you must clean up the new helper's resources or restore the
+  pre-upgrade backup. See
+  [`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for the
+  complete procedure; real deployment rollback requires separate authorization.
 
-## 离线恢复 CLI
+## Offline recovery CLI
 
 ```bash
-# 重置密码（设置 must_change_password，redis 后端同时撤销会话）
+# Reset password (sets must_change_password; the redis backend also revokes sessions)
 docker compose exec tcenter tcenter admin reset-password -c /etc/teleporter/tcenter.yaml --user admin
 
-# 恢复管理员角色/启用账号（break-glass）
+# Restore administrator role/enable account (break-glass)
 docker compose exec tcenter tcenter admin ensure-admin -c /etc/teleporter/tcenter.yaml --user admin
 
-# 校验全局审计哈希链
+# Verify the global audit hash chain
 docker compose exec tcenter tcenter audit verify -c /etc/teleporter/tcenter.yaml
 ```

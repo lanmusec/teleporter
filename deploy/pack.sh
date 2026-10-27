@@ -43,6 +43,7 @@ cp deploy/relay/configs/trelay.compose.yaml.tpl "$OUT/configs/"
 cp deploy/center/nginx/console.conf "$OUT/nginx/"
 cp deploy/center/offline/up.sh "$OUT/up.sh"
 cp deploy/center/offline/README.md "$OUT/README.md"
+cp deploy/center/offline/README.zh-CN.md "$OUT/README.zh-CN.md"
 chmod +x "$OUT/up.sh"
 
 echo "-- 生成离线 compose（去 build 段、镜像固定版本 tag、dist 路径本地化）"

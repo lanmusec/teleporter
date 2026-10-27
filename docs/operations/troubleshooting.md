@@ -1,10 +1,12 @@
-# 故障排查
+# Troubleshooting
 
-排查时先确认版本一致，再按“控制面 → relay → 网关 → 客户端/helper”的顺序检查。
-中心、网关、客户端和 helper 是硬切契约，混合版本会表现为注册失败、协议不匹配或
-数据面不可用。
+[English](troubleshooting.md) | [简体中文](troubleshooting.zh-CN.md)
 
-## 快速检查
+First confirm that versions match, then check in the order "control plane → relay → gateway → client/helper".
+The center, gateway, client, and helper form a hard-cutover contract; mixed versions manifest as registration failures,
+protocol mismatches, or an unavailable data plane.
+
+## Quick checks
 
 ```bash
 # 控制面版本、PeerID、overlay 计数
@@ -29,55 +31,56 @@ tail -f "<userData>/app.log"
 tail -f "<userData>/nethelper.log"
 ```
 
-## 客户端无法入网
+## Client cannot join the network
 
-| 现象 | 检查 |
+| Symptom | Checks |
 | --- | --- |
-| 登录失败 | 用户名/密码；账号是否禁用；`invalid_credentials` 不区分账号是否存在 |
-| 登录后立即掉线 | 会话存储是否可用；`session_backend: redis` 时 Redis 是否可达 |
-| 加入网络失败 | 客户端是否能访问 tcenter 的 UDP 4001；`tcenter_endpoints` 是否包含 `/p2p/<peer-id>` |
-| 没有 VIP/路由 | 用户是否是网络成员；设备是否被吊销；租约是否过期 |
-| 反复 re-join | 客户端与中心时间是否偏差过大；网络策略/成员是否被移除 |
-| 提示协议不匹配 | engine/helper/中心版本是否一致；helper 只接受协议 1.2，engine 控制只接受 1.1 |
+| Login failure | Username/password; whether the account is disabled; `invalid_credentials` does not distinguish whether the account exists |
+| Disconnected immediately after login | Whether session storage is available; whether Redis is reachable when `session_backend: redis` |
+| Failed to join the network | Whether the client can reach tcenter UDP 4001; whether `tcenter_endpoints` includes `/p2p/<peer-id>` |
+| No VIP/routes | Whether the user is a member of the network; whether the device is revoked; whether the lease has expired |
+| Repeated re-join | Whether the client and center time skew is too large; whether network policies/members were removed |
+| Protocol mismatch reported | Whether the engine/helper/center versions match; the helper accepts only protocol 1.2, and engine control accepts only 1.1 |
 
-客户端只会在授权范围内安装路由；没有可用授权时“没有路由”是正常结果。
+The client installs routes only within the authorized scope; when no grants are available, "no routes" is the expected result.
 
-## 网关不在线
+## Gateway offline
 
-1. 确认网关能访问 tcenter UDP 4001 和 trelay UDP 4002。
-2. 检查 `tcenter_endpoints` 是否带 `/p2p/<center-peer-id>`。
-3. 首次入网必须有未兑换且未过期的网络邀请；已兑换邀请不能复用。
-4. 已入网网关重启应凭 `known_peers` 注册；如果中心删除了节点，需要新邀请。
-5. 查看网关日志中的注册/同步错误和 `last_seen`。
-6. 中心 `/v1/networks/{network}/nodes` 显示的是已注册节点；`/pending` 是已兑换但
-   没有活动节点记录的 PeerID。
+1. Confirm that the gateway can reach tcenter UDP 4001 and trelay UDP 4002.
+2. Check whether `tcenter_endpoints` includes `/p2p/<center-peer-id>`.
+3. The first join requires an unredeemed, unexpired network invitation; a redeemed invitation cannot be reused.
+4. An onboarded gateway should re-register using `known_peers` after a restart; if the center deleted the node, a new invitation is required.
+5. Check the gateway logs for registration/sync errors and `last_seen`.
+6. Center `/v1/networks/{network}/nodes` shows registered nodes; `/pending` shows PeerIDs that have been redeemed but
+   have no active node record.
 
-网关租约默认 90 秒；超过租约未注册/同步会被中心移除，访问授权标记不可用，恢复后
-重新注册。虚拟前缀可能变化，以中心下发为准。
+The gateway lease defaults to 90 seconds; if a gateway does not register/sync within the lease, the center removes it
+and its access grants are marked unavailable, after which it re-registers once recovered. The virtual prefix may change;
+use the value assigned by the center.
 
-## 有注册但没有数据
+## Registered but no data
 
-- 检查中继：trelay 是否注册成功、网关是否有 relay 预留、客户端是否拿到候选 relay。
-- 客户端和网关的数据流必须出现 `/p2p-circuit`；直连被连接门禁拒绝。
-- 检查访问授权：目标是否 `enabled`、用户是否在允许列表、协议/端口是否匹配。
-- 网关 ACL 默认拒绝；确认授权对应的设备已同步到网关。
-- 检查 MTU：默认 1350，IPv4 分片不支持；大包依赖 DF/PMTUD。
-- 多站点互访还要求 `site_mesh.enabled: true`、对端站点在线，并且 LAN 主机有回程
-  路由（默认网关指向本端网关，或路由器有静态路由）。
+- Check the relay: whether trelay registered successfully, whether the gateway has a relay reservation, and whether the client obtained candidate relays.
+- Data flows between the client and gateway must use `/p2p-circuit`; direct connections are rejected by connection gating.
+- Check the access grant: whether the destination is `enabled`, whether the user is in the allowlist, and whether the protocol/port matches.
+- The gateway ACL defaults to deny; confirm that the devices associated with the grant have been synced to the gateway.
+- Check the MTU: the default is 1350, and IPv4 fragmentation is not supported; large packets rely on DF/PMTUD.
+- Multi-site communication also requires `site_mesh.enabled: true`, the peer site to be online, and LAN hosts to have a
+  return route (either the default gateway points to the local gateway, or the router has a static route).
 
-## 真实地址回退为虚拟地址
+## Real addresses fall back to virtual addresses
 
-客户端界面会显示“已回退虚拟”及 helper 给出的原因。常见原因：
+The client UI displays a fallback-to-virtual status and the reason reported by the helper. Common reasons:
 
-| 原因 | 含义 | 处理 |
+| Reason | Meaning | Action |
 | --- | --- | --- |
-| `duplicate_real` | 该设备可访问的目标中有重复真实 `/32` | 正常行为；同址目标必须用虚拟地址 |
-| `local_route_conflict` | 本机已有非默认路由或接口地址覆盖该目标 | 检查 VPN/容器/虚拟机/残留路由；确认是否应让 overlay 使用虚拟地址 |
-| `real_address_unavailable` | 中心没有提供真实地址 | 检查 `overlay.access_grant_real_access` 和网关推荐模式 |
-| `virtual_route_conflict` | 虚拟前缀与本机资源冲突，状态为不可用 | 检查虚拟前缀是否与本地网段重叠 |
-| `capture_unsupported` / `capture_disabled` | 无头/无 capture 路径不支持真实路由 | 使用虚拟地址或启用 helper capture |
+| `duplicate_real` | There are duplicate real `/32`s among the targets reachable by this device | Normal behavior; destinations at the same address must use virtual addresses |
+| `local_route_conflict` | A non-default route or interface address on the host already covers the destination | Check VPN/container/VM/stale routes; determine whether the overlay should use a virtual address |
+| `real_address_unavailable` | The center did not provide a real address | Check `overlay.access_grant_real_access` and the gateway recommendation mode |
+| `virtual_route_conflict` | The virtual prefix conflicts with local resources; status is unavailable | Check whether the virtual prefix overlaps a local subnet |
+| `capture_unsupported` / `capture_disabled` | The headless/no-capture path does not support real routes | Use virtual addresses or enable helper capture |
 
-排查本机路由：
+To inspect local routes:
 
 ```bash
 # macOS
@@ -89,44 +92,46 @@ ip route show match 192.168.31.9/32
 ip -4 addr show
 ```
 
-默认路由和 helper 自己的 TUN/utun 路由不算冲突；其他匹配路由都视为冲突。helper
-不会持续监控路由表；处理后重新连接/重建 capture 才会重新评估。
+Default routes and the helper's own TUN/utun routes do not count as conflicts; any other matching route is treated as a
+conflict. The helper does not continuously monitor the routing table; reconnect or rebuild the capture after remediation
+to trigger re-evaluation.
 
-## helper 无法启动或 capture 不可用
+## Helper fails to start or capture is unavailable
 
-- Linux 通过 `pkexec`、macOS 通过 `osascript` 提权；取消授权会导致 helper 未启动。
-- token 文件必须 0600、内容至少 16 字节；不要放在 root-only journal 目录内。
-- 当前控制握手不校验 token，实际认证依赖 socket 权限与 UID；确认 engine 以授权
-  UID 运行，且 socket 目录/文件权限正确。
-- 控制/数据 socket 目录必须归授权 UID 所有；journal 目录保持 root-only。
-- Unix socket 路径过长时 engine 会使用临时回退路径；检查日志中的实际路径。
-- `TPORTER_DISABLE_HELPER=1` 会让 UI/平台测试跳过提权，但 capture 保持关闭。
-- 如果已有外部 helper，设置 `TPORTER_NETHELPER_ENDPOINT` 和
-  `TPORTER_NETHELPER_TOKEN_FILE` 复用，避免启动第二个 helper。
-- helper 被 SIGKILL 后，engine 会保留 overlay 会话并重建 capture；journal 只清理
-  仍带 journal VIP 的自身 TUN。异常清理可先停客户端，再检查 `/var/lib/tporter-nethelper-*`
-  和系统 TUN/路由。
+- Privilege escalation uses `pkexec` on Linux and `osascript` on macOS; canceling authorization prevents the helper from starting.
+- The token file must be 0600 and contain at least 16 bytes; do not place it inside the root-only journal directory.
+- The current control handshake does not verify the token; actual authentication relies on socket permissions and UID.
+  Confirm that the engine runs under the authorized UID and that the socket directory/file permissions are correct.
+- The control/data socket directory must be owned by the authorized UID; the journal directory remains root-only.
+- If the Unix socket path is too long, the engine uses a temporary fallback path; check the logs for the actual path.
+- `TPORTER_DISABLE_HELPER=1` makes UI/platform tests skip privilege escalation, but capture remains disabled.
+- If an external helper is already running, set `TPORTER_NETHELPER_ENDPOINT` and
+  `TPORTER_NETHELPER_TOKEN_FILE` to reuse it and avoid starting a second helper.
+- After the helper is killed with SIGKILL, the engine retains the overlay session and rebuilds capture; the journal cleans up
+  only its own TUN interfaces that still carry the journal VIP. For abnormal cleanup, stop the client first, then inspect
+  `/var/lib/tporter-nethelper-*` and the system TUN interfaces/routes.
 
-## 控制台问题
+## Console issues
 
-- **登录后写操作 403 `origin_mismatch`**：控制台与 `/v1` 不同源，或 nginx 改写了
-  Host；保证同源并保留浏览器 Host。
-- **登录成功但立刻 401**：`admin_cookie_secure: true` 但通过 HTTP 访问，浏览器不会
-  发送 Secure Cookie；改用 HTTPS 或临时关闭该选项（仅限本地测试）。
-- **多实例随机掉线**：使用 Redis 会话后端并让所有实例共享同一 Redis/PostgreSQL；
-  Redis 不可用时认证 fail-closed。
-- **版本横幅**：控制台构建版本与 tcenter 版本不一致；重新构建/部署匹配版本。
+- **403 `origin_mismatch` on write operations after login**: The console and `/v1` are not same-origin, or nginx rewrote the
+  Host header; ensure same-origin and preserve the browser's Host header.
+- **Successful login followed immediately by 401**: `admin_cookie_secure: true` is set but the console is accessed over HTTP,
+  so the browser does not send the Secure cookie; switch to HTTPS or temporarily disable this option (local testing only).
+- **Random disconnects in multi-instance deployments**: Use the Redis session backend and make all instances share the same
+  Redis/PostgreSQL; authentication fails closed when Redis is unavailable.
+- **Version banner**: The console build version does not match the tcenter version; rebuild/deploy matching versions.
 
-## 升级失败
+## Upgrade failures
 
-- 中心启动时严格解码 overlay 状态；state 迁移失败会 fail-closed 退出。不要跳过备份
-  或强行启动。
-- 旧配置键（如 `overlay.target_real_access`、tgateway `proxy*`、trelay 本地
-  `region`/`limits.circuit_*`）会导致严格 YAML 解码失败；按示例配置重写。
-- helper 只接受协议 1.2；旧 helper/engine 会被明确拒绝，不会静默降级。
-- 升级后若中心、网关、客户端版本不一致，先统一版本再排查数据面。
+- The center strictly decodes overlay state at startup; a failed state migration exits fail-closed. Do not skip the backup
+  or force startup.
+- Old configuration keys (such as `overlay.target_real_access`, tgateway `proxy*`, and trelay local
+  `region`/`limits.circuit_*`) cause strict YAML decoding to fail; rewrite the configuration following the example.
+- The helper accepts only protocol 1.2; old helpers/engines are explicitly rejected and are not silently downgraded.
+- After an upgrade, if the center, gateway, and client versions do not match, align the versions before troubleshooting
+  the data plane.
 
-## 清理与恢复
+## Cleanup and recovery
 
 ```bash
 # 网关清理非正常退出留下的 TUN/nft/路由
@@ -140,5 +145,6 @@ tcenter admin ensure-admin -c /etc/teleporter/tcenter.yaml --user admin
 tcenter admin reset-password -c /etc/teleporter/tcenter.yaml --user admin
 ```
 
-清理前先确认资源确实属于本组件；不要删除其他 VPN 的 utun/TUN、默认路由或非
-teleporter 管理范围的 nft 表。E2E 环境中的测试资源也应在脚本退出后确认清理干净。
+Before cleanup, confirm that the resources actually belong to this component; do not delete utun/TUN interfaces, default
+routes, or nft tables belonging to other VPNs or outside teleporter's management scope. Also confirm that test resources
+in E2E environments are cleaned up after the scripts exit.

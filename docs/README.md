@@ -1,44 +1,55 @@
-# 文档
+# Documentation
 
-本目录按“当前代码能做什么、怎么部署、怎么运维”组织，不按历史阶段或文档类型组织。
-文档以当前代码、示例配置和部署脚本为准；历史设计与 spike 记录不再维护，可从
-git 历史中查阅。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-## 阅读路径
+This directory is organized around "what the current code can do, how to deploy
+it, and how to operate it," not by historical phase or document type.
+Documentation follows the current code, sample configurations, and deployment
+scripts; historical designs and spike records are no longer maintained and can
+be found in git history.
 
-| 目标 | 建议顺序 |
+Every document in this directory has an English default version and a Simplified
+Chinese counterpart with the `.zh-CN.md` suffix.
+
+## Reading Paths
+
+| Goal | Suggested order |
 | --- | --- |
-| 第一次了解项目 | [architecture.md](architecture.md) → [deployment/README.md](deployment/README.md) |
-| 部署控制面/网关/客户端 | [deployment/README.md](deployment/README.md) → 对应子页面 |
-| 日常运维与故障处理 | [operations/README.md](operations/README.md) |
-| 查 API/配置/协议/指标 | [reference/README.md](reference/README.md) |
-| 修改代码或跑测试 | [development/README.md](development/README.md) |
+| Learn about the project for the first time | [architecture.md](architecture.md) → [deployment/README.md](deployment/README.md) |
+| Deploy the control plane/gateway/client | [deployment/README.md](deployment/README.md) → corresponding subpage |
+| Daily operations and troubleshooting | [operations/README.md](operations/README.md) |
+| Look up API/configuration/protocols/metrics | [reference/README.md](reference/README.md) |
+| Modify code or run tests | [development/README.md](development/README.md) |
 
-## 目录
+## Contents
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| [architecture.md](architecture.md) | 组件、拓扑、数据路径、地址与授权模型、故障恢复、安全边界、限制 |
-| [deployment/](deployment/README.md) | 控制面、网关、客户端的部署与配置入口 |
-| [operations/](operations/README.md) | 升级/回滚、故障排查、安全与备份 |
-| [reference/](reference/README.md) | HTTP API、配置、协议、指标、命令行 |
-| [development/](development/README.md) | 仓库结构、构建、代码边界、测试与 CI |
+| [architecture.md](architecture.md) | Components, topology, data paths, address and grant models, failure recovery, security boundaries, limitations |
+| [deployment/](deployment/README.md) | Deployment and configuration entry points for the control plane, gateway, and client |
+| [operations/](operations/README.md) | Upgrade/rollback, troubleshooting, security, and backup |
+| [reference/](reference/README.md) | HTTP API, configuration, protocols, metrics, command line |
+| [development/](development/README.md) | Repository layout, builds, code boundaries, testing, and CI |
 
-## 代码附近的文档
+## Documentation Next to the Code
 
-以下文档与具体代码或部署物放在一起，作为相应领域的详细说明：
+The following documents are kept alongside specific code or deployment artifacts
+as detailed references for their respective areas:
 
-- [`deploy/README.md`](../deploy/README.md)：控制面 compose/systemd、离线包、HA。
-- [`deploy/gateway/README.md`](../deploy/gateway/README.md)：`tgateway` 安装与多站点。
-- [`deploy/center/offline/README.md`](../deploy/center/offline/README.md)：离线包目标机安装。
-- [`porter/README.md`](../porter/README.md)：客户端构建与打包。
-- [`porter/nethelper/README.md`](../porter/nethelper/README.md)：特权 helper 与 conduit。
-- [`porter/ui/README.md`](../porter/ui/README.md)：Electron 开发、helper 提权、日志。
-- [`test/overlay/README.md`](../test/overlay/README.md)：隔离 E2E 脚本与安全约束。
+- [`../deploy/README.md`](../deploy/README.md): control plane compose/systemd, offline packages, HA.
+- [`../deploy/gateway/README.md`](../deploy/gateway/README.md): `tgateway` installation and multi-site.
+- [`../deploy/center/offline/README.md`](../deploy/center/offline/README.md): offline package installation on the target machine.
+- [`../porter/README.md`](../porter/README.md): client build and packaging.
+- [`../porter/nethelper/README.md`](../porter/nethelper/README.md): privileged helper and conduit.
+- [`../porter/ui/README.md`](../porter/ui/README.md): Electron development, helper elevation, logs.
+- [`../test/overlay/README.md`](../test/overlay/README.md): isolated E2E scripts and security constraints.
 
-## 维护约定
+## Maintenance Conventions
 
-- 配置键、协议版本、指标名或 HTTP 路由变更时，同步更新 `reference/` 对应页面。
-- 部署脚本或平台支持变化时，同步更新 `deployment/` 和根 `README.md` 的平台表。
-- 不在文档中写入真实密码、密码哈希、邀请令牌、设备密钥或生产数据库连接串。
-- 示例中的主机、网段、PeerID 和密码均为占位符。
+- When configuration keys, protocol versions, metric names, or HTTP routes
+  change, update the corresponding pages in `reference/`.
+- When deployment scripts or platform support change, update `deployment/` and
+  the platform table in the root `../README.md`.
+- Do not write real passwords, password hashes, invitation tokens, device keys,
+  or production database connection strings in the documentation.
+- Hosts, subnets, PeerIDs, and passwords in examples are all placeholders.

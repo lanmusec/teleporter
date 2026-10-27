@@ -1,176 +1,159 @@
-# 协议与版本
+# Protocols and Versions
 
-## libp2p 协议
+[English](protocols.md) | [简体中文](protocols.zh-CN.md)
 
-| 协议 ID | 使用方 | 用途 |
+## libp2p protocols
+
+| Protocol ID | Used by | Purpose |
 | --- | --- | --- |
-| `/teleporter/registry/1.0.0` | 网关、中继 → tcenter | `register`、`register_relay`、`list_relays` |
-| `/teleporter/client/1.0.0` | PC 客户端 → tcenter | `Enroll`、`Refresh`、`Discover` |
-| `/teleporter/overlay/1.0.0` | 客户端/网关 → tcenter | `join`、`sync`、`heartbeat`、`report_audit`、`gateway_register`、`gateway_sync` |
-| `/teleporter/overlay-data/1.0.0` | 客户端 ↔ 网关 | 原始 IPv4 包流 |
-| `/teleporter/site-data/1.0.0` | 网关 ↔ 网关 | 站点 IPv4 包流，仅 `site_mesh` 启用时注册 |
+| `/teleporter/registry/1.0.0` | Gateway, relay → tcenter | `register`, `register_relay`, `list_relays` |
+| `/teleporter/client/1.0.0` | PC client → tcenter | `Enroll`, `Refresh`, `Discover` |
+| `/teleporter/overlay/1.0.0` | Client/gateway → tcenter | `join`, `sync`, `heartbeat`, `report_audit`, `gateway_register`, `gateway_sync` |
+| `/teleporter/overlay-data/1.0.0` | Client ↔ gateway | Raw IPv4 packet stream |
+| `/teleporter/site-data/1.0.0` | Gateway ↔ gateway | Site IPv4 packet stream, registered only when `site_mesh` is enabled |
 
-- 注册、客户端和 overlay 控制协议使用 go-msgio varint 分帧，单条消息上限 1 MiB，
-  每个流一次请求/响应。
-- 只注册精确的 `1.0.0` 处理器，没有带内版本协商；旧协议 ID 不会连接成功。
-- 数据流必须经 relay；非 relayed 的客户端/站点流会被重置。
+- The registration, client, and overlay control protocols use go-msgio varint framing, with a maximum message size of 1 MiB and one request/response per stream.
+- Only exact `1.0.0` handlers are registered; there is no in-band version negotiation, and old protocol IDs will not connect successfully.
+- Data streams must go through a relay; non-relayed client/site streams are reset.
 
-## capability
+## capabilities
 
-| capability | 发布方 | 含义 |
+| Capability | Publisher | Meaning |
 | --- | --- | --- |
-| `access-grant-real-v1` | tgateway | 支持真实地址 ACL 与真实 `/32` 访问；中心在全局开关打开时才推荐 real |
-| `site-mesh-v1` | tgateway（`site_mesh.enabled`） | 支持网关间站点互访；未发布的站点被排除 |
-| `site-mesh-virtual-v1` | tgateway（prefix NAT 预检通过） | 支持虚拟前缀站点互访；未发布的虚拟前缀被丢弃 |
-| `access-grant-routes-v1` | tporter-net-helper | 支持动态访问授权路由计划；engine 缺少该能力时拒绝 capture |
+| `access-grant-real-v1` | tgateway | Supports real-address ACLs and real `/32` access; the center recommends real only when the global switch is enabled |
+| `site-mesh-v1` | tgateway (`site_mesh.enabled`) | Supports site-to-site access between gateways; sites that do not publish it are excluded |
+| `site-mesh-virtual-v1` | tgateway (prefix NAT preflight passed) | Supports virtual-prefix site mesh; unpublished virtual prefixes are dropped |
+| `access-grant-routes-v1` | tporter-net-helper | Supports dynamic access-grant route plans; the engine refuses capture when this capability is missing |
 
-网关的 capability 会排序、去重；最多 64 个，每个最多 64 字节。能力缺失时功能降级
-（virtual-only / 不参与站点互访），不会静默启用。
+Gateway capabilities are sorted and deduplicated; there can be at most 64, each at most 64 bytes. When a capability is missing, functionality is degraded (virtual-only / not participating in site mesh) and is not silently enabled.
 
-## 控制通道
+## Control channels
 
-### helper 控制（tporter-net-helper）
+### helper control (tporter-net-helper)
 
-- 版本：`1.2`，精确匹配；不匹配返回 `protocol_mismatch`。
-- 方法：`hello`、`start`、`update_access_grant_routes`、`stop`、`status`、
-  `shutdown`。
-- 帧格式：4 字节大端长度 + JSON，最大 1 MiB。
-- `start` 返回实际接口名、数据 socket 路径和一次性 conduit token。
-- 认证边界（当前实现）：
-  - 控制/数据 socket 目录 `0700`、socket `0600`，并可选校验对端 UID。
-  - 只有持有控制连接的调用者可以更新路由或停止 capture。
-  - **注意**：helper 会读取 token 文件并把 SHA-256 存入配置，但控制握手当前没有
-    携带或校验 token；有效防线是文件系统权限 + UID。不要把 token 当作独立的
-    远程认证机制。
+- Version: `1.2`, exact match; a mismatch returns `protocol_mismatch`.
+- Methods: `hello`, `start`, `update_access_grant_routes`, `stop`, `status`, `shutdown`.
+- Frame format: 4-byte big-endian length + JSON, maximum 1 MiB.
+- `start` returns the actual interface name, data socket path, and a one-time conduit token.
+- Authentication boundary (current implementation):
+  - The control/data socket directory is `0700`, the socket is `0600`, and the peer UID can optionally be verified.
+  - Only the caller holding the control connection can update routes or stop capture.
+  - **Note**: helper reads the token file and stores its SHA-256 in configuration, but the control handshake currently does not carry or verify the token; the effective defense is filesystem permissions + UID. Do not treat the token as an independent remote authentication mechanism.
 
-### engine 控制（tporter-engine）
+### engine control (tporter-engine)
 
-- 版本：`1.1`，`hello` 必须为首个请求。
-- 方法：`hello`、`unlock`、`enroll`、`refresh`、`lock`、`status`、`shutdown`。
-- 传输：本地 UDS/named pipe，或开发用 stdio；无额外应用层 token，依赖 socket
-  目录/权限。
-- 事件：`status.changed`；每秒一次 `traffic`，包含本秒 `up`/`down` 和累计
-  `total_up`/`total_down`；事件队列 256，满时丢弃。
+- Version: `1.1`, `hello` must be the first request.
+- Methods: `hello`, `unlock`, `enroll`, `refresh`, `lock`, `status`, `shutdown`.
+- Transport: local UDS/named pipe, or stdio for development; there is no additional application-layer token, and it relies on the socket directory/permissions.
+- Events: `status.changed`; `traffic` once per second, containing this second's `up`/`down` and cumulative `total_up`/`total_down`; the event queue holds 256 events and drops when full.
 
 ### packet conduit
 
-- 握手：`TPORTER-CONDUIT/1 <token>\n`；服务端返回 `OK\n` 或 `DENY\n`。
-- token 为 `start` 时生成的 32 字节随机值（hex），只存在于本次响应和内存中。
-- 握手超时 5 秒；token 比较使用常量时间 SHA-256。
-- 数据帧：4 字节大端长度（IPv4 包长 + 2）| `version=1` | `type=1`（IPv4）|
-  原始 IPv4 包。
-- 最大 IPv4 包 65535 字节；拒绝分片；包长必须与缓冲区一致。
+- Handshake: `TPORTER-CONDUIT/1 <token>\n`; the server responds with `OK\n` or `DENY\n`.
+- The token is a 32-byte random value (hex) generated by `start`, and exists only in that response and in memory.
+- Handshake timeout is 5 seconds; token comparison uses a constant-time SHA-256.
+- Data frame: 4-byte big-endian length (IPv4 packet length + 2) | `version=1` | `type=1` (IPv4) | raw IPv4 packet.
+- Maximum IPv4 packet size is 65535 bytes; fragments are rejected; the packet length must match the buffer.
 
-## 状态与持久化
+## State and persistence
 
-| 状态 | 版本 | 位置 | 说明 |
+| State | Version | Location | Description |
 | --- | --- | --- | --- |
-| 中心 overlay state | 3 | PostgreSQL `teleporter_overlay_state` | revision、网关/站点、客户端绑定、ACL、访问授权；派生地址不持久化 |
-| 网关 cache | 2 | `state_cache`（默认 `/var/lib/teleporter/tgateway-state.json`） | 注册/同步后的诊断快照；当前生产启动不读取，真正的恢复来自重新注册 + gateway sync |
-| 网关 datapath journal | — | `<state_cache>.datapath` | 记录 TUN/nft 表，用于清理非正常退出留下的自身资源 |
-| helper journal | 3 | `<state-dir>/capture.json` | 接口、VIP、基础路由、访问授权 `/32` 路由、conduit 路径；用于崩溃恢复 |
-| relay | 无 | 无 | 配置每次从中心获取；没有本地持久状态 |
+| Center overlay state | 3 | PostgreSQL `teleporter_overlay_state` | Revision, gateways/sites, client bindings, ACLs, access grants; derived addresses are not persisted |
+| Gateway cache | 2 | `state_cache` (default `/var/lib/teleporter/tgateway-state.json`) | Diagnostic snapshot after registration/sync; production startup currently does not read it, and true recovery comes from re-registration + gateway sync |
+| Gateway datapath journal | — | `<state_cache>.datapath` | Records the TUN/nft table and is used to clean up its own resources left behind by an abnormal exit |
+| helper journal | 3 | `<state-dir>/capture.json` | Interface, VIP, base routes, access-grant `/32` routes, conduit path; used for crash recovery |
+| relay | none | none | Configuration is fetched from the center each time; there is no local persistent state |
 
-### 中心 state v3
+### Center state v3
 
-- Goose `0020` 创建 JSONB 单行表；`0022` 执行 v2→v3 数据迁移：
-  `targets`→`access_grants`、`next_target_id`→`next_access_grant_id`、gateway
-  `allowed_targets`→`allowed_real_addresses`。
-- 运行时只接受 version 3；旧版本需要先执行迁移，否则中心 fail-closed 退出。
-- 恢复时重新分配虚拟段/VIP、重算冲突组和访问授权视图，并给恢复的站点一个完整租约。
-- 快照在启动、每秒和关闭时写入；启动时先恢复再提供服务。
+- Goose `0020` creates the JSONB single-row table; `0022` performs the v2→v3 data migration: `targets`→`access_grants`, `next_target_id`→`next_access_grant_id`, and gateway `allowed_targets`→`allowed_real_addresses`.
+- Runtime accepts only version 3; older versions require migration first, otherwise the center exits fail-closed.
+- Recovery reallocates virtual segments/VIPs, recomputes conflict groups and access-grant views, and gives recovered sites a full lease.
+- Snapshots are written at startup, every second, and at shutdown; at startup, recovery completes before serving.
 
-### 网关 cache
+### Gateway cache
 
-- 写入 version 2，内容包含 PeerID、网络、真实/虚拟前缀、访问授权、relay、站点、
-  revision 等；原子写入 0600。
-- 该文件当前是**写多读少**的诊断快照，生产路径不使用它恢复；不要把它当作数据库
-  或回滚依据。网关恢复依赖中心重新注册和 `gateway_sync`。
+- Writes version 2, containing PeerID, network, real/virtual prefixes, access grants, relay, sites, revision, and so on; written atomically with mode 0600.
+- This file is currently a **write-often, read-rarely** diagnostic snapshot, and the production path does not use it for recovery; do not treat it as a database or a rollback source. Gateway recovery relies on center re-registration and `gateway_sync`.
 
 ### helper journal
 
-- version 3 写入 `access_grant_routes`；读取 v1/v2 仅用于清理旧 `target_routes`，
-  下一次写入升级为 v3。
-- v3 中出现旧键或未知版本会拒绝恢复。
-- 恢复只在接口地址仍等于 journal 中的 VIP 时删除自身 TUN/路由，避免误删其他进程。
+- Version 3 writes `access_grant_routes`; reading v1/v2 is used only to clean up old `target_routes`, and the next write upgrades to v3.
+- A v3 journal containing old keys or an unknown version refuses recovery.
+- Recovery deletes its own TUN/routes only when the interface address still equals the VIP in the journal, avoiding accidental deletion in other processes.
 
-## 地址映射
+## Address mapping
 
-- 支持的真实/虚拟前缀宽度为 `/8`–`/30`。
-- 默认池：overlay `10.240.0.0/12`、client `10.240.0.0/16`、network
-  `10.241.0.0/16`、reserved `10.240.255.0/24`。
-- 同掩码映射保留主机位：`192.168.31.9` 在 `192.168.31.0/24 → 10.241.2.0/24`
-  下映射为 `10.241.2.9`，可逆且无状态。
-- 客户端 VIP 取 client pool 中第一个可用地址，排除网络/广播地址和保留段；同一设备
-  在租约内保持稳定。
-- 网络虚拟段按同掩码对齐分配；跨网络重复真实前缀不会冲突。
-- `10.240.255.0/24` 当前只用于排除分配；网关 TUN 是无编号接口，不从中取地址。
+- Supported real/virtual prefix widths are `/8`–`/30`.
+- Default pools: overlay `10.240.0.0/12`, client `10.240.0.0/16`, network `10.241.0.0/16`, reserved `10.240.255.0/24`.
+- Same-mask mappings preserve host bits: `192.168.31.9` under `192.168.31.0/24 → 10.241.2.0/24` maps to `10.241.2.9`, reversibly and statelessly.
+- The client VIP is the first available address in the client pool, excluding network/broadcast addresses and reserved ranges; the same device remains stable for the duration of the lease.
+- Network virtual segments are allocated aligned by the same mask; repeated real prefixes across networks do not conflict.
+- `10.240.255.0/24` is currently used only to exclude allocations; the gateway TUN is an unnumbered interface and does not take an address from it.
 
-## 访问授权与 ACL 生成
+## Access grants and ACL generation
 
-客户端线协议中的访问授权包含：ID、网络 UID、名称、虚拟地址、真实地址、推荐访问
-地址、`access_mode`、网关 PeerID、region、冲突标记、协议端口、不可用原因。
+Access grants in the client wire protocol include: ID, network UID, name, virtual address, real address, recommended access address, `access_mode`, gateway PeerID, region, conflict flag, protocol ports, and unavailability reason.
 
-中心生成 ACL：
+The center generates ACLs as follows:
 
-- 每条授权总是生成虚拟 `/32` 的 allow 规则。
-- 仅当全局 `access_grant_real_access` 打开且所属网关发布
-  `access-grant-real-v1` 时，额外生成真实 `/32` allow 规则。
-- 允许用户展开为当前已加入该网络的设备；没有在线设备时不生成规则，流量被拒绝。
-- 规则包含设备 ID、协议/端口、`action=allow`、`enabled=true` 和当前 revision。
-- 网关编译时把设备 ID 展开为 VIP `/32`，按优先级降序、同级 deny 优先排序。
-- nftables 默认拒绝：未映射目的、未绑定源、未匹配规则都会被丢弃。
+- Each grant always generates an allow rule for the virtual `/32`.
+- Only when the global `access_grant_real_access` is enabled and the owning gateway publishes `access-grant-real-v1` is an additional real `/32` allow rule generated.
+- Allowed users are expanded to devices currently joined to the network; when there are no online devices, no rules are generated and traffic is denied.
+- Rules include the device ID, protocol/port, `action=allow`, `enabled=true`, and the current revision.
+- When compiling, the gateway expands device IDs to VIP `/32`s, sorts by descending priority, with deny first at the same priority.
+- nftables defaults to deny: unmapped destinations, unbound sources, and unmatched rules are dropped.
 
-权限校验：
+Validation:
 
-- 真实地址必须是单个 `/32`。
-- 所属网关必须存在并覆盖该地址，或恰好有一个注册站点覆盖它。
-- 至少一个非零允许用户；至少一组权限。
-- 协议为 `any`/`tcp`/`udp`/`icmp`；端口只对 TCP/UDP 有效。
-- 同一 `(gateway, real /32)` 不允许重复。
+- The real address must be a single `/32`.
+- The owning gateway must exist and cover the address, or exactly one registered site must cover it.
+- At least one non-zero allowed user; at least one permission set.
+- Protocols are `any`/`tcp`/`udp`/`icmp`; ports are valid only for TCP/UDP.
+- Duplicate `(gateway, real /32)` pairs are not allowed.
 
-## 关键上限
+## Key limits
 
-| 项 | 上限 |
+| Item | Limit |
 | --- | --- |
-| 每网络访问授权 | 1024 |
-| helper 访问授权路由 | 1024 |
-| helper 基础 overlay 路由 | 256 |
-| 网关远端站点 | 128 |
-| 每网络底层 ACL 规则 | 1024 |
-| 网关 capability | 64 个 × 64 字节 |
-| 中心内存审计事件 | 4096 |
-| IPv4 MTU | 576–9000，默认 1350 |
-| 引擎/网关队列 | 256 |
-| 站点队列 | 1–4096，默认 256 |
+| Access grants per network | 1024 |
+| helper access-grant routes | 1024 |
+| helper base overlay routes | 256 |
+| Gateway remote sites | 128 |
+| Underlying ACL rules per network | 1024 |
+| Gateway capabilities | 64 × 64 bytes |
+| Center in-memory audit events | 4096 |
+| IPv4 MTU | 576–9000, default 1350 |
+| Engine/gateway queue | 256 |
+| Site queue | 1–4096, default 256 |
 | relay buffer | 2048 |
-| 控制消息 | 1 MiB |
-| 邀请 | 30 分钟，单次；每网络 20 个待兑换 |
+| Control message | 1 MiB |
+| Invitations | 30 minutes, single-use; 20 pending per network |
 
-## 租约与超时
+## Leases and timeouts
 
-| 项 | 默认 |
+| Item | Default |
 | --- | --- |
-| 注册中心节点/relay 租约 | 60 秒 |
-| 客户端设备凭据 | 1 小时，20 分钟续期 |
-| overlay 客户端续期 | 30 秒 |
-| overlay 客户端租约 | 90 秒 |
-| gateway 站点租约 | 90 秒 |
-| 网关同步长轮询 | 5 秒（中心服务端超时 15 秒，实际可用上限约 13 秒） |
-| relay 注册间隔 | 30 秒 |
-| relay 预留 TTL | 1 小时 |
+| Registered center node/relay lease | 60 seconds |
+| Client device credentials | 1 hour, renewed at 20 minutes |
+| overlay client renewal | 30 seconds |
+| overlay client lease | 90 seconds |
+| gateway site lease | 90 seconds |
+| Gateway sync long poll | 5 seconds (center server timeout 15 seconds, practical upper limit about 13 seconds) |
+| relay registration interval | 30 seconds |
+| relay reservation TTL | 1 hour |
 
-租约清扫周期为 `min(TTL/3, 10s)`，最小 1 秒。客户端租约过期会释放 VIP；网关租约
-过期会释放虚拟前缀并把访问授权标记为不可用（配置保留）。
+The lease sweep period is `min(TTL/3, 10s)`, with a minimum of 1 second. Client lease expiration releases the VIP; gateway lease expiration releases virtual prefixes and marks access grants as unavailable (the configuration is retained).
 
-## 硬切边界
+## Hard-cut boundaries
 
-- 所有 libp2p 协议 ID 固定为 `1.0.0`，无版本协商。
-- helper 只接受 `1.2`；engine 控制只接受 `1.1`。
-- engine 使用 helper 时必须具备 `access-grant-routes-v1`。
-- overlay/site data 只接受 version 1、type 1（IPv4），并拒绝分片。
-- 中心只接受 state v3；v1/v2 需要 Goose `0022` 迁移。
-- 网关 cache 只写 version 2；当前不参与启动恢复。
-- helper journal v3 拒绝旧键；旧版本只在清理时读取。
-- `forward_mode` 只支持 `nat`。
-- 中心、控制台、网关、engine、helper 必须同版本升级，不支持混合版本。
+- All libp2p protocol IDs are fixed at `1.0.0`, with no version negotiation.
+- helper accepts only `1.2`; engine control accepts only `1.1`.
+- The engine must have `access-grant-routes-v1` when using the helper.
+- overlay/site data accepts only version 1, type 1 (IPv4), and rejects fragments.
+- The center accepts only state v3; v1/v2 require the Goose `0022` migration.
+- The gateway cache writes only version 2; it currently does not participate in startup recovery.
+- helper journal v3 rejects old keys; older versions are read only during cleanup.
+- `forward_mode` supports only `nat`.
+- The center, console, gateway, engine, and helper must be upgraded to the same version; mixed versions are not supported.

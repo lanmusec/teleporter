@@ -1,19 +1,20 @@
-# 参考
+# Reference
 
-这些页面描述当前的稳定契约。配置键、协议版本和指标名变更时，应同时修改代码和
-对应页面。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-| 页面 | 内容 |
+These pages describe the current stable contracts. When configuration keys, protocol versions, or metric names change, the code and the corresponding pages should be updated together.
+
+| Page | Contents |
 | --- | --- |
-| [http-api.md](http-api.md) | tcenter 管理 HTTP API、认证、权限、请求/响应字段、错误与审计动作 |
-| [configuration.md](configuration.md) | tcenter/trelay/tgateway 的 YAML 配置项、默认值与校验规则 |
-| [protocols.md](protocols.md) | libp2p 协议、capability、helper/engine 协议、状态与 journal 版本、数据帧 |
-| [metrics.md](metrics.md) | Prometheus 指标、健康/状态端点和关键诊断字段 |
-| [cli.md](cli.md) | 可执行文件、命令行参数、tcenter 管理/恢复命令 |
+| [http-api.md](http-api.md) | tcenter management HTTP API, authentication, authorization, request/response fields, errors, and audit actions |
+| [configuration.md](configuration.md) | YAML configuration options, defaults, and validation rules for tcenter/trelay/tgateway |
+| [protocols.md](protocols.md) | libp2p protocols, capabilities, helper/engine protocols, state and journal versions, data frames |
+| [metrics.md](metrics.md) | Prometheus metrics, health/status endpoints, and key diagnostic fields |
+| [cli.md](cli.md) | Executables, command-line arguments, tcenter admin/recovery commands |
 
-## 契约原则
+## Contract principles
 
-- 服务端配置和 overlay 状态使用严格解码；未知字段会失败，不会静默忽略。
-- 中心、网关、客户端和 helper 的协议版本是硬切契约；旧版本会被明确拒绝。
-- API 不保留旧字段别名；已移除的 `/targets`、`/tokens` 等路径没有兼容层。
-- 文档中的地址、PeerID、令牌和密码都是占位符，不要直接用于生产。
+- Server configuration and overlay state use strict decoding; unknown fields fail instead of being silently ignored.
+- The protocol versions of the center, gateway, client, and helper are hard-cut contracts; older versions are explicitly rejected.
+- The API does not retain aliases for old fields; removed paths such as `/targets` and `/tokens` have no compatibility layer.
+- Addresses, PeerIDs, tokens, and passwords in the documentation are placeholders; do not use them directly in production.

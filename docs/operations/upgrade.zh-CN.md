@@ -1,0 +1,98 @@
+# 升级与回滚
+
+[English](upgrade.md) | [简体中文](upgrade.zh-CN.md)
+
+## 兼容原则
+
+teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper 必须使用同一版本，
+不支持滚动升级或混合版本。旧协议、旧状态和旧配置会被明确拒绝，不会静默降级。
+
+主要原因：
+
+- libp2p 协议 ID 固定为 `1.0.0`，没有版本协商；
+- helper 控制协议只接受 `1.2`，engine 控制只接受 `1.1`；
+- 中心 overlay state 只接受 v3；
+- 配置使用严格 YAML，旧键会导致启动失败；
+- helper journal v3 与旧 `target_routes` 不兼容。
+
+## 升级前
+
+1. **停止所有旧组件**：中心、控制台、所有网关、所有客户端/helper。不能只停一部分。
+2. 备份：
+   - PostgreSQL：`pg_dump -Fc`，至少包含 `teleporter_overlay_state`、用户/网络/设备、
+     邀请和审计；
+   - 控制面 `deploy/data/`、`deploy/certs/`、compose/config；
+   - 每个网关的 `identity_key`、`state_cache`、`<state_cache>.datapath`、配置和
+     systemd/sysctl 单元；
+   - 每个 relay 的 `identity_key` 和配置；
+   - 客户端设备身份/设置（如需要保留绑定）。
+3. 记录当前版本、PeerID、网络/网关/访问授权数量和审计链状态。
+4. 准备回滚所需的旧二进制和旧配置。
+
+## 升级顺序
+
+1. **tcenter + PostgreSQL**
+   - 部署新二进制/镜像；
+   - 启动时 Goose 自动执行迁移（包括 `0022_overlay_access_grants`）；
+   - 确认 `/v1/healthz`、`/v1/networks`、访问授权数量和审计链正常；
+   - 迁移失败或 state 非 v3 时中心 fail-closed 退出，不要跳过备份重试。
+2. **控制台**
+   - 部署与 tcenter 同版本的 `center/console/dist`；
+   - 版本不一致时 UI 会显示横幅。
+3. **trelay**
+   - 更新二进制/配置；确认向中心注册并出现在 relay 列表。
+4. **tgateway**
+   - 逐台停止、备份、替换二进制和配置、启动；
+   - 确认 `readyz`、relay 预留、真实/虚拟前缀和访问授权同步；
+   - 启用 `site_mesh` 的网关先复核内核/nft 预检。
+5. **客户端与 helper**
+   - 一起升级 engine 和 net-helper；旧 helper 不能读取 v3 journal；
+   - 确认客户端重新入网、VIP/路由正确、真实/虚拟访问符合预期。
+
+## 迁移与配置变化
+
+- overlay state：v2 → v3（Goose `0022`），`targets` → `access_grants`，
+  `next_target_id` → `next_access_grant_id`，gateway `allowed_targets` →
+  `allowed_real_addresses`。
+- 网关 cache：version 2；当前启动不读取它，升级时保留用于诊断即可。
+- helper journal：version 3；旧 v1/v2 仅用于清理，不能作为新 helper 的恢复来源。
+- 配置键：`overlay.target_real_access` → `overlay.access_grant_real_access`；
+  tgateway 的 `proxy*`/`egress_cidrs` 等已移除；trelay 本地 region/配额已移到中心。
+- `/v1/networks/{network}/targets` 和旧 `{"targets":...}` 请求体不再兼容。
+- 旧 `teleporter_tokens` 已由迁移 `0021` 删除；每个网关需要单独的一次性邀请。
+
+## 回滚
+
+回滚同样要求停止所有新组件：
+
+1. 停止新中心、控制台、网关、relay 和客户端。
+2. 恢复升级前的 PostgreSQL 备份；或在确认备份完整后手工执行 Goose Down 到
+   `0022` 之前（state 回到 v2）。
+3. 恢复升级前的配置、中心/中继/网关身份、gateway cache/journal。
+4. 启动旧二进制和旧控制台。
+5. 旧 helper 不能读取 v3 journal；必须清理新 helper 的资源或恢复升级前备份。
+6. 验证注册、VIP、relay、ACL、审计和客户端访问。
+
+不要只回滚部分组件；旧中心/旧网关/旧客户端与新协议不兼容。
+
+## 离线包升级
+
+```bash
+# 解包新控制面包，保留 data/、certs/ 和人工配置
+./up.sh
+# 同版本 tag 需要强制重新加载镜像
+FORCE_LOAD=1 ./up.sh
+```
+
+网关使用新 `tgateway-<version>-linux-<arch>.tar.gz` 重新执行 `install.sh`，保留
+`identity_key` 和配置。
+
+## 升级后检查
+
+- [ ] `/v1/healthz` 正常，`overlay` 计数符合预期。
+- [ ] 控制台可登录，版本横幅不显示不一致。
+- [ ] 每个网关 `readyz` 为 200，relay 预留存在。
+- [ ] 访问授权数量不归零，真实/虚拟推荐地址合理。
+- [ ] 客户端重新入网，VIP/路由正确，真实目标无异常回退。
+- [ ] `tcenter audit verify` 通过。
+- [ ] 旧配置键/旧协议没有出现在日志中。

@@ -1,5 +1,7 @@
 # tporter Electron client
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 Overlay-only desktop shell for `tporter-engine` and the privileged
 `tporter-net-helper`. The app has no SOCKS/HTTP proxy mode, no system-proxy
 controller, no fake-IP/DNS rewriting, and no default route.

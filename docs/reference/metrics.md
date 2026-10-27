@@ -1,112 +1,109 @@
-# 指标与健康检查
+# Metrics and Health Checks
 
-## 概览
+[English](metrics.md) | [简体中文](metrics.zh-CN.md)
 
-| 组件 | Prometheus | 健康/状态 |
+## Overview
+
+| Component | Prometheus | Health/status |
 | --- | --- | --- |
-| tcenter | `metrics_listen` 启用时提供 `/metrics` | `GET /v1/healthz`（管理 HTTP） |
-| tgateway | `metrics_listen`（默认 `127.0.0.1:9102`） | `/healthz`、`/readyz`、`/status`（默认 `127.0.0.1:9103`） |
-| trelay | 无 | 无 HTTP 端点；通过日志和中心 relay 记录观察 |
-| tporter | 无 | engine 控制 RPC 的 `status` 与事件 |
+| tcenter | Serves `/metrics` when `metrics_listen` is enabled | `GET /v1/healthz` (management HTTP) |
+| tgateway | `metrics_listen` (default `127.0.0.1:9102`) | `/healthz`, `/readyz`, `/status` (default `127.0.0.1:9103`) |
+| trelay | None | No HTTP endpoints; observe through logs and center relay records |
+| tporter | None | Engine control RPC `status` and events |
 
-tcenter 的 metrics 默认关闭（`metrics_listen` 为空）；示例配置使用 `9101`。所有观测
-端点应保持 loopback 或由防火墙限制。
+tcenter metrics are disabled by default (`metrics_listen` is empty); the example configuration uses `9101`. All observability endpoints should remain on loopback or be restricted by a firewall.
 
 ## tcenter
 
-注册/客户端协议：
+Registration/client protocols:
 
-| 指标 | 类型 | 标签 | 含义 |
+| Metric | Type | Labels | Meaning |
 | --- | --- | --- | --- |
-| `tcenter_rpc_requests_total` | counter | `method`, `result` | registry RPC 数量；method 为 `register`/`register_relay`/`list_relays`/`unknown` |
-| `tcenter_rpc_duration_seconds` | histogram | `method` | registry RPC 延迟 |
-| `tcenter_overlay_rpc_requests_total` | counter | `method`, `result` | overlay RPC 数量；method 为 `join`/`sync`/`heartbeat`/`report_audit`/`gateway_register`/`gateway_sync`/`unknown` |
-| `tcenter_overlay_rpc_duration_seconds` | histogram | `method` | overlay RPC 延迟；`gateway_sync` 包含长轮询等待 |
-| `tcenter_overlay_gateway_sync_duration_seconds` | histogram | `result` | 同步鉴权与快照构建耗时，不含长轮询等待 |
-| `tcenter_overlay_lease_expired_total` | counter | `kind` | 过期租约数；`client`/`gateway` |
+| `tcenter_rpc_requests_total` | counter | `method`, `result` | Number of registry RPCs; method is `register`/`register_relay`/`list_relays`/`unknown` |
+| `tcenter_rpc_duration_seconds` | histogram | `method` | Registry RPC latency |
+| `tcenter_overlay_rpc_requests_total` | counter | `method`, `result` | Number of overlay RPCs; method is `join`/`sync`/`heartbeat`/`report_audit`/`gateway_register`/`gateway_sync`/`unknown` |
+| `tcenter_overlay_rpc_duration_seconds` | histogram | `method` | Overlay RPC latency; `gateway_sync` includes the long-poll wait |
+| `tcenter_overlay_gateway_sync_duration_seconds` | histogram | `result` | Time spent on sync authentication and snapshot construction, excluding the long-poll wait |
+| `tcenter_overlay_lease_expired_total` | counter | `kind` | Number of expired leases; `client`/`gateway` |
 
-Scrape 时计算的 gauge：
+Gauges computed at scrape time:
 
-| 指标 | 含义 |
+| Metric | Meaning |
 | --- | --- |
-| `tcenter_overlay_networks` | 至少有一个站点/客户端/授权的网络数 |
-| `tcenter_overlay_clients` | 客户端绑定数 |
-| `tcenter_overlay_sites` | 已注册网关站点数 |
-| `tcenter_overlay_sites_online` | 在 gateway lease 内活跃的站点数 |
-| `tcenter_overlay_conflict_groups` | 真实前缀冲突组数 |
-| `tcenter_overlay_conflict_prefixes` | 因冲突被强制 virtual 的前缀数 |
-| `tcenter_overlay_access_grants` | 已配置访问授权数 |
-| `tcenter_overlay_access_grants_unmappable` | 因站点/前缀问题无法映射的授权数 |
-| `tcenter_overlay_revision` | 当前 overlay revision |
+| `tcenter_overlay_networks` | Number of networks with at least one site/client/grant |
+| `tcenter_overlay_clients` | Number of client bindings |
+| `tcenter_overlay_sites` | Number of registered gateway sites |
+| `tcenter_overlay_sites_online` | Number of sites active within the gateway lease |
+| `tcenter_overlay_conflict_groups` | Number of real-prefix conflict groups |
+| `tcenter_overlay_conflict_prefixes` | Number of prefixes forced to virtual due to conflicts |
+| `tcenter_overlay_access_grants` | Number of configured access grants |
+| `tcenter_overlay_access_grants_unmappable` | Number of grants that cannot be mapped due to site/prefix issues |
+| `tcenter_overlay_revision` | Current overlay revision |
 
-tcenter 使用包含 Go collector 的 registry，因此还会出现 `go_*` 指标。
+tcenter uses a registry that includes the Go collector, so `go_*` metrics also appear.
 
 ### `/v1/healthz`
 
-无需认证，返回 `status`、`version`、`revision`、`peer_id`、`enroll_endpoints` 和
-可选的 `overlay` 聚合字段（networks/clients/sites/online_sites/conflict_groups/
-conflict_prefixes/access_grants/unmappable_access_grants/revision）。
+No authentication is required. Returns `status`, `version`, `revision`, `peer_id`, `enroll_endpoints`, and optional aggregate `overlay` fields (networks/clients/sites/online_sites/conflict_groups/conflict_prefixes/access_grants/unmappable_access_grants/revision).
 
-注意：`overlay.online_clients` 若在接口中出现，表示快照客户端数，不是独立存活探测；
-网络 overlay 视图里的 `online_clients` 也是如此。
+Note: if `overlay.online_clients` appears in the endpoint, it represents the snapshot client count, not an independent liveness probe; the same applies to `online_clients` in the network overlay view.
 
 ## tgateway
 
-### 基础指标
+### Basic metrics
 
-| 指标 | 含义 |
+| Metric | Meaning |
 | --- | --- |
-| `tgateway_ready` | 完成注册、同步和数据面应用后为 1 |
-| `tgateway_sync_total` / `tgateway_sync_errors_total` | 同步次数/失败次数 |
-| `tgateway_sessions` | 活跃客户端 overlay 流 |
-| `tgateway_policy_revision` | 已应用的策略 revision |
-| `tgateway_relays` | 已发布的 relay 预留数 |
-| `tgateway_acl_rules` | 编译出的动态 ACL 规则数 |
-| `tgateway_real_access_grants` | 启用真实访问的授权 `/32` 数 |
-| `tgateway_packets_in_total` / `tgateway_packets_out_total` | 客户端路径包数 |
-| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | 客户端路径字节数 |
+| `tgateway_ready` | 1 after registration, sync, and data-plane application are complete |
+| `tgateway_sync_total` / `tgateway_sync_errors_total` | Number of syncs/number of failures |
+| `tgateway_sessions` | Active client overlay streams |
+| `tgateway_policy_revision` | Applied policy revision |
+| `tgateway_relays` | Number of published relay reservations |
+| `tgateway_acl_rules` | Number of compiled dynamic ACL rules |
+| `tgateway_real_access_grants` | Number of grant `/32`s with real access enabled |
+| `tgateway_packets_in_total` / `tgateway_packets_out_total` | Packet counts on the client path |
+| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | Byte counts on the client path |
 
-### 丢弃与错误
+### Drops and errors
 
-| 指标 | 标签 | 含义 |
+| Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | 客户端路径丢弃；reason 包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`destination_not_mapped`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
-| `tgateway_site_drops_total` | `reason` | 站点路径丢弃；包括非 relayed、未知站点、超大/分片、模式不匹配、源伪造、目的不在本端、队列满等 |
-| `tgateway_datapath_apply_errors_total` | `stage` | 数据面应用失败；`validation`/`nft`/`route`/`other` |
-| `tgateway_access_grant_acl_counter_read_errors_total` | — | 读取 nftables ACL 计数器失败 |
+| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `destination_not_mapped`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
+| `tgateway_site_drops_total` | `reason` | Site-path drops; includes non-relayed, unknown site, oversized/fragmented, mode mismatch, source spoofing, destination not local, queue full, and others |
+| `tgateway_datapath_apply_errors_total` | `stage` | Data-plane application failures; `validation`/`nft`/`route`/`other` |
+| `tgateway_access_grant_acl_counter_read_errors_total` | — | Failure to read nftables ACL counters |
 
-### 站点互访
+### Site mesh
 
-| 指标 | 标签 | 含义 |
+| Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_sites` | — | 远端站点数 |
-| `tgateway_site_routes` | — | 已安装线路路由数 |
-| `tgateway_site_sessions` | — | 活跃出站站点流 |
-| `tgateway_site_inbound_streams` | — | 活跃入站站点流 |
-| `tgateway_site_queue_depth` | — | 站点队列深度 |
-| `tgateway_site_connects_total` / `tgateway_site_reconnects_total` | — | 建连/重连次数 |
-| `tgateway_site_connect_errors_total` | — | 建连失败 |
-| `tgateway_site_packets_{in,out}_total` / `tgateway_site_bytes_{in,out}_total` | — | 站点流量 |
-| `tgateway_site_virtual_packets_{in,out}_total` | — | 经过虚拟端点转换的包 |
-| `tgateway_site_prefixes` | `side`, `mode` | 本端/远端 real/virtual 前缀数 |
+| `tgateway_sites` | — | Number of remote sites |
+| `tgateway_site_routes` | — | Number of installed site routes |
+| `tgateway_site_sessions` | — | Active outbound site streams |
+| `tgateway_site_inbound_streams` | — | Active inbound site streams |
+| `tgateway_site_queue_depth` | — | Site queue depth |
+| `tgateway_site_connects_total` / `tgateway_site_reconnects_total` | — | Number of connects/reconnects |
+| `tgateway_site_connect_errors_total` | — | Connection failures |
+| `tgateway_site_packets_{in,out}_total` / `tgateway_site_bytes_{in,out}_total` | — | Site traffic |
+| `tgateway_site_virtual_packets_{in,out}_total` | — | Packets transformed through virtual endpoints |
+| `tgateway_site_prefixes` | `side`, `mode` | Number of local/remote real/virtual prefixes |
 
-### ACL 与同步
+### ACL and sync
 
-| 指标 | 标签 | 含义 |
+| Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_access_grant_acl_hits_total` | `mode`, `action` | 命中的真实/虚拟授权 ACL；来自 nftables 计数器增量 |
-| `tgateway_sync_apply_seconds` | — | 从收到快照到数据面应用完成的耗时 |
+| `tgateway_access_grant_acl_hits_total` | `mode`, `action` | Real/virtual grant ACL hits; derived from nftables counter deltas |
+| `tgateway_sync_apply_seconds` | — | Time from receiving a snapshot to completing data-plane application |
 
-ACL 计数器在链重建时会归零；指标按增量处理，不把归零当作真实回退。
+ACL counters reset to zero when chains are rebuilt; metrics are handled as deltas and do not treat a reset to zero as a real decrease.
 
-### 健康端点
+### Health endpoints
 
-- `GET /healthz`：始终返回 `{"status":"ok"}`，只表示进程存活。
-- `GET /readyz`：未完成注册/同步/数据面应用时返回 503 `not_ready`。
-- `GET /status`：返回 PeerID、网络、revision、ready、relay、会话、映射、访问授权、
-  site mesh、本端前缀、远端站点、最近同步、错误、TUN/LAN/真实前缀等诊断字段。
+- `GET /healthz`: Always returns `{"status":"ok"}`, indicating only that the process is alive.
+- `GET /readyz`: Returns 503 `not_ready` until registration/sync/data-plane application is complete.
+- `GET /status`: Returns diagnostic fields such as PeerID, network, revision, ready, relay, sessions, mappings, access grants, site mesh, local prefixes, remote sites, latest sync, errors, and TUN/LAN/real prefixes.
 
-常用命令：
+Common commands:
 
 ```bash
 curl -s http://127.0.0.1:9103/status | jq
@@ -115,32 +112,28 @@ curl -s http://127.0.0.1:9102/metrics | grep tgateway_
 
 ## trelay
 
-trelay 没有 Prometheus 或 HTTP 健康端点。可观测性来自：
+trelay has no Prometheus or HTTP health endpoints. Observability comes from:
 
-- 启动/注册/预留日志。
-- 中心控制台的 relay 列表与区域/配额。
-- 客户端 RTT 选择与故障切换日志。
+- Startup/registration/reservation logs.
+- The center console's relay list with region/quota.
+- Client RTT selection and failover logs.
 
-## tporter（客户端）
+## tporter (client)
 
-客户端没有 HTTP 或 Prometheus 端点。engine 控制通道提供：
+The client has no HTTP or Prometheus endpoints. The engine control channel provides:
 
-- `status`：状态、设备/用户/PeerID、凭据过期时间、VIP、网络、路由、访问授权、
-  网关、策略 revision、当前 relay、capture 状态、最近错误、流量计数和访问授权
-  路由计数。
-- `status.changed` 事件：状态变化时推送。
-- `traffic` 事件：每秒推送 `up`/`down` 和累计值。
+- `status`: state, device/user/PeerID, credential expiration, VIP, networks, routes, access grants, gateways, policy revision, current relay, capture state, latest error, traffic counters, and access-grant route counters.
+- `status.changed` event: pushed when state changes.
+- `traffic` event: pushes `up`/`down` and cumulative values every second.
 
-helper 的 `status` 另外提供上下行字节/包数和访问授权路由结果。桌面日志位于
-Electron `userData` 的 `app.log`；macOS helper 另写 `nethelper.log`，Linux helper
-输出进入 `app.log`。
+The helper's `status` additionally provides uplink/downlink bytes/packets and access-grant route results. Desktop logs are located in `app.log` under Electron `userData`; the macOS helper also writes `nethelper.log`, while Linux helper output goes to `app.log`.
 
-## 排障顺序
+## Troubleshooting order
 
-1. `/readyz` 不为 ready：检查注册、同步、relay 预留和数据面应用错误。
-2. `tgateway_sync_errors_total` 增长：检查中心可达性、鉴权、revision 和日志。
-3. `tgateway_drops_total{reason="source_spoof"}`：客户端源 VIP 与 PeerID 绑定不一致。
-4. `destination_not_mapped`：访问授权/ACL 未覆盖目标，或客户端用了未授权地址。
-5. `tgateway_datapath_apply_errors_total{stage="nft"}`：nftables 规则/内核能力问题。
-6. `access_grants_unmappable` 增长：所属站点离线、地址不在站点前缀内或映射冲突。
-7. relay 相关故障：检查 center relay 列表、预留数和客户端当前 relay。
+1. `/readyz` is not ready: check registration, sync, relay reservation, and data-plane application errors.
+2. `tgateway_sync_errors_total` is increasing: check center reachability, authentication, revision, and logs.
+3. `tgateway_drops_total{reason="source_spoof"}`: the client source VIP does not match its PeerID binding.
+4. `destination_not_mapped`: the access grant/ACL does not cover the destination, or the client used an unauthorized address.
+5. `tgateway_datapath_apply_errors_total{stage="nft"}`: nftables rule or kernel capability issue.
+6. `tcenter_overlay_access_grants_unmappable` is increasing: the owning site is offline, the address is outside the site prefix, or there is a mapping conflict.
+7. Relay-related failures: check the center relay list, reservation count, and the client's current relay.
