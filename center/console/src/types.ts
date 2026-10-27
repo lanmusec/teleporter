@@ -50,6 +50,9 @@ export interface OverlayGateway {
 
 export interface OverlayClient {
   device_id: number
+  user_id?: number
+  username?: string
+  device_name?: string
   peer_id: string
   virtual_ip: string
   platform?: string
