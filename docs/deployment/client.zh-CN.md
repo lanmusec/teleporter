@@ -30,8 +30,11 @@
 powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
 ```
 
-输出 NSIS/MSI 到 `porter\dist\`。Windows 的 capture/服务后端尚未实现，安装包目前
-只用于构建与 UI 验证；运行时明确报告不支持。
+输出 NSIS/MSI 到 `porter\dist\`。NSIS 为 per-machine 安装并在安装时注册
+LocalSystem `tporter-net-helper` 服务（二进制位于 `%ProgramData%\tporter\net-helper`，
+控制管道 `\\.\pipe\tporter-nethelper-control`）。MSI 仅安装应用，首次使用时由
+应用通过 UAC 安装/修复服务；卸载 MSI 会保留服务与 ProgramData 目录，需要在
+管理员终端运行 `tporter-net-helper.exe uninstall-service` 手动清理。
 
 ### 使用已有二进制
 
@@ -76,8 +79,8 @@ npm run dev:electron    # 终端 2：Electron
 | 日志 | 位置 |
 | --- | --- |
 | Electron 主进程 | `<userData>/app.log`（2 MB 轮转） |
-| helper | macOS 写入 `<userData>/nethelper.log`；Linux 的 pkexec 输出进入 `app.log` |
-| engine/helper（服务化） | 由 launchd/systemd 收集；UI 日志页可查看关键状态 |
+| helper | macOS 写入 `<userData>/nethelper.log`；Linux 的 pkexec 输出进入 `app.log`；Windows 写入 `%ProgramData%\tporter\net-helper\nethelper.log` |
+| engine/helper（服务化） | 由 launchd/systemd/Windows SCM 收集；UI 日志页可查看关键状态 |
 
 日志包含状态和错误、Peer/路径信息，不包含密码、设备密钥或 helper token。GUI 启动
 时 stdout/stderr 可能被丢弃，排障优先看上述文件。
@@ -86,9 +89,9 @@ npm run dev:electron    # 终端 2：Electron
 
 | 能力 | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| engine | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 交叉编译 |
-| 特权 helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ❌ Wintun/服务未实现 |
-| Electron | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ⚠️ 仅构建/UI 验证，capture 不可用 |
+| engine | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 构建并随 app 使用 |
+| 特权 helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ✅ Wintun + 命名管道 + LocalSystem 服务 |
+| Electron | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ✅ 构建/打包；NSIS 注册 capture 服务 |
 
 macOS 正式发布需要 Developer ID + notarization；Windows 需要 Authenticode。
 macOS 的睡眠/网络切换恢复、launchd 服务化仍未验证。
@@ -107,6 +110,17 @@ macOS 包含 root helper、TUN/路由和本地设备凭据，直接拖入废纸�
 通知 helper 清理 utun/路由/journal，删除旧 LaunchDaemon、App、用户数据、token 和
 Keychain 项，并检查残留；不会修改其他 VPN、默认路由或系统 DNS，也不会删除中心侧
 设备记录（需在控制台设备页撤销）。
+
+Windows 上，卸载 NSIS 包会执行服务卸载钩子，并删除
+`%ProgramData%\tporter\net-helper` 与应用。卸载 MSI 会保留 LocalSystem 服务和该
+目录；请在管理员终端运行：
+
+```powershell
+& "$env:ProgramData\tporter\net-helper\bin\tporter-net-helper.exe" uninstall-service
+Remove-Item "$env:ProgramData\tporter\net-helper" -Recurse -Force
+```
+
+卸载客户端不会删除中心侧设备记录，请在控制台设备页撤销。
 
 ## 查看更多
 

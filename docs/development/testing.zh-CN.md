@@ -128,4 +128,16 @@ test/platform/macos-smoke.sh
 需要真实测试中心和特权授权；验证 utun 创建、VIP/路由、默认路由不变、ICMP/HTTPS/
 UDP DNS 和退出清理。主要环境变量为 `CENTER`、`TP_CENTER_PASS`、`DRIVER_BIN`、
 `HELPER_BIN`；脚本还依赖 `openssl`、`curl`、`ping`、`route`、`ifconfig` 和 sudo。
-Windows helper/capture 尚未实现，无法做等价冒烟。
+
+Windows：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test/platform/windows-smoke.ps1
+```
+
+需要在一次性 Windows 10/11 主机上以管理员终端运行，并先执行
+`porter\build-windows.ps1`，使 `bin\tporter-net-helper.exe` 旁有经过校验的
+`wintun.dll`/`wintun.json`。脚本会安装隔离的 LocalSystem 服务
+（`tporter-smoke-*`）、启动真实 Wintun capture、强杀服务验证 journal 恢复、验证
+重启后的服务，并卸载服务与 ProgramData 目录。该冒烟不需要中心；不要在存在生产
+tporter 服务或 `tporter0`/`tpsmoke` 适配器的主机上运行。

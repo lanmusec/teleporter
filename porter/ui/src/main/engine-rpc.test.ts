@@ -14,6 +14,9 @@ afterEach(() => {
 })
 
 function socketPath(): string {
+  if (process.platform === 'win32') {
+    return `\\\\.\\pipe\\tp-rpc-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`
+  }
   return path.join(os.tmpdir(), `tp-rpc-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}.sock`)
 }
 
@@ -35,10 +38,12 @@ async function startServer(onRequest: (socket: net.Socket, id: number, method: s
   })
   cleanup.push(() => {
     server.close()
-    try {
-      fs.unlinkSync(endpoint)
-    } catch {
-      // absent
+    if (process.platform !== 'win32') {
+      try {
+        fs.unlinkSync(endpoint)
+      } catch {
+        // absent
+      }
     }
   })
   return endpoint

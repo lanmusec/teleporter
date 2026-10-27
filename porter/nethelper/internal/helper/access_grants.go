@@ -94,11 +94,16 @@ func validAccessGrantReal(addr netip.Addr) bool {
 	return addr.Is4() && addr.IsGlobalUnicast() && !addr.IsLoopback() && !addr.IsLinkLocalUnicast()
 }
 
+// conflictChecker reports whether an address is already owned by a local
+// address or a non-default route. Implementations may snapshot the local tables
+// once and reuse them for every access grant in a plan.
+type conflictChecker func(netip.Addr) (bool, error)
+
 // chooseAccessGrantRoutes applies the helper-local route policy. Virtual access is
 // the safe default; real access is used only when the center prefers it and no
 // local route or local address already owns that /32. Duplicate real addresses
 // in one plan are always downgraded to virtual.
-func chooseAccessGrantRoutes(plans []accessGrantPlan, conflict func(netip.Addr) (bool, error)) ([]accessGrantRouteChoice, error) {
+func chooseAccessGrantRoutes(plans []accessGrantPlan, conflict conflictChecker) ([]accessGrantRouteChoice, error) {
 	realCounts := make(map[netip.Addr]int, len(plans))
 	for _, plan := range plans {
 		if plan.hasReal {
@@ -190,9 +195,11 @@ func installAddrs(choices []accessGrantRouteChoice) []netip.Addr {
 // are removed before conflict probes so stale routes cannot force a fallback.
 func applyAccessGrantPlans(c *capture, plans []accessGrantPlan) ([]helperapi.AccessGrantRouteResult, error) {
 	c.ClearAccessGrantRoutes()
-	choices, err := chooseAccessGrantRoutes(plans, func(addr netip.Addr) (bool, error) {
-		return localRouteConflict(addr, c.Name())
-	})
+	checker, err := newLocalConflictChecker(c.Name())
+	if err != nil {
+		return nil, err
+	}
+	choices, err := chooseAccessGrantRoutes(plans, checker)
 	if err != nil {
 		return nil, err
 	}

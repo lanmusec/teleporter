@@ -16,9 +16,9 @@
 # Network mirrors: ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR.
 # MSI needs WiX; use -NsisOnly if it cannot be downloaded.
 #
-# NOTE: the Windows capture/service backend is not implemented yet. This script
-# validates the client build and produces an installer, but capture will report
-# unsupported at runtime until the Wintun/service backend lands.
+# The NSIS installer is per-machine and registers the LocalSystem capture
+# service at install time. The MSI installs the app only; the app installs or
+# repairs the service through UAC on first use.
 [CmdletBinding()]
 param(
     [ValidateSet('x64', 'arm64')]
@@ -52,8 +52,15 @@ $GoArch = if ($Arch -eq 'arm64') { 'arm64' } else { 'amd64' }
 $Modules = 'github.com/lanmusec/teleporter'
 $ldflags = "-s -w -X $Modules/shared/version.Version=$AppVersion -X $Modules/shared/version.Commit=$Commit -X $Modules/shared/version.Date=$Date"
 
-Write-Warning 'Windows capture/service backend is not implemented yet; this package is for build/UI validation.'
 Write-Host "== tporter overlay client $AppVersion (windows/$Arch, commit $Commit) =="
+
+function Assert-ResourceSet([string]$Dir, [string[]]$Expected) {
+    if (-not (Test-Path $Dir)) { throw "Missing resource directory: $Dir" }
+    $unexpected = @(Get-ChildItem $Dir -File | Where-Object { $_.Name -notin $Expected })
+    if ($unexpected.Count -gt 0) {
+        throw "Unexpected files in ${Dir}: $($unexpected.Name -join ', ')"
+    }
+}
 
 New-Item -ItemType Directory -Force (Join-Path $Root 'bin') | Out-Null
 if ($env:TPORTER_ENGINE_BIN) {
@@ -108,14 +115,56 @@ if ($LASTEXITCODE -ne 0) { throw 'fetch-wintun failed' }
 & npm run stage-net-helper -- --arch $Arch
 if ($LASTEXITCODE -ne 0) { throw 'stage-net-helper failed' }
 
+# Keep the development/smoke helper runnable from bin\ with the pinned DLL.
+$wintunDir = Join-Path $Root 'porter\ui\resources\net-helper'
+foreach ($file in @('wintun.dll', 'wintun.json', 'WINTUN-LICENSE.txt')) {
+    Copy-Item (Join-Path $wintunDir $file) (Join-Path $Root "bin\$file") -Force
+}
+
+Assert-ResourceSet (Join-Path $Root 'porter\ui\resources\engine') @('tporter-engine.exe')
+Assert-ResourceSet (Join-Path $Root 'porter\ui\resources\net-helper') @('tporter-net-helper.exe', 'wintun.dll', 'wintun.json', 'WINTUN-LICENSE.txt')
+
 $archFlag = if ($Arch -eq 'arm64') { '--arm64' } else { '--x64' }
 Write-Host "-- Packaging Windows ($Arch)"
-if ($NsisOnly) {
-    & npx electron-builder --win nsis $archFlag
-} else {
-    & npx electron-builder --win nsis msi $archFlag
+# Some hardened hosts block Node from spawning powershell.exe with
+# -EncodedCommand (electron-builder uses it to collect npm dependencies). Probe
+# the exact condition from Node and fall back to its traversal collector.
+$savedNodeOptions = $env:NODE_OPTIONS
+$compatPreload = $null
+$nodeProbe = @'
+const { spawn } = require('child_process')
+const encoded = Buffer.from('exit 0', 'utf16le').toString('base64')
+const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: 'ignore' })
+child.on('error', () => process.exit(1))
+child.on('exit', (code) => process.exit(code === 0 ? 0 : 1))
+'@
+& node -e $nodeProbe 2>$null
+if ($LASTEXITCODE -ne 0) {
+    $compatPreload = Join-Path $Root 'porter\ui\scripts\electron-builder-compat.cjs'
+    if (-not (Test-Path $compatPreload)) {
+        throw "encoded PowerShell is blocked and the compatibility preload is missing: $compatPreload"
+    }
+    $env:NODE_OPTIONS = "--require=$($compatPreload -replace '\\','/')"
+    Write-Warning 'Node cannot spawn powershell.exe -EncodedCommand; using the traversal node_modules collector for electron-builder.'
+}
+try {
+    if ($NsisOnly) {
+        & npx electron-builder --win nsis $archFlag
+    } else {
+        & npx electron-builder --win nsis msi $archFlag
+    }
+} finally {
+    if ($null -eq $savedNodeOptions) {
+        Remove-Item Env:NODE_OPTIONS -ErrorAction SilentlyContinue
+    } else {
+        $env:NODE_OPTIONS = $savedNodeOptions
+    }
 }
 if ($LASTEXITCODE -ne 0) { throw 'electron-builder failed (MSI needs WiX; retry with -NsisOnly)' }
+
+$unpacked = Join-Path $Root 'porter\dist\win-unpacked\resources'
+Assert-ResourceSet (Join-Path $unpacked 'engine') @('tporter-engine.exe')
+Assert-ResourceSet (Join-Path $unpacked 'net-helper') @('tporter-net-helper.exe', 'wintun.dll', 'wintun.json', 'WINTUN-LICENSE.txt')
 
 Write-Host ''
 Write-Host 'Done:'

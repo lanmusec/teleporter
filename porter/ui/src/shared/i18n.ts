@@ -94,7 +94,7 @@ const zhCN = {
   'home.routeNetwork': '网络 #{uid}',
   'home.routeGateway': '网关 {id}',
   'home.helperIssue': '本地 capture 不可用',
-  'home.helperHint': '在设置中启动 net-helper 后重新连接。',
+  'home.helperHint': '在设置中启动或修复本地 capture 服务后重新连接。',
   'home.noDefaultRoute': '不安装默认路由 · 不改系统 DNS',
 
   'networks.title': '虚拟网与网关',
@@ -131,9 +131,9 @@ const zhCN = {
   'settings.saved': '设置已保存',
   'settings.helperTitle': '本地 net-helper',
   'settings.helperDescription':
-    'helper 以特权进程创建 TUN 并安装 Overlay 虚拟路由；engine 只通过本地认证 conduit 收发 IPv4 包。',
+    'helper 以特权进程/服务创建 TUN（Windows 为 Wintun 适配器）并安装 Overlay 虚拟路由；engine 只通过本地认证 conduit 收发 IPv4 包。',
   'settings.helperRetry': '启动 / 修复 helper',
-  'settings.helperRetryHint': 'Linux 会通过系统授权对话框启动 helper。',
+  'settings.helperRetryHint': 'Linux/macOS 通过系统授权对话框启动 helper；Windows 会请求管理员权限安装或修复 capture 服务。',
   'settings.diagnostics': '诊断',
   'settings.version': '应用版本',
   'settings.platform': '平台',
@@ -296,7 +296,7 @@ const en: Record<MessageKey, string> = {
   'home.routeNetwork': 'Network #{uid}',
   'home.routeGateway': 'Gateway {id}',
   'home.helperIssue': 'Local capture unavailable',
-  'home.helperHint': 'Start the net-helper in Settings and reconnect.',
+  'home.helperHint': 'Start or repair the local capture service in Settings and reconnect.',
   'home.noDefaultRoute': 'No default route · no system DNS changes',
 
   'networks.title': 'Networks & gateways',
@@ -333,9 +333,10 @@ const en: Record<MessageKey, string> = {
   'settings.saved': 'Settings saved',
   'settings.helperTitle': 'Local net-helper',
   'settings.helperDescription':
-    'The privileged helper creates the TUN and installs overlay virtual routes; the engine only exchanges IPv4 packets over a local authenticated conduit.',
+    'The privileged helper/service creates the TUN (a Wintun adapter on Windows) and installs overlay virtual routes; the engine only exchanges IPv4 packets over a local authenticated conduit.',
   'settings.helperRetry': 'Start / repair helper',
-  'settings.helperRetryHint': 'Linux starts the helper through the system authorization dialog.',
+  'settings.helperRetryHint':
+    'Linux/macOS start the helper through the system authorization dialog; Windows asks for administrator approval to install or repair the capture service.',
   'settings.diagnostics': 'Diagnostics',
   'settings.version': 'App version',
   'settings.platform': 'Platform',

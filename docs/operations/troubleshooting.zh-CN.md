@@ -96,10 +96,13 @@ ip -4 addr show
 
 ## helper 无法启动或 capture 不可用
 
-- Linux 通过 `pkexec`、macOS 通过 `osascript` 提权；取消授权会导致 helper 未启动。
-- token 文件必须 0600、内容至少 16 字节；不要放在 root-only journal 目录内。
-- 当前控制握手不校验 token，实际认证依赖 socket 权限与 UID；确认 engine 以授权
-  UID 运行，且 socket 目录/文件权限正确。
+- Linux 通过 `pkexec`、macOS 通过 `osascript`、Windows 通过 UAC 提权；取消授权会导致
+  helper 未启动/未安装。Windows 上 NSIS 安装包在安装时注册服务，MSI 在首次使用时
+  安装/修复服务。
+- token 文件内容至少 16 字节；Unix 上权限必须 0600，且不要放在 root-only journal
+  目录内。Windows 的边界是管道 DACL，不是 token。
+- 当前控制握手不校验 token，实际认证依赖 Unix socket 权限/UID 或 Windows 管道 DACL；
+  确认 engine 以授权 UID/SID 运行，且权限/DACL 正确。
 - 控制/数据 socket 目录必须归授权 UID 所有；journal 目录保持 root-only。
 - Unix socket 路径过长时 engine 会使用临时回退路径；检查日志中的实际路径。
 - `TPORTER_DISABLE_HELPER=1` 会让 UI/平台测试跳过提权，但 capture 保持关闭。
@@ -108,6 +111,13 @@ ip -4 addr show
 - helper 被 SIGKILL 后，engine 会保留 overlay 会话并重建 capture；journal 只清理
   仍带 journal VIP 的自身 TUN。异常清理可先停客户端，再检查 `/var/lib/tporter-nethelper-*`
   和系统 TUN/路由。
+- Windows：检查 `Get-Service tporter-net-helper`、镜像路径
+  （`sc.exe qc tporter-net-helper`）和
+  `%ProgramData%\tporter\net-helper\nethelper.log`。UI 显示 helper 未就绪时，在
+  设置页点击“启动 / 修复 helper”，会请求 UAC 并把当前用户 SID 加入管道 DACL。
+  服务重启时会从 journal 恢复残留 Wintun 适配器/路由。服务不会修改 Windows 防火墙；
+  Wintun 适配器流量仍受防火墙规则影响。卸载 MSI 会保留服务与 ProgramData 目录：
+  以管理员运行 `tporter-net-helper.exe uninstall-service` 并删除该目录。
 
 ## 控制台问题
 

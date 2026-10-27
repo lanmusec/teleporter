@@ -50,9 +50,12 @@ win:
     - "!.dll"
 nsis:
   oneClick: false
-  perMachine: false
+  perMachine: true
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
+  include: build/installer.nsh
+msi:
+  perMachine: true
 mac:
   target:
     - dmg

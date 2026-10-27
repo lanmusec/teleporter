@@ -29,7 +29,7 @@ tcenter + PostgreSQL + nginx/console
 | 控制面 | systemd + 二进制 | 适合已有 PostgreSQL/nginx 的环境 |
 | 控制面 | 离线包 | `make control-pkg`，目标机只需 Docker/Compose |
 | 网关 | 离线安装包 | `make gw-pkg`，systemd 安装 |
-| 客户端 | 安装包 | Linux/macOS 可打包；Windows 构建/UI 验证 |
+| 客户端 | 安装包 | Linux/macOS/Windows 可打包；Windows NSIS 安装器注册 capture 服务 |
 
 ## 页面
 

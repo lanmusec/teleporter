@@ -12,6 +12,7 @@ import (
 
 	"github.com/lanmusec/teleporter/porter/engine/rpc"
 	"github.com/lanmusec/teleporter/shared/helperapi"
+	"github.com/lanmusec/teleporter/shared/localipc"
 	"github.com/lanmusec/teleporter/shared/netconduit"
 	"github.com/lanmusec/teleporter/shared/version"
 )
@@ -33,7 +34,7 @@ func dialHelper(endpoint, token string) (*helperRPC, error) {
 	if token == "" {
 		return nil, errors.New("engine: helper token is required")
 	}
-	conn, err := net.DialTimeout("unix", endpoint, 5*time.Second)
+	conn, err := localipc.Dial(endpoint, 5*time.Second)
 	if err != nil {
 		return nil, fmt.Errorf("engine: dial net-helper: %w", err)
 	}

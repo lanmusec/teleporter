@@ -1,6 +1,6 @@
 // Package netconduit carries complete IPv4 packets over a local authenticated
-// stream (Unix socket today; named pipes and utun helpers in later phases).
-// The handshake binds a packet stream to one helper capture session.
+// stream (Unix socket or Windows named pipe). The handshake binds a packet
+// stream to one helper capture session.
 package netconduit
 
 import (
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lanmusec/teleporter/shared/localipc"
 	"github.com/lanmusec/teleporter/shared/overlaydata"
 )
 
@@ -51,7 +52,7 @@ func Dial(endpoint, token string, timeout time.Duration) (*Conn, error) {
 	if timeout <= 0 {
 		timeout = HandshakeTimeout
 	}
-	conn, err := net.DialTimeout("unix", endpoint, timeout)
+	conn, err := localipc.Dial(endpoint, timeout)
 	if err != nil {
 		return nil, fmt.Errorf("netconduit: dial %s: %w", endpoint, err)
 	}

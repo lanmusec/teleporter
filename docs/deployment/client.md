@@ -34,9 +34,13 @@ SOCKS/HTTP/system proxy modes.
 powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
 ```
 
-Outputs NSIS/MSI to `porter\dist\`. The Windows capture/service backend is not
-yet implemented; the installation package is currently only for build and UI
-verification, and it explicitly reports that it is unsupported at runtime.
+Outputs NSIS/MSI to `porter\dist\`. The NSIS installer is per-machine and
+registers the LocalSystem `tporter-net-helper` service at install time (binaries
+under `%ProgramData%\tporter\net-helper`, control pipe
+`\\.\pipe\tporter-nethelper-control`). The MSI installs the app only; the app
+installs/repairs the service through UAC on first use. MSI uninstall leaves the
+service and ProgramData root behind; remove them with an elevated
+`tporter-net-helper.exe uninstall-service`.
 
 ### Using Existing Binaries
 
@@ -89,8 +93,8 @@ with `TPORTER_ENGINE_PATH` / `TPORTER_NETHELPER_PATH`.
 | Log | Location |
 | --- | --- |
 | Electron main process | `<userData>/app.log` (2 MB rotation) |
-| helper | macOS writes to `<userData>/nethelper.log`; Linux pkexec output goes to `app.log` |
-| engine/helper (service) | Collected by launchd/systemd; key status can be viewed on the UI logs page |
+| helper | macOS writes to `<userData>/nethelper.log`; Linux pkexec output goes to `app.log`; Windows writes to `%ProgramData%\tporter\net-helper\nethelper.log` |
+| engine/helper (service) | Collected by launchd/systemd/Windows SCM; key status can be viewed on the UI logs page |
 
 Logs contain status and errors, Peer/path information, and do not contain
 passwords, device keys, or helper tokens. When launched from the GUI, stdout/
@@ -100,9 +104,9 @@ stderr may be discarded; prefer the above files for troubleshooting.
 
 | Capability | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| engine | ✅ Full E2E | ✅ Builds and is used with the app | ✅ Cross-compiled |
-| Privileged helper | ✅ Full E2E | ⚠️ Privileged smoke passed; launchd/signing pending | ❌ Wintun/service not implemented |
-| Electron | ✅ Build/package | ✅ Build/package (unsigned) | ⚠️ Build/UI verification only, capture unavailable |
+| engine | ✅ Full E2E | ✅ Builds and is used with the app | ✅ Builds and is used with the app |
+| Privileged helper | ✅ Full E2E | ⚠️ Privileged smoke passed; launchd/signing pending | ✅ Wintun + named pipes + LocalSystem service |
+| Electron | ✅ Build/package | ✅ Build/package (unsigned) | ✅ Build/package; NSIS registers the capture service |
 
 A formal macOS release requires Developer ID + notarization; Windows requires
 Authenticode. macOS sleep/network-switch recovery and launchd service integration
@@ -125,6 +129,19 @@ deletes old LaunchDaemons, the App, user data, tokens, and Keychain entries, and
 checks for leftovers; it does not modify other VPNs, default routes, or system
 DNS, and does not delete center-side device records (revoke them on the console
 device page).
+
+On Windows, uninstalling the NSIS package runs the service uninstall hook and
+removes `%ProgramData%\tporter\net-helper` and the app. Uninstalling the MSI
+leaves the LocalSystem service and that directory behind; from an elevated shell
+run:
+
+```powershell
+& "$env:ProgramData\tporter\net-helper\bin\tporter-net-helper.exe" uninstall-service
+Remove-Item "$env:ProgramData\tporter\net-helper" -Recurse -Force
+```
+
+Revoke the device on the console device page; uninstalling the client never
+deletes center-side records.
 
 ## See More
 

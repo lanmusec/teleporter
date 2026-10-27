@@ -36,8 +36,13 @@ porter\build-windows.cmd
 - 支持 `-Arch arm64`、`-SkipTests`、`-NoInstall`
 - 自动下载并校验官方 Wintun 0.14.1；离线可用
   `TPORTER_WINTUN_ZIP=<已校验 zip>`
-- Windows 的 capture/服务后端尚未实现，当前安装包仅用于构建/UI 验证；运行时会
-  明确报告不支持
+- NSIS 为 per-machine 安装并在安装时注册 LocalSystem `tporter-net-helper` 服务
+  （根目录 `%ProgramData%\tporter\net-helper`，日志 `nethelper.log`）。MSI 仅安装
+  应用，首次使用时由应用通过 UAC 安装/修复服务；卸载 MSI 会保留服务与
+  ProgramData 目录，需要手动清理
+- 在禁止 Node 启动 `powershell.exe -EncodedCommand` 的主机上，脚本会通过
+  `porter/ui/scripts/electron-builder-compat.cjs` 自动改用 electron-builder 的
+  traversal node_modules 收集器
 
 ## 使用已有二进制
 

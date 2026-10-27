@@ -127,4 +127,15 @@ test/platform/macos-smoke.sh
 Requires a real test center and privileged authorization; it verifies utun creation, VIP/routes, an unchanged default
 route, ICMP/HTTPS/UDP DNS, and cleanup on exit. The main environment variables are `CENTER`, `TP_CENTER_PASS`, `DRIVER_BIN`,
 and `HELPER_BIN`; the script also depends on `openssl`, `curl`, `ping`, `route`, `ifconfig`, and sudo.
-The Windows helper/capture has not been implemented, so an equivalent smoke test cannot be performed.
+
+Windows:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File test/platform/windows-smoke.ps1
+```
+
+Requires an elevated shell on a disposable Windows 10/11 host and a prior `porter\build-windows.ps1` run so
+`bin\tporter-net-helper.exe` has the pinned `wintun.dll`/`wintun.json` beside it. The script installs an isolated
+LocalSystem service (`tporter-smoke-*`), starts a real Wintun capture, kills the service to verify journal recovery,
+checks the restarted service, and uninstalls the service and ProgramData root. It does not need a center. Do not run it
+on a host with a production tporter service or a live `tporter0`/`tpsmoke` adapter.

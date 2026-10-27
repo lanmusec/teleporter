@@ -60,11 +60,18 @@
 - 客户端设备凭据保存在 Electron `userData`；设备页可由管理员吊销。
 - 吊销设备会撤销凭据并尽力释放 overlay 绑定；用户禁用会立即撤销会话并释放绑定。
 - tcenter/trelay/tgateway 的 `identity_key` 自动以 0600 创建；不要复制或共享。
-- helper token 文件必须 0600、内容至少 16 字节；socket 目录归授权 UID，journal
-  目录保持 root-only。
-- **已知差距**：当前 helper 控制握手尚未校验 token，实际控制边界是 UDS 权限 +
-  可选 UID 校验；token 仍应保护，但不要把它当作独立的远程认证机制。后续版本应在
-  `hello` 中携带并校验 token。
+- helper token 文件内容至少 16 字节。Unix 上权限必须 0600，socket 目录归授权 UID；
+  Windows 上由服务安装器设置显式 DACL，控制边界是命名管道 DACL。journal 目录保持
+  root-only/仅管理员可访问。
+- Windows 上 helper 以 LocalSystem 服务运行，二进制位于
+  `%ProgramData%\tporter\net-helper\bin`；目录树仅允许 `SYSTEM`/`Administrators`，
+  token 和日志额外授予配置用户 SID 读权限。控制/conduit 管道 DACL 授予 `SYSTEM`、
+  `Administrators` 和这些 SID。只应从 Program Files 下的正式打包（最好已 Authenticode
+  签名）helper 安装服务；未打包的开发构建需要
+  `TPORTER_ALLOW_UNSAFE_HELPER_INSTALL=1` 才允许提权。
+- **已知差距**：当前 helper 控制握手尚未校验 token，实际控制边界是 Unix socket
+  权限 + 可选 UID 校验，或 Windows 命名管道 DACL；token 仍应保护，但不要把它当作
+  独立的远程认证机制。后续版本应在 `hello` 中携带并校验 token。
 - 不要把身份密钥、helper token、设备凭据、邀请明文或数据库 DSN 提交到仓库。
 
 ## 网络暴露面

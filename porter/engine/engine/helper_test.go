@@ -3,9 +3,6 @@ package engine
 import (
 	"context"
 	"encoding/json"
-	"net"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -18,10 +15,7 @@ import (
 // the engine sent a start request afterwards.
 func startFakeHelper(t *testing.T, sock string, result helperapi.HelloResult) <-chan struct{} {
 	t.Helper()
-	ln, err := net.Listen("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
+	ln := listenHelperEndpoint(t, sock)
 	t.Cleanup(func() { _ = ln.Close() })
 	started := make(chan struct{}, 1)
 	go func() {
@@ -53,19 +47,14 @@ func startFakeHelper(t *testing.T, sock string, result helperapi.HelloResult) <-
 }
 
 func TestCreateHelperCaptureRejectsLegacyHelper(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "tph-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "helper.sock")
+	sock := helperTestEndpoint(t)
 	started := startFakeHelper(t, sock, helperapi.HelloResult{
 		ProtocolVersion: "1.0", Version: "old", Platform: "linux",
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = createHelperCapture(ctx, Settings{HelperSocket: sock, HelperToken: "token"},
+	_, err := createHelperCapture(ctx, Settings{HelperSocket: sock, HelperToken: "token"},
 		"10.240.0.9", []string{"10.241.1.0/24"}, []helperapi.AccessGrantRoutePlan{{
 			AccessGrantID: 1, NetworkUID: 7, VirtualAddress: "10.241.1.90", RealAddress: "192.168.1.10",
 		}})
@@ -80,19 +69,14 @@ func TestCreateHelperCaptureRejectsLegacyHelper(t *testing.T) {
 }
 
 func TestCreateHelperCaptureRequiresAccessGrantCapability(t *testing.T) {
-	dir, err := os.MkdirTemp("/tmp", "tph-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "helper.sock")
+	sock := helperTestEndpoint(t)
 	started := startFakeHelper(t, sock, helperapi.HelloResult{
 		ProtocolVersion: helperapi.ProtocolVersion, Version: "new", Platform: "linux",
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	_, err = createHelperCapture(ctx, Settings{HelperSocket: sock, HelperToken: "token"},
+	_, err := createHelperCapture(ctx, Settings{HelperSocket: sock, HelperToken: "token"},
 		"10.240.0.9", []string{"10.241.1.0/24"}, nil)
 	if err == nil || !strings.Contains(err.Error(), "access-grant-routes-v1") {
 		t.Fatalf("err = %v, want missing capability error", err)

@@ -38,18 +38,20 @@ if (!source) {
 }
 const destDir = path.join(packageRoot, 'resources', 'net-helper')
 fs.mkdirSync(destDir, { recursive: true })
+// The same workspace may have staged another platform before; never bundle
+// the other platform's helper. Keep Windows Wintun files when they pass the
+// arch/SHA checks below so an offline rebuild does not re-download them.
+const stale = ['tporter-net-helper', 'tporter-net-helper.exe']
+if (!isWindows) stale.push('wintun.dll', 'wintun.json', 'WINTUN-LICENSE.txt')
+for (const name of stale) {
+  fs.rmSync(path.join(destDir, name), { force: true })
+}
 const dest = path.join(destDir, name)
 fs.copyFileSync(source, dest)
 if (!isWindows) fs.chmodSync(dest, 0o755)
 console.log(`staged ${source} -> ${dest}`)
 
-if (!isWindows) {
-  // 同一工作区交叉打包过 Windows 时，不能把 Wintun 或 .exe 混入 mac/Linux 包。
-  for (const stale of ['tporter-net-helper.exe', 'wintun.dll', 'wintun.json', 'WINTUN-LICENSE.txt']) {
-    fs.rmSync(path.join(destDir, stale), { force: true })
-  }
-  process.exit(0)
-}
+if (!isWindows) process.exit(0)
 
 // Wintun 只使用官方签名 DLL，且必须与本次打包架构一致。
 const arch = normalizeArch(

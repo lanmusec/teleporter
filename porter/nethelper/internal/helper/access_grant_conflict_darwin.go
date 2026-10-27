@@ -14,6 +14,14 @@ import (
 
 const routeProbeTimeout = 3 * time.Second
 
+// newLocalConflictChecker returns a checker for the helper's own utun. macOS
+// probes the kernel per address; the number of access grants is capped at 1024.
+func newLocalConflictChecker(iface string) (conflictChecker, error) {
+	return func(addr netip.Addr) (bool, error) {
+		return localRouteConflict(addr, iface)
+	}, nil
+}
+
 // localRouteConflict reports whether a real access-grant /32 is already owned by a
 // non-default route or a local interface address. A default route is not a
 // conflict: the helper's access-grant /32 is intentionally more specific. Routes on

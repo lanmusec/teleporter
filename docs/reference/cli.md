@@ -106,13 +106,28 @@ tporter-net-helper run \
 | Argument | Default | Description |
 | --- | --- | --- |
 | `--state-dir` | `/var/lib/teleporter/nethelper` | Journal directory, root-only |
-| `--socket` | `/run/teleporter-nethelper/control.sock` | Control socket |
-| `--conduit` | `conduit.sock` in the control socket's directory | Data socket |
-| `--token-file` | Required | Control token; permissions must be 0600 and the content must be at least 16 bytes. The current control handshake does not verify the token; actual authentication relies on socket permissions and UID |
-| `--allow-uid` | `-1` | Users allowed to connect; defaults to the token file owner |
+| `--socket` | `/run/teleporter-nethelper/control.sock` | Control Unix socket or Windows named pipe |
+| `--conduit` | `conduit.sock` in the control socket's directory; a named-pipe base on Windows | Data socket or named-pipe base |
+| `--token-file` | Required | Control token; on Unix permissions must be 0600 and the content must be at least 16 bytes. The current control handshake does not verify the token; Unix relies on socket permissions and UID, Windows on the pipe DACL |
+| `--allow-uid` | `-1` | Unix users allowed to connect; defaults to the token file owner |
+| `--allow-sid` | — | Windows: allow this user SID on the control pipe (repeatable) |
+| `--log-file` | — | Also append logs to this file |
 | `--log-level` | `info` | Log level |
 
-There is also a `version` subcommand and `--version`. The socket directory is owned by the authorized UID, while the journal directory remains root-only; the two must not be the same.
+There is also a `version` subcommand and `--version`. On Unix the socket directory is owned by the authorized UID, while the journal directory remains root-only; the two must not be the same.
+
+### Windows service
+
+The Windows build also provides service management commands:
+
+```powershell
+tporter-net-helper install-service [--root DIR] [--service-name NAME] [--source-dir DIR] `
+  [--allow-sid SID] [--remove-sid SID] [--control-pipe PIPE] [--conduit-base PIPE] [--force]
+tporter-net-helper service [--root DIR] [--service-name NAME] [--log-level LEVEL]
+tporter-net-helper uninstall-service [--root DIR] [--service-name NAME] [--force]
+```
+
+`install-service` must run elevated. It copies `tporter-net-helper.exe`, `wintun.dll`, `wintun.json`, and the Wintun license into a protected `%ProgramData%\tporter\net-helper\bin`, creates the token/state/log under the same root, registers the auto-start LocalSystem service (`tporter-net-helper`) with restart recovery actions, starts it, and verifies the hello version. `--allow-sid` grants an interactive user access to the control/conduit pipes; without any SID the installing account is granted. `--source-dir` defaults to the running helper's directory. `uninstall-service` stops and deletes the service, recovers a stale capture, and removes the root unless it is running from it (the NSIS uninstaller removes the remaining directory). The service uses `\\.\pipe\tporter-nethelper-control`, the `\\.\pipe\tporter-nethelper-conduit-*` base, and logs to `%ProgramData%\tporter\net-helper\nethelper.log`.
 
 ## overlay-center-poc
 

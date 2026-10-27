@@ -10,6 +10,8 @@ import (
 	"crypto/sha256"
 	"flag"
 	"fmt"
+	"io"
+	"log"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -27,36 +29,68 @@ func main() {
 		usage()
 		os.Exit(2)
 	}
-	switch os.Args[1] {
+	command := os.Args[1]
+	var err error
+	switch command {
 	case "run":
-		if err := runCommand(os.Args[2:]); err != nil {
-			fmt.Fprintln(os.Stderr, "tporter-net-helper run:", err)
-			os.Exit(1)
-		}
+		err = runCommand(os.Args[2:])
+	case "service":
+		err = runServiceCommand(os.Args[2:])
+	case "install-service":
+		err = runInstallServiceCommand(os.Args[2:])
+	case "uninstall-service":
+		err = runUninstallServiceCommand(os.Args[2:])
 	case "version", "--version", "-version":
 		fmt.Println(version.Version)
+		return
 	default:
 		usage()
 		os.Exit(2)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "tporter-net-helper %s: %v\n", command, err)
+		os.Exit(1)
 	}
 }
 
 func usage() {
 	fmt.Fprintln(os.Stderr, `usage:
   tporter-net-helper run [--state-dir DIR] [--socket PATH] [--conduit PATH]
-                         --token-file FILE [--allow-uid UID] [--log-level LEVEL]
+                         --token-file FILE [--allow-uid UID] [--allow-sid SID]
+                         [--log-file FILE] [--log-level LEVEL]
+  tporter-net-helper service [--root DIR] [--service-name NAME] [--log-level LEVEL]   (Windows)
+  tporter-net-helper install-service [--root DIR] [--service-name NAME] [--source-dir DIR]
+                         [--allow-sid SID] [--remove-sid SID] [--control-pipe PIPE]
+                         [--conduit-base PIPE] [--force]                            (Windows)
+  tporter-net-helper uninstall-service [--root DIR] [--service-name NAME] [--force]  (Windows)
   tporter-net-helper version`)
+}
+
+type runOptions struct {
+	stateDir    string
+	endpoint    string
+	conduit     string
+	tokenFile   string
+	allowedUID  *uint32
+	allowedSIDs []string
+	logger      *slog.Logger
 }
 
 func runCommand(args []string) error {
 	fs := flag.NewFlagSet("tporter-net-helper run", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
-	stateDir := fs.String("state-dir", "/var/lib/teleporter/nethelper", "helper state/journal directory")
-	endpoint := fs.String("socket", "/run/teleporter-nethelper/control.sock", "control socket path")
-	conduit := fs.String("conduit", "", "packet conduit socket path (default: state-dir/conduit.sock)")
+	stateDir := fs.String("state-dir", defaultStateDir(), "helper state/journal directory")
+	endpoint := fs.String("socket", defaultControlEndpoint(), "control socket or named pipe")
+	conduit := fs.String("conduit", defaultConduitBase(), "packet conduit socket or named pipe base")
 	tokenFile := fs.String("token-file", "", "file containing the local caller token")
 	allowUID := fs.Int("allow-uid", -1, "only accept this local UID (default: token file owner)")
+	var allowedSIDs []string
+	fs.Func("allow-sid", "Windows: allow this user SID to use the control pipe (repeatable)", func(value string) error {
+		allowedSIDs = append(allowedSIDs, value)
+		return nil
+	})
 	logLevel := fs.String("log-level", "info", "debug|info|warn|error")
+	logFile := fs.String("log-file", "", "append logs to this file")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -67,64 +101,84 @@ func runCommand(args []string) error {
 		return fmt.Errorf("--state-dir is required")
 	}
 	if *conduit == "" {
-		*conduit = filepath.Join(filepath.Dir(*endpoint), "conduit.sock")
+		if runtime.GOOS == "windows" {
+			*conduit = defaultConduitBase()
+		} else {
+			*conduit = filepath.Join(filepath.Dir(*endpoint), "conduit.sock")
+		}
 	}
-	for _, path := range []string{*endpoint, *conduit} {
-		if within(*stateDir, filepath.Dir(path)) {
-			return fmt.Errorf("control/conduit sockets must not live inside the root-only state directory %s", *stateDir)
+	if runtime.GOOS != "windows" {
+		for _, path := range []string{*endpoint, *conduit} {
+			if within(*stateDir, filepath.Dir(path)) {
+				return fmt.Errorf("control/conduit sockets must not live inside the root-only state directory %s", *stateDir)
+			}
 		}
 	}
 	level, err := parseLevel(*logLevel)
 	if err != nil {
 		return err
 	}
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+	logger, err := newLogger(level, *logFile, true)
+	if err != nil {
+		return err
+	}
+	var allowed *uint32
+	if runtime.GOOS != "windows" {
+		ownerUID, ownerOK := helper.FileOwnerUID(*tokenFile)
+		switch {
+		case *allowUID >= 0:
+			uid := uint32(*allowUID)
+			allowed = &uid
+		case ownerOK:
+			allowed = &ownerUID
+		default:
+			logger.Warn("cannot determine token file owner; set --allow-uid to restrict callers")
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return runServer(ctx, runOptions{
+		stateDir: *stateDir, endpoint: *endpoint, conduit: *conduit, tokenFile: *tokenFile,
+		allowedUID: allowed, allowedSIDs: allowedSIDs, logger: logger,
+	})
+}
 
-	token, err := readToken(*tokenFile)
+// runServer owns the privileged capture server lifecycle for both the console
+// run command and the Windows service mode.
+func runServer(ctx context.Context, opts runOptions) error {
+	token, err := readToken(opts.tokenFile)
 	if err != nil {
 		return err
 	}
 	sum := sha256.Sum256([]byte(token))
-	ownerUID, ownerOK := helper.FileOwnerUID(*tokenFile)
-	var allowed *uint32
-	switch {
-	case *allowUID >= 0:
-		uid := uint32(*allowUID)
-		allowed = &uid
-	case ownerOK:
-		allowed = &ownerUID
-	default:
-		logger.Warn("cannot determine token file owner; set --allow-uid to restrict callers")
-	}
-	if err := os.MkdirAll(*stateDir, 0o700); err != nil {
+	if err := os.MkdirAll(opts.stateDir, 0o700); err != nil {
 		return fmt.Errorf("create state directory: %w", err)
 	}
-	_ = os.Chmod(*stateDir, 0o700)
+	_ = os.Chmod(opts.stateDir, 0o700)
 	if err := helper.RequirePrivileges(); err != nil {
 		return err
 	}
 
 	// Bind the control endpoint first: it acts as the single-instance lock and
 	// prevents a second helper from recovering/removing a live capture.
-	ln, err := helper.ListenControl(*endpoint, allowed)
+	ln, err := helper.ListenControl(opts.endpoint, opts.allowedUID, opts.allowedSIDs)
 	if err != nil {
 		return fmt.Errorf("listen control endpoint: %w", err)
 	}
 	defer ln.Close()
 
 	srv, err := helper.New(helper.Config{
-		StateDir: *stateDir, ConduitPath: *conduit, TokenHash: sum[:],
-		AllowedUID: allowed, Version: version.Version, Platform: runtime.GOOS, Logger: logger,
+		StateDir: opts.stateDir, ConduitPath: opts.conduit, TokenHash: sum[:],
+		AllowedUID: opts.allowedUID, AllowedSIDs: opts.allowedSIDs,
+		Version: version.Version, Platform: runtime.GOOS, Logger: opts.logger,
 	})
 	if err != nil {
 		return err
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	if err := srv.Recover(ctx); err != nil {
 		return fmt.Errorf("recover stale capture: %w", err)
 	}
-	logger.Info("tporter net-helper started", "endpoint", *endpoint, "conduit", *conduit, "version", version.Version)
+	opts.logger.Info("tporter net-helper started", "endpoint", opts.endpoint, "conduit", opts.conduit, "version", version.Version)
 
 	errCh := make(chan error, 1)
 	go func() { errCh <- srv.Serve(ctx, ln) }()
@@ -138,8 +192,30 @@ func runCommand(args []string) error {
 	if serveErr != nil {
 		return serveErr
 	}
-	logger.Info("tporter net-helper stopped")
+	opts.logger.Info("tporter net-helper stopped")
 	return nil
+}
+
+// newLogger writes to stderr and, when requested, an append-only log file. The
+// standard library logger is redirected too because wintun-go logs through it.
+func newLogger(level slog.Level, logFile string, alsoStderr bool) (*slog.Logger, error) {
+	var writer io.Writer = os.Stderr
+	if logFile != "" {
+		if err := os.MkdirAll(filepath.Dir(logFile), 0o700); err != nil {
+			return nil, fmt.Errorf("create log directory: %w", err)
+		}
+		file, err := os.OpenFile(logFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("open log file: %w", err)
+		}
+		if alsoStderr {
+			writer = io.MultiWriter(os.Stderr, file)
+		} else {
+			writer = file
+		}
+	}
+	log.SetOutput(writer)
+	return slog.New(slog.NewTextHandler(writer, &slog.HandlerOptions{Level: level})), nil
 }
 
 func parseLevel(text string) (slog.Level, error) {
@@ -162,8 +238,8 @@ func readToken(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("stat token file: %w", err)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("token file %s must not be accessible by group/others (mode %o)", path, info.Mode().Perm())
+	if err := validateTokenFilePermissions(path, info); err != nil {
+		return "", err
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

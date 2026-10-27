@@ -20,6 +20,10 @@ if (!source) {
 }
 const destDir = path.join(packageRoot, 'resources', 'engine')
 fs.mkdirSync(destDir, { recursive: true })
+// The same workspace may have staged another platform before; never bundle it.
+for (const stale of ['tporter-engine', 'tporter-engine.exe']) {
+  fs.rmSync(path.join(destDir, stale), { force: true })
+}
 const dest = path.join(destDir, name)
 fs.copyFileSync(source, dest)
 if (process.platform !== 'win32') fs.chmodSync(dest, 0o755)
