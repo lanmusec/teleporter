@@ -13,4 +13,4 @@ RUN LDFLAGS="-s -w -X github.com/lanmusec/teleporter/shared/version.Version=$VER
 FROM alpine:3.20
 RUN apk add --no-cache ca-certificates iproute2
 COPY --from=build /out/ /usr/local/bin/
-# 控制面镜像只包含 tcenter/trelay；生产 overlay 网关数据面尚未并入主分支。
+# 控制面镜像只包含 tcenter/trelay；tgateway 是独立的 Linux 安装包。

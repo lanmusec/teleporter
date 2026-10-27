@@ -4,7 +4,7 @@
 -- scope 取值 team/account/platform；T4-D 会在此基础上增加 hash 列与 legacy
 -- 兼容，本迁移不预置 CHECK，避免阻塞后续 scope 扩展。
 -- 停用团队只做控制面处置（撤销会话/API Token/邀请/enroll token，拒绝
--- Register/Sync）；数据面缓存失效需另行吊销节点（见 docs/t4-platform-peering-ha-design.md §3.3）。
+-- Register/Sync）；数据面缓存失效需另行吊销节点。
 
 CREATE TABLE teleporter_platform_admins (
     user_id    BIGINT PRIMARY KEY REFERENCES teleporter_users (id) ON DELETE CASCADE,

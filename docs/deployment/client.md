@@ -1,0 +1,114 @@
+# 客户端
+
+客户端由三个部分组成：
+
+- `tporter-engine`：overlay 会话、relay 选择、VIP/路由计划、数据面；
+- `tporter-net-helper`：特权 TUN/utun 和 packet conduit；
+- Electron 外壳：登录/绑定、首页、网络/可访问资源、设备、设置、日志。
+
+客户端不安装默认路由、不修改系统 DNS，也不提供 SOCKS/HTTP/系统代理模式。
+
+## 构建安装包
+
+### Linux / macOS
+
+```bash
+./porter/build-linux-macos.sh
+```
+
+- Linux：输出 AppImage、deb、rpm 到 `porter/dist/`。
+- macOS：输出 dmg、zip 到 `porter/dist/`；未签名包可本地测试。
+- 默认执行 `npm ci`、UI 测试和类型检查；可用 `--skip-tests` / `--no-install`。
+- Linux 没有 `rpmbuild` 时可用 `--no-rpm`。
+- Go 二进制先写入 `bin/`，再 staging 到 `porter/ui/resources/{engine,net-helper}`。
+
+### Windows
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
+```
+
+输出 NSIS/MSI 到 `porter\dist\`。Windows 的 capture/服务后端尚未实现，安装包目前
+只用于构建与 UI 验证；运行时明确报告不支持。
+
+### 使用已有二进制
+
+```bash
+TPORTER_ENGINE_BIN=/path/to/tporter-engine \
+TPORTER_NETHELPER_BIN=/path/to/tporter-net-helper \
+./porter/build-linux-macos.sh --skip-tests
+```
+
+Windows 对应环境变量为 `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN`。
+构建脚本只有设置上述变量时才跳过 Go 编译；仅执行 `make engine nethelper-host`
+不会阻止脚本重新编译，但 staging 脚本会回退使用 `bin/` 下的二进制。
+
+## 本地开发
+
+```bash
+make engine nethelper-host
+cd porter/ui
+npm ci
+npm run dev:renderer    # 终端 1：Vite
+npm run dev:electron    # 终端 2：Electron
+```
+
+开发时 engine 默认解析 `<repo>/bin/tporter-engine`，helper 解析
+`<repo>/bin/tporter-net-helper`；可用 `TPORTER_ENGINE_PATH` /
+`TPORTER_NETHELPER_PATH` 覆盖。
+
+## helper 与权限
+
+- Linux 通过 `pkexec`、macOS 通过 `osascript` 提权启动 helper。
+- 控制 socket 默认 `/run/teleporter-nethelper/control.sock`（或 UI 管理的临时目录），
+  数据 conduit 在同目录；目录 `0700`、socket `0600`，可选 UID 校验。
+- token 文件由 UI 生成并保持 0600；当前控制握手不校验 token，实际认证依赖 socket
+  权限与 UID（见 [security.md](../operations/security.md)）。
+- 已经运行外部 helper 时，设置 `TPORTER_NETHELPER_ENDPOINT` 和
+  `TPORTER_NETHELPER_TOKEN_FILE` 复用，避免启动第二个。
+- `TPORTER_DISABLE_HELPER=1` 用于跳过提权的 UI/平台测试；此时 engine 仍可入网并
+  展示路由，但 capture 关闭。
+
+## 日志
+
+| 日志 | 位置 |
+| --- | --- |
+| Electron 主进程 | `<userData>/app.log`（2 MB 轮转） |
+| helper | macOS 写入 `<userData>/nethelper.log`；Linux 的 pkexec 输出进入 `app.log` |
+| engine/helper（服务化） | 由 launchd/systemd 收集；UI 日志页可查看关键状态 |
+
+日志包含状态和错误、Peer/路径信息，不包含密码、设备密钥或 helper token。GUI 启动
+时 stdout/stderr 可能被丢弃，排障优先看上述文件。
+
+## 平台状态
+
+| 能力 | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| engine | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 交叉编译 |
+| 特权 helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ❌ Wintun/服务未实现 |
+| Electron | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ⚠️ 仅构建/UI 验证，capture 不可用 |
+
+macOS 正式发布需要 Developer ID + notarization；Windows 需要 Authenticode。
+macOS 的睡眠/网络切换恢复、launchd 服务化仍未验证。
+
+## 卸载
+
+macOS 包含 root helper、TUN/路由和本地设备凭据，直接拖入废纸篓会留下特权进程和
+状态。使用独立卸载器：
+
+```bash
+./porter/uninstall-macos.sh --dry-run   # 仅显示将删除的内容
+./porter/uninstall-macos.sh             # 输入 uninstall 确认
+```
+
+也可以双击 `porter/uninstall-tporter.command` 或加 `--yes`。脚本会停止 App/engine，
+通知 helper 清理 utun/路由/journal，删除旧 LaunchDaemon、App、用户数据、token 和
+Keychain 项，并检查残留；不会修改其他 VPN、默认路由或系统 DNS，也不会删除中心侧
+设备记录（需在控制台设备页撤销）。
+
+## 查看更多
+
+- [`porter/README.md`](../../porter/README.md)：构建、打包、签名、卸载。
+- [`porter/nethelper/README.md`](../../porter/nethelper/README.md)：helper 协议、路由
+  限界、journal 恢复。
+- [`porter/ui/README.md`](../../porter/ui/README.md)：Electron 开发、preview、测试。

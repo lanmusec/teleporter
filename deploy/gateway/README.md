@@ -7,7 +7,8 @@
 
 - Linux amd64/arm64，root 安装（systemd）
 - `/dev/net/tun`、`nft`、`ip`（iproute2）
-- 启用站点互访时：Linux ≥ 5.8，nftables 支持 prefix NAT
+- 使用 nftables prefix NAT（虚拟前缀/站点互访）时：Linux ≥ 5.8，nftables 支持
+  prefix NAT；显式预检只在 `site_mesh` 启用时执行
 - 能出站访问 `tcenter`（UDP 4001）和 `trelay`（UDP 4002）
 - 一个可路由的真实 LAN 网段和 LAN 接口
 - `tcenter` 已注册 relay，且管理员可在目标网络生成一次性网关邀请
@@ -16,7 +17,7 @@
 - 邀请上限为每网络 20 个待兑换、每用户每分钟 10 次创建
 
 v1 网关使用 **前缀级 DNAT/SNAT + 中心 overlay ACL**：不要求逐个枚举真实目标；
-ACL 默认拒绝，需在控制台为对应网络添加 allow 规则。
+ACL 默认拒绝，需在控制台为对应网络添加访问授权（AccessGrant）。
 
 ## 安装
 
@@ -33,7 +34,7 @@ sudo ./install.sh --config /path/to/tgateway.yaml
 
 - 校验配置和 `/dev/net/tun`/nft/iproute2
 - 安装 `/usr/local/bin/tgateway`
-- 安装 `/etc/teleporter/tgateway.yaml`（0600 组可读）
+- 安装 `/etc/teleporter/tgateway.yaml`（`0640 root:teleporter`，组可读）
 - 安装 systemd 单元和 `99-tgateway.conf`（`net.ipv4.ip_forward=1`）
 - 启动并等待 readiness
 
