@@ -1,36 +1,55 @@
 #!/usr/bin/env bash
-# 离线控制面一键启动：加载镜像（已加载则跳过）→ postgres → tcenter → 渲染 trelay 配置 → trelay + console。
-# 适用无外网目标机；仅需已安装 docker 与 compose 插件。
+# Start the center-only offline package: images -> postgres/tcenter -> console.
+# Requires Docker, Compose v2, and no Internet access after unpacking.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p data/tcenter data/trelay
+export COMPOSE_PROJECT_NAME=teleporter
+VERSION="__VERSION__"
+mkdir -p data/tcenter
 
-command -v docker >/dev/null || { echo "未安装 docker"; exit 1; }
+command -v docker >/dev/null || { echo "docker is not installed"; exit 1; }
+docker info >/dev/null 2>&1 || { echo "cannot connect to the Docker daemon"; exit 1; }
+if ! docker compose config >/dev/null 2>&1; then
+  echo "docker compose config failed; this package requires Compose v2 with profile support"
+  exit 1
+fi
 
-echo "== 加载镜像（本地已存在且未要求强制刷新则跳过） =="
-load_image() { # $1=tar.gz 相对路径  $2=镜像引用
+if docker volume inspect teleporter_pgdata >/dev/null 2>&1; then
+  if [ ! -f data/tcenter/tcenter.key ] && [ "${ALLOW_NEW_IDENTITY:-0}" != 1 ]; then
+    echo "existing teleporter_pgdata volume found, but data/tcenter/tcenter.key is missing." >&2
+    echo "Copy the old package's data/tcenter/ into this directory first." >&2
+    echo "Set ALLOW_NEW_IDENTITY=1 only for a deliberate new center identity." >&2
+    exit 1
+  fi
+  echo "existing teleporter_pgdata volume will be reused"
+fi
+
+echo "== load images (skip existing unless FORCE_LOAD=1) =="
+load_image() { # $1=archive  $2=image reference
   if [ "${FORCE_LOAD:-0}" != 1 ] && docker image inspect "$2" >/dev/null 2>&1; then
-    echo "  $2 已存在，跳过（升级同版本 tag 时用 FORCE_LOAD=1）"
+    echo "  $2 already exists; skipping (use FORCE_LOAD=1 to reload)"
     return
   fi
-  echo "  加载 $2 …"
+  echo "  loading $2 ..."
   gzip -dc "$1" | docker load >/dev/null
 }
-load_image images/teleporter-image.tar.gz "teleporter:__VERSION__"
+load_image images/tcenter-image.tar.gz "teleporter-tcenter:$VERSION"
 load_image images/postgres-16-alpine.tar.gz "postgres:16-alpine"
 load_image images/nginx-1.27-alpine.tar.gz "nginx:1.27-alpine"
-# redis 仅 HA profile 使用；离线包附带时加载（旧包/自定义包可能没有）。
 if [ -f images/redis-7-alpine.tar.gz ]; then
   load_image images/redis-7-alpine.tar.gz "redis:7-alpine"
 else
-  echo "  images/redis-7-alpine.tar.gz 不存在，跳过 redis（单实例 memory 后端无需）"
+  echo "  images/redis-7-alpine.tar.gz not found; Redis is unavailable for the HA profile"
 fi
 
-# 控制台 HTTPS 证书：certs/ 无证书时自动生成自签（可放自备证书 server.crt/server.key 覆盖）
+case ",${COMPOSE_PROFILES:-}," in
+  *,ha,*) echo "== start Redis (HA profile) =="; docker compose --profile ha up -d redis ;;
+esac
+
 mkdir -p certs
 if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
-  echo "== 未指定证书：生成自签证书（certs/server.crt，SAN 含本机 IP） =="
-  command -v openssl >/dev/null || { echo "需要 openssl 生成自签证书，或放置证书到 certs/"; exit 1; }
+  echo "== no certificate found; generating a self-signed certificate =="
+  command -v openssl >/dev/null || { echo "openssl is required to generate a self-signed certificate, or place certs/server.crt and certs/server.key"; exit 1; }
   SAN="DNS:localhost,IP:127.0.0.1"
   for ip in $(hostname -I 2>/dev/null) ${CERT_EXTRA_IPS:-}; do SAN="$SAN,IP:$ip"; done
   openssl req -x509 -nodes -newkey rsa:2048 -days 3650 \
@@ -39,28 +58,85 @@ if [ ! -f certs/server.crt ] || [ ! -f certs/server.key ]; then
   chmod 600 certs/server.key
 fi
 
-echo "== 启动 postgres / tcenter =="
+# Remove a trelay left by the old combined package before starting the new
+# center. This is a hard-cutover: the data plane stays down until the relay
+# package is started on the relay host.
+REMOVED_RELAY=0
+for id in $(docker ps -aq \
+  --filter label=com.docker.compose.project=teleporter \
+  --filter label=com.docker.compose.service=trelay); do
+  docker rm -f "$id" >/dev/null
+  REMOVED_RELAY=1
+done
+if [ "$REMOVED_RELAY" = 1 ]; then
+  echo "removed the old local trelay container; relay traffic is down until the relay package is started"
+fi
+
+echo "== start postgres / tcenter =="
 docker compose up -d postgres
 docker compose up -d tcenter
 
-echo "等待 tcenter 就绪…"
+echo "waiting for tcenter healthz..."
+PEER=""
+HEALTH=""
 for _ in $(seq 1 60); do
-  docker compose logs tcenter 2>/dev/null | grep -q "registry protocol serving" && break
+  if HEALTH=$(docker compose exec -T tcenter wget -qO- http://127.0.0.1:8090/v1/healthz 2>/dev/null); then
+    PEER=$(printf '%s' "$HEALTH" | sed -n 's/.*"peer_id":"\([^"]*\)".*/\1/p')
+    [ -n "$PEER" ] && break
+  fi
   sleep 1
 done
-PEER=$(docker compose logs tcenter 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
-[ -n "$PEER" ] || { echo "未取到 tcenter PeerID："; docker compose logs tcenter | tail -10; exit 1; }
+if [ -z "$PEER" ]; then
+  PEER=$(docker compose logs tcenter 2>/dev/null | grep -o '"peer_id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+fi
+[ -n "$PEER" ] || { echo "could not read tcenter PeerID:"; docker compose logs tcenter | tail -20; exit 1; }
 
-sed "s|__TCENTER_PEER__|$PEER|" configs/trelay.compose.yaml.tpl > data/trelay.yaml
-docker compose up -d trelay
-docker compose up -d console
+BASE_ADDR="${CENTER_PUBLIC_ADDR:-}"
+if [ -z "$BASE_ADDR" ]; then
+  HOST_IP="${CENTER_PUBLIC_IP:-}"
+  if [ -z "$HOST_IP" ]; then
+    HOST_IP=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i=1;i<=NF;i++) if ($i=="src") {print $(i+1); exit}}')
+  fi
+  [ -n "$HOST_IP" ] || HOST_IP=$(hostname -I 2>/dev/null | awk '{print $1}')
+  case "$HOST_IP" in
+    ""|127.*|0.*|::1) echo "could not determine a usable center address; set CENTER_PUBLIC_ADDR or CENTER_PUBLIC_IP" >&2; exit 1 ;;
+  esac
+  BASE_ADDR="/ip4/$HOST_IP/udp/4001/quic-v1"
+fi
+if ! [[ "$BASE_ADDR" =~ ^/(ip4|ip6|dns4|dns6)/[^[:space:]]+/udp/[0-9]+/quic-v1$ ]]; then
+  echo "CENTER_PUBLIC_ADDR must be a transport multiaddr such as /ip4/203.0.113.20/udp/4001/quic-v1" >&2
+  exit 1
+fi
+case "$BASE_ADDR" in
+  /ip4/127.*|/ip4/0.0.0.0/*|/ip6/::1/*|/ip6/::/*) echo "center address must not be loopback or unspecified" >&2; exit 1 ;;
+esac
+CENTER_MULTIADDR="$BASE_ADDR/p2p/$PEER"
 
-PUBIP=$(hostname -I 2>/dev/null | awk '{print $1}')
+umask 077
+TMP=relay-bootstrap.env.tmp
+{
+  echo "TELEPORTER_VERSION=$VERSION"
+  echo "CENTER_PEER_ID=$PEER"
+  echo "TCENTER_MULTIADDR=$CENTER_MULTIADDR"
+} > "$TMP"
+mv "$TMP" relay-bootstrap.env
+
+echo "== start console =="
+docker compose up -d --force-recreate console
+
 echo
-echo "控制面已启动。"
+echo "center is running."
 echo "  tcenter PeerID : $PEER"
-echo "  控制台       : https://127.0.0.1:8443（自签证书；http://127.0.0.1:8080 跳转 HTTPS）"
-echo "  指标         : http://127.0.0.1:9101/metrics"
-echo "  网关接入     : tcenter_endpoints 指向 /ip4/$PUBIP/udp/4001/quic-v1/p2p/$PEER"
-echo "  生产注意     : 需将 4001/4002 UDP 暴露公网；自备证书放 certs/server.crt+server.key"
-echo "                 （或重新运行以 CERT_EXTRA_IPS=<公网IP> 生成含该 IP SAN 的自签证书）"
+echo "  center address : $CENTER_MULTIADDR"
+echo "  console        : https://127.0.0.1:8443 (self-signed; http://127.0.0.1:8080 redirects to HTTPS)"
+echo "  metrics        : http://127.0.0.1:9101/metrics"
+echo "  relay bootstrap: ./relay-bootstrap.env"
+echo
+echo "On the relay host, unpack teleporter-relay-$VERSION and run:"
+echo "  cp /path/to/relay-bootstrap.env ."
+echo "  TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 ./up.sh"
+echo
+echo "Notes:"
+echo "  - Use CENTER_PUBLIC_ADDR=/dns4/center.example.com/udp/4001/quic-v1 for DNS."
+echo "  - Open UDP 4001 to relays, gateways, and clients; keep 8090/9101 on loopback."
+echo "  - Set enroll_endpoints in configs/tcenter.compose.yaml for gateway/client setup snippets."

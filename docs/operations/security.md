@@ -78,8 +78,8 @@
 
 | Port | Component | Recommendation |
 | --- | --- | --- |
-| `4001/udp` | tcenter | Open only to gateways and clients |
-| `4002/udp` | trelay (compose) | Open only to gateways and clients |
+| `4001/udp` | tcenter (center host) | Open only to relays, gateways, and clients |
+| `4002/udp` | trelay (relay host) | Open only to gateways and clients; relay host also needs outbound UDP 4001 to the center |
 | `8090/tcp` | tcenter management API | Localhost/container network only, reverse-proxied by nginx |
 | `9101/tcp` | tcenter metrics | Loopback or firewall-restricted |
 | `8443/tcp` | Console | Loopback by default; public exposure requires TLS + access control |
@@ -103,14 +103,15 @@ Back up at least the following before an upgrade, migration, or cutover:
 
 1. PostgreSQL (`pg_dump -Fc`), including `teleporter_overlay_state`, users/networks/devices,
    invitations, and audit data.
-2. The control plane `deploy/data/` (center/relay identities), `certs/`, and compose/config files.
+2. The center package's `data/tcenter/`, `certs/`, and compose/config files.
 3. Each gateway's `identity_key`, `state_cache` (diagnostic snapshot, currently not used for automatic recovery),
    datapath journal, and systemd configuration.
-4. Each relay's `identity_key` and configuration; client device identities and settings (if needed).
+4. Each relay package's `data/trelay/`, generated `trelay.yaml`, and compose/config; client device identities and
+   settings (if needed).
 
 Recovery order: restore PostgreSQL and the center identity first → start tcenter (migrations run automatically) →
-start trelay → restore gateway configuration and identity → start the gateways → clients rejoin. If state migration
-fails, the center exits fail-closed; do not skip the backup and retry directly.
+start the relay package → restore gateway configuration and identity → start the gateways → clients rejoin. If state
+migration fails, the center exits fail-closed; do not skip the backup and retry directly.
 
 ## E2E security constraints
 

@@ -43,6 +43,13 @@ jobs:
         run: make test
       - name: Build tcenter/trelay
         run: make build-all
+      - name: Validate deployment assets
+        run: |
+          bash -n deploy/center/pack.sh deploy/relay/pack.sh \
+            deploy/center/offline/up.sh deploy/relay/offline/up.sh
+          docker compose -f deploy/center/offline/docker-compose.yml config >/dev/null
+          docker compose -f deploy/relay/offline/docker-compose.yml config >/dev/null
+          PACK_DRY_RUN=1 make packages
       - name: Build tgateway (Linux)
         run: make gateway
       - name: Build overlay PoC

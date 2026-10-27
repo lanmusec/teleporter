@@ -1,98 +1,167 @@
-# teleporter 控制面离线包
+# teleporter 中心离线包
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-自包含的控制面部署包（tcenter 注册中心 + trelay 中继 + PostgreSQL + 控制台），
-目标机**无需外网**，仅需已安装 docker 与 compose 插件；使用自签证书时还需要
-`openssl`。
+本包**只包含中心**：`tcenter`、PostgreSQL、nginx/控制台，以及可选的 Redis
+镜像。中继（`trelay`）使用独立的 `teleporter-relay-<version>` 包部署在另一台
+主机上。
 
-## 内容
+目标机无需外网，只需 Docker 和 Compose v2（使用 profile 启动可选 Redis）；只有
+在 `up.sh` 需要生成控制台自签证书时才需要 `openssl`。
 
+## 包内容
+
+```text
+images/            tcenter、postgres、nginx、redis（docker save 后 gzip）
+configs/           Compose 使用的 tcenter 配置
+nginx/             控制台站点配置（静态 dist + /v1 反代）
+web/dist/          控制台构建产物
+docker-compose.yml 中心专用 Compose 项目（不含 trelay）
+.env               Compose 项目名和可选控制台绑定
+up.sh              加载镜像 -> postgres/tcenter -> 控制台
+README.md          英文说明
+README.zh-CN.md    本文件
 ```
-images/            四个镜像（docker save 产物，gzip）：teleporter（tcenter+trelay 二进制）、postgres、nginx、redis（HA profile 用，up.sh 检测到即加载）
-configs/           tcenter/trelay 配置（compose 用）
-nginx/             控制台站点配置（静态托管 web/dist + /v1 同源反代 tcenter）
-web/dist/          控制台前端构建产物
-docker-compose.yml 离线编排（镜像引用固定为本包版本，无 build 段）
-up.sh              一键：加载镜像 → 起 postgres/tcenter → 渲染 trelay 配置 → trelay + console
-```
 
-## 部署
+## 部署中心
 
 ```bash
-# 目标机（解包后可删除 tar.gz）
-tar xzf teleporter-control-*.tar.gz
-cd teleporter-control-*
-# 先按下方“管理入口”配置管理员密码来源，再首次启动
+tar xzf teleporter-center-*.tar.gz
+cd teleporter-center-*
+```
+
+首次启动前：
+
+1. 在 `configs/tcenter.compose.yaml` 中设置 `admin_password_hash`（推荐）或
+   `admin_password`。包内没有默认管理员密码。生成哈希：
+
+   ```bash
+   htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
+   ```
+
+2. 控制台经 TLS 提供服务时设置 `admin_cookie_secure: true`。
+3. 设置 `enroll_endpoints` 为对外的中心 multiaddr，例如
+   `/ip4/203.0.113.20/udp/4001/quic-v1`（不带 `/p2p`；控制台会追加中心
+   PeerID）。
+
+然后启动：
+
+```bash
+CENTER_PUBLIC_IP=203.0.113.20 ./up.sh
+# 或使用 DNS 名称：
+CENTER_PUBLIC_ADDR=/dns4/center.example.com/udp/4001/quic-v1 ./up.sh
+```
+
+`up.sh` 会加载镜像、按需生成证书、启动 PostgreSQL 与 tcenter、等待 healthz、
+启动控制台，并写入包含版本号、`CENTER_PEER_ID` 和 `TCENTER_MULTIADDR` 的
+`relay-bootstrap.env`。如果两个公网地址变量都未设置，脚本会探测源 IPv4 地址；
+loopback/unspecified 结果会直接失败，不会写入无效占位符。已有部署中如果存在
+`teleporter_pgdata` 卷但缺少 `data/tcenter/tcenter.key`，脚本会拒绝启动；应先
+复制旧身份目录（仅在明确要新建中心身份时设置 `ALLOW_NEW_IDENTITY=1`）。
+
+脚本使用 Compose 项目名 `teleporter` 和显式卷名
+`teleporter_pgdata`/`teleporter_redisdata`。从旧 combined 包升级时会复用已有
+数据。启动 tcenter 前会移除旧的本地 `trelay` 容器；中继数据面要等中继主机启动
+relay 包后才恢复。
+
+## 端口与暴露
+
+| 端口 | 用途 | 暴露范围 |
+| --- | --- | --- |
+| `4001/udp` | tcenter libp2p：relay/gateway/client 注册与 overlay 控制 | relay、gateway、client |
+| `127.0.0.1:8443` | 控制台 HTTPS（`:8080` 跳转） | 默认仅本机；远程用 SSH 隧道 |
+| `127.0.0.1:9101` | tcenter 指标 | 本机 |
+| `8090/tcp` | tcenter 管理 HTTP | 仅容器网络；nginx `/v1` |
+
+中继端口 `4002/udp` **不属于本包**，只在中继主机上开放。
+
+## 数据
+
+| 路径 | 内容 |
+| --- | --- |
+| `data/tcenter/` | tcenter 身份密钥与持久状态 |
+| `certs/` | 控制台 TLS 证书/私钥 |
+| `pgdata` 卷 | PostgreSQL 数据 |
+| `redisdata` 卷 | 可选 Redis 数据 |
+
+升级时保留 `data/`、`certs/`、`.env` 和人工配置。只复制 `data/` 不能迁移
+PostgreSQL；跨主机迁移需使用数据库导出/恢复。
+
+## 单独启动中继
+
+在中继主机上使用 `relay-bootstrap.env` 中的值：
+
+```bash
+TCENTER_MULTIADDR=/ip4/203.0.113.20/udp/4001/quic-v1/p2p/<center-peer-id> \
+TRELAY_ANNOUNCE_ADDR=/ip4/198.51.100.10/udp/4002/quic-v1 \
 ./up.sh
 ```
 
-- 数据持久化：tcenter/trelay 身份密钥和生成的 relay 配置在本目录 `data/`；
-  PostgreSQL 数据在 `pgdata` 卷，Redis 在 `redisdata` 卷。升级/迁移请保留
-  `data/`、`certs/`、`.env` 和人工修改的配置；跨主机迁移 PostgreSQL 需额外
-  导出/恢复数据库，不能只复制 `data/`。
-- 端口（默认仅本机绑定，见 docker-compose.yml）：
-  - `4001/udp` tcenter libp2p：网关/客户端注册与 overlay 控制（对网关与客户端开放）
-  - `4002/udp` trelay：overlay 必选中继数据面（对网关与客户端开放）
-  - `127.0.0.1:8443` 控制台 HTTPS（`:8080` 301 跳转）、`127.0.0.1:9101` 指标
-- **HTTPS 证书**：`up.sh` 在 `certs/` 无证书时自动生成**自签证书**
-  （`certs/server.crt` + `server.key`，SAN 含本机 IP；可加 `CERT_EXTRA_IPS=<公网IP>`
-  使 SAN 包含公网地址）。生产可放置自备证书（同名文件覆盖）后
-  `docker compose up -d --force-recreate console`。自签证书浏览器首次访问需手动信任例外。
-- 远端访问控制台：`ssh -L 8443:127.0.0.1:8443 root@<主机>`
-  后浏览器打开 `https://127.0.0.1:8443`。
-  如需直接对公网/内网暴露控制台：在本目录建 `.env` 写 `CONSOLE_BIND_HTTP=80` 与
-  `CONSOLE_BIND_HTTPS=443`，`docker compose up -d console`，即监听
-  `https://<主机公网IP>/`（HTTP 自动跳转）；**暴露前必须完成管理员配置**。
-- 管理入口只有控制台（内部 `/v1` 由 nginx 同源反代，8090 不对主机暴露）。
-  首启前必须在 `configs/tcenter.compose.yaml` 配置 `admin_password_hash`（或仅
-  开发用的 `admin_password`）与 `admin_cookie_secure: true`（生成方式见仓库
-  deploy/README.md），否则 tcenter 会 fail-closed 退出，`up.sh` 无法完成。
-  管理员在控制台创建其他用户；网络 owner 可把已有用户加为只读成员。
-- overlay 网关由独立的 `deploy/gateway/` 包安装；客户端安装包由
-  `../../../porter/README.zh-CN.md` 中的脚本构建（Linux/macOS/Windows 均可打包；
-  Windows 由 NSIS 注册 capture 服务，MSI 首次使用时通过 UAC 安装/修复）。
-  旧 tgateway/PC 客户端与 overlay-only tcenter 不兼容，升级与回滚见
-  `../../../docs/operations/upgrade.zh-CN.md`。
-- 控制台使用访问授权（AccessGrant）配置允许用户、目标与协议/端口；底层 ACL
-  默认拒绝，代理 ACL 不会自动转换。设备在控制台“设备”页管理/吊销。
+中继包为 `teleporter-relay-<version>`。中继自行向中心注册；gateway 和 client
+通过中心发现 relay。应先启动中心。中心不可达时中继会重试注册，但在采用中心
+下发的 relay 策略前不会提供 relay 数据面。把 `relay-bootstrap.env` 复制到中继包；
+中继会用它里面的 `TELEPORTER_VERSION` 与自身版本比较，不一致会拒绝启动。
+
+注册成功后，在控制台“中继”页验证。中心和中继必须使用同一版本。
+
+## 控制台暴露
+
+控制台默认绑定 `127.0.0.1:8443`。远程访问优先使用：
+
+```bash
+ssh -L 8443:127.0.0.1:8443 <center-host>
+```
+
+如需直接暴露，创建 `.env` 设置 `CONSOLE_BIND_HTTP=80`、
+`CONSOLE_BIND_HTTPS=443`，把可信证书放入 `certs/`，设置
+`admin_cookie_secure: true`，并限制来源网络。不要暴露 `8090` 或 PostgreSQL。
 
 ## 多实例 HA（Redis）
 
-离线包包含 `redis:7-alpine` 镜像（`images/redis-7-alpine.tar.gz`），`up.sh`
-检测到该文件会一并 `docker load`（旧包无此文件则跳过，单实例不受影响）。
-多 tcenter 实例共享会话/限流时（所有实例须共享同一 PostgreSQL）：
+包内包含 `redis:7-alpine` 镜像。单实例使用 memory 会话后端，不需要 Redis。
+多 tcenter 实例：
 
 ```bash
-docker compose --profile ha up -d redis      # 离线可用（镜像已由 up.sh 加载）
-# 在每个 tcenter 的 configs/tcenter.compose.yaml 中启用（所有实例一致）：
-#   session_backend: redis
-#   redis: {addr: redis:6379}
+docker compose --profile ha up -d redis
 ```
 
-离线包默认只跑一个 tcenter；多实例需自行编排（每实例独立端口/数据目录）并将
-nginx 上游指向全部实例，见仓库 `../../README.zh-CN.md` 的 HA 一节。Redis 不可用时
-认证返回 503 `storage_unavailable`（fail-closed，不回退内存）。
+所有实例配置相同的 PostgreSQL 与 Redis：
+
+```yaml
+tcenter:
+  session_backend: redis
+  redis:
+    addr: redis:6379
+    password: ""
+    db: 0
+    tls: false
+```
+
+Redis 只保存哈希后的会话/限流状态；不可用时认证 fail-closed（503
+`storage_unavailable`）。多实例仍需自行配置负载均衡和 nginx upstream。
 
 ## 升级
 
-用新版本离线包解包后，将旧包 `data/` 目录拷贝覆盖到新包目录（把旧包 `data/`
-覆盖新包的 `data/`，或直接在新包目录解包并保留 `data/`），再
-`FORCE_LOAD=1 ./up.sh`——同版本 tag 的镜像需要强制刷新（`FORCE_LOAD=1`），
-不同版本 tag 可直接 `./up.sh`；compose 会以新镜像重建容器，PG 迁移自动执行。
-注意保留本目录的 `.env`（如 `CONSOLE_BIND_HTTP/HTTPS`）、`configs/tcenter.compose.yaml`
-中的人工配置（如 `admin_password_hash`、`admin_cookie_secure`）与 `certs/`（自签或自备
-证书；不在包内，勿删除）；重新解包会覆盖包内自带的 `configs/tcenter.compose.yaml`
-等文件（升级前先备份、解包后还原人工配置）。`.env` 和 `certs/` 不在包内，
-不会被覆盖。
+1. 在维护窗口内停止旧的中心/combined 栈。
+2. 解包新的中心包；把旧的 `data/tcenter/`（尤其是 `tcenter.key`）、`certs/`、
+   `.env` 和人工配置复制进去。解包会覆盖包内的 `.env`，解包后需要恢复旧文件。
+3. 同版本 tag 使用 `FORCE_LOAD=1 ./up.sh`，新 tag 使用 `./up.sh`。tcenter
+   启动时自动执行 Goose 迁移。
+4. 将中继包升级到同一版本并重启中继。
+5. 检查 `/v1/healthz`、访问授权、relay 注册和客户端重新入网。
 
-> **兼容性变更**：新 tcenter 不再支持旧代理网关/客户端的注册与代理 ACL。
-> 线上切换前必须按 `../../../docs/operations/upgrade.zh-CN.md` 备份、迁移 real prefixes
-> 与 overlay ACL，并确认旧客户端已下线。
+新的中心 Compose 通过显式卷名和项目名 `teleporter` 复用旧 combined 包的
+PostgreSQL/Redis 数据。除非确定要删除全部数据，不要执行
+`docker compose down -v`。切换后不要从旧 combined 包目录执行命令：它使用同一
+项目名，可能停止或重建新的中心。跨主机迁移需要 PostgreSQL 导出/恢复以及
+tcenter 身份密钥。
 
 ## 卸载
 
-`cd teleporter-control-* && docker compose down`
-（tcenter/trelay 身份和生成的配置保留在 `data/`；PostgreSQL 和 Redis 数据保留在
-`pgdata`、`redisdata` 卷中。`docker compose down` 不会删除卷，彻底删除数据用
-`docker compose down -v`；删除镜像用 `docker rmi teleporter:<版本>`。）
+```bash
+docker compose down       # 停止容器；data/ 和卷保留
+docker compose down -v    # 同时删除 PostgreSQL/Redis 卷
+docker rmi teleporter-tcenter:<version>
+```
+
+中继的数据和镜像在中继主机上通过中继包清理。

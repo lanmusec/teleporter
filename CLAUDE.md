@@ -17,6 +17,9 @@ system DNS.
   the old `target` API/domain names.
 - Data transport is **relay-only** through `trelay`; do not add direct or
   hole-punched data paths for v1.
+- Production deploys the center (`tcenter` + PostgreSQL + console) and relay
+  (`trelay`) on separate hosts with separate offline packages; keep their
+  versions identical.
 
 Component responsibilities:
 
@@ -48,6 +51,9 @@ make nethelper      # Linux amd64 helper for E2E/packaging
 make client-driver  # headless E2E client
 make overlay-poc    # Linux overlay gateway PoC
 make web            # center/console/dist
+make center-pkg     # center offline package
+make relay-pkg      # relay offline package
+make packages       # both center and relay packages
 make vet
 make test
 make check-layout

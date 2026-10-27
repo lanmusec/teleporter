@@ -71,6 +71,10 @@ requiring no client on the LAN side.
   table, access grants, leases, and revision delivery.
 - **Data plane**: client-to-target-site-gateway and gateway-to-gateway site
   traffic must both go through trelay.
+- **Deployment**: tcenter and trelay are separately deployable. Production runs
+  the center (tcenter + PostgreSQL + console) and the relay on different hosts;
+  the relay registers with the center and gateways discover it through the
+  center.
 - **Management plane**: the console accesses tcenter same-origin through nginx;
   tcenter's management port binds to loopback only by default.
 

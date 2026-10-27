@@ -78,8 +78,8 @@
 
 | 端口 | 组件 | 建议 |
 | --- | --- | --- |
-| `4001/udp` | tcenter | 只对网关和客户端开放 |
-| `4002/udp` | trelay（compose） | 只对网关和客户端开放 |
+| `4001/udp` | tcenter（中心主机） | 只对 relay、网关和客户端开放 |
+| `4002/udp` | trelay（中继主机） | 只对网关和客户端开放；中继还需出站访问中心 UDP 4001 |
 | `8090/tcp` | tcenter 管理 API | 仅本机/容器网络，由 nginx 反代 |
 | `9101/tcp` | tcenter 指标 | loopback 或防火墙限制 |
 | `8443/tcp` | 控制台 | 默认 loopback；公网需 TLS + 访问控制 |
@@ -103,13 +103,14 @@ tgateway 的 libp2p 监听端口只用于注册与保活，数据面强制走 re
 
 1. PostgreSQL（`pg_dump -Fc`），包含 `teleporter_overlay_state`、用户/网络/设备、
    邀请和审计。
-2. 控制面 `deploy/data/`（中心/中继身份）、`certs/`、compose/config 文件。
+2. 中心包 `data/tcenter/`、`certs/`、compose/config 文件。
 3. 各网关的 `identity_key`、`state_cache`（诊断快照，当前不用于自动恢复）、
    datapath journal 和 systemd 配置。
-4. 各 relay 的 `identity_key` 和配置；客户端设备身份与设置（如需要）。
+4. 各中继包的 `data/trelay/`、生成的 `trelay.yaml`、compose/config；客户端设备
+   身份与设置（如需要）。
 
 恢复顺序：先恢复 PostgreSQL 和中心身份 → 启动 tcenter（自动执行迁移）→ 启动
-trelay → 恢复网关配置与身份 → 启动网关 → 客户端重新入网。状态迁移失败时中心会
+中继包 → 恢复网关配置与身份 → 启动网关 → 客户端重新入网。状态迁移失败时中心会
 fail-closed 退出，不要跳过备份直接重试。
 
 ## E2E 安全约束

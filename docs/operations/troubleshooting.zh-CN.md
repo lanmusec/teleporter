@@ -2,15 +2,15 @@
 
 [English](troubleshooting.md) | [简体中文](troubleshooting.zh-CN.md)
 
-排查时先确认版本一致，再按“控制面 → relay → 网关 → 客户端/helper”的顺序检查。
-中心、网关、客户端和 helper 是硬切契约，混合版本会表现为注册失败、协议不匹配或
-数据面不可用。
+排查时先确认版本一致，再按“中心 → 中继 → 网关 → 客户端/helper”的顺序检查。
+中心、中继、网关、客户端和 helper 是硬切契约，混合版本会表现为注册失败、
+协议不匹配或数据面不可用。
 
 ## 快速检查
 
 ```bash
-# 控制面版本、PeerID、overlay 计数
-curl -s http://127.0.0.1:8090/v1/healthz | jq
+# 中心版本、PeerID、overlay 计数（8090 不对主机暴露）
+docker compose exec -T tcenter wget -qO- http://127.0.0.1:8090/v1/healthz | jq
 
 # 网关健康与状态
 curl -s http://127.0.0.1:9103/healthz
@@ -20,8 +20,12 @@ curl -s http://127.0.0.1:9103/status | jq
 # 网关指标
 curl -s http://127.0.0.1:9102/metrics | grep tgateway_
 
-# 控制面/中继日志
-docker compose logs -f tcenter trelay
+# 中心包日志（中心主机）
+docker compose logs -f tcenter console
+
+# 中继包日志（中继主机）
+docker compose logs -f trelay
+
 # systemd 部署
 journalctl -u tcenter -u trelay -u tgateway -f
 
@@ -43,6 +47,20 @@ tail -f "<userData>/nethelper.log"
 | 提示协议不匹配 | engine/helper/中心版本是否一致；helper 只接受协议 1.2，engine 控制只接受 1.1 |
 
 客户端只会在授权范围内安装路由；没有可用授权时“没有路由”是正常结果。
+
+## 中继未注册
+
+1. 确认中心已运行，`GET /v1/healthz` 返回 `peer_id`。
+2. 检查 `TCENTER_MULTIADDR` 是否包含正确的 `/p2p/<center-peer-id>` 和可达的中心
+   地址（不能是 `0.0.0.0` 或 Docker 服务名）。
+3. 确认中继主机能访问中心 UDP 4001，且 `TRELAY_ANNOUNCE_ADDR` 是公网地址，
+   不是 Docker bridge 或 loopback 地址。
+4. 查看 `docker compose logs -f trelay` 是否出现
+   `relay config adopted from tcenter` 和 `trelay relay service ready`。
+5. 确认中心控制台“中继”页列出该中继。
+6. 中心和中继包版本不一致时升级两者；registry 协议是硬切。
+
+中心不可达时中继会持续重试注册，但在采用中心策略前不提供 relay 数据面。
 
 ## 网关不在线
 

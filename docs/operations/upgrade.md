@@ -22,10 +22,10 @@ Main reasons:
 2. Back up:
    - PostgreSQL: `pg_dump -Fc`, including at least `teleporter_overlay_state`, users/networks/devices,
      invitations, and audit data;
-   - control plane `deploy/data/`, `deploy/certs/`, and compose/config;
+   - center package `data/tcenter/`, `certs/`, and compose/config;
    - each gateway's `identity_key`, `state_cache`, `<state_cache>.datapath`, configuration, and
      systemd/sysctl units;
-   - each relay's `identity_key` and configuration;
+   - each relay package's `data/trelay/`, generated `trelay.yaml`, compose/config, and identity;
    - client device identity/settings (if bindings need to be preserved).
 3. Record the current versions, PeerIDs, counts of networks/gateways/access grants, and audit chain status.
 4. Prepare the old binaries and old configuration needed for rollback.
@@ -40,8 +40,10 @@ Main reasons:
 2. **Console**
    - Deploy `center/console/dist` at the same version as tcenter;
    - The UI displays a banner when versions do not match.
-3. **trelay**
-   - Update the binary/configuration; confirm that it registers with the center and appears in the relay list.
+3. **trelay (relay host)**
+   - Upgrade the relay package to the same version and preserve `data/trelay/` for a stable PeerID;
+   - Set `TCENTER_MULTIADDR` to the upgraded center and restart the relay;
+   - Confirm that it registers with the center and appears in the relay list.
 4. **tgateway**
    - For each gateway, stop it, back it up, replace the binary and configuration, and start it;
    - Confirm `readyz`, relay reservations, real/virtual prefixes, and access grant synchronization;
@@ -72,8 +74,9 @@ Rollback likewise requires stopping all new components:
 1. Stop the new center, console, gateways, relays, and clients.
 2. Restore the pre-upgrade PostgreSQL backup; or, after confirming the backup is complete, manually run Goose Down to
    before `0022` (state returns to v2).
-3. Restore the pre-upgrade configuration, center/relay/gateway identities, and gateway cache/journal.
-4. Start the old binaries and old console.
+3. Restore the pre-upgrade center/relay configuration, center/relay/gateway
+   identities, and gateway cache/journal.
+4. Start the old binaries, old console, and old relay package.
 5. Old helpers cannot read the v3 journal; you must clean up the new helper's resources or restore the pre-upgrade backup.
 6. Verify registration, VIP, relay, ACL, audit, and client access.
 
@@ -81,12 +84,30 @@ Do not roll back only some components; an old center, gateway, or client is inco
 
 ## Offline package upgrade
 
+Center and relay are separate packages. Build both on a build host, transfer each
+tarball to its target host, and upgrade the center first:
+
 ```bash
-# 解包新控制面包，保留 data/、certs/ 和人工配置
-./up.sh
-# 同版本 tag 需要强制重新加载镜像
-FORCE_LOAD=1 ./up.sh
+# Build host
+make center-pkg relay-pkg
+
+# Center host: preserve data/tcenter/, certs/, .env, and manual configuration
+tar xzf teleporter-center-<version>.tar.gz
+cd teleporter-center-<version>
+FORCE_LOAD=1 ./up.sh     # same tag; omit FORCE_LOAD for a new tag
+
+# Relay host: preserve data/trelay/ and copy relay-bootstrap.env
+tar xzf teleporter-relay-<version>.tar.gz
+cd teleporter-relay-<version>
+TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 \
+  FORCE_LOAD=1 ./up.sh
 ```
+
+The center package reuses `teleporter_pgdata`/`teleporter_redisdata` and removes
+an old local trelay container before starting tcenter. Do not run commands from
+the old combined package directory after cutover; it uses the same Compose
+project name and can stop or recreate the new center. Do not use
+`docker compose down -v` unless you intend to delete all data.
 
 For gateways, use the new `tgateway-<version>-linux-<arch>.tar.gz` to rerun `install.sh`, preserving
 `identity_key` and configuration.
@@ -96,6 +117,7 @@ For gateways, use the new `tgateway-<version>-linux-<arch>.tar.gz` to rerun `ins
 - [ ] `/v1/healthz` is healthy, and the `overlay` counts match expectations.
 - [ ] The console can log in, and the version banner does not show a mismatch.
 - [ ] `readyz` returns 200 on every gateway, and relay reservations exist.
+- [ ] The relay is registered in the center console and uses the expected announce address.
 - [ ] The access grant count is not zero, and the recommended real/virtual addresses are reasonable.
 - [ ] Clients rejoin the network, VIP/routes are correct, and there is no unexpected fallback for real targets.
 - [ ] `tcenter audit verify` passes.

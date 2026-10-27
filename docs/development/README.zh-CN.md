@@ -15,7 +15,7 @@
 | `porter/ui/` | Electron 主进程/preload/renderer |
 | `shared/` | 地址、帧、ACL、helper 协议、relay 选择等共享包 |
 | `proto/` | libp2p 控制协议与 capability |
-| `deploy/` | compose、nginx、systemd、网关/控制面安装包 |
+| `deploy/` | compose、nginx、systemd、网关/中心/中继安装包 |
 | `test/overlay/` | 隔离 E2E 脚本、无头客户端与证据 |
 | `test/platform/` | 平台冒烟脚本（macOS） |
 | `docs/` | 当前架构、部署、运维、参考与开发文档 |
@@ -44,7 +44,9 @@ make nethelper      # Linux amd64 helper（E2E/打包）
 make client-driver  # 无头 E2E 客户端
 make overlay-poc    # Linux overlay PoC
 make web            # 控制台 dist
-make control-pkg    # 控制面离线包
+make center-pkg    # 中心离线包
+make relay-pkg     # 中继离线包
+make packages      # 同时构建中心和中继包
 make gw-pkg         # 网关离线包
 make clean
 ```

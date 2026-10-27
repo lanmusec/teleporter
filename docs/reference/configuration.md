@@ -51,7 +51,7 @@ tcenter:
 | `http_listen` | `127.0.0.1:8090` | Management HTTP API; should only be exposed through nginx |
 | `metrics_listen` | empty (disabled) | Prometheus metrics; the example configuration uses `127.0.0.1:9101` |
 | `lease_ttl` | `60s` | Registry node lease, must be > 0 |
-| `enroll_endpoints` | empty | Gateway/client enrollment endpoints exposed via `/v1/healthz` |
+| `enroll_endpoints` | empty | Public center transport multiaddrs (without `/p2p`) exposed via `/v1/healthz`; the console appends the center PeerID when generating gateway/client setup |
 | `store.dsn` | empty | Empty means in-memory storage (development only); PostgreSQL automatically runs Goose migrations |
 | `overlay.pool` | `10.240.0.0/12` | Overall overlay address pool |
 | `overlay.client_pool` | `10.240.0.0/16` | Client virtual IP pool |
@@ -108,9 +108,9 @@ trelay:
 | `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | Relay listen addresses; compose deployments use `4002/udp` |
 | `identity_key` | none | Required; generated automatically if absent |
 | `private_network_key` | none | Optional PSK; QUIC cannot be used when enabled |
-| `tcenter_endpoints` | none | Required; must contain `/p2p/<center-peer-id>` |
-| `register_interval` | `30s` | Interval for registering with the center, must be positive |
-| `announce_addrs` | empty | Externally announced addresses; when empty, non-loopback listen addresses are used, and startup fails if all are loopback |
+| `tcenter_endpoints` | none | Required; full center transport address including `/p2p/<center-peer-id>`; the relay may be on a different host |
+| `register_interval` | `30s` | Interval for registering with the center, must be positive and materially below the center registry lease (default 60s) |
+| `announce_addrs` | empty | Externally announced addresses; when empty, non-loopback listen addresses are used, and startup fails if all are loopback. Production/NAT deployments must set the public address. |
 | `limits.max_circuits` | `16` | Maximum number of circuits per relay |
 | `limits.reservation_ttl` | `1h` | Reservation validity period |
 | `limits.buffer_size` | `2048` | Forwarding buffer size |

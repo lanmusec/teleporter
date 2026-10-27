@@ -99,7 +99,7 @@ A typical access flow:
 | `porter/ui/` | Electron desktop shell (Bind/Home/Networks/Device/Settings/Logs) |
 | `shared/` | Shared packages for address mapping, overlay frames, ACL, helper protocol, relay selection, and more |
 | `proto/` | Overlay control protocol and wire capability definitions |
-| `deploy/` | Control plane compose, nginx, systemd, gateway installer packages, and offline bundles |
+| `deploy/` | Center/relay compose, nginx, systemd, gateway installer packages, and offline bundles |
 | `test/overlay/` | Isolated Linux E2E scripts, headless client, and acceptance evidence |
 | `test/platform/` | Platform smoke scripts (such as the macOS privileged helper) |
 | `docs/` | Architecture, deployment, operations, reference, and development documentation; see [docs/README.md](docs/README.md) for the index |
@@ -116,7 +116,8 @@ A typical access flow:
 | `tporter-net-helper` | `make nethelper-host` | `bin/tporter-net-helper` | Host platform privileged component |
 | headless client | `make client-driver` | `bin/tporter-client-driver` | For isolated E2E only, not released |
 | Console | `make web` | `center/console/dist` | Served by nginx |
-| Control plane offline package | `make control-pkg` | `dist/teleporter-control-<version>.tar.gz` | Images + console + deployment files |
+| Center offline package | `make center-pkg` | `dist/teleporter-center-<version>.tar.gz` | tcenter + PostgreSQL/nginx/console images |
+| Relay offline package | `make relay-pkg` | `dist/teleporter-relay-<version>.tar.gz` | trelay image for a separate relay host |
 | Gateway offline package | `make gw-pkg` | `dist/tgateway-<version>-linux-{amd64,arm64}.tar.gz` | Includes systemd/install/uninstall |
 
 ## Key Models
@@ -172,8 +173,8 @@ provides no alias.
 
 Upgrades are a **hard cutover**: the center, console, gateway, engine, and helper
 must be upgraded together; mixed versions are not supported. Before upgrading,
-you must back up PostgreSQL, the center identity, the gateway cache/journal, and
-configuration files.
+you must back up PostgreSQL, the center identity, the gateway cache/journal,
+center/relay configuration and relay identity, and configuration files.
 
 ## Quick Start
 
@@ -181,7 +182,7 @@ configuration files.
 
 - Go 1.26+
 - Node.js 24+ (console and Electron builds)
-- Docker + Compose v2 (control plane)
+- Docker + Compose v2 (center/relay)
 - Linux root, `/dev/net/tun`, `iproute2`, nftables (gateway and E2E)
 - Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require
   Linux kernel ≥ 5.8
@@ -196,28 +197,29 @@ make web          # center/console/dist
 
 ### Start the Control Plane
 
-First configure the administrator password hash in
-`deploy/center/configs/tcenter.compose.yaml`:
+Build the center and relay packages and deploy them on separate hosts:
 
 ```bash
-htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
+make center-pkg   # dist/teleporter-center-<version>.tar.gz
+make relay-pkg    # dist/teleporter-relay-<version>.tar.gz
 ```
 
-Enter the output into `admin_password_hash`, then:
+Unpack the center package and configure `configs/tcenter.compose.yaml`; generate
+`admin_password_hash` with:
 
 ```bash
-sudo deploy/up.sh
+htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'
 ```
 
-`up.sh` builds the images, starts PostgreSQL and `tcenter`, extracts the center
-PeerID, renders `data/trelay.yaml`, and starts `trelay` and the console. The
-tcenter/trelay identities and generated relay configuration are in
-`deploy/data/`; PostgreSQL data is in the `pgdata` volume, not in that directory.
+Then run `./up.sh` in the center package directory. On the relay host, unpack
+the relay package and run `./up.sh` with `TCENTER_MULTIADDR` and
+`TRELAY_ANNOUNCE_ADDR` (see the package README). The center host owns `4001/udp`
+and the console; the relay host owns `4002/udp`. See
+[docs/deployment/control-plane.md](docs/deployment/control-plane.md) and
+[docs/deployment/relay.md](docs/deployment/relay.md).
 
 - Console: `https://127.0.0.1:8443` (self-signed certificate; `8080` redirects
   to HTTPS)
-- The first startup automatically builds the frontend if `center/console/dist`
-  is missing
 - For public deployments see [deploy/README.md](deploy/README.md); do not expose
   the console directly to the public internet
 
@@ -296,19 +298,21 @@ verifies that its own build version matches the `tcenter` version.
 
 | Port | Component | Purpose | Exposure |
 | --- | --- | --- | --- |
-| `4001/udp` | `tcenter` | Gateway/client registration and overlay control (libp2p/QUIC) | Reachable by gateways and clients |
-| `4002/udp` | `trelay` | Circuit Relay v2 data plane (compose deployment) | Reachable by gateways and clients |
+| `4001/udp` | `tcenter` (center host) | Relay/gateway/client registration and overlay control (libp2p/QUIC) | Reachable by relays, gateways, and clients |
+| `4002/udp` | `trelay` (relay host) | Circuit Relay v2 data plane | Reachable by gateways and clients |
 | `8090/tcp` | `tcenter` | Management HTTP API | Container/local only, reverse-proxied by nginx |
 | `9101/tcp` | `tcenter` | Prometheus metrics | loopback |
 | `8443/tcp` | Console | HTTPS (`8080` redirects) | loopback by default |
 | `9102/tcp` | `tgateway` | Prometheus metrics | loopback |
 | `9103/tcp` | `tgateway` | Health/status | loopback |
 
-Cloud hosts must allow UDP `4001`/`4002` in security groups/firewalls. If only TCP
-443 is allowed, the console can be opened, but gateways and clients cannot
-register and data cannot be transferred. The libp2p listener port of `tgateway`
-is used only for registration and Node keepalive; the data plane always goes
-through the relay, and inbound traffic on that UDP port can be closed on the
+Production deployments separate the center and relay: allow UDP `4001` on the
+center host and UDP `4002` on the relay host; the relay also needs outbound UDP
+4001 to the center. If only TCP 443 is allowed, the console can be opened, but
+gateways and clients cannot register and data cannot be transferred. The libp2p
+listener port of `tgateway` is used only for registration and Node keepalive; the
+data plane always goes through the relay, and inbound traffic on that UDP port
+can be closed on the
 firewall.
 
 ## Testing and Acceptance
@@ -396,7 +400,8 @@ See [docs/README.md](docs/README.md) for the complete index. Common entry points
 
 - Architecture and models: [docs/architecture.md](docs/architecture.md)
 - Deployment overview: [docs/deployment/README.md](docs/deployment/README.md)
-- Control plane deployment: [docs/deployment/control-plane.md](docs/deployment/control-plane.md)
+- Center deployment: [docs/deployment/control-plane.md](docs/deployment/control-plane.md)
+- Relay deployment: [docs/deployment/relay.md](docs/deployment/relay.md)
 - Gateway deployment: [docs/deployment/gateway.md](docs/deployment/gateway.md)
 - Client: [docs/deployment/client.md](docs/deployment/client.md)
 - Operations and troubleshooting: [docs/operations/README.md](docs/operations/README.md)
@@ -417,8 +422,9 @@ See [docs/README.md](docs/README.md) for the complete index. Common entry points
   password; do not save real passwords, password hashes, invitation tokens, or
   device keys in the repository, documentation, or commits.
 - Before upgrading, back up PostgreSQL (including `teleporter_overlay_state`),
-  the center identity, gateway cache/journal, relay configuration, and old
-  configuration files. If state migration fails, the center exits fail-closed.
+  the center identity, gateway cache/journal, center and relay configuration,
+  relay identity, and old configuration files. If state migration fails, the
+  center exits fail-closed.
 - Gateway invitations are stored only as SHA-256 and are redeemed once; plaintext
   appears only once in the creation response. Do not log or reuse them.
 - The effective boundary of the helper control plane is socket permissions

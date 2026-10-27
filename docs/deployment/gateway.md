@@ -17,7 +17,8 @@ sites through trelay. Linux only.
   enabled, and other virtual-address deployments should also verify nft support
   first.
 - tcenter has a registered relay, and the console can generate a one-time
-  invitation for the target network
+  invitation for the target network. The relay runs on a separate host; its
+  announce address must be reachable from gateways.
 - Each gateway uses its own invitation (valid for 30 minutes, single-use) and
   cannot share one
 
@@ -82,7 +83,8 @@ tgateway:
 - When `snat_address` is empty, the first IPv4 address of `lan_iface` is used
   automatically.
 - When `relay.addrs` is empty, relays are discovered from the center; the data
-  plane always goes through the relay.
+  plane always goes through the relay. Static entries must use the relay host's
+  reachable `/p2p/<relay-peer-id>` address, not a center Docker service name.
 - A gateway belongs to only one network (determined by the invitation/known
   peer); different networks require different gateways.
 

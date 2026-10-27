@@ -10,7 +10,13 @@ RUN LDFLAGS="-s -w -X github.com/lanmusec/teleporter/shared/version.Version=$VER
     go build -trimpath -ldflags "$LDFLAGS" -o /out/tcenter ./center && \
     go build -trimpath -ldflags "$LDFLAGS" -o /out/trelay ./relay
 
-FROM alpine:3.20
+FROM alpine:3.20 AS runtime
 RUN apk add --no-cache ca-certificates iproute2
-COPY --from=build /out/ /usr/local/bin/
-# 控制面镜像只包含 tcenter/trelay；tgateway 是独立的 Linux 安装包。
+
+# Relay-only image: trelay binary only.
+FROM runtime AS relay
+COPY --from=build /out/trelay /usr/local/bin/trelay
+
+# Center-only image (default target): tcenter binary only.
+FROM runtime AS center
+COPY --from=build /out/tcenter /usr/local/bin/tcenter

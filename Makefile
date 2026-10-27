@@ -8,7 +8,7 @@ DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all gateway engine client-driver nethelper nethelper-host vet test check-layout web clean control-pkg gw-pkg overlay-poc
+.PHONY: build build-all gateway engine client-driver nethelper nethelper-host vet test check-layout web clean center-pkg relay-pkg packages gw-pkg overlay-poc
 
 build:
 	@mkdir -p bin
@@ -75,9 +75,16 @@ check-layout:
 web:
 	cd center/console && npm ci --no-audit --no-fund && VERSION=$(VERSION) npm run build
 
-# 打控制面离线包（镜像+dist+部署文件 → dist/teleporter-control-<version>.tar.gz）
-control-pkg:
-	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/pack.sh
+# 中心离线包（tcenter 镜像 + PostgreSQL/nginx/redis + 控制台）
+center-pkg:
+	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/center/pack.sh
+
+# 中继离线包（trelay 镜像 + compose + 配置模板）
+relay-pkg:
+	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/relay/pack.sh
+
+# 同时构建中心和中继离线包
+packages: center-pkg relay-pkg
 
 # 网关离线包（Linux amd64/arm64）
 gw-pkg:

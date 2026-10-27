@@ -16,7 +16,7 @@ Chinese counterpart with the `.zh-CN.md` suffix.
 | Goal | Suggested order |
 | --- | --- |
 | Learn about the project for the first time | [architecture.md](architecture.md) → [deployment/README.md](deployment/README.md) |
-| Deploy the control plane/gateway/client | [deployment/README.md](deployment/README.md) → corresponding subpage |
+| Deploy the center/relay/gateway/client | [deployment/README.md](deployment/README.md) → corresponding subpage |
 | Daily operations and troubleshooting | [operations/README.md](operations/README.md) |
 | Look up API/configuration/protocols/metrics | [reference/README.md](reference/README.md) |
 | Modify code or run tests | [development/README.md](development/README.md) |
@@ -26,7 +26,7 @@ Chinese counterpart with the `.zh-CN.md` suffix.
 | Path | Contents |
 | --- | --- |
 | [architecture.md](architecture.md) | Components, topology, data paths, address and grant models, failure recovery, security boundaries, limitations |
-| [deployment/](deployment/README.md) | Deployment and configuration entry points for the control plane, gateway, and client |
+| [deployment/](deployment/README.md) | Deployment and configuration entry points for the center, relay, gateway, and client |
 | [operations/](operations/README.md) | Upgrade/rollback, troubleshooting, security, and backup |
 | [reference/](reference/README.md) | HTTP API, configuration, protocols, metrics, command line |
 | [development/](development/README.md) | Repository layout, builds, code boundaries, testing, and CI |
@@ -36,9 +36,10 @@ Chinese counterpart with the `.zh-CN.md` suffix.
 The following documents are kept alongside specific code or deployment artifacts
 as detailed references for their respective areas:
 
-- [`../deploy/README.md`](../deploy/README.md): control plane compose/systemd, offline packages, HA.
+- [`../deploy/README.md`](../deploy/README.md): center/relay compose/systemd, offline packages, HA.
 - [`../deploy/gateway/README.md`](../deploy/gateway/README.md): `tgateway` installation and multi-site.
-- [`../deploy/center/offline/README.md`](../deploy/center/offline/README.md): offline package installation on the target machine.
+- [`../deploy/center/offline/README.md`](../deploy/center/offline/README.md): center offline package on the target machine.
+- [`../deploy/relay/offline/README.md`](../deploy/relay/offline/README.md): relay offline package on the target machine.
 - [`../porter/README.md`](../porter/README.md): client build and packaging.
 - [`../porter/nethelper/README.md`](../porter/nethelper/README.md): privileged helper and conduit.
 - [`../porter/ui/README.md`](../porter/ui/README.md): Electron development, helper elevation, logs.

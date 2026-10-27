@@ -13,7 +13,8 @@
 - 一个可路由的真实 LAN 网段和 LAN 接口
 - 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）要求内核 ≥ 5.8；当前
   显式预检只在 `site_mesh` 启用时执行，其他虚拟地址部署也应先验证 nft 支持。
-- tcenter 已注册 relay，且控制台可以为目标网络生成一次性邀请
+- tcenter 已注册 relay，且控制台可以为目标网络生成一次性邀请。relay 部署在
+  独立主机上，其 announce 地址必须能被 gateway 访问。
 - 每个网关使用自己的邀请（30 分钟有效、单次兑换），不能共用
 
 ## 安装
@@ -71,7 +72,8 @@ tgateway:
 - `real_prefixes` 必须是已掩码、互不重叠的 IPv4 `/8`–`/30`，且不能与中心 overlay
   地址池重叠。
 - `snat_address` 为空时自动取 `lan_iface` 的首个 IPv4。
-- `relay.addrs` 为空时从中心发现；数据面无条件走 relay。
+- `relay.addrs` 为空时从中心发现；数据面无条件走 relay。静态地址必须使用中继
+  主机可达的 `/p2p/<relay-peer-id>`，不能使用中心 compose 的服务名。
 - 网关只属于一个网络（由邀请/known peer 决定）；不同网络需要不同网关。
 
 ## 验证

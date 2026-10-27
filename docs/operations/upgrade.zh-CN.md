@@ -21,10 +21,10 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 2. 备份：
    - PostgreSQL：`pg_dump -Fc`，至少包含 `teleporter_overlay_state`、用户/网络/设备、
      邀请和审计；
-   - 控制面 `deploy/data/`、`deploy/certs/`、compose/config；
+   - 中心包 `data/tcenter/`、`certs/`、compose/config；
    - 每个网关的 `identity_key`、`state_cache`、`<state_cache>.datapath`、配置和
      systemd/sysctl 单元；
-   - 每个 relay 的 `identity_key` 和配置；
+   - 每个中继包的 `data/trelay/`、生成的 `trelay.yaml`、compose/config 和身份；
    - 客户端设备身份/设置（如需要保留绑定）。
 3. 记录当前版本、PeerID、网络/网关/访问授权数量和审计链状态。
 4. 准备回滚所需的旧二进制和旧配置。
@@ -39,8 +39,10 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 2. **控制台**
    - 部署与 tcenter 同版本的 `center/console/dist`；
    - 版本不一致时 UI 会显示横幅。
-3. **trelay**
-   - 更新二进制/配置；确认向中心注册并出现在 relay 列表。
+3. **trelay（中继主机）**
+   - 把中继包升级到同一版本，并保留 `data/trelay/` 以维持 PeerID；
+   - 把 `TCENTER_MULTIADDR` 指向升级后的中心并重启中继；
+   - 确认向中心注册并出现在 relay 列表。
 4. **tgateway**
    - 逐台停止、备份、替换二进制和配置、启动；
    - 确认 `readyz`、relay 预留、真实/虚拟前缀和访问授权同步；
@@ -72,8 +74,8 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 1. 停止新中心、控制台、网关、relay 和客户端。
 2. 恢复升级前的 PostgreSQL 备份；或在确认备份完整后手工执行 Goose Down 到
    `0022` 之前（state 回到 v2）。
-3. 恢复升级前的配置、中心/中继/网关身份、gateway cache/journal。
-4. 启动旧二进制和旧控制台。
+3. 恢复升级前的中心/中继配置、中心/中继/网关身份、gateway cache/journal。
+4. 启动旧二进制、旧控制台和旧中继包。
 5. 旧 helper 不能读取 v3 journal；必须清理新 helper 的资源或恢复升级前备份。
 6. 验证注册、VIP、relay、ACL、审计和客户端访问。
 
@@ -81,12 +83,29 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 
 ## 离线包升级
 
+中心和中继现在使用独立包。在构建主机生成两个包，分别传输到目标主机，
+先升级中心：
+
 ```bash
-# 解包新控制面包，保留 data/、certs/ 和人工配置
-./up.sh
-# 同版本 tag 需要强制重新加载镜像
-FORCE_LOAD=1 ./up.sh
+# 构建主机
+make center-pkg relay-pkg
+
+# 中心主机：保留 data/tcenter/、certs/、.env 和人工配置
+tar xzf teleporter-center-<version>.tar.gz
+cd teleporter-center-<version>
+FORCE_LOAD=1 ./up.sh     # 同版本 tag；新 tag 可省略 FORCE_LOAD
+
+# 中继主机：保留 data/trelay/，并复制 relay-bootstrap.env
+tar xzf teleporter-relay-<version>.tar.gz
+cd teleporter-relay-<version>
+TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 \
+  FORCE_LOAD=1 ./up.sh
 ```
+
+中心包复用 `teleporter_pgdata`/`teleporter_redisdata`，并在启动 tcenter 前移除
+旧的本地 trelay 容器。切换后不要从旧 combined 包目录执行命令：它使用同一
+Compose 项目名，可能停止或重建新的中心。除非确定要删除全部数据，不要执行
+`docker compose down -v`。
 
 网关使用新 `tgateway-<version>-linux-<arch>.tar.gz` 重新执行 `install.sh`，保留
 `identity_key` 和配置。
@@ -96,6 +115,7 @@ FORCE_LOAD=1 ./up.sh
 - [ ] `/v1/healthz` 正常，`overlay` 计数符合预期。
 - [ ] 控制台可登录，版本横幅不显示不一致。
 - [ ] 每个网关 `readyz` 为 200，relay 预留存在。
+- [ ] 中继已在中心控制台注册，announce 地址符合预期。
 - [ ] 访问授权数量不归零，真实/虚拟推荐地址合理。
 - [ ] 客户端重新入网，VIP/路由正确，真实目标无异常回退。
 - [ ] `tcenter audit verify` 通过。

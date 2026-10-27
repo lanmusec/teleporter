@@ -78,7 +78,7 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
 | `porter/ui/` | Electron 桌面外壳（Bind/Home/Networks/Device/Settings/Logs） |
 | `shared/` | 地址映射、overlay 帧、ACL、helper 协议、relay 选择等共享包 |
 | `proto/` | overlay 控制协议与 wire capability 定义 |
-| `deploy/` | 控制面 compose、nginx、systemd、网关安装包与离线包 |
+| `deploy/` | 中心/中继 compose、nginx、systemd、网关安装包与离线包 |
 | `test/overlay/` | 隔离 Linux E2E 脚本、无头客户端与验收证据 |
 | `test/platform/` | 平台冒烟脚本（如 macOS 特权 helper） |
 | `docs/` | 架构、部署、运维、参考与开发文档；索引见 [docs/README.zh-CN.md](docs/README.zh-CN.md) |
@@ -95,7 +95,8 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
 | `tporter-net-helper` | `make nethelper-host` | `bin/tporter-net-helper` | 宿主平台特权组件 |
 | headless client | `make client-driver` | `bin/tporter-client-driver` | 仅供隔离 E2E，不发布 |
 | 控制台 | `make web` | `center/console/dist` | 由 nginx 托管 |
-| 控制面离线包 | `make control-pkg` | `dist/teleporter-control-<version>.tar.gz` | 镜像 + 控制台 + 部署文件 |
+| 中心离线包 | `make center-pkg` | `dist/teleporter-center-<version>.tar.gz` | tcenter + PostgreSQL/nginx/控制台镜像 |
+| 中继离线包 | `make relay-pkg` | `dist/teleporter-relay-<version>.tar.gz` | 独立中继主机使用的 trelay 镜像 |
 | 网关离线包 | `make gw-pkg` | `dist/tgateway-<version>-linux-{amd64,arm64}.tar.gz` | 含 systemd/install/uninstall |
 
 ## 关键模型
@@ -138,7 +139,8 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
 - engine 控制通道：`1.1`。
 
 升级是**硬切**：中心、控制台、网关、engine 与 helper 必须一起升级，不支持混合版本。
-升级前必须备份 PostgreSQL、中心身份、网关 cache/journal 和配置文件。
+升级前必须备份 PostgreSQL、中心身份、网关 cache/journal、中心/中继配置和中继身份，
+以及配置文件。
 
 ## 快速开始
 
@@ -146,7 +148,7 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
 
 - Go 1.26+
 - Node.js 24+（控制台与 Electron 构建）
-- Docker + Compose v2（控制面）
+- Docker + Compose v2（中心/中继）
 - Linux root、`/dev/net/tun`、`iproute2`、nftables（网关与 E2E）
 - 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）需要 Linux 内核 ≥ 5.8
 
@@ -160,24 +162,27 @@ make web          # center/console/dist
 
 ### 启动控制面
 
-先在 `deploy/center/configs/tcenter.compose.yaml` 中配置管理员密码哈希：
+先构建中心包和中继包，再分别部署到不同主机：
+
+```bash
+make center-pkg   # dist/teleporter-center-<version>.tar.gz
+make relay-pkg    # dist/teleporter-relay-<version>.tar.gz
+```
+
+解包中心包后，在 `configs/tcenter.compose.yaml` 中配置 `admin_password_hash`，
+生成方式：
 
 ```bash
 htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
 ```
 
-把输出填入 `admin_password_hash`，然后：
-
-```bash
-sudo deploy/up.sh
-```
-
-`up.sh` 会构建镜像、启动 PostgreSQL 与 `tcenter`、提取中心 PeerID、渲染
-`data/trelay.yaml` 并启动 `trelay` 与控制台。tcenter/trelay 身份和生成的 relay
-配置在 `deploy/data/`；PostgreSQL 数据在 `pgdata` 卷，不在该目录中。
+然后在中心包目录执行 `./up.sh`。中继主机解包中继包后，带 `TCENTER_MULTIADDR`
+和 `TRELAY_ANNOUNCE_ADDR` 执行 `./up.sh`（见包内 README）。中心主机负责
+`4001/udp` 和控制台；中继主机负责 `4002/udp`。详见
+[docs/deployment/control-plane.zh-CN.md](docs/deployment/control-plane.zh-CN.md)
+和 [docs/deployment/relay.zh-CN.md](docs/deployment/relay.zh-CN.md)。
 
 - 控制台：`https://127.0.0.1:8443`（自签证书；`8080` 跳转 HTTPS）
-- 首次启动会在 `center/console/dist` 缺失时自动构建前端
 - 公网部署见 [deploy/README.zh-CN.md](deploy/README.zh-CN.md)，不要把控制台直接暴露到公网
 
 ### 部署网关
@@ -247,17 +252,18 @@ npm run dev
 
 | 端口 | 组件 | 用途 | 暴露范围 |
 | --- | --- | --- | --- |
-| `4001/udp` | `tcenter` | 网关/客户端注册与 overlay 控制（libp2p/QUIC） | 网关与客户端可达 |
-| `4002/udp` | `trelay` | Circuit Relay v2 数据面（compose 部署） | 网关与客户端可达 |
+| `4001/udp` | `tcenter`（中心主机） | relay/网关/客户端注册与 overlay 控制（libp2p/QUIC） | relay、网关与客户端可达 |
+| `4002/udp` | `trelay`（中继主机） | Circuit Relay v2 数据面 | 网关与客户端可达 |
 | `8090/tcp` | `tcenter` | 管理 HTTP API | 仅容器/本机，由 nginx 反代 |
 | `9101/tcp` | `tcenter` | Prometheus 指标 | loopback |
 | `8443/tcp` | 控制台 | HTTPS（`8080` 跳转） | 默认 loopback |
 | `9102/tcp` | `tgateway` | Prometheus 指标 | loopback |
 | `9103/tcp` | `tgateway` | 健康/状态 | loopback |
 
-云主机需在安全组/防火墙放行 UDP `4001`/`4002`。仅放行 TCP 443 时控制台可打开，但
-网关和客户端无法注册，也无法传输数据。`tgateway` 的 libp2p 监听端口只用于注册与
-Node 保活，数据面无条件走 relay，可在防火墙上关闭该 UDP 端口的入站。
+生产部署将中心和中继分开：中心主机放行 UDP `4001`，中继主机放行 UDP `4002`；
+中继还需要出站访问中心 UDP 4001。仅放行 TCP 443 时控制台可打开，但网关和客户端
+无法注册，也无法传输数据。`tgateway` 的 libp2p 监听端口只用于注册与 Node 保活，
+数据面无条件走 relay，可在防火墙上关闭该 UDP 端口的入站。
 
 ## 测试与验收
 
@@ -329,7 +335,8 @@ CentOS Stream 9 aarch64 / 5.14 环境完成 E2E；目标 x86_64 宿主仍需单�
 
 - 架构与模型：[docs/architecture.zh-CN.md](docs/architecture.zh-CN.md)
 - 部署总览：[docs/deployment/README.zh-CN.md](docs/deployment/README.zh-CN.md)
-- 控制面部署：[docs/deployment/control-plane.zh-CN.md](docs/deployment/control-plane.zh-CN.md)
+- 中心部署：[docs/deployment/control-plane.zh-CN.md](docs/deployment/control-plane.zh-CN.md)
+- 中继部署：[docs/deployment/relay.zh-CN.md](docs/deployment/relay.zh-CN.md)
 - 网关部署：[docs/deployment/gateway.zh-CN.md](docs/deployment/gateway.zh-CN.md)
 - 客户端：[docs/deployment/client.zh-CN.md](docs/deployment/client.zh-CN.md)
 - 运维与故障：[docs/operations/README.zh-CN.md](docs/operations/README.zh-CN.md)
@@ -346,8 +353,9 @@ CentOS Stream 9 aarch64 / 5.14 环境完成 E2E；目标 x86_64 宿主仍需单�
 - 指标与健康端点保持 loopback 或由防火墙限制；不要把 `tcenter` 管理 API 直接暴露。
 - 首次启动必须显式提供管理员密码来源；不要在仓库、文档或提交中保存真实密码、密码
   哈希、邀请令牌或设备密钥。
-- 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、网关 cache/journal、
-  relay 配置与旧配置文件。状态迁移失败时中心 fail-closed 退出。
+- 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、网关
+  cache/journal、中心和中继配置、中继身份与旧配置文件。状态迁移失败时中心
+  fail-closed 退出。
 - 网关邀请只存 SHA-256、一次性兑换，明文只在创建响应中出现一次；不要记录或复用。
 - helper 控制面的有效边界是 socket 权限（0700/0600）+ UID；当前控制握手尚未校验
   token，不要把 token 当作独立远程认证。

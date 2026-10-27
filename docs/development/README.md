@@ -15,7 +15,7 @@
 | `porter/ui/` | Electron main process/preload/renderer |
 | `shared/` | Shared packages for addresses, frames, ACLs, helper protocol, relay selection, etc. |
 | `proto/` | libp2p control protocol and capability |
-| `deploy/` | compose, nginx, systemd, gateway/control plane installation packages |
+| `deploy/` | compose, nginx, systemd, gateway/center/relay installation packages |
 | `test/overlay/` | Isolated E2E scripts, headless client, and evidence |
 | `test/platform/` | Platform smoke scripts (macOS) |
 | `docs/` | Current architecture, deployment, operations, reference, and development documentation |
@@ -44,7 +44,9 @@ make nethelper      # Linux amd64 helper（E2E/打包）
 make client-driver  # 无头 E2E 客户端
 make overlay-poc    # Linux overlay PoC
 make web            # 控制台 dist
-make control-pkg    # 控制面离线包
+make center-pkg    # center offline package
+make relay-pkg     # relay offline package
+make packages      # both center and relay packages
 make gw-pkg         # 网关离线包
 make clean
 ```

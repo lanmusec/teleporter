@@ -52,7 +52,7 @@ tcenter:
 | `http_listen` | `127.0.0.1:8090` | 管理 HTTP API；只应经 nginx 暴露 |
 | `metrics_listen` | 空（禁用） | Prometheus 指标；示例配置使用 `127.0.0.1:9101` |
 | `lease_ttl` | `60s` | 注册中心节点租约，必须 > 0 |
-| `enroll_endpoints` | 空 | 通过 `/v1/healthz` 暴露的网关/客户端接入端点 |
+| `enroll_endpoints` | 空 | 通过 `/v1/healthz` 暴露的中心对外 transport multiaddr（不带 `/p2p`）；控制台生成网关/客户端接入信息时会追加中心 PeerID |
 | `store.dsn` | 空 | 空表示内存存储（仅开发）；PostgreSQL 会自动执行 Goose 迁移 |
 | `overlay.pool` | `10.240.0.0/12` | overlay 总地址池 |
 | `overlay.client_pool` | `10.240.0.0/16` | 客户端虚拟 IP 池 |
@@ -112,9 +112,9 @@ trelay:
 | `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | 中继监听地址；compose 部署使用 `4002/udp` |
 | `identity_key` | 无 | 必需；不存在时自动生成 |
 | `private_network_key` | 无 | 可选 PSK；启用时不能使用 QUIC |
-| `tcenter_endpoints` | 无 | 必需；必须包含 `/p2p/<center-peer-id>` |
-| `register_interval` | `30s` | 向中心注册的间隔，必须为正 |
-| `announce_addrs` | 空 | 对外通告地址；空时使用非 loopback 监听地址，全部为 loopback 时启动失败 |
+| `tcenter_endpoints` | 无 | 必需；完整的中心 transport 地址，必须包含 `/p2p/<center-peer-id>`；中继可以与中心不同机 |
+| `register_interval` | `30s` | 向中心注册的间隔，必须为正且明显小于中心 registry 租约（默认 60s） |
+| `announce_addrs` | 空 | 对外通告地址；空时使用非 loopback 监听地址，全部为 loopback 时启动失败。生产/NAT 部署必须填写公网地址。 |
 | `limits.max_circuits` | `16` | 单中继最大电路数 |
 | `limits.reservation_ttl` | `1h` | 预留有效期 |
 | `limits.buffer_size` | `2048` | 转发缓冲区大小 |

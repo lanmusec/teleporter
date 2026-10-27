@@ -19,49 +19,34 @@ NSIS installer; the MSI installs/repairs it through UAC on first use. See
 [`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for switching,
 upgrading, and rollback.
 
-```
-tgateway (standalone Linux host) ──libp2p──> tcenter
-        │
-        └── via trelay ──> overlay client
+Production runs `tcenter` and `trelay` on separate hosts using the separate
+center and relay offline packages described below. There is no all-in-one
+Compose entry.
+
+```text
+center host:  tcenter + PostgreSQL + nginx/console
+                     ▲
+relay host:  trelay ─┘  (registers with tcenter)
+                     ▲
+gateway/client: relay-only data path
 ```
 
 ## Ports
 
 | Port | Purpose | Exposure |
 | --- | --- | --- |
-| `4001/udp` | tcenter libp2p: gateway/client registration and overlay control | Reachable by gateways and clients |
-| `4002/udp` | trelay Circuit Relay v2: mandatory data plane for overlay | Reachable by gateways and clients |
-| `127.0.0.1:8443` | Console HTTPS (`:8080` redirect) | Local host only by default; use an SSH tunnel for remote access |
-| `127.0.0.1:9101` | Metrics | loopback |
+| `4001/udp` | tcenter libp2p: relay/gateway/client registration and overlay control | Center host; reachable by relays, gateways, and clients |
+| `4002/udp` | trelay Circuit Relay v2: mandatory data plane for overlay | Relay host; reachable by gateways and clients |
+| `127.0.0.1:8443` | Console HTTPS (`:8080` redirect) | Center host only by default; use an SSH tunnel for remote access |
+| `127.0.0.1:9101` | Metrics | Center host loopback |
 
 v1 does not need to expose tcenter's 8090 management HTTP API (nginx
-reverse-proxies `/v1` on the same origin). Cloud hosts must allow UDP 4001/4002
-in the security group/firewall. The console listens on loopback 8443 by default;
-if you explicitly expose it on TCP 443 via `CONSOLE_BIND_HTTPS=443`, allow TCP
-443 as well. With TCP 443 alone, gateways and clients cannot register and the
-relay cannot be used.
-
-## Control plane (tcenter + PostgreSQL + trelay + console)
-
-```bash
-sudo deploy/up.sh
-```
-
-- `up.sh` builds the images, starts postgres/tcenter, extracts the tcenter
-  PeerID from the logs, then renders `data/trelay.yaml` and starts trelay. The
-  tcenter/trelay identities and generated relay configuration are in
-  `deploy/data/`; PostgreSQL data is in the `pgdata` volume and Redis in the
-  `redisdata` volume. `docker compose down` does not delete the volumes.
-- Console: `https://127.0.0.1:8443` (self-signed certificate); the console is
-  the only management entry point.
-- Before the first start, configure `admin_password_hash` (or the
-  development-only `admin_password`) and `admin_cookie_secure: true` in
-  `deploy/center/configs/tcenter.compose.yaml`, then run `up.sh`. To generate
-  the hash: `htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'`. With no users
-  and no password source, tcenter exits fail-closed.
-- A trelay behind a cloud host/EIP/NAT must configure public `announce_addrs`
-  in `configs/trelay.compose.yaml.tpl` or the generated `data/trelay.yaml`, for
-  example `/ip4/203.0.113.10/udp/4002/quic-v1`.
+reverse-proxies `/v1` on the same origin). In production, allow UDP 4001 on the
+center host and UDP 4002 on the relay host; the relay also needs outbound UDP
+4001 to the center. The console listens on loopback 8443 by default; if you
+explicitly expose it on TCP 443 via `CONSOLE_BIND_HTTPS=443`, allow TCP 443 as
+well. With TCP 443 alone, gateways and clients cannot register and the relay
+cannot be used.
 
 ## Accounts, networks, and devices
 
@@ -110,9 +95,8 @@ online center that still serves legacy clients.
 ## Console
 
 The frontend project is in `center/console/` (React + Vite + TS + Ant Design).
-`up.sh` automatically builds when `center/console/dist` is missing; nginx
-serves dist and reverse-proxies `/v1` to tcenter. `make web` can build it
-separately.
+`make web` builds `center/console/dist`, which the center package includes;
+nginx serves it and reverse-proxies `/v1` to tcenter.
 
 - Entry point: `https://127.0.0.1:8443`; use `CERT_EXTRA_IPS=<public IP>` to
   append SANs to the certificate, or place your own certificate and run
@@ -126,9 +110,8 @@ separately.
 
 The default is `session_backend: memory`. With multiple instances behind a load
 balancer, they must share Redis (and the same PostgreSQL); session stickiness is
-not required. The compose configuration uses `depends_on.required`, which
-requires a relatively recent Compose v2; for older versions, use a systemd
-deployment or orchestrate manually.
+not required. The center offline compose has no Redis dependency; start Redis
+separately with the `ha` profile.
 
 ```bash
 docker compose --profile ha up -d redis
@@ -147,25 +130,49 @@ When Redis is unavailable, authentication endpoints return 503
 `storage_unavailable` (fail-closed). Redis stores only runtime keys, never raw
 cookies.
 
-## Offline package
+## Production center and relay packages
 
 ```bash
-make control-pkg    # dist/teleporter-control-<version>.tar.gz
+make center-pkg    # dist/teleporter-center-<version>.tar.gz
+make relay-pkg     # dist/teleporter-relay-<version>.tar.gz
+make packages      # both
 ```
 
-It contains the tcenter/trelay images, the postgres/nginx/redis images, the
-console dist, offline compose, and a one-command `up.sh`; the target host needs
-only docker + compose. After extraction, run `./up.sh`; upgrades preserve
-`data/`, manual configuration, and `certs/`; use `FORCE_LOAD=1` for the same
-version tag. See the README inside the package for details.
+The **center package** contains the tcenter image, PostgreSQL/nginx/redis
+images, the console dist, a center-only compose file, and a center-only
+`up.sh`. It has no trelay and no relay config. It prints the center PeerID and
+writes `relay-bootstrap.env` with `TCENTER_MULTIADDR`. Configure
+`configs/tcenter.compose.yaml` (`admin_password_hash` and
+`admin_cookie_secure: true`) before the first start; see
+[`../docs/deployment/control-plane.md`](../docs/deployment/control-plane.md).
+
+The **relay package** contains only the trelay image, a relay-only compose file,
+a config template, and an `up.sh`. On the relay host run:
+
+```bash
+TCENTER_MULTIADDR=/ip4/<center-public-ip>/udp/4001/quic-v1/p2p/<center-peer-id> \
+TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 \
+./up.sh
+```
+
+`TCENTER_MULTIADDR` is required and must contain the center PeerID. The announce
+address is required for production; otherwise a Docker bridge address may be
+advertised. Start the center first, then the relay. Both packages must be the
+same version.
+
+The target hosts need only Docker + Compose v2. See the README inside
+each package and the bilingual docs under `docs/deployment/` for the full flow.
 
 ## tcenter / trelay systemd (non-container deployment)
 
-Copy `deploy/center/systemd/tcenter.service` and
+In production, install the units on their respective hosts: tcenter on the center
+host and trelay on the relay host. Copy
+`deploy/center/systemd/tcenter.service` and
 `deploy/relay/systemd/trelay.service`, configure
 `/etc/teleporter/{tcenter,trelay}.yaml` (see
 `deploy/{center,relay}/configs/*.example.yaml`), and enable the services after
-running `useradd --system teleporter`.
+running `useradd --system teleporter`. The relay config must contain the center
+PeerID in `tcenter_endpoints`.
 
 ## Upgrade and migration
 
@@ -181,12 +188,15 @@ running `useradd --system teleporter`.
   net-helper must all be upgraded together; versions cannot be mixed. Old
   `/targets`, old JSON keys, old configuration keys, old capabilities, and the
   old helper protocol all fail explicitly.
+- Center and relay are separately packaged but must be upgraded together:
+  upgrade the center first, confirm it is healthy, then upgrade the relay to the
+  same version. The relay keeps its PeerID only if `data/trelay/` is preserved.
 - Before upgrading, back up PostgreSQL (including
   `teleporter_overlay_state`), the center identity, gateway cache/journal, relay
-  configuration, and old configuration files. When the new center starts, Goose
-  automatically runs 0022 to migrate overlay state from v2 to v3, then
-  loads/restores it; with an old v2 snapshot or a failed migration, the center
-  exits fail-closed and does not silently lose access grants.
+  identity/configuration, and old configuration files. When the new center
+  starts, Goose automatically runs 0022 to migrate overlay state from v2 to v3,
+  then loads/restores it; with an old v2 snapshot or a failed migration, the
+  center exits fail-closed and does not silently lose access grants.
 - The configuration key is now `overlay.access_grant_real_access`; under strict
   YAML, the old `target_real_access` prevents startup. Gateway cache is raised
   to version 2 (`access_grants`) and helper journal to version 3

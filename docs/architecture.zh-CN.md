@@ -60,6 +60,8 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 
 - **控制面**：tcenter 负责注册、地址分配、站点表、访问授权、租约和 revision 下发。
 - **数据面**：客户端到目标站点网关、网关到网关的站点流都必须经 trelay。
+- **部署**：tcenter 和 trelay 可分别部署。生产环境把中心（tcenter + PostgreSQL
+  + 控制台）和中继放在不同主机；中继向中心注册，gateway 通过中心发现 relay。
 - **管理面**：控制台通过 nginx 同源访问 tcenter；tcenter 的管理端口默认只绑定
   loopback。
 

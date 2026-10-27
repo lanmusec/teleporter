@@ -1,0 +1,10 @@
+services:
+  trelay:
+    image: teleporter-trelay:__VERSION__
+    command: ["/usr/local/bin/trelay", "-c", "/etc/teleporter/trelay.yaml"]
+    volumes:
+      - ./data/trelay.yaml:/etc/teleporter/trelay.yaml:ro
+      - ./data/trelay:/var/lib/teleporter
+    ports:
+      - "4002:4002/udp"
+    restart: unless-stopped

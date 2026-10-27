@@ -15,45 +15,31 @@ Windows 均可打包。Windows 使用 Wintun capture 服务，NSIS 安装器负�
 首次使用时通过 UAC 安装/修复。切换、升级与回滚见
 [`../docs/operations/upgrade.zh-CN.md`](../docs/operations/upgrade.zh-CN.md)。
 
-```
-tgateway（独立 Linux 主机） ──libp2p──> tcenter
-        │
-        └── 经 trelay ──> overlay 客户端
+生产环境将 `tcenter` 和 `trelay` 部署在不同主机上，使用下面独立构建的中心包
+和中继包；不再提供 all-in-one Compose 入口。
+
+```text
+中心主机： tcenter + PostgreSQL + nginx/控制台
+                     ▲
+中继主机： trelay ───┘  （向 tcenter 注册）
+                     ▲
+gateway/client：       relay-only 数据路径
 ```
 
 ## 端口
 
 | 端口 | 用途 | 暴露范围 |
 | --- | --- | --- |
-| `4001/udp` | tcenter libp2p：网关/客户端注册与 overlay 控制 | 网关与客户端可达 |
-| `4002/udp` | trelay Circuit Relay v2：overlay 必选数据面 | 网关与客户端可达 |
-| `127.0.0.1:8443` | 控制台 HTTPS（`:8080` 跳转） | 默认仅本机；跨机用 SSH 隧道 |
-| `127.0.0.1:9101` | 指标 | loopback |
+| `4001/udp` | tcenter libp2p：relay/网关/客户端注册与 overlay 控制 | 中心主机；relay、网关与客户端可达 |
+| `4002/udp` | trelay Circuit Relay v2：overlay 必选数据面 | 中继主机；网关与客户端可达 |
+| `127.0.0.1:8443` | 控制台 HTTPS（`:8080` 跳转） | 中心主机默认仅本机；跨机用 SSH 隧道 |
+| `127.0.0.1:9101` | 指标 | 中心主机 loopback |
 
 v1 不需要暴露 tcenter 的 8090 管理 HTTP API（由 nginx 同源反代 `/v1`）。
-云主机需在安全组/防火墙放行 UDP 4001/4002。控制台默认只监听本机 8443；
-如果通过 `CONSOLE_BIND_HTTPS=443` 显式暴露到 TCP 443，则还需放行 TCP 443。
-仅放行 TCP 443 时，网关/客户端无法注册，也无法使用中继。
-
-## 控制面（tcenter + PostgreSQL + trelay + 控制台）
-
-```bash
-sudo deploy/up.sh
-```
-
-- `up.sh` 构建镜像、拉起 postgres/tcenter，从日志提取 tcenter PeerID 后渲染
-  `data/trelay.yaml` 并启动 trelay。tcenter/trelay 身份和生成的 relay 配置在
-  `deploy/data/`；PostgreSQL 数据在 `pgdata` 卷，Redis 在 `redisdata` 卷，
-  `docker compose down` 不会删除卷。
-- 控制台：`https://127.0.0.1:8443`（自签证书）；管理入口只有控制台。
-- 首次启动前先在 `deploy/center/configs/tcenter.compose.yaml` 配置
-  `admin_password_hash`（或仅开发用的 `admin_password`）与
-  `admin_cookie_secure: true`，再执行 `up.sh`。生成方式：
-  `htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'`。没有用户且没有密码来源时
-  tcenter 会 fail-closed 退出。
-- 云主机/EIP/NAT 后的 trelay 需要在 `configs/trelay.compose.yaml.tpl` 或生成的
-  `data/trelay.yaml` 中配置公网 `announce_addrs`，例如
-  `/ip4/203.0.113.10/udp/4002/quic-v1`。
+生产环境在中心主机放行 UDP 4001，在中继主机放行 UDP 4002；中继还需要出站访问
+中心 UDP 4001。控制台默认只监听本机 8443；如果通过 `CONSOLE_BIND_HTTPS=443`
+显式暴露到 TCP 443，则还需放行 TCP 443。仅放行 TCP 443 时，网关/客户端无法注册，
+也无法使用中继。
 
 ## 账号、网络与设备
 
@@ -87,9 +73,9 @@ tcenter；迁移前不要直接把新控制面部署到仍服务旧客户端的�
 
 ## 控制台
 
-前端工程在 `center/console/`（React + Vite + TS + Ant Design）。`up.sh` 在
-`center/console/dist` 缺失时自动构建，nginx 托管 dist 并把 `/v1` 反代到 tcenter。
-`make web` 可单独构建。
+前端工程在 `center/console/`（React + Vite + TS + Ant Design）。`make web` 构建
+`center/console/dist`，中心包会包含该产物；nginx 托管 dist 并把 `/v1` 反代到
+tcenter。
 
 - 入口：`https://127.0.0.1:8443`；证书可用 `CERT_EXTRA_IPS=<公网IP>` 追加 SAN，
   或放置自备证书后 `docker compose up -d --force-recreate console`。
@@ -100,8 +86,8 @@ tcenter；迁移前不要直接把新控制面部署到仍服务旧客户端的�
 ## 控制面 HA（多 tcenter + Redis）
 
 默认 `session_backend: memory`。多实例前置负载均衡时必须共享 Redis（及同一
-PostgreSQL），无需会话粘滞。compose 配置使用 `depends_on.required`，需要较新的
-Compose v2；旧版本请改用 systemd 部署或手动编排。
+PostgreSQL），无需会话粘滞。中心离线 compose 不依赖 Redis，使用 `ha` profile
+单独启动。
 
 ```bash
 docker compose --profile ha up -d redis
@@ -119,22 +105,43 @@ redis:
 Redis 不可用时认证端点 503 `storage_unavailable`（fail-closed）。Redis 只保存
 运行态键，不保存原始 Cookie。
 
-## 离线包
+## 生产中心包和中继包
 
 ```bash
-make control-pkg    # dist/teleporter-control-<version>.tar.gz
+make center-pkg    # dist/teleporter-center-<version>.tar.gz
+make relay-pkg     # dist/teleporter-relay-<version>.tar.gz
+make packages      # 同时构建两个包
 ```
 
-包含 tcenter/trelay 镜像、postgres/nginx/redis 镜像、控制台 dist、离线 compose 与
-一键 `up.sh`；目标机只需 docker + compose。解包后 `./up.sh`，升级保留 `data/`、
-人工配置和 `certs/`，同版本 tag 用 `FORCE_LOAD=1`。详见包内 README。
+**中心包**包含 tcenter 镜像、PostgreSQL/nginx/redis 镜像、控制台 dist、仅中心
+的 compose 和 `up.sh`；不包含 trelay 和 relay 配置。脚本会输出中心 PeerID，并
+写入包含 `TCENTER_MULTIADDR` 的 `relay-bootstrap.env`。首次启动前在
+`configs/tcenter.compose.yaml` 配置 `admin_password_hash` 和
+`admin_cookie_secure: true`；详见
+[`../docs/deployment/control-plane.zh-CN.md`](../docs/deployment/control-plane.zh-CN.md)。
+
+**中继包**只包含 trelay 镜像、仅中继的 compose、配置模板和 `up.sh`。在中继主机
+执行：
+
+```bash
+TCENTER_MULTIADDR=/ip4/<center-public-ip>/udp/4001/quic-v1/p2p/<center-peer-id> \
+TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 \
+./up.sh
+```
+
+`TCENTER_MULTIADDR` 必填且必须包含中心 PeerID；生产必须提供 announce 地址，否则
+可能通告 Docker bridge 地址。先启动中心，再启动中继；两个包必须同版本。
+
+目标机只需 Docker + Compose v2。完整流程见各包内 README 和
+`docs/deployment/` 下的双语文档。
 
 ## tcenter / trelay systemd（非容器部署）
 
-复制 `deploy/center/systemd/tcenter.service` 与
+生产环境分别安装：tcenter 在中心主机，trelay 在中继主机。复制
+`deploy/center/systemd/tcenter.service` 与
 `deploy/relay/systemd/trelay.service`，配置 `/etc/teleporter/{tcenter,trelay}.yaml`
 （参考 `deploy/{center,relay}/configs/*.example.yaml`），`useradd --system teleporter`
-后启用。
+后启用。中继配置的 `tcenter_endpoints` 必须包含中心 PeerID。
 
 ## 升级与迁移
 
@@ -146,8 +153,10 @@ make control-pkg    # dist/teleporter-control-<version>.tar.gz
 - AccessGrant 切换是硬切：中心、控制台、gateway、app 与 net-helper 必须一起升级，
   不能混合版本。旧 `/targets`、旧 JSON 键、旧配置键、旧 capability 和旧 helper
   协议都会明确失败。
+- 中心和中继分开打包，但必须一起升级：先升级中心并确认健康，再把中继升级到
+  同一版本。只有保留 `data/trelay/` 才能保持中继 PeerID。
 - 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、gateway
-  cache/journal、relay 配置和旧配置文件。启动新中心时 Goose 自动执行 0022，
+  cache/journal、relay 身份/配置和旧配置文件。启动新中心时 Goose 自动执行 0022，
   将 overlay state 从 v2 迁移为 v3，再加载/恢复；旧 v2 快照或迁移失败时中心
   fail-closed 退出，不会静默丢失访问授权。
 - 配置键改为 `overlay.access_grant_real_access`；严格 YAML 下旧

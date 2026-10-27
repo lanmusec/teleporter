@@ -13,7 +13,7 @@ git 历史中查阅。
 | 目标 | 建议顺序 |
 | --- | --- |
 | 第一次了解项目 | [architecture.zh-CN.md](architecture.zh-CN.md) → [deployment/README.zh-CN.md](deployment/README.zh-CN.md) |
-| 部署控制面/网关/客户端 | [deployment/README.zh-CN.md](deployment/README.zh-CN.md) → 对应子页面 |
+| 部署中心/中继/网关/客户端 | [deployment/README.zh-CN.md](deployment/README.zh-CN.md) → 对应子页面 |
 | 日常运维与故障处理 | [operations/README.zh-CN.md](operations/README.zh-CN.md) |
 | 查 API/配置/协议/指标 | [reference/README.zh-CN.md](reference/README.zh-CN.md) |
 | 修改代码或跑测试 | [development/README.zh-CN.md](development/README.zh-CN.md) |
@@ -23,7 +23,7 @@ git 历史中查阅。
 | 路径 | 内容 |
 | --- | --- |
 | [architecture.zh-CN.md](architecture.zh-CN.md) | 组件、拓扑、数据路径、地址与授权模型、故障恢复、安全边界、限制 |
-| [deployment/](deployment/README.zh-CN.md) | 控制面、网关、客户端的部署与配置入口 |
+| [deployment/](deployment/README.zh-CN.md) | 中心、中继、网关、客户端的部署与配置入口 |
 | [operations/](operations/README.zh-CN.md) | 升级/回滚、故障排查、安全与备份 |
 | [reference/](reference/README.zh-CN.md) | HTTP API、配置、协议、指标、命令行 |
 | [development/](development/README.zh-CN.md) | 仓库结构、构建、代码边界、测试与 CI |
@@ -32,9 +32,10 @@ git 历史中查阅。
 
 以下文档与具体代码或部署物放在一起，作为相应领域的详细说明：
 
-- [`../deploy/README.zh-CN.md`](../deploy/README.zh-CN.md)：控制面 compose/systemd、离线包、HA。
+- [`../deploy/README.zh-CN.md`](../deploy/README.zh-CN.md)：中心/中继 compose/systemd、离线包、HA。
 - [`../deploy/gateway/README.zh-CN.md`](../deploy/gateway/README.zh-CN.md)：`tgateway` 安装与多站点。
-- [`../deploy/center/offline/README.zh-CN.md`](../deploy/center/offline/README.zh-CN.md)：离线包目标机安装。
+- [`../deploy/center/offline/README.zh-CN.md`](../deploy/center/offline/README.zh-CN.md)：中心离线包目标机安装。
+- [`../deploy/relay/offline/README.zh-CN.md`](../deploy/relay/offline/README.zh-CN.md)：中继离线包目标机安装。
 - [`../porter/README.zh-CN.md`](../porter/README.zh-CN.md)：客户端构建与打包。
 - [`../porter/nethelper/README.zh-CN.md`](../porter/nethelper/README.zh-CN.md)：特权 helper 与 conduit。
 - [`../porter/ui/README.zh-CN.md`](../porter/ui/README.zh-CN.md)：Electron 开发、helper 提权、日志。

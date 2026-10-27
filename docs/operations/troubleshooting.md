@@ -2,32 +2,36 @@
 
 [English](troubleshooting.md) | [简体中文](troubleshooting.zh-CN.md)
 
-First confirm that versions match, then check in the order "control plane → relay → gateway → client/helper".
-The center, gateway, client, and helper form a hard-cutover contract; mixed versions manifest as registration failures,
-protocol mismatches, or an unavailable data plane.
+First confirm that versions match, then check in the order "center → relay → gateway → client/helper".
+The center, relay, gateway, client, and helper form a hard-cutover contract; mixed versions manifest as registration
+failures, protocol mismatches, or an unavailable data plane.
 
 ## Quick checks
 
 ```bash
-# 控制面版本、PeerID、overlay 计数
-curl -s http://127.0.0.1:8090/v1/healthz | jq
+# Center version, PeerID, overlay counts (8090 is not host-exposed)
+docker compose exec -T tcenter wget -qO- http://127.0.0.1:8090/v1/healthz | jq
 
-# 网关健康与状态
+# Gateway health and status
 curl -s http://127.0.0.1:9103/healthz
 curl -s http://127.0.0.1:9103/readyz
 curl -s http://127.0.0.1:9103/status | jq
 
-# 网关指标
+# Gateway metrics
 curl -s http://127.0.0.1:9102/metrics | grep tgateway_
 
-# 控制面/中继日志
-docker compose logs -f tcenter trelay
-# systemd 部署
+# Center package logs (center host)
+docker compose logs -f tcenter console
+
+# Relay package logs (relay host)
+docker compose logs -f trelay
+
+# systemd deployments
 journalctl -u tcenter -u trelay -u tgateway -f
 
-# 客户端日志（macOS/Linux）
+# Client logs (macOS/Linux)
 tail -f "<userData>/app.log"
-# macOS helper 日志；Linux 的 helper 输出在 app.log
+# macOS helper log; Linux helper output goes to app.log
 tail -f "<userData>/nethelper.log"
 ```
 
@@ -43,6 +47,22 @@ tail -f "<userData>/nethelper.log"
 | Protocol mismatch reported | Whether the engine/helper/center versions match; the helper accepts only protocol 1.2, and engine control accepts only 1.1 |
 
 The client installs routes only within the authorized scope; when no grants are available, "no routes" is the expected result.
+
+## Relay not registered
+
+1. Confirm the center is running and `GET /v1/healthz` reports `peer_id`.
+2. Check `TCENTER_MULTIADDR` includes the correct `/p2p/<center-peer-id>` and a reachable
+   center address (not `0.0.0.0` or a Docker service name).
+3. Confirm the relay host can reach center UDP 4001 and that `TRELAY_ANNOUNCE_ADDR`
+   is a public address, not a Docker bridge or loopback address.
+4. Check `docker compose logs -f trelay` for `relay config adopted from tcenter`
+   and `trelay relay service ready`.
+5. Confirm the relay appears on the console **Relays** page.
+6. If the center and relay package versions differ, upgrade both; the registry
+   protocol is a hard cut.
+
+The relay retries registration while the center is unavailable but does not
+serve relay traffic until it adopts the center policy.
 
 ## Gateway offline
 

@@ -1,128 +1,184 @@
-# teleporter control-plane offline package
+# teleporter center offline package
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-A self-contained control-plane deployment package (tcenter registry + trelay
-relay + PostgreSQL + console). The target host **does not need Internet access**
-and needs only Docker and the compose plugin; using a self-signed certificate
-also requires `openssl`.
+This package contains **only the center**: `tcenter`, PostgreSQL, nginx/console,
+and the optional Redis image. The relay (`trelay`) is deployed on a separate host
+with the `teleporter-relay-<version>` package.
+
+The target host does not need Internet access; it needs Docker and a current
+Compose v2 (profiles are used for optional Redis).
+`openssl` is required only when `up.sh` must generate a self-signed console
+certificate.
 
 ## Contents
 
-```
-images/            Four images (gzipped `docker save` output): teleporter (tcenter+trelay binaries), postgres, nginx, redis (for the HA profile; up.sh loads it when detected)
-configs/           tcenter/trelay configuration (used by compose)
-nginx/             Console site configuration (static hosting of web/dist + same-origin reverse proxy of /v1 to tcenter)
-web/dist/          Console frontend build output
-docker-compose.yml Offline orchestration (image references pinned to this package's version, no build section)
-up.sh              One command: load images → start postgres/tcenter → render trelay configuration → trelay + console
+```text
+images/            tcenter, postgres, nginx, redis (gzipped docker save output)
+configs/           tcenter configuration used by Compose
+nginx/             console site configuration (static dist + /v1 reverse proxy)
+web/dist/          console build output
+docker-compose.yml center-only Compose project (no trelay)
+.env               Compose project name and optional console binds
+up.sh              load images -> postgres/tcenter -> console
+README.md          this file
+README.zh-CN.md    Simplified Chinese version
 ```
 
-## Deployment
+## Deploy the center
 
 ```bash
-# Target host (the tar.gz can be deleted after extraction)
-tar xzf teleporter-control-*.tar.gz
-cd teleporter-control-*
-# First configure the administrator password source as described below, then start for the first time
+tar xzf teleporter-center-*.tar.gz
+cd teleporter-center-*
+```
+
+Before the first start:
+
+1. Set `admin_password_hash` (recommended) or `admin_password` in
+   `configs/tcenter.compose.yaml`. The package does not include a default
+   administrator password. Generate the hash with:
+
+   ```bash
+   htpasswd -bnBC 10 "" 'your-password' | tr -d ':\n'
+   ```
+
+2. Set `admin_cookie_secure: true` when the console is served over TLS.
+3. Set `enroll_endpoints` to the public center multiaddr(s), for example
+   `/ip4/203.0.113.20/udp/4001/quic-v1` (without `/p2p`; the console appends the
+   center PeerID).
+
+Then start:
+
+```bash
+CENTER_PUBLIC_IP=203.0.113.20 ./up.sh
+# or, for a DNS name:
+CENTER_PUBLIC_ADDR=/dns4/center.example.com/udp/4001/quic-v1 ./up.sh
+```
+
+`up.sh` loads the images, generates a certificate if needed, starts PostgreSQL and
+tcenter, waits for tcenter healthz, starts the console, and writes
+`relay-bootstrap.env` with the version, `CENTER_PEER_ID`, and
+`TCENTER_MULTIADDR`. If neither public-address variable is set, it detects a
+source IPv4 address; loopback/unspecified results abort instead of writing an
+invalid placeholder. On an existing deployment it refuses to start when the
+`teleporter_pgdata` volume is present but `data/tcenter/tcenter.key` is missing;
+copy the old identity directory first (or set `ALLOW_NEW_IDENTITY=1` only for a
+deliberate new center).
+
+The script uses Compose project name `teleporter` and explicit volume names
+`teleporter_pgdata`/`teleporter_redisdata`. On an upgrade from the old combined
+package this reuses the existing data. It removes an old local `trelay` container
+before starting tcenter; relay traffic stays down until the relay package is
+started on the relay host.
+
+## Ports and exposure
+
+| Port | Purpose | Exposure |
+| --- | --- | --- |
+| `4001/udp` | tcenter libp2p: relay/gateway/client registration and overlay control | Relays, gateways, and clients |
+| `127.0.0.1:8443` | console HTTPS (`:8080` redirects) | local host by default; use SSH tunnel |
+| `127.0.0.1:9101` | tcenter metrics | local host |
+| `8090/tcp` | tcenter management HTTP | container network only; nginx `/v1` |
+
+The relay port `4002/udp` is **not** part of this package. Open it only on the
+relay host.
+
+## Data
+
+| Path | Contents |
+| --- | --- |
+| `data/tcenter/` | tcenter identity key and persistent state |
+| `certs/` | console TLS certificate/key |
+| `pgdata` volume | PostgreSQL data |
+| `redisdata` volume | optional Redis data |
+
+Preserve `data/`, `certs/`, `.env`, and manual configuration changes during an
+upgrade. Copying `data/` alone does not migrate PostgreSQL; use a database
+dump/restore for cross-host migration.
+
+## Start the relay separately
+
+Use the value from `relay-bootstrap.env` on the relay host:
+
+```bash
+TCENTER_MULTIADDR=/ip4/203.0.113.20/udp/4001/quic-v1/p2p/<center-peer-id> \
+TRELAY_ANNOUNCE_ADDR=/ip4/198.51.100.10/udp/4002/quic-v1 \
 ./up.sh
 ```
 
-- Data persistence: tcenter/trelay identity keys and the generated relay
-  configuration are in `data/` in this directory; PostgreSQL data is in the
-  `pgdata` volume and Redis in the `redisdata` volume. For upgrade/migration,
-  preserve `data/`, `certs/`, `.env`, and manually modified configuration;
-  migrating PostgreSQL across hosts requires an additional database
-  export/restore and cannot be done by copying `data/` alone.
-- Ports (bound to the local host only by default, see docker-compose.yml):
-  - `4001/udp` tcenter libp2p: gateway/client registration and overlay control
-    (open to gateways and clients)
-  - `4002/udp` trelay: mandatory overlay relay data plane (open to gateways and
-    clients)
-  - `127.0.0.1:8443` console HTTPS (`:8080` 301 redirect), `127.0.0.1:9101`
-    metrics
-- **HTTPS certificate**: when `certs/` has no certificate, `up.sh` automatically
-  generates a **self-signed certificate** (`certs/server.crt` + `server.key`,
-  with the local IP in the SAN; add `CERT_EXTRA_IPS=<public IP>` to include the
-  public address in the SAN). In production, you can place your own certificate
-  (overwrite the files with the same names) and then run
-  `docker compose up -d --force-recreate console`. Browsers require a manual
-  trust exception the first time they access a self-signed certificate.
-- Remote console access: `ssh -L 8443:127.0.0.1:8443 root@<host>`, then open
-  `https://127.0.0.1:8443` in a browser.
-  To expose the console directly to the public/private network: create `.env` in
-  this directory with `CONSOLE_BIND_HTTP=80` and `CONSOLE_BIND_HTTPS=443`, and
-  run `docker compose up -d console`; it then listens on
-  `https://<host-public-IP>/` (HTTP redirects automatically); **administrator
-  configuration must be completed before exposure**.
-- The console is the only management entry point (`/v1` is reverse-proxied
-  same-origin by nginx; 8090 is not exposed to the host). Before the first
-  start, you must configure `admin_password_hash` (or `admin_password`, for
-  development only) and `admin_cookie_secure: true` in
-  `configs/tcenter.compose.yaml` (for generation, see deploy/README.md in the
-  repository); otherwise tcenter exits fail-closed and `up.sh` cannot complete.
-  Administrators create other users in the console; network owners can add
-  existing users as read-only members.
-- Overlay gateways are installed from the separate `deploy/gateway/` package;
-  the client installer package is built by the scripts in
-  `../../../porter/README.md` (Linux/macOS/Windows can be packaged; the Windows
-  NSIS installer registers the capture service and the MSI installs/repairs it
-  through UAC on first use). Legacy tgateway/PC clients are incompatible with the
-  overlay-only tcenter; see `../../../docs/operations/upgrade.md` for upgrade and
-  rollback.
-- The console uses access grants (AccessGrant) to configure allowed users,
-  targets, and protocols/ports; the underlying ACL defaults to deny, and proxy
-  ACLs are not converted automatically. Devices are managed/revoked on the
-  console's "Devices" page.
+The relay package is `teleporter-relay-<version>`. It registers itself with the
+center; gateways and clients discover relays through the center. Start the center
+first. The relay can retry registration while the center is unavailable, but it
+does not serve relay traffic until it adopts the center relay policy. Copy
+`relay-bootstrap.env` to the relay package; the relay checks its
+`TELEPORTER_VERSION` against its own version and aborts on a mismatch.
+
+After registration, verify the relay on the console **Relays** page. Keep center
+and relay versions identical.
+
+## Console exposure
+
+By default the console binds to `127.0.0.1:8443`. For remote access, prefer:
+
+```bash
+ssh -L 8443:127.0.0.1:8443 <center-host>
+```
+
+To expose it directly, create `.env` with `CONSOLE_BIND_HTTP=80` and
+`CONSOLE_BIND_HTTPS=443`, place a trusted certificate in `certs/`, set
+`admin_cookie_secure: true`, and restrict the source network. Do not expose
+`8090` or PostgreSQL.
 
 ## Multi-instance HA (Redis)
 
-The offline package includes the `redis:7-alpine` image
-(`images/redis-7-alpine.tar.gz`); when `up.sh` detects the file, it also runs
-`docker load` (older packages without this file skip it, and single-instance use
-is unaffected). When multiple tcenter instances share sessions/rate limiting
-(all instances must share the same PostgreSQL):
+The package includes the `redis:7-alpine` image. Single-instance deployments use
+the memory session backend and do not need it. For multiple tcenter instances:
 
 ```bash
-docker compose --profile ha up -d redis      # works offline (the image was already loaded by up.sh)
-# Enable in each tcenter's configs/tcenter.compose.yaml (identical on all instances):
-#   session_backend: redis
-#   redis: {addr: redis:6379}
+docker compose --profile ha up -d redis
 ```
 
-By default, the offline package runs only one tcenter; multiple instances require
-you to orchestrate them yourself (separate ports/data directories per instance)
-and to point the nginx upstream at all instances; see the HA section of
-`../../README.md` in the repository. When Redis is unavailable, authentication
-returns 503 `storage_unavailable` (fail-closed; no fallback to memory).
+Configure every instance with the same PostgreSQL and Redis:
+
+```yaml
+tcenter:
+  session_backend: redis
+  redis:
+    addr: redis:6379
+    password: ""
+    db: 0
+    tls: false
+```
+
+Redis stores hashed session/rate-limit state only. Authentication fails closed
+with `503 storage_unavailable` when Redis is unavailable. Multiple tcenter
+instances still need your own load balancer and nginx upstream configuration.
 
 ## Upgrade
 
-After extracting a new offline package version, copy the old package's `data/`
-directory over the new package directory (overwrite the new package's `data/`
-with the old package's `data/`, or extract directly in the new package directory
-while keeping `data/`), then run `FORCE_LOAD=1 ./up.sh`—images with the same version
-tag require a forced reload (`FORCE_LOAD=1`), while a different version tag can
-use `./up.sh` directly; compose rebuilds containers with the new images, and PG
-migrations run automatically. Be sure to keep this directory's `.env` (e.g.
-`CONSOLE_BIND_HTTP/HTTPS`), the manual configuration in
-`configs/tcenter.compose.yaml` (e.g. `admin_password_hash`,
-`admin_cookie_secure`), and `certs/` (self-signed or your own certificate; it is
-not in the package, do not delete it); re-extracting overwrites package-provided
-files such as `configs/tcenter.compose.yaml` (back up manual configuration before
-upgrading and restore it after extraction). `.env` and `certs/` are not in the
-package and are not overwritten.
+1. Stop the old center/combined stack during a maintenance window.
+2. Unpack the new center package; copy the old `data/tcenter/` (especially
+   `tcenter.key`), `certs/`, `.env`, and manual config changes into it. The
+   package's `.env` is overwritten by extraction, so restore the old file after
+   unpacking.
+3. Run `FORCE_LOAD=1 ./up.sh` for the same version tag, or `./up.sh` for a new
+   tag. Goose migrations run when tcenter starts.
+4. Upgrade the relay package to the same version and restart the relay.
+5. Confirm `/v1/healthz`, access grants, relay registration, and client rejoin.
 
-> **Compatibility change**: the new tcenter no longer supports registration or
-> proxy ACLs from legacy proxy gateways/clients. Before switching production,
-> you must back up and migrate real prefixes and overlay ACLs according to
-> `../../../docs/operations/upgrade.md`, and confirm that legacy clients have
-> been taken offline.
+The old combined package's PostgreSQL/Redis volumes are reused through explicit
+volume names and project `teleporter`. Do not run `docker compose down -v` unless
+you intend to delete all data. Do not run commands from the old combined package
+directory after cutover: it uses the same project name and can stop or recreate
+the new center. Cross-host migration requires a PostgreSQL dump/restore plus the
+tcenter identity key.
 
 ## Uninstall
 
-`cd teleporter-control-* && docker compose down`
-(tcenter/trelay identities and generated configuration remain in `data/`;
-PostgreSQL and Redis data remain in the `pgdata` and `redisdata` volumes.
-`docker compose down` does not remove volumes; use `docker compose down -v` to
-remove them. To remove the images, use `docker rmi teleporter:<version>`.)
+```bash
+docker compose down       # containers stop; data/ and volumes remain
+docker compose down -v    # also removes PostgreSQL/Redis volumes
+docker rmi teleporter-tcenter:<version>
+```
+
+Relay data and images are removed on the relay host from the relay package.
