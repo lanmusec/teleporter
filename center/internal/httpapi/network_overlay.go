@@ -1,10 +1,13 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
 	"time"
+
+	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
 // networkOverlayView is the read-only virtual-address view for one network.
@@ -37,6 +40,9 @@ type overlayMappingView struct {
 
 type overlayClientView struct {
 	DeviceID   uint64 `json:"device_id"`
+	UserID     uint64 `json:"user_id,omitempty"`
+	Username   string `json:"username,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
 	PeerID     string `json:"peer_id"`
 	VirtualIP  string `json:"virtual_ip"`
 	Platform   string `json:"platform,omitempty"`
@@ -79,8 +85,9 @@ type overlayClientState struct {
 }
 
 func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector OverlayInspector, log *slog.Logger) {
+	// 在线客户端带用户名/设备名，仅 owner/admin 可见；只读成员不返回快照。
 	mux.HandleFunc("GET /v1/networks/{network}/overlay", func(w http.ResponseWriter, r *http.Request) {
-		net, _, ok := a.requireNetworkRead(w, r)
+		net, _, ok := a.requireNetworkWrite(w, r)
 		if !ok {
 			return
 		}
@@ -111,8 +118,43 @@ func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector Ove
 				view.Gateways[i].DisplayName = names[view.Gateways[i].PeerID]
 			}
 		}
+		enrichClientIdentities(r.Context(), a.store, &view, log)
 		writeJSON(w, http.StatusOK, view)
 	})
+}
+
+// enrichClientIdentities 把 overlay 快照里的 device_id 关联到已绑定设备与用户。
+// 尽力而为：查询失败时保留原始 device_id，不影响地址映射主视图。
+func enrichClientIdentities(ctx context.Context, st store.Store, view *networkOverlayView, log *slog.Logger) {
+	if len(view.Clients) == 0 {
+		return
+	}
+	devices, err := st.ListClientDevices(ctx)
+	if err != nil {
+		log.Warn("load client devices for network overlay", "err", err)
+		return
+	}
+	byID := make(map[uint64]store.ClientDevice, len(devices))
+	for _, d := range devices {
+		byID[d.ID] = d
+	}
+	usernames := make(map[uint64]string)
+	if users, err := st.ListUsers(ctx); err != nil {
+		log.Warn("load users for network overlay", "err", err)
+	} else {
+		for _, u := range users {
+			usernames[u.ID] = u.Username
+		}
+	}
+	for i := range view.Clients {
+		d, ok := byID[view.Clients[i].DeviceID]
+		if !ok {
+			continue
+		}
+		view.Clients[i].UserID = d.UserID
+		view.Clients[i].Username = usernames[d.UserID]
+		view.Clients[i].DeviceName = d.Name
+	}
 }
 
 // buildNetworkOverlay filters the global overlay snapshot down to one network.

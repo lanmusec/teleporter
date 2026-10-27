@@ -397,11 +397,15 @@ export default function NetworkDetail() {
           onChange={setTab}
           items={[
             { key: 'nodes', label: t('networkDetail.tabs.nodes'), children: nodesTable },
-            {
-              key: 'overlay',
-              label: t('networkDetail.tabs.overlay'),
-              children: <NetworkOverlay network={id} />,
-            },
+            ...(writable
+              ? [
+                  {
+                    key: 'overlay',
+                    label: t('networkDetail.tabs.overlay'),
+                    children: <NetworkOverlay network={id} />,
+                  },
+                ]
+              : []),
             { key: 'accessGrants', label: t('networkDetail.tabs.accessGrants'), children: accessGrantsTable },
             { key: 'pending', label: t('networkDetail.tabs.pending'), children: pendingTable },
             {

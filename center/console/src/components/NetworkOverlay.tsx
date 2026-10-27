@@ -67,6 +67,13 @@ export default function NetworkOverlayView({ network }: Props) {
     }
     return names
   }, [relays])
+  const onlineUsers = useMemo(() => {
+    const users = new Set<string | number>()
+    for (const client of data?.clients ?? []) {
+      users.add(client.user_id ?? client.username ?? client.device_id)
+    }
+    return users.size
+  }, [data])
 
   return (
     <div>
@@ -108,7 +115,14 @@ export default function NetworkOverlayView({ network }: Props) {
               {
                 key: 'clients',
                 label: t('networkDetail.overlay.onlineClients'),
-                children: <span className="mono">{data.online_clients}</span>,
+                children: (
+                  <span className="mono">
+                    {t('networkDetail.overlay.clientsCount', {
+                      devices: data.online_clients,
+                      users: onlineUsers,
+                    })}
+                  </span>
+                ),
               },
             ]}
           />
@@ -222,7 +236,7 @@ export default function NetworkOverlayView({ network }: Props) {
             {t('networkDetail.overlay.clients')} · {t('networkDetail.overlay.clientsHint')}
           </div>
           <Table<OverlayClient>
-            scroll={{ x: 860 }}
+            scroll={{ x: 820 }}
             rowKey="device_id"
             size="small"
             pagination={false}
@@ -231,17 +245,37 @@ export default function NetworkOverlayView({ network }: Props) {
             locale={{ emptyText: <div className="kicker">{t('networkDetail.overlay.clientsEmpty')}</div> }}
             columns={[
               {
-                title: t('networkDetail.overlay.device'),
-                dataIndex: 'device_id',
-                render: (v: number) => <span className="mono">#{v}</span>,
+                title: t('networkDetail.overlay.user'),
+                key: 'user',
+                width: 140,
+                render: (_, row) =>
+                  row.username ? (
+                    <span>{row.username}</span>
+                  ) : row.user_id ? (
+                    <span className="kicker">{t('common.userNumber', { id: row.user_id })}</span>
+                  ) : (
+                    <span className="kicker">—</span>
+                  ),
               },
               {
-                title: t('networkDetail.overlay.peerId'),
-                dataIndex: 'peer_id',
-                render: (v: string) => (
-                  <Typography.Text className="mono" copyable={{ text: v }}>
-                    {shortId(v, 18)}
-                  </Typography.Text>
+                title: t('networkDetail.overlay.device'),
+                key: 'device',
+                width: 220,
+                render: (_, row) => (
+                  <div>
+                    <div>
+                      {row.device_name || <span className="mono">#{row.device_id}</span>}
+                    </div>
+                    <Typography.Text
+                      className="kicker mono"
+                      copyable={{
+                        text: row.peer_id,
+                        tooltips: [t('common.copy'), t('common.copied')],
+                      }}
+                    >
+                      {shortId(row.peer_id, 14)}
+                    </Typography.Text>
+                  </div>
                 ),
               },
               {

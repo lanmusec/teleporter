@@ -70,17 +70,26 @@ func TestNetworkOverlayShowsGatewayMappingsAndClientVIPs(t *testing.T) {
 	if client["peer_id"] != f.clientPeerID.String() {
 		t.Fatalf("peer_id = %v, want %s", client["peer_id"], f.clientPeerID)
 	}
+	if client["user_id"].(float64) != float64(f.alice.ID) {
+		t.Fatalf("user_id = %v, want %d", client["user_id"], f.alice.ID)
+	}
+	if client["username"] != "alice-member" {
+		t.Fatalf("username = %v", client["username"])
+	}
+	if client["device_name"] != "laptop" {
+		t.Fatalf("device_name = %v", client["device_name"])
+	}
 }
 
-func TestNetworkOverlayReadableByMember(t *testing.T) {
+func TestNetworkOverlayForbiddenForMember(t *testing.T) {
 	f := newOverlayMembershipFixture(t)
 	code, body := doJSON(t, f.member, http.MethodGet,
 		f.server+"/v1/networks/member-net/overlay", "")
-	if code != http.StatusOK {
+	if code != http.StatusForbidden {
 		t.Fatalf("member get overlay = %d %v", code, body)
 	}
-	if body["online_clients"].(float64) != 1 {
-		t.Fatalf("member sees online_clients = %v", body["online_clients"])
+	if body["error"] != "forbidden" {
+		t.Fatalf("member get overlay body = %v", body)
 	}
 }
 
