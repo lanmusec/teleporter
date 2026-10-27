@@ -38,7 +38,7 @@ requiring no client on the LAN side.
 | `trelay` | `relay/` | Circuit Relay v2; forwards encrypted streams and does not parse or route IP |
 | `tgateway` | `gateway/` | TUN, nftables DNAT/SNAT/ACL on Linux, site-to-site access, real/virtual address translation |
 | `tporter-engine` | `porter/engine/` | Client overlay session, relay selection, VIP/route plan, data plane |
-| `tporter-net-helper` | `porter/nethelper/` | Privileged TUN/utun creation, VIP/prefix/`/32` routes, authenticated packet conduit, journal recovery |
+| `tporter-net-helper` | `porter/nethelper/` | Privileged TUN/utun/Wintun creation, VIP/prefix/`/32` routes, Unix-socket or named-pipe packet conduit, journal recovery, Windows LocalSystem service |
 | Console | `center/console/` | Network/member/access grant/gateway invitation/device/audit management, in Simplified Chinese/Traditional Chinese/English |
 | PostgreSQL | Deployment dependency | Users, networks, devices, invitations, audit, overlay state |
 | Redis | Optional HA dependency | Shared sessions and login rate limiting across multiple tcenter instances |
@@ -254,5 +254,7 @@ provide a separate network-level ACL editing page.
 - No gateway HA and no direct-connection/hole-punching fallback.
 - Private single-tenant with local accounts only; OIDC, MFA, self-service
   registration, and billing are not provided.
-- Windows client capture/service is not yet implemented; macOS launchd,
-  signing/notarization, and sleep/network-switch recovery remain to be completed.
+- Windows capture uses a Wintun adapter and a LocalSystem helper service; the
+  MSI installs the app only and installs/repairs the service through UAC on
+  first use. macOS launchd, signing/notarization, and sleep/network-switch
+  recovery remain to be completed.

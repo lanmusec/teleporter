@@ -319,6 +319,7 @@ async function bootstrap(): Promise<void> {
     userDataDir: userData,
     appVersion: app.getVersion(),
     helperPath: resolveHelperPath(),
+    isPackaged: app.isPackaged,
     log,
     logFile: path.join(userData, 'nethelper.log'),
   })

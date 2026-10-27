@@ -14,9 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"os"
-	"path/filepath"
 	"sync"
-	"time"
 
 	"github.com/lanmusec/teleporter/porter/engine/rpc"
 	"github.com/lanmusec/teleporter/shared/helperapi"
@@ -30,9 +28,13 @@ type Config struct {
 	// AllowedUID restricts local control and conduit clients. Nil disables the
 	// peer-credential check for platform-neutral tests.
 	AllowedUID *uint32
-	Version    string
-	Platform   string
-	Logger     *slog.Logger
+	// AllowedSIDs lists interactive users permitted to use the Windows control
+	// and conduit pipes. Unix ignores it; the socket owner/permissions remain the
+	// boundary there.
+	AllowedSIDs []string
+	Version     string
+	Platform    string
+	Logger      *slog.Logger
 }
 
 type Server struct {
@@ -51,7 +53,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ConduitPath == "" {
 		return nil, errors.New("net-helper: conduit path is required")
 	}
-	if err := validateSocketPath(cfg.ConduitPath); err != nil {
+	if err := validateEndpoint(cfg.ConduitPath); err != nil {
 		return nil, fmt.Errorf("net-helper: conduit: %w", err)
 	}
 	if len(cfg.TokenHash) != sha256.Size {
@@ -70,9 +72,6 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("net-helper: create state directory: %w", err)
 	}
 	_ = os.Chmod(cfg.StateDir, 0o700)
-	if err := prepareRuntimeDir(filepath.Dir(cfg.ConduitPath), cfg.AllowedUID); err != nil {
-		return nil, fmt.Errorf("net-helper: prepare conduit directory: %w", err)
-	}
 	return &Server{cfg: cfg, store: newJournalStore(cfg.StateDir), log: cfg.Logger}, nil
 }
 
@@ -126,11 +125,7 @@ func (s *Server) Shutdown() {
 }
 
 func (s *Server) uidAllowed(conn net.Conn) bool {
-	if s.cfg.AllowedUID == nil {
-		return true
-	}
-	uid, ok := peerUID(conn)
-	return ok && uid == *s.cfg.AllowedUID
+	return peerAllowed(conn, s.cfg.AllowedUID)
 }
 
 func (s *Server) verifyToken(token string) bool {
@@ -263,11 +258,11 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 	if err != nil {
 		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
-	conduitPath := s.cfg.ConduitPath
-	if err := os.MkdirAll(filepath.Dir(conduitPath), 0o700); err != nil {
+	conduitPath, err := newConduitEndpoint(s.cfg.ConduitPath)
+	if err != nil {
 		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
-	if err := removeStaleSocket(conduitPath); err != nil {
+	if err := prepareConduitEndpoint(conduitPath); err != nil {
 		return nil, &rpc.Error{Code: "busy", Message: err.Error()}
 	}
 	j := &journal{
@@ -299,19 +294,11 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 		return nil, &rpc.Error{Code: "start_failed", Message: err.Error()}
 	}
 	j.AccessGrantRoutes = capture.AccessGrantRoutes()
-	ln, err := net.Listen("unix", conduitPath)
+	ln, err := listenConduit(conduitPath, s.cfg.AllowedUID, s.cfg.AllowedSIDs)
 	if err != nil {
 		_ = capture.Close()
 		_ = s.store.clear()
 		return nil, &rpc.Error{Code: "internal", Message: fmt.Sprintf("listen conduit: %v", err)}
-	}
-	_ = os.Chmod(conduitPath, 0o600)
-	if err := chownSocket(conduitPath, s.cfg.AllowedUID); err != nil {
-		_ = ln.Close()
-		_ = capture.Close()
-		_ = os.Remove(conduitPath)
-		_ = s.store.clear()
-		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
 	a := &activeCapture{
 		srv: s, cfg: cfg, token: token, capture: capture, ln: ln,
@@ -322,7 +309,7 @@ func (s *Server) start(ctx context.Context, conn net.Conn, req helperapi.StartRe
 	if err := s.store.save(j); err != nil {
 		_ = ln.Close()
 		_ = capture.Close()
-		_ = os.Remove(conduitPath)
+		removeSocketIfOwned(conduitPath)
 		_ = s.store.clear()
 		return nil, &rpc.Error{Code: "internal", Message: err.Error()}
 	}
@@ -431,113 +418,4 @@ func (s *Server) status() helperapi.Status {
 	st.PacketsUp = a.packetsUp.Load()
 	st.PacketsDown = a.packetsDown.Load()
 	return st
-}
-
-func validateSocketPath(path string) error {
-	if path == "" {
-		return errors.New("path is required")
-	}
-	// Linux sun_path is 108 bytes including the NUL; keep a conservative cap
-	// that also works on macOS (104).
-	if len(path) > 100 {
-		return fmt.Errorf("path is too long (%d bytes)", len(path))
-	}
-	return nil
-}
-
-func removeStaleSocket(path string) error {
-	if _, err := os.Lstat(path); err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	if conn, err := net.DialTimeout("unix", path, 250*time.Millisecond); err == nil {
-		_ = conn.Close()
-		return fmt.Errorf("conduit %s is already in use", path)
-	}
-	return os.Remove(path)
-}
-
-func removeSocketIfOwned(path string) {
-	if path == "" {
-		return
-	}
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
-		return
-	}
-	_ = os.Remove(path)
-}
-
-// ListenControl creates the token-protected control socket with user-only
-// permissions, refusing to steal a live endpoint.
-func ListenControl(endpoint string, owner *uint32) (net.Listener, error) {
-	if err := validateSocketPath(endpoint); err != nil {
-		return nil, err
-	}
-	dir := filepath.Dir(endpoint)
-	if err := prepareRuntimeDir(dir, owner); err != nil {
-		return nil, err
-	}
-	if _, err := os.Lstat(endpoint); err == nil {
-		if conn, derr := net.DialTimeout("unix", endpoint, 250*time.Millisecond); derr == nil {
-			_ = conn.Close()
-			return nil, fmt.Errorf("net-helper control endpoint %s is already in use", endpoint)
-		}
-		if err := os.Remove(endpoint); err != nil {
-			return nil, err
-		}
-	}
-	ln, err := net.Listen("unix", endpoint)
-	if err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(endpoint, 0o600); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(endpoint)
-		return nil, err
-	}
-	if err := chownSocket(endpoint, owner); err != nil {
-		_ = ln.Close()
-		_ = os.Remove(endpoint)
-		return nil, err
-	}
-	return &cleanupListener{Listener: ln, path: endpoint}, nil
-}
-
-// prepareRuntimeDir creates a directory accessible only by the authorized
-// local user. The state/journal directory stays root-only and must be separate.
-func prepareRuntimeDir(dir string, owner *uint32) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		return err
-	}
-	if owner != nil {
-		if err := os.Chown(dir, int(*owner), -1); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func chownSocket(path string, owner *uint32) error {
-	if owner == nil {
-		return nil
-	}
-	return os.Chown(path, int(*owner), -1)
-}
-
-type cleanupListener struct {
-	net.Listener
-	path string
-	once sync.Once
-}
-
-func (l *cleanupListener) Close() error {
-	err := l.Listener.Close()
-	l.once.Do(func() { _ = os.Remove(l.path) })
-	return err
 }

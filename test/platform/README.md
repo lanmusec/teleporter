@@ -63,3 +63,23 @@ client_exited=ok
 cleanup_ok=utun_and_route_and_journal_removed
 SMOKE_PASS
 ```
+
+## Windows privileged service smoke
+
+`windows-smoke.ps1` validates the Windows service/capture path without a center:
+
+- installs an isolated `tporter-smoke-*` LocalSystem service under
+  `%ProgramData%\tporter-smoke-*` with unique control/conduit pipes;
+- starts a real Wintun capture and verifies the adapter, VIP, MTU, and routes;
+- stops the capture, then starts a long-held capture and force-kills the service
+  process; the restarted service must recover the journal and remove stale
+  resources;
+- runs the capture test again, uninstalls the service, and verifies the service,
+  ProgramData root, pipes, adapter, address, and routes are gone while the
+  default route is unchanged.
+
+Requires an elevated PowerShell on a disposable Windows 10/11 host, a prior
+`porter\build-windows.ps1` run (so `bin\tporter-net-helper.exe` has the pinned
+Wintun files beside it), and no existing `tpsmoke` adapter or
+`tporter-smoke-*` service. Do not run it on a host with a production tporter
+service.

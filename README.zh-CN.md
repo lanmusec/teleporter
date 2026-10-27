@@ -209,7 +209,8 @@ Linux / macOS：
 ./porter/build-linux-macos.sh
 ```
 
-Windows 构建入口（当前 capture/服务后端尚未实现，安装包仅用于构建与 UI 验证）：
+Windows 构建入口（NSIS 安装包会注册 LocalSystem capture 服务；MSI 仅安装应用，
+首次使用时通过 UAC 安装/修复服务）：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
@@ -225,8 +226,10 @@ npm run dev:renderer    # 终端 1：Vite
 npm run dev:electron    # 终端 2：Electron
 ```
 
-Linux 通过 `pkexec`、macOS 通过 `osascript` 启动特权 helper；macOS helper 日志在
-`<userData>/nethelper.log`，Linux helper 输出进入主进程的 `<userData>/app.log`。
+Linux 通过 `pkexec`、macOS 通过 `osascript` 启动特权 helper；Windows 的 helper
+以 LocalSystem 服务运行，日志在 `%ProgramData%\tporter\net-helper\nethelper.log`。
+macOS helper 日志在 `<userData>/nethelper.log`，Linux helper 输出进入主进程的
+`<userData>/app.log`。
 macOS 卸载请使用 `./porter/uninstall-macos.sh`，不要直接拖入废纸篓。
 
 ### 控制台开发
@@ -298,9 +301,9 @@ make nethelper
 | --- | --- | --- | --- |
 | `tcenter` / `trelay` | ✅ 部署目标（amd64/arm64） | ✅ 本地开发构建 | — |
 | `tgateway` | ✅ 生产实现 | ❌ | ❌ |
-| `tporter-engine` | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 交叉编译 |
-| 特权 net-helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ❌ Wintun/服务未实现 |
-| Electron 客户端 | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ⚠️ 仅构建/UI 验证，不可用 |
+| `tporter-engine` | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 构建并随 app 使用 |
+| 特权 net-helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ✅ Wintun + 命名管道 + LocalSystem 服务 |
+| Electron 客户端 | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ✅ 构建/打包；NSIS 注册 capture 服务 |
 
 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）要求内核 ≥ 5.8；当前
 显式预检只在 `site_mesh` 启用时执行。已在隔离的 Ubuntu 24.04 / 6.8 与
@@ -315,8 +318,9 @@ CentOS Stream 9 aarch64 / 5.14 环境完成 E2E；目标 x86_64 宿主仍需单�
 - 不支持 IPv4 分片；MTU 默认 1350（helper 允许 576–9000），大包依赖 DF/PMTUD。
 - 同一真实 `/32` 无法同时用真实地址访问两台机器，冲突组必须全部使用虚拟地址。
 - 产品为私有单租户，仅本地用户名/密码，不提供 OIDC、MFA、自助注册或计费。
-- Windows 客户端 capture 与服务尚未实现；macOS 的 launchd、签名/公证、睡眠/网络切换
-  恢复仍待完成。
+- Windows 使用 LocalSystem helper 服务和 Wintun 适配器。MSI 仅安装应用，首次使用时
+  通过 UAC 安装/修复服务；卸载 MSI 会保留服务与 `%ProgramData%\tporter\net-helper`，
+  需要手动清理。macOS 的 launchd、签名/公证、睡眠/网络切换恢复仍待完成。
 - 控制面与客户端协议为硬切，不能混用旧版本二进制或旧配置键。
 
 ## 文档

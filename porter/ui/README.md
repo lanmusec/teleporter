@@ -28,8 +28,16 @@ in the app userData directory. The runtime sockets live under
 `/var/lib/tporter-nethelper-<uid>`. macOS uses the equivalent `osascript`
 authorization path and the utun backend has passed a privileged overlay smoke
 test (`test/platform/macos-smoke.sh`); launchd installation, signing and sleep/
-network-switch recovery are still pending. Windows helpers/service installation
-are not implemented yet.
+network-switch recovery are still pending.
+
+On Windows the helper runs as the LocalSystem `tporter-net-helper` service. The
+NSIS installer registers it at setup; the MSI installs it on first use through a
+UAC prompt. The main process probes the control pipe with `hello`, compares the
+service version with the app version in packaged builds, and repairs the service
+through UAC when it is missing, stopped, outdated, or its pipe DACL does not
+grant the current user. Service binaries/state/log live under
+`%ProgramData%\tporter\net-helper`; the control pipe is
+`\\.\pipe\tporter-nethelper-control`.
 
 For UI/platform tests that should not prompt for helper privileges, set
 `TPORTER_DISABLE_HELPER=1`; the engine still joins the overlay and reports
@@ -40,10 +48,11 @@ without spawning a second helper.
 
 Main-process diagnostics are appended to
 `<userData>/app.log` (rotated at 2 MB); the macOS helper output goes to
-`<userData>/nethelper.log`. These files contain state/errors and peer or path
-information, never passwords, device keys or helper tokens. GUI launches send
-stdout/stderr to `/dev/null`, so use these files when capture or helper startup
-fails.
+`<userData>/nethelper.log`, and the Windows service writes
+`%ProgramData%\tporter\net-helper\nethelper.log`. These files contain state/
+errors and peer or path information, never passwords, device keys or helper
+tokens. GUI launches send stdout/stderr to `/dev/null`, so use these files when
+capture or helper startup fails.
 
 `renderer/preview.html` renders a mocked overlay session for UI work:
 
@@ -73,6 +82,7 @@ They compile the engine and net-helper into `<repo>/bin`, run the UI checks, sta
 both binaries and invoke electron-builder. `npm run package:linux` /
 `npm run package:mac` / `npm run package:win` remain available if the binaries
 are already staged or `TPORTER_ENGINE_BIN` / `TPORTER_NETHELPER_BIN` are set.
-macOS/Windows packaging still needs signing/notarization for distribution, and
-the Windows capture/service backend is not implemented yet. A packaged app never
+macOS/Windows packaging still needs signing/notarization for distribution. The
+Windows NSIS installer is per-machine and registers the capture service; the MSI
+installs the app only and relies on the app's UAC repair. A packaged app never
 bundles a proxy helper.

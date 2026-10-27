@@ -114,14 +114,38 @@ tporter-net-helper run \
 | 参数 | 默认值 | 说明 |
 | --- | --- | --- |
 | `--state-dir` | `/var/lib/teleporter/nethelper` | journal 目录，root-only |
-| `--socket` | `/run/teleporter-nethelper/control.sock` | 控制 socket |
-| `--conduit` | 控制 socket 同目录的 `conduit.sock` | 数据 socket |
-| `--token-file` | 必填 | 控制 token；权限必须为 0600，内容至少 16 字节。当前控制握手不校验 token，实际认证依赖 socket 权限与 UID |
-| `--allow-uid` | `-1` | 允许连接的用户；默认取 token 文件 owner |
+| `--socket` | `/run/teleporter-nethelper/control.sock` | 控制 Unix socket 或 Windows 命名管道 |
+| `--conduit` | 控制 socket 同目录的 `conduit.sock`；Windows 为命名管道基名 | 数据 socket 或命名管道基名 |
+| `--token-file` | 必填 | 控制 token；Unix 权限必须为 0600 且内容至少 16 字节。当前控制握手不校验 token：Unix 依赖 socket 权限与 UID，Windows 依赖管道 DACL |
+| `--allow-uid` | `-1` | Unix 允许连接的用户；默认取 token 文件 owner |
+| `--allow-sid` | — | Windows：允许该用户 SID 使用控制管道（可重复） |
+| `--log-file` | — | 同时追加日志到该文件 |
 | `--log-level` | `info` | 日志级别 |
 
-另有 `version` 子命令和 `--version`。socket 目录归授权 UID 所有，journal 目录
-保持 root-only；两者不能相同。
+另有 `version` 子命令和 `--version`。Unix 上 socket 目录归授权 UID 所有，journal
+目录保持 root-only；两者不能相同。
+
+### Windows 服务
+
+Windows 构建还提供服务管理子命令：
+
+```powershell
+tporter-net-helper install-service [--root DIR] [--service-name NAME] [--source-dir DIR] `
+  [--allow-sid SID] [--remove-sid SID] [--control-pipe PIPE] [--conduit-base PIPE] [--force]
+tporter-net-helper service [--root DIR] [--service-name NAME] [--log-level LEVEL]
+tporter-net-helper uninstall-service [--root DIR] [--service-name NAME] [--force]
+```
+
+`install-service` 需要管理员权限。它把 `tporter-net-helper.exe`、`wintun.dll`、
+`wintun.json` 和 Wintun license 复制到受保护的
+`%ProgramData%\tporter\net-helper\bin`，在同一 root 下创建 token/state/log，注册
+自动启动的 LocalSystem 服务（`tporter-net-helper`）并配置失败重启，启动服务并校验
+hello 版本。`--allow-sid` 授予交互用户访问控制/conduit 管道；未指定任何 SID 时授予
+安装账户。`--source-dir` 默认取当前 helper 所在目录。`uninstall-service` 停止并删除
+服务、恢复残留 capture，并在不是从该 root 运行时删除整个 root（NSIS 卸载器会清理
+剩余目录）。服务使用 `\\.\pipe\tporter-nethelper-control`、
+`\\.\pipe\tporter-nethelper-conduit-*` 基名，日志写入
+`%ProgramData%\tporter\net-helper\nethelper.log`。
 
 ## overlay-center-poc
 

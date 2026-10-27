@@ -27,7 +27,7 @@ Component responsibilities:
 | `relay/` | `trelay`: Circuit Relay v2 data plane |
 | `gateway/` | `tgateway`: Linux TUN + nftables gateway |
 | `porter/engine/` | `tporter-engine`: client overlay engine |
-| `porter/nethelper/` | `tporter-net-helper`: privileged TUN/utun helper and conduit |
+| `porter/nethelper/` | `tporter-net-helper`: privileged TUN/utun/Wintun helper and conduit |
 | `porter/ui/` | Electron main/preload/renderer |
 | `proto/` | libp2p control protocol and capabilities |
 | `shared/` | Shared addressing, framing, ACL, helper protocol, relay selection |
@@ -140,8 +140,13 @@ Put cross-component logic in `shared/`; do not reverse-import role packages.
 - `site_mesh`/virtual-prefix NAT requires Linux kernel >= 5.8 for the relevant
   prefix-NAT paths; verify the target kernel before deployment.
 - `tgateway` is Linux-only. macOS helper has a privileged smoke path but launchd,
-  signing, and sleep/network-switch recovery remain incomplete. Windows capture
-  and service installation are not implemented.
+  signing, and sleep/network-switch recovery remain incomplete. Windows uses a
+  Wintun capture backend and a LocalSystem `tporter-net-helper` service: the NSIS
+  installer registers the service, while the MSI installs/repairs it through UAC
+  on first use and leaves the service plus `%ProgramData%\tporter\net-helper` on
+  uninstall for manual removal. The helper control token is still not verified
+  in `hello`; Windows relies on the named-pipe DACL and Unix on socket
+  permissions/UID. The service does not modify Windows Firewall rules.
 
 ## Workflow
 

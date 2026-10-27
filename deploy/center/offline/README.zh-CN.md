@@ -50,7 +50,8 @@ cd teleporter-control-*
   deploy/README.md），否则 tcenter 会 fail-closed 退出，`up.sh` 无法完成。
   管理员在控制台创建其他用户；网络 owner 可把已有用户加为只读成员。
 - overlay 网关由独立的 `deploy/gateway/` 包安装；客户端安装包由
-  `../../../porter/README.zh-CN.md` 中的脚本构建（Linux/macOS 可用，Windows capture/服务尚未实现）。
+  `../../../porter/README.zh-CN.md` 中的脚本构建（Linux/macOS/Windows 均可打包；
+  Windows 由 NSIS 注册 capture 服务，MSI 首次使用时通过 UAC 安装/修复）。
   旧 tgateway/PC 客户端与 overlay-only tcenter 不兼容，升级与回滚见
   `../../../docs/operations/upgrade.zh-CN.md`。
 - 控制台使用访问授权（AccessGrant）配置允许用户、目标与协议/端口；底层 ACL

@@ -37,13 +37,17 @@
 - 方法：`hello`、`start`、`update_access_grant_routes`、`stop`、`status`、
   `shutdown`。
 - 帧格式：4 字节大端长度 + JSON，最大 1 MiB。
-- `start` 返回实际接口名、数据 socket 路径和一次性 conduit token。
+- `start` 返回实际接口名、数据端点（Unix socket 路径或 Windows 命名管道）和一次性
+  conduit token。
 - 认证边界（当前实现）：
-  - 控制/数据 socket 目录 `0700`、socket `0600`，并可选校验对端 UID。
+  - Unix：控制/数据 socket 目录 `0700`、socket `0600`，并可选校验对端 UID。
+  - Windows：控制与 conduit 为命名管道，DACL 授予 `SYSTEM`、`Administrators` 以及
+    `%ProgramData%\tporter\net-helper\service.json` 中配置的用户 SID；LocalSystem
+    服务在安装时登记/更新这些 SID。
   - 只有持有控制连接的调用者可以更新路由或停止 capture。
   - **注意**：helper 会读取 token 文件并把 SHA-256 存入配置，但控制握手当前没有
-    携带或校验 token；有效防线是文件系统权限 + UID。不要把 token 当作独立的
-    远程认证机制。
+    携带或校验 token；有效防线是 Unix socket 所有权/权限或 Windows 管道 DACL。
+    不要把 token 当作独立的远程认证机制。
 
 ### engine 控制（tporter-engine）
 
@@ -56,7 +60,8 @@
 
 ### packet conduit
 
-- 握手：`TPORTER-CONDUIT/1 <token>\n`；服务端返回 `OK\n` 或 `DENY\n`。
+- 握手：`TPORTER-CONDUIT/1 <token>\n`；服务端返回 `OK\n` 或 `DENY\n`。传输为
+  Unix socket 或 Windows 命名管道。
 - token 为 `start` 时生成的 32 字节随机值（hex），只存在于本次响应和内存中。
 - 握手超时 5 秒；token 比较使用常量时间 SHA-256。
 - 数据帧：4 字节大端长度（IPv4 包长 + 2）| `version=1` | `type=1`（IPv4）|

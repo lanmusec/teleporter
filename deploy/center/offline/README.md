@@ -65,8 +65,9 @@ cd teleporter-control-*
   existing users as read-only members.
 - Overlay gateways are installed from the separate `deploy/gateway/` package;
   the client installer package is built by the scripts in
-  `../../../porter/README.md` (Linux/macOS usable; Windows capture/service not
-  yet implemented). Legacy tgateway/PC clients are incompatible with the
+  `../../../porter/README.md` (Linux/macOS/Windows can be packaged; the Windows
+  NSIS installer registers the capture service and the MSI installs/repairs it
+  through UAC on first use). Legacy tgateway/PC clients are incompatible with the
   overlay-only tcenter; see `../../../docs/operations/upgrade.md` for upgrade and
   rollback.
 - The console uses access grants (AccessGrant) to configure allowed users,

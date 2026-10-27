@@ -29,7 +29,7 @@ At a minimum, you need:
 | Control plane | systemd + binaries | Suitable for environments with existing PostgreSQL/nginx |
 | Control plane | Offline package | `make control-pkg`; the target host only needs Docker/Compose |
 | Gateway | Offline installer | `make gw-pkg`, systemd installation |
-| Client | Installation package | Linux/macOS can be packaged; Windows build/UI verification |
+| Client | Installation package | Linux/macOS/Windows can be packaged; the Windows NSIS installer registers the capture service |
 
 ## Pages
 

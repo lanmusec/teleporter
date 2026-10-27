@@ -21,21 +21,27 @@ tporter-engine ── JSON-RPC over UDS ──> tporter-net-helper
 - Control channel: `porter/engine/rpc` framing (4-byte length + JSON), with
   methods `hello` / `start` / `update_access_grant_routes` / `stop` / `status` /
   `shutdown`.
-- Data channel: a separate Unix socket using `shared/netconduit`:
+- Data channel: a separate Unix socket or Windows named pipe using `shared/netconduit`:
   - first performs a `TPORTER-CONDUIT/1 <per-session-token>` handshake;
   - each subsequent frame is `uint32 body_len | version=1 | type=1 | IPv4 packet`,
     the same as `/teleporter/overlay-data/1.0.0`.
 - The control token file is read and its SHA-256 is saved, but the current
   control handshake does not yet carry or verify the token; the actual control
-  boundary is socket permissions and UID. The data token is randomly generated
-  on every `start`, returned only in the control response, and never written to
-  disk.
+  boundary is Unix socket permissions/UID or the Windows named-pipe DACL. The
+  data token is randomly generated on every `start`, returned only in the
+  control response, and never written to disk.
 - On Linux, the `SO_PEERCRED` UID is also verified (defaults to the token file
   owner; can be overridden with `--allow-uid`). Both control and data sockets are
   `0600`; the runtime directory is `0700` and owned by the authorized UID,
   allowing that user's engine to connect, while the `--state-dir` containing the
   journal remains root-only. The two must be separate; by default the data
   socket and control socket are in the same runtime directory.
+- On Windows the helper runs as a LocalSystem service. Control and conduit are
+  named pipes whose DACL grants `SYSTEM`, `Administrators`, and the SIDs in
+  `%ProgramData%\tporter\net-helper\service.json`. The service binary and state
+  live under `%ProgramData%\tporter\net-helper`, restricted to
+  `SYSTEM`/`Administrators`; the token and log grant read access to the allowed
+  user SIDs.
 
 ## Running
 
@@ -58,6 +64,23 @@ tporter-engine --helper-socket /run/teleporter-nethelper/control.sock \
 
 The engine's built-in `--capture` requires root and is for headless testing only;
 this path is mutually exclusive with net-helper.
+
+### Windows service
+
+```powershell
+tporter-net-helper install-service --allow-sid <user-SID>
+tporter-net-helper uninstall-service
+```
+
+`install-service` must run elevated. It copies the helper and pinned Wintun files
+to `%ProgramData%\tporter\net-helper\bin`, creates the token/state/log, registers
+the auto-start LocalSystem `tporter-net-helper` service with restart recovery,
+and verifies the hello version. Without `--allow-sid` the installing account is
+granted; the app can repair an access-denied service through UAC. The NSIS
+installer performs this at setup; the MSI relies on the app's first-use UAC
+repair. The uninstall command does not remove the Wintun driver; leave it
+installed for other WireGuard applications. See
+`test/platform/windows-smoke.ps1` for the privileged smoke.
 
 ## Routes and recovery
 
@@ -86,10 +109,12 @@ this path is mutually exclusive with net-helper.
   cleaned up after the client exits (`test/platform/macos-smoke.sh` is
   reproducible). launchd service integration, signing/notarization, sleep and
   network-switch recovery remain unverified.
-- Windows: Wintun, named pipes, and the LocalSystem service are not yet
-  implemented; it explicitly returns unsupported instead of silently degrading.
+- Windows: Wintun capture (`capture_windows.go`), Windows IP Helper address/route
+  configuration, named pipes, and a LocalSystem service. Real captures, conflict
+  fallback, service install/upgrade/uninstall, and journal recovery are covered
+  by the privileged Windows tests and `test/platform/windows-smoke.ps1`.
 - Installation/service integration/signing: on Linux, Electron currently starts
-  it via `pkexec`; on macOS, via `osascript` elevation; formal
-  launchd/systemd/Windows service and signing will be completed in the platform
-  phase.
+  it via `pkexec`; on macOS, via `osascript` elevation; on Windows the NSIS
+  installer registers the service (MSI installs/repairs it through UAC), and
+  signing/Authenticode remains required for formal releases.
 - It does not implement DNS virtual naming, IPv6, proxy, or default routes.

@@ -60,3 +60,20 @@ client_exited=ok
 cleanup_ok=utun_and_route_and_journal_removed
 SMOKE_PASS
 ```
+
+## Windows 特权服务 smoke
+
+`windows-smoke.ps1` 不需要中心，验证 Windows 服务/capture 路径：
+
+- 在 `%ProgramData%\tporter-smoke-*` 下安装隔离的 `tporter-smoke-*`
+  LocalSystem 服务，并使用唯一的控制/conduit 管道；
+- 启动真实 Wintun capture，验证适配器、VIP、MTU 和路由；
+- 停止 capture 后启动一个长持有 capture，强杀服务进程；重启后的服务必须从
+  journal 恢复并清理残留资源；
+- 再次运行 capture 测试，卸载服务，并确认服务、ProgramData 目录、管道、适配器、
+  地址和路由全部消失，默认路由不变。
+
+需要在一次性 Windows 10/11 主机上以管理员 PowerShell 运行，先执行
+`porter\build-windows.ps1`（使 `bin\tporter-net-helper.exe` 旁有经过校验的
+Wintun 文件），且不存在 `tpsmoke` 适配器或 `tporter-smoke-*` 服务。不要在存在
+生产 tporter 服务的主机上运行。

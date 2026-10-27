@@ -98,10 +98,13 @@ to trigger re-evaluation.
 
 ## Helper fails to start or capture is unavailable
 
-- Privilege escalation uses `pkexec` on Linux and `osascript` on macOS; canceling authorization prevents the helper from starting.
-- The token file must be 0600 and contain at least 16 bytes; do not place it inside the root-only journal directory.
-- The current control handshake does not verify the token; actual authentication relies on socket permissions and UID.
-  Confirm that the engine runs under the authorized UID and that the socket directory/file permissions are correct.
+- Privilege escalation uses `pkexec` on Linux, `osascript` on macOS, and UAC on Windows; canceling authorization prevents
+  the helper from starting/installing. On Windows the NSIS installer registers the service during setup, while the MSI
+  installs/repairs it on first use.
+- The token file must contain at least 16 bytes; on Unix the mode must be 0600 and it must not be placed inside the
+  root-only journal directory. On Windows the boundary is the pipe DACL, not the token.
+- The current control handshake does not verify the token; actual authentication relies on Unix socket permissions/UID or
+  the Windows pipe DACL. Confirm that the engine runs under an authorized UID/SID and that permissions/DACLs are correct.
 - The control/data socket directory must be owned by the authorized UID; the journal directory remains root-only.
 - If the Unix socket path is too long, the engine uses a temporary fallback path; check the logs for the actual path.
 - `TPORTER_DISABLE_HELPER=1` makes UI/platform tests skip privilege escalation, but capture remains disabled.
@@ -110,6 +113,12 @@ to trigger re-evaluation.
 - After the helper is killed with SIGKILL, the engine retains the overlay session and rebuilds capture; the journal cleans up
   only its own TUN interfaces that still carry the journal VIP. For abnormal cleanup, stop the client first, then inspect
   `/var/lib/tporter-nethelper-*` and the system TUN interfaces/routes.
+- Windows: check `Get-Service tporter-net-helper`, the image path (`sc.exe qc tporter-net-helper`), and
+  `%ProgramData%\tporter\net-helper\nethelper.log`. If the app reports that the helper is not ready, use Settings →
+  Start / repair helper; it requests UAC and adds the current user SID to the pipe DACL. A stale Wintun adapter or route is
+  recovered from the journal when the service restarts. The service does not modify Windows Firewall; traffic through the
+  Wintun adapter remains subject to firewall rules. Uninstalling the MSI leaves the service and ProgramData directory:
+  run an elevated `tporter-net-helper.exe uninstall-service` and remove the directory.
 
 ## Console issues
 

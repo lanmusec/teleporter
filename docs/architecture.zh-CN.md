@@ -29,7 +29,7 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 | `trelay` | `relay/` | Circuit Relay v2；转发加密流，不解析或路由 IP |
 | `tgateway` | `gateway/` | Linux 上的 TUN、nftables DNAT/SNAT/ACL、站点互访、真实/虚拟地址转换 |
 | `tporter-engine` | `porter/engine/` | 客户端 overlay 会话、relay 选择、VIP/路由计划、数据面 |
-| `tporter-net-helper` | `porter/nethelper/` | 特权 TUN/utun 创建、VIP/前缀/`/32` 路由、认证 packet conduit、journal 恢复 |
+| `tporter-net-helper` | `porter/nethelper/` | 特权 TUN/utun/Wintun 创建、VIP/前缀/`/32` 路由、Unix socket 或命名管道 packet conduit、journal 恢复、Windows LocalSystem 服务 |
 | 控制台 | `center/console/` | 网络/成员/访问授权/网关邀请/设备/审计管理，中/繁/英三语 |
 | PostgreSQL | 部署依赖 | 用户、网络、设备、邀请、审计、overlay state |
 | Redis | 可选 HA 依赖 | 多 tcenter 实例共享会话与登录限流 |
@@ -191,5 +191,6 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
 - 不支持 IPv4 分片；MTU 默认 1350，大包依赖 DF/PMTUD。
 - 不做网关 HA，不提供直连/打洞回退。
 - 私有单租户，仅本地账号，不提供 OIDC、MFA、自助注册或计费。
-- Windows 客户端 capture/服务尚未实现；macOS 的 launchd、签名/公证、睡眠/网络切换
+- Windows capture 使用 Wintun 适配器和 LocalSystem helper 服务；MSI 仅安装应用，
+  首次使用时通过 UAC 安装/修复服务。macOS 的 launchd、签名/公证、睡眠/网络切换
   恢复仍待完成。

@@ -27,7 +27,14 @@ token 文件。运行时 socket 位于 `/tmp/tporter-nethelper-<uid>` 下，而 
 journal 仅 root 可访问，位于 `/var/lib/tporter-nethelper-<uid>` 下。macOS 使用
 等效的 `osascript` 授权路径，utun 后端已通过特权 overlay smoke 测试
 （`test/platform/macos-smoke.sh`）；launchd 安装、签名以及睡眠/网络切换恢复
-仍待完成。Windows 的 helper/服务安装尚未实现。
+仍待完成。
+
+Windows 上 helper 以 LocalSystem `tporter-net-helper` 服务运行。NSIS 安装器在
+安装时注册服务；MSI 在首次使用时通过 UAC 安装。主进程用 `hello` 探测控制管道，
+打包版本会比较服务版本与应用版本；服务缺失、停止、版本过旧或管道 DACL 未授予
+当前用户时，会通过 UAC 修复。服务二进制/状态/日志位于
+`%ProgramData%\tporter\net-helper`，控制管道为
+`\\.\pipe\tporter-nethelper-control`。
 
 对于不应弹出 helper 提权提示的 UI/平台测试，请设置
 `TPORTER_DISABLE_HELPER=1`；此时 engine 仍会加入 overlay 并上报
@@ -36,7 +43,8 @@ journal 仅 root 可访问，位于 `/var/lib/tporter-nethelper-<uid>` 下。mac
 `TPORTER_NETHELPER_TOKEN_FILE` 以复用它，而不启动第二个 helper。
 
 主进程诊断信息会追加写入 `<userData>/app.log`（达到 2 MB 时轮转）；macOS
-helper 的输出会写入 `<userData>/nethelper.log`。这些文件包含状态/错误以及
+helper 输出写入 `<userData>/nethelper.log`，Windows 服务写入
+`%ProgramData%\tporter\net-helper\nethelper.log`。这些文件包含状态/错误以及
 Peer 或路径信息，绝不包含密码、设备密钥或 helper token。GUI 启动时会将
 stdout/stderr 发送到 `/dev/null`，因此在 capture 或 helper 启动失败时请查看
 这些文件。
@@ -69,5 +77,6 @@ porter\build-windows.cmd             # Windows NSIS/MSI (PowerShell wrapper)
 二进制文件执行 staging，并调用 electron-builder。
 `npm run package:linux` / `npm run package:mac` / `npm run package:win`
 仍然可用，前提是二进制已完成 staging，或已设置 `TPORTER_ENGINE_BIN` /
-`TPORTER_NETHELPER_BIN`。macOS/Windows 打包仍需要签名/公证才能分发，且
-Windows 的 capture/服务后端尚未实现。打包后的应用绝不捆绑代理 helper。
+`TPORTER_NETHELPER_BIN`。macOS/Windows 打包仍需要签名/公证才能分发。Windows
+NSIS 为 per-machine 安装并注册 capture 服务；MSI 仅安装应用，依赖应用通过 UAC
+修复服务。打包后的应用绝不捆绑代理 helper。

@@ -13,8 +13,9 @@ The main branch has removed the proxy stack and retains only:
 
 The legacy proxy client and tgateway have been archived (`archive/proxy-stack` /
 `proxy-stack-05dfd46`); the overlay client has completed full E2E on Linux,
-has passed a privileged helper smoke test on macOS, and can be packaged; Windows
-capture/service is not yet implemented. See
+has passed a privileged helper smoke test on macOS, and can be packaged on
+Linux/macOS/Windows. Windows uses a Wintun capture service registered by the
+NSIS installer; the MSI installs/repairs it through UAC on first use. See
 [`../docs/operations/upgrade.md`](../docs/operations/upgrade.md) for switching,
 upgrading, and rollback.
 
@@ -100,8 +101,9 @@ default deny are unchanged.
 The gateway installer package is built from `deploy/gateway/` (`make gw-pkg`);
 see [`gateway/README.md`](gateway/README.md). The client installer package is
 built by the scripts in [`../porter/README.md`](../porter/README.md): Linux/macOS
-are usable, while Windows can be packaged but capture/service is not yet
-implemented. Existing legacy tgateway/PC clients are incompatible with the new
+are usable, and Windows is usable with the NSIS installer (which registers the
+LocalSystem capture service); the MSI installs/repairs the service through UAC
+on first use. Existing legacy tgateway/PC clients are incompatible with the new
 tcenter; before migration, do not deploy the new control plane directly to an
 online center that still serves legacy clients.
 

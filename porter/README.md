@@ -39,9 +39,14 @@ porter\build-windows.cmd
 - Supports `-Arch arm64`, `-SkipTests`, `-NoInstall`
 - Automatically downloads and verifies official Wintun 0.14.1; for offline use,
   `TPORTER_WINTUN_ZIP=<verified-zip>`
-- The Windows capture/service backend is not yet implemented; the current
-  installer packages are only for build/UI verification and explicitly report
-  unsupported at runtime
+- The NSIS installer is per-machine and registers the LocalSystem
+  `tporter-net-helper` service at install time (root
+  `%ProgramData%\tporter\net-helper`, log `nethelper.log`). The MSI installs the
+  app only; the app installs/repairs the service through UAC on first use, and
+  MSI uninstall leaves the service/ProgramData root for manual removal
+- On hosts that block Node from spawning `powershell.exe -EncodedCommand`, the
+  script automatically forces electron-builder's traversal node_modules
+  collector via `porter/ui/scripts/electron-builder-compat.cjs`
 
 ## Using existing binaries
 

@@ -48,6 +48,9 @@ Main reasons:
    - For gateways with `site_mesh` enabled, re-check the kernel/nft preflight first.
 5. **Clients and helper**
    - Upgrade the engine and net-helper together; old helpers cannot read the v3 journal;
+   - On Windows, the NSIS update stops/replaces/restarts the LocalSystem service; the MSI leaves the service in place
+     and the app replaces it through the hello version probe + UAC. For a manual replacement, stop the service first
+     (`sc.exe stop tporter-net-helper`) and run `tporter-net-helper.exe install-service` elevated;
    - Confirm that clients rejoin the network, VIP/routes are correct, and real/virtual access behaves as expected.
 
 ## Migrations and configuration changes

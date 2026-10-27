@@ -255,8 +255,9 @@ Linux / macOS:
 ./porter/build-linux-macos.sh
 ```
 
-Windows build entry point (the capture/service backend is not yet implemented;
-the installation package is currently only for build and UI verification):
+Windows build entry point (the NSIS installer registers the LocalSystem capture
+service; the MSI installs the app and installs/repairs the service through UAC
+on first use):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
@@ -273,10 +274,11 @@ npm run dev:electron    # 终端 2：Electron
 ```
 
 On Linux, the privileged helper is started via `pkexec`; on macOS, via
-`osascript`. macOS helper logs are at `<userData>/nethelper.log`, and Linux
-helper output goes to `<userData>/app.log` of the main process. To uninstall on
-macOS, use `./porter/uninstall-macos.sh`; do not drag the app directly to the
-Trash.
+`osascript`. On Windows the helper runs as a LocalSystem service, with logs at
+`%ProgramData%\tporter\net-helper\nethelper.log`. macOS helper logs are at
+`<userData>/nethelper.log`, and Linux helper output goes to `<userData>/app.log`
+of the main process. To uninstall on macOS, use `./porter/uninstall-macos.sh`;
+do not drag the app directly to the Trash.
 
 ### Console Development
 
@@ -354,9 +356,9 @@ cleanup, and cleanup of DNS and host remnants.
 | --- | --- | --- | --- |
 | `tcenter` / `trelay` | ✅ Deployment target (amd64/arm64) | ✅ Local development build | — |
 | `tgateway` | ✅ Production implementation | ❌ | ❌ |
-| `tporter-engine` | ✅ Full E2E | ✅ Builds and is used with the app | ✅ Cross-compiled |
-| Privileged net-helper | ✅ Full E2E | ⚠️ Privileged smoke passed; launchd/signing pending | ❌ Wintun/service not implemented |
-| Electron client | ✅ Build/package | ✅ Build/package (unsigned) | ⚠️ Build/UI verification only, not usable |
+| `tporter-engine` | ✅ Full E2E | ✅ Builds and is used with the app | ✅ Builds and is used with the app |
+| Privileged net-helper | ✅ Full E2E | ⚠️ Privileged smoke passed; launchd/signing pending | ✅ Wintun + named pipes + LocalSystem service |
+| Electron client | ✅ Build/package | ✅ Build/package (unsigned) | ✅ Build/package; NSIS registers the capture service |
 
 Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require
 kernel ≥ 5.8; the current explicit preflight runs only when `site_mesh` is
@@ -380,7 +382,10 @@ deployment acceptance.
   the same time; all targets in a conflict group must use virtual addresses.
 - The product is private single-tenant with local username/password only; OIDC,
   MFA, self-service registration, and billing are not provided.
-- Windows client capture and service are not yet implemented; macOS launchd,
+- Windows uses a LocalSystem helper service and a Wintun adapter. The MSI
+  installs the app only and installs/repairs the service through UAC on first
+  use; uninstalling the MSI leaves the service and
+  `%ProgramData%\tporter\net-helper` for manual removal. macOS launchd,
   signing/notarization, and sleep/network-switch recovery remain to be completed.
 - The control plane and client protocols use a hard cutover; old-version binaries
   or old configuration keys cannot be mixed in.

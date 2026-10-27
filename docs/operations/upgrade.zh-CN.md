@@ -47,6 +47,10 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
    - 启用 `site_mesh` 的网关先复核内核/nft 预检。
 5. **客户端与 helper**
    - 一起升级 engine 和 net-helper；旧 helper 不能读取 v3 journal；
+   - Windows 上 NSIS 更新会自动停止/替换/重启 LocalSystem 服务；MSI 不替换服务，
+     由应用通过 hello 版本探测 + UAC 重新安装。手动替换时先
+     `sc.exe stop tporter-net-helper`，再以管理员运行
+     `tporter-net-helper.exe install-service`；
    - 确认客户端重新入网、VIP/路由正确、真实/虚拟访问符合预期。
 
 ## 迁移与配置变化

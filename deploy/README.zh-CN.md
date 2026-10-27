@@ -10,8 +10,9 @@
 - 控制台：tcenter 管理入口
 
 旧代理客户端/tgateway 已归档（`archive/proxy-stack` / `proxy-stack-05dfd46`）；
-overlay 客户端已在 Linux 完成完整 E2E，macOS 通过特权 helper smoke 并可打包；
-Windows capture/服务尚未实现。切换、升级与回滚见
+overlay 客户端已在 Linux 完成完整 E2E，macOS 通过特权 helper smoke，Linux/macOS/
+Windows 均可打包。Windows 使用 Wintun capture 服务，NSIS 安装器负责注册；MSI 在
+首次使用时通过 UAC 安装/修复。切换、升级与回滚见
 [`../docs/operations/upgrade.zh-CN.md`](../docs/operations/upgrade.zh-CN.md)。
 
 ```
@@ -79,8 +80,9 @@ sudo deploy/up.sh
 
 网关安装包由 `deploy/gateway/` 构建（`make gw-pkg`），见
 [`gateway/README.zh-CN.md`](gateway/README.zh-CN.md)。客户端安装包由
-[`../porter/README.zh-CN.md`](../porter/README.zh-CN.md) 中的脚本构建：Linux/macOS 可用，
-Windows 可打包但 capture/服务尚未实现。现有旧 tgateway/PC 客户端不兼容新
+[`../porter/README.zh-CN.md`](../porter/README.zh-CN.md) 中的脚本构建：Linux/macOS 可用；
+Windows 可用，NSIS 安装器会注册 LocalSystem capture 服务，MSI 在首次使用时通过
+UAC 安装/修复服务。现有旧 tgateway/PC 客户端不兼容新
 tcenter；迁移前不要直接把新控制面部署到仍服务旧客户端的线上中心。
 
 ## 控制台

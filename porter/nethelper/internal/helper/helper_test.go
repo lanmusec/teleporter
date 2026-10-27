@@ -3,30 +3,31 @@ package helper
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/lanmusec/teleporter/shared/helperapi"
 )
 
-func shortSocketPath(t *testing.T) string {
+func testEndpoint(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("/tmp", "tph-")
-	if err != nil {
-		t.Fatal(err)
+	if runtime.GOOS == "windows" {
+		return fmt.Sprintf(`\\.\pipe\tporter-helper-test-%d-%d`, os.Getpid(), time.Now().UnixNano())
 	}
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	return filepath.Join(dir, "conduit.sock")
+	return filepath.Join(t.TempDir(), "conduit.sock")
 }
 
 func TestHelloProtocol(t *testing.T) {
 	sum := sha256.Sum256([]byte("token"))
 	srv, err := New(Config{
-		StateDir: t.TempDir(), ConduitPath: shortSocketPath(t), TokenHash: sum[:],
+		StateDir: t.TempDir(), ConduitPath: testEndpoint(t), TokenHash: sum[:],
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	if err != nil {
@@ -57,7 +58,7 @@ func TestHelloProtocol(t *testing.T) {
 
 func TestStatusInactive(t *testing.T) {
 	sum := sha256.Sum256([]byte("token"))
-	srv, err := New(Config{StateDir: t.TempDir(), ConduitPath: shortSocketPath(t), TokenHash: sum[:],
+	srv, err := New(Config{StateDir: t.TempDir(), ConduitPath: testEndpoint(t), TokenHash: sum[:],
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	if err != nil {
 		t.Fatal(err)

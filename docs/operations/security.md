@@ -60,11 +60,18 @@
 - Client device credentials are stored in Electron `userData`; devices can be revoked by an administrator from the devices page.
 - Revoking a device revokes its credentials and makes a best-effort attempt to release overlay bindings; disabling a user immediately revokes sessions and releases bindings.
 - The `identity_key` files for tcenter/trelay/tgateway are created automatically with mode 0600; do not copy or share them.
-- The helper token file must have mode 0600 and contain at least 16 bytes; the socket directory must be owned by the authorized UID,
-  and the journal directory must remain root-only.
+- The helper token file must contain at least 16 bytes. On Unix its mode must be 0600 and the socket directory must be
+  owned by the authorized UID; on Windows the service installer applies an explicit DACL, and the control boundary is
+  the named-pipe DACL. The journal directory must remain root-only/administrator-only.
+- On Windows the helper runs as a LocalSystem service from `%ProgramData%\tporter\net-helper\bin`; the directory tree is
+  restricted to `SYSTEM`/`Administrators`, while the token and log grant read access to the configured user SIDs. The
+  control/conduit pipe DACL grants `SYSTEM`, `Administrators`, and those SIDs. Only install the service from a packaged,
+  preferably Authenticode-signed helper under Program Files; the app refuses to elevate a development build unless
+  `TPORTER_ALLOW_UNSAFE_HELPER_INSTALL=1`.
 - **Known gap**: the current helper control handshake does not verify the token yet; the effective control boundary is
-  UDS permissions plus optional UID verification. The token should still be protected, but do not treat it as an
-  independent remote authentication mechanism. Future versions should carry and verify the token in `hello`.
+  Unix socket permissions plus optional UID verification, or the Windows named-pipe DACL. The token should still be
+  protected, but do not treat it as an independent remote authentication mechanism. Future versions should carry and
+  verify the token in `hello`.
 - Do not commit identity keys, helper tokens, device credentials, plaintext invitations, or database DSNs to the repository.
 
 ## Network exposure
