@@ -1,32 +1,46 @@
 # teleporter
 
-teleporter 是一套自托管的 **L3 overlay 安全接入系统**。它把分布在不同区域的真实
-LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主机（TCP/UDP/ICMP）；客户端
-不安装默认路由、不修改系统 DNS，LAN 侧也不需要安装任何客户端。
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-主分支为 **overlay-only**：代理栈已移除，不再提供 SOCKS/HTTP/系统代理、fake-IP 或
-兼容降级路径。
+teleporter is a self-hosted **L3 overlay secure access system**. It maps real
+LANs in different regions into a single virtual network, allowing authorized
+users to access specific hosts (TCP/UDP/ICMP) from their own devices. Clients do
+not install a default route or modify system DNS, and no client needs to be
+installed on the LAN side.
 
-> 文档更新：2026-10-27。文档以当前代码、示例配置和部署脚本为准；索引见
-> [docs/README.md](docs/README.md)。
+The main branch is **overlay-only**: the proxy stack has been removed, and
+SOCKS/HTTP/system proxy, fake-IP, and compatibility fallback paths are no longer
+provided.
 
-## 核心特性
+> Documentation updated: 2026-10-27. The documentation follows the current code,
+> sample configurations, and deployment scripts; see
+> [docs/README.md](docs/README.md) for the index.
 
-- **按目的地接入，而不是按应用**：客户端只安装访问授权对应的 `/32` 或虚拟前缀路由，
-  其他流量保持直连，不需要应用支持代理。
-- **真实地址优先，冲突时回退虚拟地址**：同一真实 `/32` 在多个站点重复，或与本机现有
-  路由冲突时，helper 不覆盖本地路由，改用中心分配的虚拟地址访问。
-- **默认拒绝**：访问授权（AccessGrant）同时约束用户、目标与协议/端口；网关是最终执行点。
-- **relay-only 数据面**：所有 overlay 业务流量经 `trelay` 的 libp2p Circuit Relay v2
-  转发；支持多 relay 预留、RTT 排序、健康探测与故障切换。
-- **多站点**：一个网络可注册多个 `tgateway`；可选的 `site_mesh` 支持 LAN 间真实地址
-  互访，重叠前缀通过 nftables prefix NAT 使用虚拟地址互访。
-- **可恢复**：客户端/网关租约与自动重新入网、helper journal 崩溃恢复、中心重启后的
-  overlay 状态恢复、网关失效 fail-closed。
-- **可运维**：控制台（简体中文/繁体中文/英文）、全局审计哈希链、Prometheus 指标、
-  systemd/compose 部署与离线安装包。
+## Core Features
 
-## 架构
+- **Access by destination, not by application**: clients install only the `/32`
+  or virtual prefix routes corresponding to their access grants. Other traffic
+  remains direct, and applications do not need proxy support.
+- **Real addresses preferred, virtual addresses on conflict**: when the same
+  real `/32` is repeated across sites or conflicts with an existing local route,
+  the helper does not override the local route and uses the center-assigned
+  virtual address instead.
+- **Default deny**: an access grant (AccessGrant) constrains the user, target,
+  and protocol/port together; the gateway is the final enforcement point.
+- **relay-only data plane**: all overlay traffic is forwarded through `trelay`'s
+  libp2p Circuit Relay v2. Multiple relay reservations, RTT ordering, health
+  probing, and failover are supported.
+- **Multi-site**: a network can register multiple `tgateway` instances; the
+  optional `site_mesh` enables real-address access between LANs, and overlapping
+  prefixes communicate through virtual addresses using nftables prefix NAT.
+- **Recoverable**: client/gateway leases and automatic rejoin, helper journal
+  crash recovery, overlay state recovery after a center restart, and fail-closed
+  behavior on gateway failure.
+- **Operable**: console (Simplified Chinese/Traditional Chinese/English), global
+  audit hash chain, Prometheus metrics, systemd/compose deployment, and offline
+  installation packages.
+
+## Architecture
 
 ```text
                               ┌───────────────────────────────────┐
@@ -49,106 +63,130 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
       └─────────────────┘
 ```
 
-- **控制面**：`tcenter` 负责入网、虚拟地址与站点表、访问授权/ACL、租约、revision 下发
-  和审计汇总。
-- **数据面**：`tgateway` 与 `tporter` 只通过 `trelay` 建立 `/p2p-circuit` 数据流；
-  `trelay` 只转发加密流，不解析或路由 IP。
-- **管理面**：控制台由 nginx 同源托管，并把 `/v1` 反代到 `tcenter`；默认只监听本机。
+- **Control plane**: `tcenter` handles enrollment, virtual addresses and the
+  site table, access grants/ACLs, leases, revision delivery, and audit
+  aggregation.
+- **Data plane**: `tgateway` and `tporter` establish `/p2p-circuit` data streams
+  only through `trelay`; `trelay` forwards encrypted streams and does not parse
+  or route IP.
+- **Management plane**: the console is served same-origin by nginx, which
+  reverse-proxies `/v1` to `tcenter`; by default it listens only on the local
+  host.
 
-一次典型访问：
+A typical access flow:
 
-1. 管理员在控制台为网络生成一次性邀请，`tgateway` 兑换后注册真实前缀。
-2. 管理员创建访问授权：名称 + 真实 LAN `/32` + 允许用户 + 协议/端口。
-3. `tporter` 登录并入网，获得客户端虚拟 IP、虚拟前缀与本人可访问的授权列表。
-4. 特权 helper 只添加 VIP/虚拟前缀路由；真实访问模式下为授权目标安装精确 `/32`。
-5. 数据包经 `trelay` 到达目标站点网关；网关执行 ACL 并按模式做 DNAT/SNAT。
+1. An administrator generates a one-time invitation for the network in the
+   console; `tgateway` redeems it and registers its real prefix.
+2. The administrator creates an access grant: name + real LAN `/32` + allowed
+   users + protocol/port.
+3. `tporter` logs in and joins the network, receiving a client virtual IP,
+   virtual prefixes, and the list of grants accessible to that user.
+4. The privileged helper adds only VIP/virtual prefix routes; in real access
+   mode, it installs an exact `/32` route for the granted target.
+5. Packets reach the target site's gateway through `trelay`; the gateway
+   enforces the ACL and performs DNAT/SNAT according to the mode.
 
-## 仓库结构
+## Repository Layout
 
-| 路径 | 内容 |
+| Path | Contents |
 | --- | --- |
-| `center/` | `tcenter` 控制面、管理 HTTP API、overlay 状态与 PostgreSQL store |
-| `center/console/` | React + Vite + TypeScript + Ant Design 管理控制台 |
-| `relay/` | `trelay`：Circuit Relay v2，overlay v1 的必选数据面 |
-| `gateway/` | `tgateway`：Linux overlay 网关（TUN + nftables NAT/ACL） |
-| `porter/engine/` | `tporter-engine`：客户端 overlay engine（enroll/join/sync/relay 数据面） |
-| `porter/nethelper/` | `tporter-net-helper`：特权 TUN/utun helper 与认证 packet conduit |
-| `porter/ui/` | Electron 桌面外壳（Bind/Home/Networks/Device/Settings/Logs） |
-| `shared/` | 地址映射、overlay 帧、ACL、helper 协议、relay 选择等共享包 |
-| `proto/` | overlay 控制协议与 wire capability 定义 |
-| `deploy/` | 控制面 compose、nginx、systemd、网关安装包与离线包 |
-| `test/overlay/` | 隔离 Linux E2E 脚本、无头客户端与验收证据 |
-| `test/platform/` | 平台冒烟脚本（如 macOS 特权 helper） |
-| `docs/` | 架构、部署、运维、参考与开发文档；索引见 [docs/README.md](docs/README.md) |
-| `spikes/` | Linux overlay PoC 二进制 |
+| `center/` | `tcenter` control plane, management HTTP API, overlay state, and PostgreSQL store |
+| `center/console/` | React + Vite + TypeScript + Ant Design management console |
+| `relay/` | `trelay`: Circuit Relay v2, the mandatory data plane for overlay v1 |
+| `gateway/` | `tgateway`: Linux overlay gateway (TUN + nftables NAT/ACL) |
+| `porter/engine/` | `tporter-engine`: client overlay engine (enroll/join/sync/relay data plane) |
+| `porter/nethelper/` | `tporter-net-helper`: privileged TUN/utun helper and authenticated packet conduit |
+| `porter/ui/` | Electron desktop shell (Bind/Home/Networks/Device/Settings/Logs) |
+| `shared/` | Shared packages for address mapping, overlay frames, ACL, helper protocol, relay selection, and more |
+| `proto/` | Overlay control protocol and wire capability definitions |
+| `deploy/` | Control plane compose, nginx, systemd, gateway installer packages, and offline bundles |
+| `test/overlay/` | Isolated Linux E2E scripts, headless client, and acceptance evidence |
+| `test/platform/` | Platform smoke scripts (such as the macOS privileged helper) |
+| `docs/` | Architecture, deployment, operations, reference, and development documentation; see [docs/README.md](docs/README.md) for the index |
+| `spikes/` | Linux overlay PoC binaries |
 
-## 组件
+## Components
 
-| 组件 | 构建命令 | 产物 | 说明 |
+| Component | Build command | Artifact | Notes |
 | --- | --- | --- | --- |
-| `tcenter` | `make build` | `bin/tcenter` | 控制面；管理 API 默认 `127.0.0.1:8090` |
-| `trelay` | `make build` | `bin/trelay` | 中继；数据中心或区域内部署 |
-| `tgateway` | `make gateway` / `make gw-pkg` | `bin/tgateway-linux-amd64` / 离线包 | Linux、root、systemd |
-| `tporter-engine` | `make engine` | `bin/tporter-engine` | 宿主平台，随 Electron 打包 |
-| `tporter-net-helper` | `make nethelper-host` | `bin/tporter-net-helper` | 宿主平台特权组件 |
-| headless client | `make client-driver` | `bin/tporter-client-driver` | 仅供隔离 E2E，不发布 |
-| 控制台 | `make web` | `center/console/dist` | 由 nginx 托管 |
-| 控制面离线包 | `make control-pkg` | `dist/teleporter-control-<version>.tar.gz` | 镜像 + 控制台 + 部署文件 |
-| 网关离线包 | `make gw-pkg` | `dist/tgateway-<version>-linux-{amd64,arm64}.tar.gz` | 含 systemd/install/uninstall |
+| `tcenter` | `make build` | `bin/tcenter` | Control plane; management API defaults to `127.0.0.1:8090` |
+| `trelay` | `make build` | `bin/trelay` | Relay; deployed in a data center or region |
+| `tgateway` | `make gateway` / `make gw-pkg` | `bin/tgateway-linux-amd64` / offline package | Linux, root, systemd |
+| `tporter-engine` | `make engine` | `bin/tporter-engine` | Host platform, packaged with Electron |
+| `tporter-net-helper` | `make nethelper-host` | `bin/tporter-net-helper` | Host platform privileged component |
+| headless client | `make client-driver` | `bin/tporter-client-driver` | For isolated E2E only, not released |
+| Console | `make web` | `center/console/dist` | Served by nginx |
+| Control plane offline package | `make control-pkg` | `dist/teleporter-control-<version>.tar.gz` | Images + console + deployment files |
+| Gateway offline package | `make gw-pkg` | `dist/tgateway-<version>-linux-{amd64,arm64}.tar.gz` | Includes systemd/install/uninstall |
 
-## 关键模型
+## Key Models
 
-### 地址
+### Addresses
 
-| 概念 | 默认值 | 说明 |
+| Concept | Default | Description |
 | --- | --- | --- |
-| overlay 总池 | `10.240.0.0/12` | 不得与真实网段冲突 |
-| 客户端虚拟 IP | `10.240.0.0/16` | 每设备一个稳定 VIP |
-| 网络虚拟段 | `10.241.0.0/16` | 每个真实前缀分配一个同掩码虚拟前缀 |
-| 网关保留 | `10.240.255.0/24` | 保留段，不参与分配；当前网关 TUN 为无编号接口 |
+| overlay overall pool | `10.240.0.0/12` | Must not conflict with real subnets |
+| Client virtual IP | `10.240.0.0/16` | One stable VIP per device |
+| Network virtual segment | `10.241.0.0/16` | Each real prefix is assigned a virtual prefix with the same mask |
+| Gateway reserved range | `10.240.255.0/24` | Reserved range, excluded from allocation; the current gateway TUN is an unnumbered interface |
 
-真实前缀按**同掩码**映射到网络虚拟段，因此虚拟地址稳定且可逆。跨网络重复的真实网段
-是正常场景；同一网络内的重复前缀会形成冲突组，组内目标全部使用虚拟地址。
+Real prefixes are mapped to the network virtual segment with the **same mask**,
+so virtual addresses are stable and reversible. Duplicate real subnets across
+networks are a normal scenario; duplicate prefixes within the same network form
+a conflict group, and all targets in that group use virtual addresses.
 
-访问模式由中心推荐、helper 最终决定：
+The access mode is recommended by the center and finally determined by the
+helper:
 
-- `real`：安装精确的真实 `/32` 路由，数据包不改写目的地址。
-- `virtual`：安装虚拟前缀路由，由目标网关 DNAT 到真实地址。
-- 回退原因包括 `real_address_unavailable`、`duplicate_real`、`local_route_conflict`，
-  以及无 capture/无头路径的 `capture_unsupported`/`capture_disabled`。默认路由与
-  helper 自身 TUN/utun 的路由不算冲突；其他任何匹配路由或本机接口地址都视为本地
-  冲突，避免劫持已有 VPN/网络配置。
+- `real`: install an exact real `/32` route; packets do not have their
+  destination address rewritten.
+- `virtual`: install a virtual prefix route; the target gateway DNATs to the
+  real address.
+- Fallback reasons include `real_address_unavailable`, `duplicate_real`,
+  `local_route_conflict`, and `capture_unsupported`/`capture_disabled` for
+  headless or no-capture paths. The default route and the helper's own TUN/utun
+  routes do not count as conflicts; any other matching route or local interface
+  address is treated as a local conflict, avoiding hijacking existing
+  VPN/network configurations.
 
 ### AccessGrant
 
-访问授权是当前唯一的授权管理对象。每条授权包含：名称、所属网络与站点、真实 `/32`、
-中心推导的虚拟 `/32`、允许用户、协议/端口、启用状态。中心在 gateway sync 时把用户
-展开为设备级 ACL，并把可访问资源名称与地址下发给客户端；未授权流量默认拒绝。
+An access grant is currently the only authorization management object. Each
+grant contains: name, owning network and site, real `/32`, center-derived
+virtual `/32`, allowed users, protocol/port, and enabled state. During gateway
+sync, the center expands users into device-level ACLs and delivers accessible
+resource names and addresses to clients; unauthorized traffic is denied by
+default.
 
-管理 API 为 `GET/PUT /v1/networks/{network}/access-grants`，字段统一为
-`access_grants`。旧 `/targets` 不提供别名。
+The management API is `GET/PUT /v1/networks/{network}/access-grants`, with the
+field consistently named `access_grants`. The legacy `/targets` endpoint
+provides no alias.
 
-### 版本与协议
+### Versions and Protocols
 
-- 中心 overlay 状态：v3（Goose 迁移 `0022`）。
-- 网关 cache：v2（诊断快照，当前不用于启动恢复）；helper journal：v3。
-- helper 协议：`1.2`（capability `access-grant-routes-v1`）。
-- engine 控制通道：`1.1`。
+- Center overlay state: v3 (Goose migration `0022`).
+- Gateway cache: v2 (diagnostic snapshot, currently not used for startup
+  recovery); helper journal: v3.
+- helper protocol: `1.2` (capability `access-grant-routes-v1`).
+- engine control channel: `1.1`.
 
-升级是**硬切**：中心、控制台、网关、engine 与 helper 必须一起升级，不支持混合版本。
-升级前必须备份 PostgreSQL、中心身份、网关 cache/journal 和配置文件。
+Upgrades are a **hard cutover**: the center, console, gateway, engine, and helper
+must be upgraded together; mixed versions are not supported. Before upgrading,
+you must back up PostgreSQL, the center identity, the gateway cache/journal, and
+configuration files.
 
-## 快速开始
+## Quick Start
 
-### 环境要求
+### Requirements
 
 - Go 1.26+
-- Node.js 24+（控制台与 Electron 构建）
-- Docker + Compose v2（控制面）
-- Linux root、`/dev/net/tun`、`iproute2`、nftables（网关与 E2E）
-- 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）需要 Linux 内核 ≥ 5.8
+- Node.js 24+ (console and Electron builds)
+- Docker + Compose v2 (control plane)
+- Linux root, `/dev/net/tun`, `iproute2`, nftables (gateway and E2E)
+- Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require
+  Linux kernel ≥ 5.8
 
-### 构建
+### Build
 
 ```bash
 make build        # bin/tcenter、bin/trelay（当前平台）
@@ -156,29 +194,34 @@ make build-all    # Linux amd64/arm64 tcenter/trelay/tgateway
 make web          # center/console/dist
 ```
 
-### 启动控制面
+### Start the Control Plane
 
-先在 `deploy/center/configs/tcenter.compose.yaml` 中配置管理员密码哈希：
+First configure the administrator password hash in
+`deploy/center/configs/tcenter.compose.yaml`:
 
 ```bash
 htpasswd -bnBC 10 "" '你的密码' | tr -d ':\n'
 ```
 
-把输出填入 `admin_password_hash`，然后：
+Enter the output into `admin_password_hash`, then:
 
 ```bash
 sudo deploy/up.sh
 ```
 
-`up.sh` 会构建镜像、启动 PostgreSQL 与 `tcenter`、提取中心 PeerID、渲染
-`data/trelay.yaml` 并启动 `trelay` 与控制台。tcenter/trelay 身份和生成的 relay
-配置在 `deploy/data/`；PostgreSQL 数据在 `pgdata` 卷，不在该目录中。
+`up.sh` builds the images, starts PostgreSQL and `tcenter`, extracts the center
+PeerID, renders `data/trelay.yaml`, and starts `trelay` and the console. The
+tcenter/trelay identities and generated relay configuration are in
+`deploy/data/`; PostgreSQL data is in the `pgdata` volume, not in that directory.
 
-- 控制台：`https://127.0.0.1:8443`（自签证书；`8080` 跳转 HTTPS）
-- 首次启动会在 `center/console/dist` 缺失时自动构建前端
-- 公网部署见 [deploy/README.md](deploy/README.md)，不要把控制台直接暴露到公网
+- Console: `https://127.0.0.1:8443` (self-signed certificate; `8080` redirects
+  to HTTPS)
+- The first startup automatically builds the frontend if `center/console/dist`
+  is missing
+- For public deployments see [deploy/README.md](deploy/README.md); do not expose
+  the console directly to the public internet
 
-### 部署网关
+### Deploy a Gateway
 
 ```bash
 make gw-pkg
@@ -187,33 +230,39 @@ cd tgateway-<version>-linux-amd64
 sudo ./install.sh --config /path/to/tgateway.yaml
 ```
 
-首次启动前：
+Before the first startup:
 
-1. 在控制台网络详情页点击“添加网关”，生成 30 分钟有效、单次兑换的邀请。
-2. 在 `tgateway.yaml` 中填写 `enroll_token`、`real_prefixes`、`lan_iface` 和
-   `tcenter_endpoints`（必须包含 `/p2p/<center-peer-id>`）。
+1. On the network details page in the console, click "Add Gateway" to generate a
+   single-use invitation valid for 30 minutes.
+2. Fill in `enroll_token`, `real_prefixes`, `lan_iface`, and
+   `tcenter_endpoints` in `tgateway.yaml` (`tcenter_endpoints` must include
+   `/p2p/<center-peer-id>`).
 
-已入网网关重启凭 `known_peers` 重新注册，建议从配置中移除旧邀请。每个网关必须使用
-自己的邀请，不能共用。详见 [deploy/gateway/README.md](deploy/gateway/README.md)。
+An enrolled gateway re-registers on restart using `known_peers`; it is
+recommended to remove the old invitation from the configuration. Each gateway
+must use its own invitation and cannot share one. See
+[deploy/gateway/README.md](deploy/gateway/README.md) for details.
 
-启用 `site_mesh` 后，每个 LAN 主机的默认网关需指向本端 `tgateway`，或在 LAN 路由器
-上为其他站点的 real/virtual 线路前缀添加静态路由。
+After enabling `site_mesh`, the default gateway of each LAN host must point to
+the local `tgateway`, or static routes for the real/virtual line prefixes of
+other sites must be added on the LAN router.
 
-### 运行客户端
+### Run the Client
 
-Linux / macOS：
+Linux / macOS:
 
 ```bash
 ./porter/build-linux-macos.sh
 ```
 
-Windows 构建入口（当前 capture/服务后端尚未实现，安装包仅用于构建与 UI 验证）：
+Windows build entry point (the capture/service backend is not yet implemented;
+the installation package is currently only for build and UI verification):
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1
 ```
 
-本地开发：
+Local development:
 
 ```bash
 make engine nethelper-host
@@ -223,11 +272,13 @@ npm run dev:renderer    # 终端 1：Vite
 npm run dev:electron    # 终端 2：Electron
 ```
 
-Linux 通过 `pkexec`、macOS 通过 `osascript` 启动特权 helper；macOS helper 日志在
-`<userData>/nethelper.log`，Linux helper 输出进入主进程的 `<userData>/app.log`。
-macOS 卸载请使用 `./porter/uninstall-macos.sh`，不要直接拖入废纸篓。
+On Linux, the privileged helper is started via `pkexec`; on macOS, via
+`osascript`. macOS helper logs are at `<userData>/nethelper.log`, and Linux
+helper output goes to `<userData>/app.log` of the main process. To uninstall on
+macOS, use `./porter/uninstall-macos.sh`; do not drag the app directly to the
+Trash.
 
-### 控制台开发
+### Console Development
 
 ```bash
 cd center/console
@@ -235,26 +286,30 @@ npm ci
 npm run dev
 ```
 
-生产构建：`npm run build` 或根目录 `make web`。控制台支持简体中文、繁体中文与英文，
-并校验自身构建版本与 `tcenter` 版本是否一致。
+Production build: `npm run build` or `make web` at the repository root. The
+console supports Simplified Chinese, Traditional Chinese, and English, and
+verifies that its own build version matches the `tcenter` version.
 
-## 端口与连通性
+## Ports and Connectivity
 
-| 端口 | 组件 | 用途 | 暴露范围 |
+| Port | Component | Purpose | Exposure |
 | --- | --- | --- | --- |
-| `4001/udp` | `tcenter` | 网关/客户端注册与 overlay 控制（libp2p/QUIC） | 网关与客户端可达 |
-| `4002/udp` | `trelay` | Circuit Relay v2 数据面（compose 部署） | 网关与客户端可达 |
-| `8090/tcp` | `tcenter` | 管理 HTTP API | 仅容器/本机，由 nginx 反代 |
-| `9101/tcp` | `tcenter` | Prometheus 指标 | loopback |
-| `8443/tcp` | 控制台 | HTTPS（`8080` 跳转） | 默认 loopback |
-| `9102/tcp` | `tgateway` | Prometheus 指标 | loopback |
-| `9103/tcp` | `tgateway` | 健康/状态 | loopback |
+| `4001/udp` | `tcenter` | Gateway/client registration and overlay control (libp2p/QUIC) | Reachable by gateways and clients |
+| `4002/udp` | `trelay` | Circuit Relay v2 data plane (compose deployment) | Reachable by gateways and clients |
+| `8090/tcp` | `tcenter` | Management HTTP API | Container/local only, reverse-proxied by nginx |
+| `9101/tcp` | `tcenter` | Prometheus metrics | loopback |
+| `8443/tcp` | Console | HTTPS (`8080` redirects) | loopback by default |
+| `9102/tcp` | `tgateway` | Prometheus metrics | loopback |
+| `9103/tcp` | `tgateway` | Health/status | loopback |
 
-云主机需在安全组/防火墙放行 UDP `4001`/`4002`。仅放行 TCP 443 时控制台可打开，但
-网关和客户端无法注册，也无法传输数据。`tgateway` 的 libp2p 监听端口只用于注册与
-Node 保活，数据面无条件走 relay，可在防火墙上关闭该 UDP 端口的入站。
+Cloud hosts must allow UDP `4001`/`4002` in security groups/firewalls. If only TCP
+443 is allowed, the console can be opened, but gateways and clients cannot
+register and data cannot be transferred. The libp2p listener port of `tgateway`
+is used only for registration and Node keepalive; the data plane always goes
+through the relay, and inbound traffic on that UDP port can be closed on the
+firewall.
 
-## 测试与验收
+## Testing and Acceptance
 
 ```bash
 # Go
@@ -269,10 +324,10 @@ cd center/console && npm ci && npm test && npm run build
 cd porter/ui && npm ci && npm test && npm run typecheck && npm run build
 ```
 
-涉及 PostgreSQL 的测试使用一次性数据库，通过 `TELEPORTER_TEST_PG_DSN` 指定；测试
-结束后必须删除测试库/角色。
+Tests involving PostgreSQL use a disposable database specified via
+`TELEPORTER_TEST_PG_DSN`; the test database/role must be deleted after testing.
 
-隔离 E2E（需要 Linux root 与一次性网络资源）：
+Isolated E2E (requires Linux root and disposable network resources):
 
 ```bash
 make build-all
@@ -282,68 +337,88 @@ make nethelper
 # 之后按 test/overlay/README.md 运行具体脚本
 ```
 
-覆盖场景包括：真实中心 + PostgreSQL、ICMP/TCP/UDP、访问授权与默认拒绝、relay 故障
-切换、网关/engine/helper 重启、租约与 re-join、多站点 real/virtual 互访、同址冲突、
-撤销回收、DNS 与宿主机残留清理。
+Covered scenarios include: real center + PostgreSQL, ICMP/TCP/UDP, access
+grants and default deny, relay failover, gateway/engine/helper restarts, leases
+and re-join, multi-site real/virtual access, same-address conflicts, revocation
+cleanup, and cleanup of DNS and host remnants.
 
-> **安全约束**：E2E 脚本会创建 TUN/netns/nft 规则并修改 `ip_forward`。只能在一次性
-> 测试主机或隔离环境运行，禁止对线上中心或生产网关执行。测试凭据只通过环境变量
-> 传入，不要写入仓库、脚本或日志。
+> **Security constraint**: the E2E scripts create TUN/netns/nft rules and modify
+> `ip_forward`. Run them only on disposable test hosts or isolated environments,
+> never against a production center or production gateway. Test credentials are
+> passed only through environment variables; do not write them to the
+> repository, scripts, or logs.
 
-## 平台支持
+## Platform Support
 
-| 能力 | Linux | macOS | Windows |
+| Capability | Linux | macOS | Windows |
 | --- | --- | --- | --- |
-| `tcenter` / `trelay` | ✅ 部署目标（amd64/arm64） | ✅ 本地开发构建 | — |
-| `tgateway` | ✅ 生产实现 | ❌ | ❌ |
-| `tporter-engine` | ✅ 完整 E2E | ✅ 构建并随 app 使用 | ✅ 交叉编译 |
-| 特权 net-helper | ✅ 完整 E2E | ⚠️ 特权 smoke 通过；launchd/签名待完成 | ❌ Wintun/服务未实现 |
-| Electron 客户端 | ✅ 构建/打包 | ✅ 构建/打包（未签名） | ⚠️ 仅构建/UI 验证，不可用 |
+| `tcenter` / `trelay` | ✅ Deployment target (amd64/arm64) | ✅ Local development build | — |
+| `tgateway` | ✅ Production implementation | ❌ | ❌ |
+| `tporter-engine` | ✅ Full E2E | ✅ Builds and is used with the app | ✅ Cross-compiled |
+| Privileged net-helper | ✅ Full E2E | ⚠️ Privileged smoke passed; launchd/signing pending | ❌ Wintun/service not implemented |
+| Electron client | ✅ Build/package | ✅ Build/package (unsigned) | ⚠️ Build/UI verification only, not usable |
 
-使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）要求内核 ≥ 5.8；当前
-显式预检只在 `site_mesh` 启用时执行。已在隔离的 Ubuntu 24.04 / 6.8 与
-CentOS Stream 9 aarch64 / 5.14 环境完成 E2E；目标 x86_64 宿主仍需单独执行部署验收。
+Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require
+kernel ≥ 5.8; the current explicit preflight runs only when `site_mesh` is
+enabled. E2E has been completed on isolated Ubuntu 24.04 / 6.8 and CentOS
+Stream 9 aarch64 / 5.14 environments; target x86_64 hosts still require separate
+deployment acceptance.
 
-## 当前限制
+## Current Limitations
 
-- **relay 是必选路径**：不支持客户端或网关直连/打洞；单 relay 部署仍是可用性单点，
-  多 relay 可故障切换但不会聚合单流带宽。
-- **不做网关 HA**：网关故障由客户端重连、中心租约回收和管理员处理。
-- 不支持 IPv6 overlay、L2 广播/组播、完整 mDNS 跨网；客户端之间不支持互访。
-- 不支持 IPv4 分片；MTU 默认 1350（helper 允许 576–9000），大包依赖 DF/PMTUD。
-- 同一真实 `/32` 无法同时用真实地址访问两台机器，冲突组必须全部使用虚拟地址。
-- 产品为私有单租户，仅本地用户名/密码，不提供 OIDC、MFA、自助注册或计费。
-- Windows 客户端 capture 与服务尚未实现；macOS 的 launchd、签名/公证、睡眠/网络切换
-  恢复仍待完成。
-- 控制面与客户端协议为硬切，不能混用旧版本二进制或旧配置键。
+- **relay is a mandatory path**: client or gateway direct connections/hole
+  punching are not supported; a single-relay deployment remains an availability
+  single point of failure, and multiple relays provide failover but do not
+  aggregate single-flow bandwidth.
+- **No gateway HA**: gateway failures are handled by client reconnection, center
+  lease reclamation, and administrators.
+- IPv6 overlay, L2 broadcast/multicast, and full cross-network mDNS are not
+  supported; clients cannot access each other.
+- IPv4 fragmentation is not supported; MTU defaults to 1350 (helper allows
+  576–9000), and large packets rely on DF/PMTUD.
+- The same real `/32` cannot be used to access two machines via real addresses at
+  the same time; all targets in a conflict group must use virtual addresses.
+- The product is private single-tenant with local username/password only; OIDC,
+  MFA, self-service registration, and billing are not provided.
+- Windows client capture and service are not yet implemented; macOS launchd,
+  signing/notarization, and sleep/network-switch recovery remain to be completed.
+- The control plane and client protocols use a hard cutover; old-version binaries
+  or old configuration keys cannot be mixed in.
 
-## 文档
+## Documentation
 
-完整索引见 [docs/README.md](docs/README.md)。常用入口：
+See [docs/README.md](docs/README.md) for the complete index. Common entry points:
 
-- 架构与模型：[docs/architecture.md](docs/architecture.md)
-- 部署总览：[docs/deployment/README.md](docs/deployment/README.md)
-- 控制面部署：[docs/deployment/control-plane.md](docs/deployment/control-plane.md)
-- 网关部署：[docs/deployment/gateway.md](docs/deployment/gateway.md)
-- 客户端：[docs/deployment/client.md](docs/deployment/client.md)
-- 运维与故障：[docs/operations/README.md](docs/operations/README.md)
-- 升级与回滚：[docs/operations/upgrade.md](docs/operations/upgrade.md)
-- API/配置/协议/指标：[docs/reference/README.md](docs/reference/README.md)
-- 开发与测试：[docs/development/README.md](docs/development/README.md)
-- 组件 README：[deploy/README.md](deploy/README.md)、
-  [porter/README.md](porter/README.md)、[test/overlay/README.md](test/overlay/README.md)
+- Architecture and models: [docs/architecture.md](docs/architecture.md)
+- Deployment overview: [docs/deployment/README.md](docs/deployment/README.md)
+- Control plane deployment: [docs/deployment/control-plane.md](docs/deployment/control-plane.md)
+- Gateway deployment: [docs/deployment/gateway.md](docs/deployment/gateway.md)
+- Client: [docs/deployment/client.md](docs/deployment/client.md)
+- Operations and troubleshooting: [docs/operations/README.md](docs/operations/README.md)
+- Upgrade and rollback: [docs/operations/upgrade.md](docs/operations/upgrade.md)
+- API/configuration/protocols/metrics: [docs/reference/README.md](docs/reference/README.md)
+- Development and testing: [docs/development/README.md](docs/development/README.md)
+- Component READMEs: [deploy/README.md](deploy/README.md),
+  [porter/README.md](porter/README.md), [test/overlay/README.md](test/overlay/README.md)
 
-## 安全与运维
+## Security and Operations
 
-- 控制台默认只监听 loopback；远程访问优先使用 SSH 隧道。确需对公网暴露时，必须在
-  nginx 终结 TLS 并设置 `admin_cookie_secure: true`。
-- 指标与健康端点保持 loopback 或由防火墙限制；不要把 `tcenter` 管理 API 直接暴露。
-- 首次启动必须显式提供管理员密码来源；不要在仓库、文档或提交中保存真实密码、密码
-  哈希、邀请令牌或设备密钥。
-- 升级前备份 PostgreSQL（含 `teleporter_overlay_state`）、中心身份、网关 cache/journal、
-  relay 配置与旧配置文件。状态迁移失败时中心 fail-closed 退出。
-- 网关邀请只存 SHA-256、一次性兑换，明文只在创建响应中出现一次；不要记录或复用。
-- helper 控制面的有效边界是 socket 权限（0700/0600）+ UID；当前控制握手尚未校验
-  token，不要把 token 当作独立远程认证。
-- 删除测试资源后确认没有残留 TUN、路由、nft 表、进程或数据库；E2E 结束时脚本会比对
-  DNS 与宿主机监听快照。
+- The console listens only on loopback by default; prefer SSH tunnels for remote
+  access. If public exposure is truly required, terminate TLS in nginx and set
+  `admin_cookie_secure: true`.
+- Keep metrics and health endpoints on loopback or restricted by a firewall; do
+  not expose the `tcenter` management API directly.
+- The first startup must explicitly provide a source for the administrator
+  password; do not save real passwords, password hashes, invitation tokens, or
+  device keys in the repository, documentation, or commits.
+- Before upgrading, back up PostgreSQL (including `teleporter_overlay_state`),
+  the center identity, gateway cache/journal, relay configuration, and old
+  configuration files. If state migration fails, the center exits fail-closed.
+- Gateway invitations are stored only as SHA-256 and are redeemed once; plaintext
+  appears only once in the creation response. Do not log or reuse them.
+- The effective boundary of the helper control plane is socket permissions
+  (0700/0600) + UID; the current control handshake does not validate the token,
+  so do not treat the token as independent remote authentication.
+- After deleting test resources, confirm that no TUN interfaces, routes, nft
+  tables, processes, or databases remain; at E2E completion, the scripts compare
+  DNS and host listening snapshots.

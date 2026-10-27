@@ -1,69 +1,60 @@
-# HTTP API 参考（tcenter 管理面）
+# HTTP API Reference (tcenter Management Plane)
 
-tcenter 的管理面是一个同源 JSON API，默认监听 `127.0.0.1:8090`，由 nginx 将 `/v1`
-反代到它。所有路径以 `/v1` 为前缀，请求和响应均为 JSON（审计导出除外）。
+[English](http-api.md) | [简体中文](http-api.zh-CN.md)
 
-## 认证与会话
+The tcenter management plane is a same-origin JSON API that listens on `127.0.0.1:8090` by default, with nginx reverse-proxying `/v1` to it. All paths are prefixed with `/v1`, and both requests and responses are JSON (except for audit exports).
 
-- 登录：`POST /v1/auth/local/login`，body `{"username":"...","password":"..."}`。
-  成功返回 `{"user":{id,username,role,must_change_password}}` 并设置
-  `tcenter_session` Cookie。
-- Cookie 属性：`HttpOnly`、`SameSite=Lax`、`Path=/`；`Secure` 由
-  `tcenter.admin_cookie_secure` 控制，放在 TLS 之后时应设为 `true`。
-- 会话空闲超时 30 分钟（每次请求续期），绝对有效期 12 小时；每个用户最多 5 个
-  并发会话，超出时淘汰最旧的。
-- 认证只接受 Cookie，不支持 Bearer Token 或 API Token。
-- 每个请求都会重新加载用户；禁用或删除用户会立即返回 401 并撤销会话。
-- `must_change_password` 为真时，只允许访问 `GET /v1/auth/me`、
-  `PUT /v1/auth/password` 和 `POST /v1/logout`。
+## Authentication and sessions
 
-### Origin 校验
+- Login: `POST /v1/auth/local/login`, body `{"username":"...","password":"..."}`. On success, returns `{"user":{id,username,role,must_change_password}}` and sets the `tcenter_session` cookie.
+- Cookie attributes: `HttpOnly`, `SameSite=Lax`, `Path=/`; `Secure` is controlled by `tcenter.admin_cookie_secure` and should be set to `true` when behind TLS.
+- Sessions have an idle timeout of 30 minutes (renewed on every request) and an absolute lifetime of 12 hours; each user can have at most 5 concurrent sessions, and the oldest is evicted when the limit is exceeded.
+- Authentication accepts cookies only; Bearer tokens and API tokens are not supported.
+- The user is reloaded on every request; disabling or deleting a user immediately returns 401 and revokes their sessions.
+- When `must_change_password` is true, only `GET /v1/auth/me`, `PUT /v1/auth/password`, and `POST /v1/logout` are allowed.
 
-对 `POST`/`PUT`/`DELETE`，中间件要求请求带 `Origin`，没有时回退到 `Referer`；
-两者都没有会返回 403 `origin_mismatch`。比较只使用主机名，忽略 scheme 和端口。
-因此 nginx 必须保留浏览器可见的 Host，且控制台与 `/v1` 必须同源部署。
+### Origin validation
 
-### 登录保护
+For `POST`/`PUT`/`DELETE`, the middleware requires the request to carry `Origin`, falling back to `Referer` when it is absent; if neither is present, it returns 403 `origin_mismatch`. Comparison uses only the hostname and ignores the scheme and port. Therefore nginx must preserve the browser-visible Host, and the console and `/v1` must be deployed under the same origin.
 
-- 同一 IP 的失败登录按次数递增延迟，最长 3 秒。
-- 同一用户 15 分钟内失败 10 次后返回 429 `locked`；成功登录会重置计数。
-- 未知用户名执行一次假 bcrypt，并与错误密码返回相同的 `invalid_credentials`。
-- 禁用账号返回 401 `account_disabled`。
-- 会话/限流存储不可用时返回 503 `storage_unavailable`，不会回退到内存后端。
+### Login protection
 
-`session_backend: memory`（默认）只适合单实例，重启后会话丢失；多实例必须使用
-Redis，并共享同一个 PostgreSQL。
+- Failed logins from the same IP have progressively increasing delays, up to a maximum of 3 seconds.
+- After 10 failures within 15 minutes for the same user, returns 429 `locked`; a successful login resets the counter.
+- An unknown username performs a dummy bcrypt operation and returns the same `invalid_credentials` as a wrong password.
+- A disabled account returns 401 `account_disabled`.
+- When session/rate-limit storage is unavailable, returns 503 `storage_unavailable` and does not fall back to the in-memory backend.
 
-## 权限模型
+`session_backend: memory` (the default) is suitable only for a single instance, and sessions are lost after a restart; multiple instances must use Redis and share the same PostgreSQL.
 
-全局角色只有 `admin` 和 `user`。网络级访问按以下顺序解析：
+## Authorization model
 
-| 访问级别 | 说明 |
+The only global roles are `admin` and `user`. Network-level access is resolved in the following order:
+
+| Access level | Description |
 | --- | --- |
-| `admin` | 全局管理员，可访问所有网络 |
-| `owner` | 网络创建者，可写网络配置、成员、访问授权、网关邀请 |
-| `member` | 只读成员，可读网络、节点、成员、访问授权、邀请列表 |
-| 非成员 | 返回 404，避免泄露网络是否存在 |
+| `admin` | Global administrator, can access all networks |
+| `owner` | Network creator, can modify network configuration, members, access grants, and gateway invitations |
+| `member` | Read-only member, can read the network, nodes, members, access grants, and invitation list |
+| non-member | Returns 404 to avoid leaking whether the network exists |
 
-写操作允许 `admin`/`owner`；`member` 得到 403。
+Write operations allow `admin`/`owner`; `member` receives 403.
 
-## 公开端点
+## Public endpoints
 
-| 方法 | 路径 | 说明 |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/healthz` | 无需认证的存活探针，见下节 |
-| `POST` | `/v1/auth/local/login` | 登录并设置会话 Cookie |
-| `POST` | `/v1/logout` | 幂等注销；有 Cookie 时撤销会话并清除 Cookie |
-| `GET` | `/v1/auth/me` | 当前用户 |
-| `PUT` | `/v1/auth/password` | 修改自己的密码 |
+| `GET` | `/v1/healthz` | Liveness probe without authentication, see the next section |
+| `POST` | `/v1/auth/local/login` | Log in and set the session cookie |
+| `POST` | `/v1/logout` | Idempotent logout; with a cookie, revokes the session and clears the cookie |
+| `GET` | `/v1/auth/me` | Current user |
+| `PUT` | `/v1/auth/password` | Change your own password |
 
-`PUT /v1/auth/password` 的 body 为 `{"old_password","new_password"}`；新密码长度
-8–72 字节。成功后清除 `must_change_password`，撤销其他会话，轮换当前会话并重发
-Cookie。
+The body of `PUT /v1/auth/password` is `{"old_password","new_password"}`; the new password must be 8–72 bytes long. On success, it clears `must_change_password`, revokes other sessions, rotates the current session, and reissues the cookie.
 
-### 健康检查
+### Health check
 
-`GET /v1/healthz` 返回：
+`GET /v1/healthz` returns:
 
 ```json
 {
@@ -86,94 +77,88 @@ Cookie。
 }
 ```
 
-- `revision` 是存储 revision；`overlay.revision` 是 overlay 控制面 revision。
-- `overlay.online_sites` 以 `overlay.gateway_lease_ttl`（默认 90 秒）为在线判定。
-- 没有 `/v1/version` 端点；构建 commit/date 不通过 HTTP 暴露。
+- `revision` is the storage revision; `overlay.revision` is the overlay control-plane revision.
+- `overlay.online_sites` uses `overlay.gateway_lease_ttl` (default 90 seconds) as the online criterion.
+- There is no `/v1/version` endpoint; the build commit/date is not exposed over HTTP.
 
-## 用户与设备（全局管理员）
+## Users and devices (global administrator)
 
-| 方法 | 路径 | 说明 |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/users` | 用户列表 |
-| `POST` | `/v1/users` | 创建本地用户；首次登录必须改密 |
-| `PUT` | `/v1/users/{id}/password` | 重置密码；重置他人会撤销其会话并强制改密 |
-| `PUT` | `/v1/users/{id}/disabled` | 启用/禁用用户；禁用会撤销会话并释放 overlay 绑定 |
-| `PUT` | `/v1/users/{id}/role` | 修改全局角色；保护最后一个启用管理员 |
-| `GET` | `/v1/devices` | PC 设备与绑定用户列表 |
-| `DELETE` | `/v1/devices/{id}` | 吊销设备凭据并尽力释放 overlay 绑定 |
+| `GET` | `/v1/users` | User list |
+| `POST` | `/v1/users` | Create a local user; password change is required on first login |
+| `PUT` | `/v1/users/{id}/password` | Reset password; resetting another user's password revokes their sessions and forces a password change |
+| `PUT` | `/v1/users/{id}/disabled` | Enable/disable a user; disabling revokes sessions and releases overlay bindings |
+| `PUT` | `/v1/users/{id}/role` | Change the global role; protects the last enabled administrator |
+| `GET` | `/v1/devices` | List of PC devices and bound users |
+| `DELETE` | `/v1/devices/{id}` | Revoke device credentials and make a best effort to release overlay bindings |
 
-用户创建/重置的密码长度为 8–72 字节。角色变更、禁用和撤销会立即影响后续请求。
+Passwords for user creation/reset are 8–72 bytes. Role changes, disabling, and revocation affect subsequent requests immediately.
 
-## 中继
+## Relays
 
-| 方法 | 路径 | 说明 |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/relays` | 已注册中继列表（任意已登录用户） |
-| `GET` | `/v1/relays/config` | 中继业务配置（管理员） |
-| `PUT` | `/v1/relays/config` | 更新 region、预留配额与电路限额（管理员） |
-| `PUT` | `/v1/relays/{peer}/name` | 设置/清除中继显示名（管理员） |
+| `GET` | `/v1/relays` | List of registered relays (any logged-in user) |
+| `GET` | `/v1/relays/config` | Relay business configuration (administrator) |
+| `PUT` | `/v1/relays/config` | Update region, reservation quota, and circuit limits (administrator) |
+| `PUT` | `/v1/relays/{peer}/name` | Set/clear the relay display name (administrator) |
 
-中继的监听地址、身份和资源由 trelay 本地配置；业务配置由中心下发。
+A relay's listen addresses, identity, and resources come from local trelay configuration; the business configuration is delivered by the center.
 
-## 网络
+## Networks
 
-| 方法 | 路径 | 访问 | 说明 |
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/v1/networks` | 已登录 | 管理员看全部；普通用户看自己拥有或加入的网络 |
-| `POST` | `/v1/networks` | 已登录 | 创建网络，创建者成为 owner |
-| `GET` | `/v1/networks/{network}` | admin/owner/member | 网络详情与调用者访问级别 |
-| `DELETE` | `/v1/networks/{network}` | admin/owner | 仅当没有已注册节点时允许删除 |
+| `GET` | `/v1/networks` | Logged in | Administrators see all; regular users see networks they own or have joined |
+| `POST` | `/v1/networks` | Logged in | Create a network; the creator becomes the owner |
+| `GET` | `/v1/networks/{network}` | admin/owner/member | Network details and the caller's access level |
+| `DELETE` | `/v1/networks/{network}` | admin/owner | Deletion is allowed only when there are no registered nodes |
 
-`GET /v1/networks` 的每个条目包含 `id`、`name`、`owner_user_id`、`owner_username?`、
-`nodes`（网关节点数）、`created_at` 和调用者 `access`。
+Each entry in `GET /v1/networks` includes `id`, `name`, `owner_user_id`, `owner_username?`, `nodes` (gateway node count), `created_at`, and the caller's `access`.
 
-### 网关与待接入节点
+### Gateways and pending nodes
 
-| 方法 | 路径 | 访问 | 说明 |
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/v1/networks/{network}/nodes` | admin/owner/member | 已注册网关节点 |
-| `POST` | `/v1/networks/{network}/nodes/{peer}/revoke` | admin/owner | 删除节点和/或 known peer；重新入网需新邀请 |
-| `GET` | `/v1/networks/{network}/pending` | admin/owner/member | 已兑换邀请但当前没有节点记录的 PeerID |
-| `PUT` | `/v1/networks/{network}/gateways/{peer}/name` | admin/owner | 设置/清除网关显示名 |
+| `GET` | `/v1/networks/{network}/nodes` | admin/owner/member | Registered gateway nodes |
+| `POST` | `/v1/networks/{network}/nodes/{peer}/revoke` | admin/owner | Delete the node and/or known peer; rejoining requires a new invitation |
+| `GET` | `/v1/networks/{network}/pending` | admin/owner/member | PeerIDs that have redeemed an invitation but currently have no node record |
+| `PUT` | `/v1/networks/{network}/gateways/{peer}/name` | admin/owner | Set/clear the gateway display name |
 
-节点字段：`peer_id`、`network_uid`、`addrs`、`relay_addrs`、`version`、`last_seen`、
-可选 `display_name`。没有单独的网关列表接口，网关就是节点。
+Node fields: `peer_id`, `network_uid`, `addrs`, `relay_addrs`, `version`, `last_seen`, and optional `display_name`. There is no separate gateway list endpoint; gateways are nodes.
 
-### 成员
+### Members
 
-| 方法 | 路径 | 访问 | 说明 |
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/v1/networks/{network}/members` | admin/owner/member | 只读成员列表 |
-| `POST` | `/v1/networks/{network}/members` | admin/owner | body `{"username"}`；目标用户必须存在且启用 |
-| `DELETE` | `/v1/networks/{network}/members/{user_id}` | admin/owner | 移除成员；owner 不可移除；释放其 overlay 绑定 |
+| `GET` | `/v1/networks/{network}/members` | admin/owner/member | Read-only member list |
+| `POST` | `/v1/networks/{network}/members` | admin/owner | Body `{"username"}`; the target user must exist and be enabled |
+| `DELETE` | `/v1/networks/{network}/members/{user_id}` | admin/owner | Remove a member; the owner cannot be removed; releases their overlay bindings |
 
-添加成员是幂等的错误语义：重复成员返回 `already_member`，用户不存在或禁用分别
-返回 `user_not_found` / `user_disabled`。
+Adding a member has idempotent error semantics: a duplicate member returns `already_member`, while a nonexistent or disabled user returns `user_not_found` / `user_disabled`, respectively.
 
-### 网关邀请
+### Gateway invitations
 
-| 方法 | 路径 | 访问 | 说明 |
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/v1/networks/{network}/gateway-invites` | admin/owner/member | 未过期的待兑换邀请 |
-| `POST` | `/v1/networks/{network}/gateway-invites` | admin/owner | 创建 30 分钟、单次兑换的邀请 |
-| `DELETE` | `/v1/networks/{network}/gateway-invites/{id}` | admin/owner | 撤销待兑换邀请 |
+| `GET` | `/v1/networks/{network}/gateway-invites` | admin/owner/member | Unexpired invitations pending redemption |
+| `POST` | `/v1/networks/{network}/gateway-invites` | admin/owner | Create a 30-minute, single-use invitation |
+| `DELETE` | `/v1/networks/{network}/gateway-invites/{id}` | admin/owner | Revoke a pending invitation |
 
-- 创建请求可选 `{"display_name":"..."}`；名称为空表示匿名，最长 64 个字符且不能
-  含控制字符。
-- 响应 `201` 包含 `invite` 和 `plaintext`（`tp-enr-<48 hex>`）；明文只返回一次，
-  服务端只存 SHA-256。
-- 每个网络最多 20 个待兑换邀请，每个用户每分钟最多创建 10 个。
-- 邀请兑换发生在 libp2p 注册协议中，不通过 HTTP；兑换后立即绑定 `known_peers`
-  并删除邀请。
+- The creation request may include `{"display_name":"..."}`; an empty name means anonymous, and the maximum length is 64 characters with no control characters allowed.
+- The `201` response includes `invite` and `plaintext` (`tp-enr-<48 hex>`); the plaintext is returned only once, and the server stores only its SHA-256.
+- Each network can have at most 20 pending invitations, and each user can create at most 10 per minute.
+- Redemption occurs in the libp2p registration protocol, not over HTTP; after redemption, `known_peers` is bound immediately and the invitation is deleted.
 
-### 访问授权（AccessGrant）
+### Access grants (AccessGrant)
 
-| 方法 | 路径 | 访问 | 说明 |
+| Method | Path | Access | Description |
 | --- | --- | --- | --- |
-| `GET` | `/v1/networks/{network}/access-grants` | admin/owner/member | 访问授权列表与 overlay revision |
-| `PUT` | `/v1/networks/{network}/access-grants` | admin/owner | 原子替换该网络的全部授权 |
+| `GET` | `/v1/networks/{network}/access-grants` | admin/owner/member | Access grant list and overlay revision |
+| `PUT` | `/v1/networks/{network}/access-grants` | admin/owner | Atomically replace all grants for the network |
 
-`PUT` 请求：
+`PUT` request:
 
 ```json
 {
@@ -190,89 +175,72 @@ Cookie。
 }
 ```
 
-约束：
+Constraints:
 
-- 请求体最大 64 KiB，未知字段会被拒绝（旧 `targets` 字段返回 400）。
-- 每个网络最多 1024 条授权。
-- 名称必填，最长 64 个字符，不能含控制字符。
-- `real_prefix` 必须是 IPv4 `/32`。
-- `gateway_peer_id` 可省略；省略时由中心在覆盖该地址的网关中推导，歧义时返回 409。
-- 至少一个允许用户，且用户必须是 owner 或成员。
-- 至少一组协议/端口；协议为 `any`/`tcp`/`udp`/`icmp`，端口只对 TCP/UDP 有效；
-  `enabled` 默认 `true`。
-- `GET` 返回的每条授权还包含 `virtual_prefix`、`recommended_mode`、
-  `recommended_address`、`site_online`、`conflict`、`conflict_group`、
-  `unavailable_reason` 等推导字段。
+- The request body is limited to 64 KiB, and unknown fields are rejected (the old `targets` field returns 400).
+- Each network can have at most 1024 grants.
+- `name` is required, at most 64 characters, and must not contain control characters.
+- `real_prefix` must be an IPv4 `/32`.
+- `gateway_peer_id` may be omitted; when omitted, the center infers it among gateways covering that address, and returns 409 if ambiguous.
+- At least one allowed user is required, and users must be the owner or a member.
+- At least one protocol/port set is required; protocols are `any`/`tcp`/`udp`/`icmp`, and ports are valid only for TCP/UDP; `enabled` defaults to `true`.
+- Each grant returned by `GET` also contains derived fields such as `virtual_prefix`, `recommended_mode`, `recommended_address`, `site_online`, `conflict`, `conflict_group`, and `unavailable_reason`.
 
-旧 `PUT /v1/networks/{network}/targets` 已移除；旧 `{"targets":...}` 请求体不会
-被兼容。
+The old `PUT /v1/networks/{network}/targets` has been removed; old `{"targets":...}` request bodies are not supported.
 
-### 网络 overlay 视图
+### Network overlay view
 
-`GET /v1/networks/{network}/overlay` 仅允许 `admin`/`owner`（member 返回 403）。
-响应包含：
+`GET /v1/networks/{network}/overlay` is allowed only for `admin`/`owner` (`member` receives 403). The response includes:
 
-- `network_uid`、`revision`
-- `gateways[]`：`peer_id`、`display_name?`、`region?`、`relay_addrs?`、
-  `capabilities?`、`forward_mode?`、`mappings[{real_prefix,virtual_prefix,mode,conflict_group?}]`、
-  `last_seen?`
-- `clients[]`：`device_id`、`user_id?`、`username?`、`device_name?`、`peer_id`、
-  `virtual_ip`、`platform?`、`app_version?`、`last_seen?`
-- `online_clients`：快照中的客户端数量，不是独立存活探测
+- `network_uid`, `revision`
+- `gateways[]`: `peer_id`, `display_name?`, `region?`, `relay_addrs?`, `capabilities?`, `forward_mode?`, `mappings[{real_prefix,virtual_prefix,mode,conflict_group?}]`, `last_seen?`
+- `clients[]`: `device_id`, `user_id?`, `username?`, `device_name?`, `peer_id`, `virtual_ip`, `platform?`, `app_version?`, `last_seen?`
+- `online_clients`: number of clients in the snapshot, not an independent liveness probe
 
-没有 `/v1/networks/{network}/status` 子路由；聚合状态只在 `/v1/healthz` 的
-`overlay` 字段中。
+There is no `/v1/networks/{network}/status` subroute; aggregated status is available only in the `overlay` field of `/v1/healthz`.
 
-## 审计
+## Audit
 
-| 方法 | 路径 | 说明 |
+| Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/v1/audit` | 分页查询（管理员） |
-| `GET` | `/v1/audit/export` | 流式导出 JSONL/CSV（管理员） |
+| `GET` | `/v1/audit` | Paginated query (administrator) |
+| `GET` | `/v1/audit/export` | Streaming export as JSONL/CSV (administrator) |
 
-查询参数：
+Query parameters:
 
-- `actor`、`action`：精确匹配，去除首尾空白。
-- `limit`：默认 100，最大 500。
-- `before_id`：游标，返回 `id < before_id` 的事件。
+- `actor`, `action`: exact match with leading and trailing whitespace removed.
+- `limit`: default 100, maximum 500.
+- `before_id`: cursor, returns events with `id < before_id`.
 
-响应为 `{"events":[...]}`；当页满时附带 `next_before_id`。事件包含
-`id`、`at`、`actor`、`roles`、`method`、`action`、`target`、`detail?`、`ip?`、
-`chain_seq?`、`hash_version`、`prev_hash?`、`hash?`。
+The response is `{"events":[...]}`; when the page is full, `next_before_id` is included. Events include `id`, `at`, `actor`, `roles`, `method`, `action`, `target`, `detail?`, `ip?`, `chain_seq?`, `hash_version`, `prev_hash?`, and `hash?`.
 
-导出：
+Export:
 
-- `format=jsonl|csv`，默认 JSONL。
-- `from`/`to` 支持 RFC3339Nano 或 `YYYY-MM-DD`；只写日期时 `to` 包含当天。
-- 最多 100,000 行；截断时设置 `X-Audit-Truncated: true` 和 trailer。
-- CSV 对以 `= + - @` 开头的单元格做公式注入转义。
+- `format=jsonl|csv`, default JSONL.
+- `from`/`to` support RFC3339Nano or `YYYY-MM-DD`; when a date-only value is supplied, `to` includes that entire day.
+- At most 100,000 rows; on truncation, sets `X-Audit-Truncated: true` and a trailer.
+- CSV escapes cells starting with `= + - @` for formula injection.
 
-主要审计动作包括：`login.success`、`login.failure`、`password.change`、
-`user.create`、`admin.reset_password`、`user.enable`、`user.disable`、`user.role`、
-`network.create`、`network.delete`、`member.add`、`member.remove`、`node.revoke`、
-`gateway_invite.create`、`gateway_invite.revoke`、`gateway_invite.redeem`、
-`device.revoke`、`relay.rename`、`gateway.rename`、`relay.config`、
-`overlay_access_grants.put`、`audit.export`、`admin.ensure_admin`。
+The main audit actions include: `login.success`, `login.failure`, `password.change`, `user.create`, `admin.reset_password`, `user.enable`, `user.disable`, `user.role`, `network.create`, `network.delete`, `member.add`, `member.remove`, `node.revoke`, `gateway_invite.create`, `gateway_invite.revoke`, `gateway_invite.redeem`, `device.revoke`, `relay.rename`, `gateway.rename`, `relay.config`, `overlay_access_grants.put`, `audit.export`, `admin.ensure_admin`.
 
-## 错误格式
+## Error format
 
-错误响应通常为：
+Error responses are usually:
 
 ```json
 {"error": "invalid_access_grant"}
 ```
 
-常见状态码：
+Common status codes:
 
-| 状态码 | 含义 |
+| Status code | Meaning |
 | --- | --- |
-| 400 | 参数/JSON 无效、旧字段、非法访问授权 |
-| 401 | 未登录、会话失效、账号禁用 |
-| 403 | 权限不足、网络只读成员写操作、Origin 不匹配 |
-| 404 | 路径/网络/成员不存在，或调用者不是网络成员 |
-| 409 | 网关归属歧义、重名、owner 移除、网络非空删除 |
-| 429 | 登录锁定、邀请创建限额 |
-| 503 | 会话/存储不可用、overlay 未启用 |
+| 400 | Invalid parameters/JSON, old fields, invalid access grant |
+| 401 | Not logged in, session invalid, account disabled |
+| 403 | Insufficient permissions, write operation by read-only network member, Origin mismatch |
+| 404 | Path/network/member not found, or caller is not a network member |
+| 409 | Gateway ownership ambiguity, duplicate name, owner removal, deletion of a non-empty network |
+| 429 | Login lockout, invitation creation limit |
+| 503 | Session/storage unavailable, overlay not enabled |
 
-写请求必须先通过认证，再经过 Origin 校验；因此未登录访问已移除路径通常返回
-401，而不是 404。
+Write requests must first pass authentication and then Origin validation; therefore, unauthenticated access to a removed path usually returns 401 rather than 404.

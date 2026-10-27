@@ -1,5 +1,7 @@
 # Platform client smoke tests
 
+[English](README.md) | [简体中文](README.zh-CN.md)
+
 ## macOS privileged overlay smoke
 
 `macos-smoke.sh` validates the real macOS client path:

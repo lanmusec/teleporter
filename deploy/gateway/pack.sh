@@ -14,12 +14,12 @@ for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "$LDFLAGS" -o "$pkg/tgateway" ./gateway
   cp deploy/gateway/configs/tgateway.example.yaml "$pkg/"
   cp deploy/gateway/tgateway.service deploy/gateway/99-tgateway.conf "$pkg/"
-  cp deploy/gateway/install.sh deploy/gateway/uninstall.sh deploy/gateway/README.md "$pkg/"
+  cp deploy/gateway/install.sh deploy/gateway/uninstall.sh deploy/gateway/README.md deploy/gateway/README.zh-CN.md "$pkg/"
   chmod +x "$pkg/tgateway" "$pkg/install.sh" "$pkg/uninstall.sh"
   if command -v sha256sum >/dev/null 2>&1; then
-    ( cd "$pkg" && sha256sum tgateway tgateway.example.yaml tgateway.service 99-tgateway.conf install.sh uninstall.sh README.md > SHA256SUMS )
+    ( cd "$pkg" && sha256sum tgateway tgateway.example.yaml tgateway.service 99-tgateway.conf install.sh uninstall.sh README.md README.zh-CN.md > SHA256SUMS )
   else
-    ( cd "$pkg" && shasum -a 256 tgateway tgateway.example.yaml tgateway.service 99-tgateway.conf install.sh uninstall.sh README.md > SHA256SUMS )
+    ( cd "$pkg" && shasum -a 256 tgateway tgateway.example.yaml tgateway.service 99-tgateway.conf install.sh uninstall.sh README.md README.zh-CN.md > SHA256SUMS )
   fi
   tar czf "$pkg.tar.gz" -C dist "$(basename "$pkg")"
   echo "built $pkg.tar.gz"

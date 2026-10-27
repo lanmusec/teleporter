@@ -1,36 +1,38 @@
-# 开发
+# Development
 
-## 仓库结构
+[English](README.md) | [简体中文](README.zh-CN.md)
 
-| 路径 | 职责 |
+## Repository structure
+
+| Path | Responsibility |
 | --- | --- |
-| `center/` | tcenter：控制面、管理 API、overlay 状态、审计 |
-| `center/console/` | React + Vite + TypeScript + Ant Design 控制台 |
-| `relay/` | trelay：Circuit Relay v2 |
-| `gateway/` | tgateway：Linux TUN/nftables 网关 |
-| `porter/engine/` | 客户端 overlay engine |
-| `porter/nethelper/` | 特权 TUN/utun helper 与 packet conduit |
-| `porter/ui/` | Electron 主进程/preload/renderer |
-| `shared/` | 地址、帧、ACL、helper 协议、relay 选择等共享包 |
-| `proto/` | libp2p 控制协议与 capability |
-| `deploy/` | compose、nginx、systemd、网关/控制面安装包 |
-| `test/overlay/` | 隔离 E2E 脚本、无头客户端与证据 |
-| `test/platform/` | 平台冒烟脚本（macOS） |
-| `docs/` | 当前架构、部署、运维、参考与开发文档 |
-| `spikes/` | Linux overlay PoC 二进制 |
+| `center/` | tcenter: control plane, management API, overlay state, audit |
+| `center/console/` | React + Vite + TypeScript + Ant Design console |
+| `relay/` | trelay: Circuit Relay v2 |
+| `gateway/` | tgateway: Linux TUN/nftables gateway |
+| `porter/engine/` | Client overlay engine |
+| `porter/nethelper/` | Privileged TUN/utun helper and packet conduit |
+| `porter/ui/` | Electron main process/preload/renderer |
+| `shared/` | Shared packages for addresses, frames, ACLs, helper protocol, relay selection, etc. |
+| `proto/` | libp2p control protocol and capability |
+| `deploy/` | compose, nginx, systemd, gateway/control plane installation packages |
+| `test/overlay/` | Isolated E2E scripts, headless client, and evidence |
+| `test/platform/` | Platform smoke scripts (macOS) |
+| `docs/` | Current architecture, deployment, operations, reference, and development documentation |
+| `spikes/` | Linux overlay PoC binaries |
 
-## 导入边界
+## Import boundaries
 
-`make check-layout` 强制以下边界：
+`make check-layout` enforces the following boundaries:
 
-- `proto/` 和 `shared/` 不能导入 `center`/`relay`/`gateway`；
-- `gateway/` 不能导入 `center`/`relay`；
-- `center/` 不能导入 `relay`；
-- `relay/` 不能导入 `center`。
+- `proto/` and `shared/` cannot import `center`/`relay`/`gateway`;
+- `gateway/` cannot import `center`/`relay`;
+- `center/` cannot import `relay`;
+- `relay/` cannot import `center`.
 
-新增跨组件共享逻辑时放到 `shared/`；不要把角色实现反向导入公共包。
+Place new cross-component shared logic in `shared/`; do not reverse-import role implementations into public packages.
 
-## 构建
+## Build
 
 ```bash
 make build          # tcenter、trelay（当前平台）
@@ -47,9 +49,9 @@ make gw-pkg         # 网关离线包
 make clean
 ```
 
-版本通过 ldflags 注入 `shared/version`：`VERSION`、`COMMIT`、`DATE`。
+Version information is injected into `shared/version` via ldflags: `VERSION`, `COMMIT`, `DATE`.
 
-## 本地开发
+## Local development
 
 ```bash
 # 控制面
@@ -69,31 +71,31 @@ cd porter/ui && npm run dev:electron
 cd center/console && npm ci && npm run dev
 ```
 
-开发环境可以使用内存 store，但重启会丢失状态；涉及迁移、并发或恢复的场景必须使用
-一次性 PostgreSQL。
+The development environment can use an in-memory store, but restarting loses state; scenarios involving migrations,
+concurrency, or recovery must use a disposable PostgreSQL instance.
 
-## 配置与协议约定
+## Configuration and protocol conventions
 
-- 服务端配置使用严格 YAML（未知键失败）；新增字段时同步更新示例配置和
-  `docs/reference/configuration.md`。
-- 协议 ID、capability、helper/engine 版本是硬切契约；变更时同步更新
-  `docs/reference/protocols.md` 和测试。
-- 指标名/标签变更时同步更新 `docs/reference/metrics.md`。
-- HTTP 路由或请求/响应字段变更时同步更新 `docs/reference/http-api.md`。
-- 不在日志、测试或文档中写入真实密码、令牌、设备密钥或生产 DSN。
+- Server configuration uses strict YAML (unknown keys fail); when adding fields, update the example configuration and
+  `../reference/configuration.md` in sync.
+- Protocol IDs, capabilities, and helper/engine versions are hard-cutover contracts; when changing them, update
+  `../reference/protocols.md` and tests in sync.
+- When metric names/labels change, update `../reference/metrics.md` in sync.
+- When HTTP routes or request/response fields change, update `../reference/http-api.md` in sync.
+- Do not write real passwords, tokens, device keys, or production DSNs into logs, tests, or documentation.
 
 ## CI
 
-`.github/workflows/ci.yml` 在 Linux 上执行：
+`.github/workflows/ci.yml` runs on Linux:
 
-1. 启动 PostgreSQL 16 服务；
-2. 控制台 `npm ci && npm test && npm run build`；
-3. `make vet`、`make check-layout`、`make test`；
-4. 构建 tcenter/trelay、tgateway、overlay PoC；
-5. Electron UI `npm ci && npm test && npm run typecheck && npm run build`；
-6. 构建无头客户端和 Linux helper；
-7. 交叉编译客户端树（darwin amd64/arm64、windows amd64、linux amd64/arm64）。
+1. Start the PostgreSQL 16 service;
+2. Console `npm ci && npm test && npm run build`;
+3. `make vet`, `make check-layout`, `make test`;
+4. Build tcenter/trelay, tgateway, and the overlay PoC;
+5. Electron UI `npm ci && npm test && npm run typecheck && npm run build`;
+6. Build the headless client and Linux helper;
+7. Cross-compile the client tree (darwin amd64/arm64, windows amd64, linux amd64/arm64).
 
-PostgreSQL 测试通过 `TELEPORTER_TEST_PG_DSN` 指定隔离数据库。CI 不运行 E2E、
-macOS 冒烟、打包或签名，这些需要单独环境。测试方法和 E2E 见
-[testing.md](testing.md)。
+PostgreSQL tests use `TELEPORTER_TEST_PG_DSN` to specify an isolated database. CI does not run E2E, macOS smoke tests,
+packaging, or signing; these require separate environments. For test methodology and E2E, see
+[testing.md](testing.md).

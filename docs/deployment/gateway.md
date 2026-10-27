@@ -1,20 +1,27 @@
-# 网关部署（tgateway）
+# Gateway Deployment (tgateway)
 
-`tgateway` 部署在真实 LAN 一侧，从 tcenter 领取真实前缀的虚拟映射，经 trelay 为
-客户端和同网络站点转发流量。只支持 Linux。
+[English](gateway.md) | [简体中文](gateway.zh-CN.md)
 
-## 前置条件
+`tgateway` is deployed on the real LAN side. It obtains the virtual mappings of
+real prefixes from tcenter and forwards traffic for clients and same-network
+sites through trelay. Linux only.
 
-- Linux amd64/arm64，root 安装（systemd）
-- `/dev/net/tun`、`nft`、`ip`（iproute2）
-- 能出站访问 tcenter 的 UDP 4001 和 trelay 的 UDP 4002
-- 一个可路由的真实 LAN 网段和 LAN 接口
-- 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）要求内核 ≥ 5.8；当前
-  显式预检只在 `site_mesh` 启用时执行，其他虚拟地址部署也应先验证 nft 支持。
-- tcenter 已注册 relay，且控制台可以为目标网络生成一次性邀请
-- 每个网关使用自己的邀请（30 分钟有效、单次兑换），不能共用
+## Prerequisites
 
-## 安装
+- Linux amd64/arm64, root installation (systemd)
+- `/dev/net/tun`, `nft`, `ip` (iproute2)
+- Outbound access to UDP 4001 on tcenter and UDP 4002 on trelay
+- A routable real LAN subnet and LAN interface
+- Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require
+  kernel ≥ 5.8; the current explicit preflight runs only when `site_mesh` is
+  enabled, and other virtual-address deployments should also verify nft support
+  first.
+- tcenter has a registered relay, and the console can generate a one-time
+  invitation for the target network
+- Each gateway uses its own invitation (valid for 30 minutes, single-use) and
+  cannot share one
+
+## Installation
 
 ```bash
 make gw-pkg
@@ -23,24 +30,28 @@ cd tgateway-<version>-linux-amd64
 sudo ./install.sh --config /path/to/tgateway.yaml
 ```
 
-`install.sh` 会：
+`install.sh` will:
 
-- 校验配置、`/dev/net/tun`、nft 和 iproute2；
-- 安装 `/usr/local/bin/tgateway`；
-- 安装 `/etc/teleporter/tgateway.yaml`（`0640 root:teleporter`，组可读）；
-- 安装 systemd 单元和 `99-tgateway.conf`（开启 `ip_forward`）；
-- 启动服务并等待 readiness。
+- validate the configuration, `/dev/net/tun`, nft, and iproute2;
+- install `/usr/local/bin/tgateway`;
+- install `/etc/teleporter/tgateway.yaml` (`0640 root:teleporter`,
+  group-readable);
+- install the systemd unit and `99-tgateway.conf` (enables `ip_forward`);
+- start the service and wait for readiness.
 
-安装包包含 `SHA256SUMS`，但 `install.sh` 不会自动校验；需要时先运行
-`sha256sum -c SHA256SUMS`。
+The installation package includes `SHA256SUMS`, but `install.sh` does not verify
+it automatically; run `sha256sum -c SHA256SUMS` first when needed.
 
-安装前在控制台网络详情页点击“添加网关”，把一次性邀请填入 `enroll_token`，并填写
-`tcenter_endpoints`（必须包含 `/p2p/<center-peer-id>`）。首次兑换后邀请立即失效；
-已入网网关重启凭 `known_peers` 重新注册，配置中残留的旧邀请会被忽略。
+Before installation, click "Add Gateway" on the network details page in the
+console, fill the one-time invitation into `enroll_token`, and fill in
+`tcenter_endpoints` (it must include `/p2p/<center-peer-id>`). The invitation is
+invalidated immediately after the first redemption; an enrolled gateway
+re-registers on restart using `known_peers`, and any old invitation left in the
+configuration is ignored.
 
-## 关键配置
+## Key Configuration
 
-完整字段见 [../reference/configuration.md](../reference/configuration.md)。
+See [../reference/configuration.md](../reference/configuration.md) for all fields.
 
 ```yaml
 tgateway:
@@ -66,13 +77,16 @@ tgateway:
   health_listen: 127.0.0.1:9103
 ```
 
-- `real_prefixes` 必须是已掩码、互不重叠的 IPv4 `/8`–`/30`，且不能与中心 overlay
-  地址池重叠。
-- `snat_address` 为空时自动取 `lan_iface` 的首个 IPv4。
-- `relay.addrs` 为空时从中心发现；数据面无条件走 relay。
-- 网关只属于一个网络（由邀请/known peer 决定）；不同网络需要不同网关。
+- `real_prefixes` must be masked, non-overlapping IPv4 `/8`–`/30` prefixes and
+  must not overlap the center overlay address pool.
+- When `snat_address` is empty, the first IPv4 address of `lan_iface` is used
+  automatically.
+- When `relay.addrs` is empty, relays are discovered from the center; the data
+  plane always goes through the relay.
+- A gateway belongs to only one network (determined by the invitation/known
+  peer); different networks require different gateways.
 
-## 验证
+## Verification
 
 ```bash
 sudo tgateway -c /etc/teleporter/tgateway.yaml --check
@@ -82,55 +96,72 @@ curl -s http://127.0.0.1:9103/status | jq
 curl -s http://127.0.0.1:9102/metrics | grep tgateway_
 ```
 
-`readyz` 在完成注册、同步和数据面应用后返回 200；否则 503 `not_ready`。控制台
-网络详情的“网关”页应显示节点、最近心跳和 relay 地址。
+`readyz` returns 200 after registration, synchronization, and data plane
+application are complete; otherwise it returns 503 `not_ready`. The "Gateways"
+page under network details in the console should show the node, latest heartbeat,
+and relay addresses.
 
-## 多站点 LAN 互访（site_mesh）
+## Multi-Site LAN Access (site_mesh)
 
-`site_mesh.enabled: false`（默认）时，网关只服务客户端访问。启用后：
+With `site_mesh.enabled: false` (the default), gateways serve only client
+access. When enabled:
 
-- 网关发布 `site-mesh-v1`，为同网络其他站点建立经 relay 的站点流；
-- 真实前缀不冲突：透明转发，保留真实源地址；
-- 冲突前缀：中心分配虚拟前缀，网关用 nftables prefix NAT 做逐主机转换；
-- 每个 LAN 主机的默认网关需指向本端 tgateway，或在 LAN 路由器上为其他站点的
-  real/virtual 线路前缀添加静态路由；
-- prefix NAT 预检失败时网关拒绝启动，不发布 `site-mesh-virtual-v1`。
+- gateways publish `site-mesh-v1` and establish site flows through the relay for
+  other sites in the same network;
+- no real prefix conflict: transparent forwarding, preserving real source
+  addresses;
+- conflicting prefixes: the center assigns virtual prefixes, and the gateway
+  uses nftables prefix NAT for per-host translation;
+- the default gateway of each LAN host must point to the local tgateway, or
+  static routes for other sites' real/virtual prefixes must be added on the LAN
+  router;
+- if the prefix NAT preflight fails, the gateway refuses to start and does not
+  publish `site-mesh-virtual-v1`.
 
-站点流量同样只走 relay，不建立直连或打洞。站点租约默认 90 秒，过期后中心移除
-站点、释放虚拟前缀并把相关访问授权标记不可用；网关恢复后重新注册。
+Site traffic also goes only through the relay; no direct connections or hole
+punching are established. The site lease defaults to 90 seconds; after expiry,
+the center removes the site, releases the virtual prefixes, and marks the
+related access grants unavailable; the gateway re-registers after recovery.
 
-## 资源与清理
+## Resources and Cleanup
 
-网关会创建：
+The gateway creates:
 
-- TUN `tpgw0`（可配置）；
-- nft 表 `ip tpgw`；
-- 按 VIP 的返回路由；
-- `<state_cache>.datapath` journal。
+- TUN `tpgw0` (configurable);
+- nft table `ip tpgw`;
+- per-VIP return routes;
+- a `<state_cache>.datapath` journal.
 
-非正常退出后：
+After an abnormal exit:
 
 ```bash
 sudo tgateway cleanup -c /etc/teleporter/tgateway.yaml
 ```
 
-`state_cache` 是诊断快照，当前启动不依赖它恢复。不要手工删除正在运行网关的 TUN/
-nft/路由；清理前确认资源属于本网关。
+`state_cache` is a diagnostic snapshot, and current startup does not depend on
+it for recovery. Do not manually delete the TUN/nft/routes of a running gateway;
+confirm that the resources belong to this gateway before cleanup.
 
-## 卸载
+## Uninstall
 
 ```bash
 sudo ./uninstall.sh
 ```
 
-卸载会停止服务、清理自身 TUN/nft/路由，并删除二进制、systemd 单元和 sysctl 文件；
-默认保留 `/etc/teleporter/tgateway.yaml` 和 `/var/lib/teleporter`，`--purge` 会
-删除它们（仍保留 `teleporter` 系统用户）。`ip_forward` 的当前内核值不会被回退。
+Uninstallation stops the service, cleans up its own TUN/nft/routes, and removes
+the binary, systemd unit, and sysctl file; `/etc/teleporter/tgateway.yaml` and
+`/var/lib/teleporter` are kept by default, and `--purge` deletes them (the
+`teleporter` system user is still retained). The current kernel value of
+`ip_forward` is not reverted.
 
-## 升级
+## Upgrade
 
-- 新包使用 `install.sh` 覆盖安装；先备份 `identity_key`、`state_cache` 和配置。
-- 网关、中心、客户端和 helper 必须同版本；旧协议/旧配置键会失败。
-- 升级后检查 `readyz`、relay 预留、访问授权和站点互访。
+- Use `install.sh` from the new package to overwrite the existing installation;
+  first back up `identity_key`, `state_cache`, and the configuration.
+- The gateway, center, client, and helper must be the same version; old
+  protocols/old configuration keys will fail.
+- After upgrading, check `readyz`, relay reservations, access grants, and
+  site-to-site access.
 
-更细的安装、指标和排查见 [`deploy/gateway/README.md`](../../deploy/gateway/README.md)。
+For more detailed installation, metrics, and troubleshooting, see
+[`../../deploy/gateway/README.md`](../../deploy/gateway/README.md).
