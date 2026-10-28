@@ -285,6 +285,9 @@ func (m *sessionManager) bindingAllows(pid peer.ID, auth *sessionauth.Verified) 
 	if revision < auth.PolicyRevision {
 		return ""
 	}
+	if binding.vip != auth.VirtualIP {
+		return "session_vip_mismatch"
+	}
 	if binding.userID != auth.UserID || binding.deviceID != auth.DeviceID {
 		return "session_auth_invalid"
 	}

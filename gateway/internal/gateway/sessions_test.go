@@ -243,6 +243,52 @@ func TestSessionOpenAuthAndPacketGrants(t *testing.T) {
 	}
 }
 
+func TestSessionAuthorizationRejectsBindingVIPMismatch(t *testing.T) {
+	f := newAuthFixture(t)
+	vipA := f.vip
+	vipB := netip.MustParseAddr("10.240.0.11")
+	f.mgr.SetState(2, []*proto.OverlayClientBinding{{
+		PeerId: []byte(f.device), UserId: 7, DeviceId: 11,
+		VirtualIp: vipB.String(), Networks: []uint64{100},
+	}})
+	grant := &proto.OverlaySessionGrant{
+		AccessGrantId: 3, NetworkUid: 100, DestPrefix: "10.241.0.20/32",
+		Protocol: "tcp", Ports: "443", Mode: sessionauth.ModeVirtual,
+	}
+
+	// Establish the legitimate session for the current binding VIP B.
+	serverB, clientB := f.stream(t)
+	go f.mgr.open(serverB)
+	f.vip = vipB
+	authB := f.auth(t, 7, grant)
+	f.vip = vipA
+	writeAuth(t, clientB, f.tag, authB)
+	eventually(t, "VIP-B session", func() bool { return f.mgr.Count() == 1 })
+
+	// A still-unexpired authorization for the old VIP A, issued at or before
+	// the applied revision, must not open a session or replace the VIP-B one.
+	serverA, clientA := f.stream(t)
+	go f.mgr.open(serverA)
+	writeAuth(t, clientA, f.tag, f.auth(t, 7, grant))
+	eventually(t, "stale-VIP authorization rejection", func() bool {
+		return metricValue(t, f.mgr.metrics, "tgateway_drops_total", map[string]string{"reason": "session_vip_mismatch"}) == 1
+	})
+	if got := f.mgr.Count(); got != 1 {
+		t.Fatalf("session count after stale-VIP authorization = %d, want 1", got)
+	}
+
+	// The original VIP-B session still admits granted traffic.
+	if err := overlaydata.WriteSessionFrame(clientB, overlaydata.TypeIPv4, f.tag,
+		testIPv4Packet(vipB.String(), "10.241.0.20", 6, 443)); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-f.packets:
+	case <-time.After(time.Second):
+		t.Fatal("VIP-B session stopped admitting granted packets")
+	}
+}
+
 func TestSetStateClosesSupersededUser(t *testing.T) {
 	f := newAuthFixture(t)
 	server, client := f.stream(t)
