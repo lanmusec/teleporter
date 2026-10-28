@@ -291,7 +291,7 @@ ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$REENABLE_PING" 2>&1
 REENABLE_PING_RC=$?
 
 REVOKE_CODE=$(curl -sS -o "$RESP" -w '%{http_code}' -b "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -X DELETE "$ADMIN_BASE/v1/devices/$DEVICE_ID")
+  -H "Origin: $ADMIN_BASE" -X DELETE "$ADMIN_BASE/v1/users/$MEMBER_ID/devices/$DEVICE_ID")
 DEVICE_RELEASED=$(python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
 print(1 if d.get("overlay_released") else 0)' "$RESP" 2>/dev/null)

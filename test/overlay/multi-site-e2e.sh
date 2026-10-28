@@ -135,7 +135,8 @@ collect_debug() {
     echo "-- gw$((idx+1)) routes --" >&2
     ip netns exec "$ns" ip -4 route show >&2 2>&1
     echo "-- gw$((idx+1)) nft counters --" >&2
-    ip netns exec "$ns" nft list table ip tpgw 2>/dev/null | grep -E 'acl-default|site_acl|deny-unbound|site-dst' >&2
+    ip netns exec "$ns" nft list table ip tpgw 2>/dev/null |
+      grep -E 'active_src|allowed_dst|site_acl|deny-unmapped|deny-unbound|site-dst' >&2
   done
   for idx in 0 1 2; do
     [ -f "$TMP/lan$((idx+1))-peer.log" ] && { echo "-- lan$((idx+1)) target log --" >&2; tail -40 "$TMP/lan$((idx+1))-peer.log" >&2; }
@@ -1201,7 +1202,7 @@ PY
 
 verify_gateway_nft() {
   local idx n gw ip_real2 ip_real4 other out
-  log "checking gateway nft sets, ACLs and default-deny counters"
+  log "checking gateway nft sets, session-source gate and default-deny counters"
   for idx in 0 1 2; do
     n=$((idx + 1))
     gw=${GW_NS[$idx]}
@@ -1215,7 +1216,14 @@ verify_gateway_nft() {
       fail "gateway$n missing site_acl local-virtual accept"
     printf '%s\n' "$out" | grep -q 'site-dst-not-local' ||
       fail "gateway$n missing site_acl default drop"
-    printf '%s\n' "$out" | grep -q 'deny-unbound-src' || fail "gateway$n missing deny-unbound-src"
+    printf '%s\n' "$out" | grep -q 'active_src' || fail "gateway$n missing active_src"
+    printf '%s\n' "$out" | grep -q 'deny-unmapped-dst' ||
+      fail "gateway$n missing deny-unmapped-dst"
+    printf '%s\n' "$out" | grep -q 'deny-unbound-src' ||
+      fail "gateway$n missing deny-unbound-src"
+    if printf '%s\n' "$out" | grep -qE 'acl[-_]d(ynamic|efault)'; then
+      fail "gateway$n nft still contains legacy ACL chains"
+    fi
     ip netns exec "$gw" nft get element ip tpgw allowed_dst "{ $ip_real2 }" >/dev/null 2>&1 ||
       fail "gateway$n allowed_dst lacks $ip_real2"
     ip netns exec "$gw" nft get element ip tpgw allowed_dst "{ $ip_real4 }" >/dev/null 2>&1 ||
@@ -1236,7 +1244,7 @@ verify_gateway_nft() {
     if printf '%s\n' "$out" | grep -qF "${LAN_NETS[$idx]} "; then
       fail "gateway$n routes its own local prefix into the TUN"
     fi
-    pass "gateway$n nft local/remote sets, access-grant admission and 2 remote TUN routes verified"
+    pass "gateway$n nft local/remote sets, session-source gate and 2 remote TUN routes verified"
   done
 }
 
@@ -1483,15 +1491,17 @@ test_tporter_access() {
   for idx in 0 1 2; do
     n=$((idx + 1))
     real="${LAN_BASES[$idx]}.2"
-    before=$(acl_default_packets "$idx")
+    before=$(gateway_metric "$idx" 'tgateway_drops_total{reason="destination_denied"}') ||
+      fail "gateway$n destination_denied metric unavailable"
     if ! retry_cmd "client TCP deny site$n $real:22" 15 lan_deny "$CLI_NS" "$vip" "$real" 22; then
       fail "denied TCP port 22 unexpectedly succeeded on site$n"
     fi
     sleep 1
-    after=$(acl_default_packets "$idx")
-    [ -n "$before" ] && [ -n "$after" ] || fail "gateway$n acl-default counter unavailable"
-    [ "$after" -gt "$before" ] || fail "gateway$n acl-default counter did not increase ($before -> $after)"
-    pass "gateway$n default-deny dropped TCP/22 (acl-default $before -> $after)"
+    after=$(gateway_metric "$idx" 'tgateway_drops_total{reason="destination_denied"}') ||
+      fail "gateway$n destination_denied metric unavailable after probe"
+    [ "$after" -gt "$before" ] ||
+      fail "gateway$n destination_denied did not increase ($before -> $after)"
+    pass "gateway$n default-deny dropped TCP/22 (destination_denied $before -> $after)"
     if python3 "$TMP/check_peer.py" "$TMP/lan$n-peer.log" tcp "${LAN_GWS[$idx]}" "$real" 22 1 >/dev/null 2>&1; then
       fail "site$n target accepted TCP/22 from the client"
     fi
@@ -1516,7 +1526,14 @@ nft_counter_packets() {
     awk -v c="comment \"$comment\"" 'index($0, c) { for (i = 1; i <= NF; i++) if ($i == "packets") { print $(i+1); exit } }'
 }
 
-acl_default_packets() { nft_counter_packets "$1" acl-default; }
+gateway_metric() {
+  local idx=$1 metric=$2 body value
+  body=$(ip netns exec "${GW_NS[$idx]}" \
+    curl -fsS "http://127.0.0.1:9102/metrics" 2>/dev/null) || return 1
+  value=$(printf '%s\n' "$body" |
+    awk -v key="$metric" '$1 == key {print $2; exit}')
+  printf '%s\n' "${value:-0}"
+}
 
 test_site_mesh() {
   local a b na nb src dst

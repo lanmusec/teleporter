@@ -34,15 +34,15 @@ TUN、nftables、路由和 Postgres 操作。**只能在一次性测试主机/�
 
 | 脚本 | 内容 |
 | --- | --- |
-| `center-e2e.sh` | PoC 中心：join/ACL/租约/撤销 |
+| `center-e2e.sh` | PoC 中心：join/租约/撤销 |
 | `center-rehydrate-e2e.sh` | PoC 中心文件快照重启/rehydrate |
 | `netns-e2e.sh` | 静态 netns 回归 |
 | `two-region-e2e.sh` | 双区域重叠 LAN |
 | `member-removal-e2e.sh` | 真实中心成员/用户/设备回收 |
-| `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：访问授权用户授权/协议端口、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
-| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个生产 engine 客户端 + 特权 net-helper：TCP/UDP/ICMP、访问授权用户授权、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
-| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；每个网关首次生成配置时单独创建一次性邀请；真实/虚拟访问授权、ACL 默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
-| `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个访问授权均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、ACL 默认拒绝、DNS 不变与清理 |
+| `real-center-e2e.sh` | 真实 tcenter + Postgres + 可选真实 trelay：访问授权同步与粗粒度目的门禁、租约/rejoin、重启、撤销、relay 故障切换、网关 Node 存活 |
+| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个主要生产 engine 客户端 + 1 个重复会话客户端 + 3 个特权 net-helper：TCP/UDP/ICMP、按用户签名的会话授权、登出/切换账号后 PeerID 稳定、顶号处理、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
+| `multi-site-e2e.sh` | 隔离多站点 Phase B/C/E：tcenter（内存，或 `STORE_DSN` 时隔离 Postgres + tcenter 重启恢复）+ 1×trelay + 3×tgateway + 3×LAN + engine/net-helper 客户端；每个网关首次生成配置时单独创建一次性邀请；真实/虚拟访问授权、按用户会话授权默认拒绝、LAN 双向真实源地址、MTU/MSS、fail-closed、gateway/relay/tcenter 重启、gateway 租约到期与重新注册、net-helper 崩溃后的 journal/capture 恢复、伪造源拒绝、relay 吞吐/延迟基线、客户端断开清理、DNS 不变与宿主机清理 |
+| `same-address-e2e.sh` | B-2 同址冲突：两个站点共享真实前缀和同一个 `/32`；中心分配不同虚拟前缀，客户端两个访问授权均使用 virtual，不安装 real `/32`，验证 ICMP/TCP/UDP、按用户会话授权默认拒绝、DNS 不变与清理 |
 | `multi-site-conflict-e2e.sh` | E2E-D：三站点隔离拓扑，site1/site3 共享 `192.168.121.0/24`、site2 为 `192.168.122.0/24`；验证中心冲突组/虚拟前缀主机位、virtual/virtual 与 real/virtual 混合互访、源/目的 nft prefix NAT、目标端可见性、安全边界、tporter 冲突访问授权、撤销后回到 real、DNS 与宿主机清理 |
 | `phase-d-nat-spike.sh` | D0 阻塞门禁：隔离 netns/TUN 中验证内核 nft prefix SNAT/DNAT（TCP/UDP/ICMP、checksum、conntrack、主机偏移、MSS、并发、2 MiB、DF/分片、ICMP error），并断言宿主机路由/nft 不变 |
 
@@ -108,7 +108,8 @@ TUN/netns/nft，退出时恢复；`DEBUG_HOLD=1` 可保留现场用于排障（�
 它要求 Linux root 与一次性 netns，不会接触线上中心。
 
 脚本覆盖：两个客户端各自获得独立 VIP、ICMP/UDP DNS/TCP HTTPS、访问授权
-用户授权与协议/端口、默认拒绝、两个 relay 的预留与故障切换、网关优雅重启/
+按用户签名的会话授权与协议/端口、登出/切换账号后 PeerID 稳定、
+同账号重复登录会顶掉旧会话、默认拒绝、两个 relay 的预留与故障切换、网关优雅重启/
 SIGKILL（journal 恢复）、engine 优雅重启后使用已保存凭据 unlock、冻结客户端越过
 overlay lease TTL 后自动 re-join、net-helper SIGKILL 后 engine 重建 capture、
 客户端正常退出后两个 helper 都删除 TUN/路由/journal。设置 `STORE_DSN` 时还会

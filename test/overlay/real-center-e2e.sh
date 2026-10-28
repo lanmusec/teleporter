@@ -117,8 +117,6 @@ CURL=$TMP/curl.txt
 BODY=$TMP/curl-body.txt
 DENY=$TMP/deny.txt
 SPOOF=$TMP/spoof.txt
-PORT_DENY=$TMP/port-deny.txt
-PORT_DEFAULT=$TMP/port-default.txt
 FAILOVER_PING=$TMP/failover-ping.txt
 RELAY_READD_PING=$TMP/relay-readd-ping.txt
 PAUSED_PING=$TMP/paused-ping.txt
@@ -126,7 +124,6 @@ REJOIN_PING=$TMP/rejoin-ping.txt
 RESTART_PING=$TMP/restart-ping.txt
 REVOKED_PING=$TMP/revoked-ping.txt
 NFT=$TMP/nft.txt
-NFT_ACL=$TMP/nft-acl.txt
 CENTER_PID=
 GWPID=
 CLPID=
@@ -186,8 +183,8 @@ cleanup
 rm -f "$CONFIG" "$CENTER_LOG" "$CENTER_STATE" "$HEALTH" "$COOKIE" "$LOGIN" \
   "$NETWORK_JSON" "$INVITE_JSON" "$ACCESS_GRANTS_JSON" "$ACCESS_GRANTS_AFTER" "$REVOKE_JSON" \
   "$GW_STATE" "$GW_BINDINGS" "$CLIENT_READY" "$GLOG" "$CLOG" "$PING" "$PING2" \
-  "$CURL" "$BODY" "$DENY" "$SPOOF" "$PORT_DENY" "$PORT_DEFAULT" \
-  "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT" "$NFT_ACL"
+  "$CURL" "$BODY" "$DENY" "$SPOOF" \
+  "$FAILOVER_PING" "$RELAY_READD_PING" "$PAUSED_PING" "$REJOIN_PING" "$RESTART_PING" "$REVOKED_PING" "$NFT"
 
 cat > "$CONFIG" <<EOF
 tcenter:
@@ -461,7 +458,11 @@ d=json.load(open(sys.argv[1]))
 print(d.get("revision",0))' "$ACCESS_GRANTS_JSON" 2>/dev/null)
 ACCESS_GRANTS_APPLIED=0
 for _ in $(seq 1 100); do
-  if grep -q 'gateway ACL: 2 allow rules, 0 deny rules' "$GLOG"; then ACCESS_GRANTS_APPLIED=1; break; fi
+  if grep -q 'gateway destinations:' "$GLOG" &&
+    grep -q "gateway sync: revision=$ACCESS_GRANTS_REVISION" "$GLOG"; then
+    ACCESS_GRANTS_APPLIED=1
+    break
+  fi
   sleep 0.1
 done
 if [ "$ACCESS_GRANTS_CODE" != "200" ] || [ "$ACCESS_GRANTS_COUNT" != "1" ] || [ "$ACCESS_GRANTS_APPLIED" -ne 1 ]; then
@@ -489,15 +490,6 @@ for _ in $(seq 1 100); do
 done
 ip netns exec "$NS" ping -c 1 -W 5 -I "$VIP" "$TARGET" > "$PING2" 2>&1
 PING2_RC=$?
-
-# Access-grant L4 dimensions: TCP/22 and TCP/4443 have no permission and must
-# hit the gateway default drop.
-ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/22" > "$PORT_DENY" 2>&1
-PORT_DENY_RC=$?
-ip netns exec "$NS" timeout 2 bash -c "exec 3<>/dev/tcp/$TARGET/4443" > "$PORT_DEFAULT" 2>&1
-PORT_DEFAULT_RC=$?
-sleep 0.2
-nft -a list table ip tpovl > "$NFT_ACL" 2>&1
 
 # Kill the relay currently carrying the client stream and verify the client
 # reconnects through the other pre-reserved relay without operator action.
@@ -673,7 +665,7 @@ fi
 # Admin revoke via the real tcenter HTTP API; the overlay binding must be
 # released immediately and the client's signed heartbeat must be rejected.
 REVOKE_CODE=$(curl -sS -o "$REVOKE_JSON" -w '%{http_code}' -b "$COOKIE" \
-  -H "Origin: $ADMIN_BASE" -X DELETE "$ADMIN_BASE/v1/devices/$DEVICE_ID")
+  -H "Origin: $ADMIN_BASE" -X DELETE "$ADMIN_BASE/v1/users/$ADMIN_USER_ID/devices/$DEVICE_ID")
 REVOKE_SEEN=0
 if [ "$REVOKE_CODE" = "200" ] && python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
@@ -743,8 +735,6 @@ echo "== denied $DENY_TARGET (rc=$DENY_RC) =="; cat "$DENY"
 echo "== spoofed $SPOOF_IP (rc=$SPOOF_RC) =="; cat "$SPOOF"
 echo "== reconnect (seen=$RECONNECT, ping_rc=$PING2_RC) =="; cat "$PING2"
 echo "== overlay access grants (code=$ACCESS_GRANTS_CODE count=$ACCESS_GRANTS_COUNT revision=$ACCESS_GRANTS_REVISION applied=$ACCESS_GRANTS_APPLIED) =="
-echo "== access-grant ACL probes (deny_rc=$PORT_DENY_RC default_rc=$PORT_DEFAULT_RC) =="
-grep -E 'acl-(allow|deny|default)' "$NFT_ACL"
 echo "== lease rejoin (paused=$PAUSED expired=$EXPIRE_DROP swept=$LEASE_SWEPT paused_ping_rc=$PAUSED_PING_RC rejoin=$REJOINED rebound=$REBOUND ping_rc=$REJOIN_PING_RC) =="
 cat "$PAUSED_PING"; cat "$REJOIN_PING"
 echo "== restart (enabled=$RESTART_CHECK restored=$RESTORED access_grants_restored=$ACCESS_GRANTS_RESTORED sync_resumed=$SYNC_RESUMED heartbeat_recovered=$HEARTBEAT_RECOVERED ping_rc=$RESTART_PING_RC) =="
@@ -756,11 +746,9 @@ echo "== nft =="; cat "$NFT"
 
 DENY_HIT=0
 if grep 'deny-virt-dst' "$NFT" | grep -Eq 'packets [1-9]'; then DENY_HIT=1; fi
-NFT_DEFAULT_HIT=0
-if grep 'acl-default' "$NFT_ACL" | grep -Eq 'packets [1-9]'; then NFT_DEFAULT_HIT=1; fi
 SPOOF_HIT=0
 if grep -q 'drop spoofed source' "$GLOG"; then SPOOF_HIT=1; fi
-echo "== negative checks: deny_hit=$DENY_HIT acl_default=$NFT_DEFAULT_HIT spoof_hit=$SPOOF_HIT =="
+echo "== negative checks: deny_hit=$DENY_HIT spoof_hit=$SPOOF_HIT =="
 
 cleanup
 trap - EXIT
@@ -782,7 +770,6 @@ FAIL=0
 [ "$ACCESS_GRANTS_CODE" != "200" ] && FAIL=1
 [ "$ACCESS_GRANTS_COUNT" != "1" ] && FAIL=1
 [ "$ACCESS_GRANTS_APPLIED" -ne 1 ] && FAIL=1
-[ "$NFT_DEFAULT_HIT" -ne 1 ] && FAIL=1
 [ "$RECONNECT" -ne 1 ] && FAIL=1
 [ "$PING2_RC" -ne 0 ] && FAIL=1
 [ "$PAUSED" -ne 1 ] && FAIL=1

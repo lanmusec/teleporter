@@ -43,15 +43,15 @@ forbidden.**
 
 | Script | Description |
 | --- | --- |
-| `center-e2e.sh` | PoC center: join/ACL/lease/revocation |
+| `center-e2e.sh` | PoC center: join/lease/revocation |
 | `center-rehydrate-e2e.sh` | PoC center file snapshot restart/rehydrate |
 | `netns-e2e.sh` | Static netns regression |
 | `two-region-e2e.sh` | Two-region overlapping LAN |
 | `member-removal-e2e.sh` | Real center member/user/device reclamation |
-| `real-center-e2e.sh` | Real tcenter + Postgres + optional real trelay: access grant user authorization/protocol ports, lease/rejoin, restart, revocation, relay failover, gateway Node liveness |
-| `gateway-e2e.sh` | Production `tgateway` + real tcenter + 2×trelay + 2 production engine clients + privileged net-helper: TCP/UDP/ICMP, access grant user authorization, default deny, relay failover, lease rejoin, gateway/engine/helper restart, helper exit cleanup |
-| `multi-site-e2e.sh` | Isolated multi-site Phase B/C/E: tcenter (in-memory, or isolated Postgres + tcenter restart recovery when `STORE_DSN` is set) + 1×trelay + 3×tgateway + 3×LAN + engine/net-helper client; a separate one-time invitation is created for each gateway when its configuration is first generated; real/virtual access grants, ACL default deny, bidirectional LAN traffic with real source addresses, MTU/MSS, fail-closed, gateway/relay/tcenter restart, gateway lease expiry and re-registration, journal/capture recovery after a net-helper crash, spoofed source rejection, relay throughput/latency baseline, client disconnect cleanup, DNS unchanged, and host cleanup |
-| `same-address-e2e.sh` | B-2 same-address conflict: two sites share a real prefix and the same `/32`; the center allocates distinct virtual prefixes, both client access grants use virtual, no real `/32` is installed, verifying ICMP/TCP/UDP, ACL default deny, DNS unchanged, and cleanup |
+| `real-center-e2e.sh` | Real tcenter + Postgres + optional real trelay: access-grant sync and coarse destination gate, lease/rejoin, restart, revocation, relay failover, gateway Node liveness |
+| `gateway-e2e.sh` | Production `tgateway` + real tcenter + 2×trelay + 2 primary production engine clients + a duplicate-session client + 3 privileged net-helpers: TCP/UDP/ICMP, signed per-user session authorization, stable PeerID across logout/account switch, superseded-session handling, default deny, relay failover, lease rejoin, gateway/engine/helper restart, helper exit cleanup |
+| `multi-site-e2e.sh` | Isolated multi-site Phase B/C/E: tcenter (in-memory, or isolated Postgres + tcenter restart recovery when `STORE_DSN` is set) + 1×trelay + 3×tgateway + 3×LAN + engine/net-helper client; a separate one-time invitation is created for each gateway when its configuration is first generated; real/virtual access grants, per-user session authorization default deny, bidirectional LAN traffic with real source addresses, MTU/MSS, fail-closed, gateway/relay/tcenter restart, gateway lease expiry and re-registration, journal/capture recovery after a net-helper crash, spoofed source rejection, relay throughput/latency baseline, client disconnect cleanup, DNS unchanged, and host cleanup |
+| `same-address-e2e.sh` | B-2 same-address conflict: two sites share a real prefix and the same `/32`; the center allocates distinct virtual prefixes, both client access grants use virtual, no real `/32` is installed, verifying ICMP/TCP/UDP, per-user session authorization default deny, DNS unchanged, and cleanup |
 | `multi-site-conflict-e2e.sh` | E2E-D: three-site isolated topology; site1/site3 share `192.168.121.0/24` and site2 uses `192.168.122.0/24`; verifies center conflict groups/virtual prefix host bits, virtual/virtual and real/virtual mixed access, source/destination nft prefix NAT, destination-side visibility, security boundaries, tporter conflicting access grants, return to real after revocation, DNS, and host cleanup |
 | `phase-d-nat-spike.sh` | D0 blocking gate: verifies kernel nft prefix SNAT/DNAT in isolated netns/TUN (TCP/UDP/ICMP, checksums, conntrack, host-bit offsets, MSS, concurrency, 2 MiB, DF/fragmentation, ICMP errors), and asserts that host routes/nft are unchanged |
 
@@ -137,12 +137,13 @@ them on exit; `DEBUG_HOLD=1` can preserve the environment for troubleshooting
 netns and does not contact the online center.
 
 Script coverage: two clients each receive an independent VIP; ICMP/UDP DNS/TCP
-HTTPS; access grant user authorization and protocol/ports; default deny;
-two-relay reservation and failover; graceful gateway restart/SIGKILL (journal
-recovery); engine unlock with saved credentials after a graceful restart;
-automatic re-join after a frozen client exceeds the overlay lease TTL; engine
-rebuilding capture after net-helper SIGKILL; and both helpers deleting
-TUN/routes/journal after a normal client exit. When `STORE_DSN` is set, it also
+HTTPS; signed per-user session authorization and protocol/ports; stable PeerID
+across logout and account switch; a duplicate same-account session supersedes
+the old one; default deny; two-relay reservation and failover; graceful gateway
+restart/SIGKILL (journal recovery); engine unlock with saved credentials after a
+graceful restart; automatic re-join after a frozen client exceeds the overlay
+lease TTL; engine rebuilding capture after net-helper SIGKILL; and both helpers
+deleting TUN/routes/journal after a normal client exit. When `STORE_DSN` is set, it also
 forces a pending invitation's `expires_at` into the past and asserts that
 redemption returns `token_expired`; in-memory mode skips this case. The script
 also asserts that replaying a redeemed invitation and using a revoked invitation
