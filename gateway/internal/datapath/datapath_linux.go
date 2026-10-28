@@ -20,8 +20,6 @@ import (
 
 	"golang.org/x/sys/unix"
 
-	"github.com/lanmusec/teleporter/gateway/internal/acl"
-	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/overlayaddr"
 )
 
@@ -44,16 +42,15 @@ type linuxDataPlane struct {
 	// on Close.
 	siteRoutes map[netip.Prefix]struct{}
 
-	// accessGrantACLRules classifies compiled ACL rule labels whose destination is
-	// an access-grant /32. AccessGrantACLCounters uses it to aggregate nftables counters.
-	aclMu               sync.Mutex
-	accessGrantACLRules map[string]accessGrantACLRule
+	// activeMu serializes active_src replacements. Apply never writes this set,
+	// so session updates do not participate in policy transactions.
+	activeMu sync.Mutex
 
 	closed bool
 }
 
 // New opens the TUN and installs an empty nftables base table. Apply adds the
-// center mappings, client bindings and ACL.
+// center mappings, client bindings and coarse destination policy.
 func New(cfg Config, log *slog.Logger) (DataPlane, error) {
 	if log == nil {
 		log = slog.Default()
@@ -247,7 +244,7 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 		return errors.New("remote site prefixes require validated local site modes")
 	}
 
-	active := make([]netip.Addr, 0, len(policy.Clients))
+	clientAddrs := make([]netip.Addr, 0, len(policy.Clients))
 	for _, c := range policy.Clients {
 		if c == nil || c.GetVirtualIp() == "" {
 			continue
@@ -256,11 +253,11 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 		if err != nil || !addr.Is4() {
 			continue
 		}
-		active = append(active, addr.Unmap())
+		clientAddrs = append(clientAddrs, addr.Unmap())
 	}
-	sort.Slice(active, func(i, j int) bool { return active[i].Less(active[j]) })
+	sort.Slice(clientAddrs, func(i, j int) bool { return clientAddrs[i].Less(clientAddrs[j]) })
 
-	sitePrefixes, err := normalizeSitePrefixes(policy.Sites, reals, virtuals, active)
+	sitePrefixes, err := normalizeSitePrefixes(policy.Sites, reals, virtuals, clientAddrs)
 	if err != nil {
 		return err
 	}
@@ -275,11 +272,6 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 	}
 	sortPrefixes(allowedDestinations)
 
-	compiled, err := acl.Compile(d.table, policy.ACL, policy.Clients, allowedDestinations, time.Now())
-	if err != nil {
-		return fmt.Errorf("compile ACL: %w", err)
-	}
-
 	script, err := renderPolicy(policyRender{
 		table:               d.table,
 		tunName:             d.cfg.TunName,
@@ -288,33 +280,41 @@ func (d *linuxDataPlane) Apply(ctx context.Context, policy Policy) error {
 		pairs:               pairs,
 		local:               localPrefixes,
 		sites:               sitePrefixes,
-		active:              active,
 		allowedDestinations: allowedDestinations,
-		aclRules:            compiled.Rules,
 	})
 	if err != nil {
 		return err
 	}
-	// Sets, maps and dynamic chains change in one nft transaction. A failed
-	// transaction leaves the previous mode fully installed, never a half-switch.
+	// Sets and maps change in one nft transaction. A failed transaction leaves
+	// the previous mode fully installed, never a half-switch.
 	if err := runNft(ctx, script); err != nil {
 		return &ApplyError{Stage: StageNft, Err: err}
 	}
-	d.setAccessGrantACLRules(compiled.Rules, policy.AccessGrants)
-	if err := d.syncRoutes(ctx, active, sitePrefixes); err != nil {
+	if err := d.syncRoutes(ctx, clientAddrs, sitePrefixes); err != nil {
 		return &ApplyError{Stage: StageRoute, Err: err}
 	}
 	d.log.Info("datapath policy applied",
-		"prefixes", len(virtuals), "real_access_grants", len(realAccessGrants), "clients", len(active),
+		"prefixes", len(virtuals), "real_access_grants", len(realAccessGrants), "clients", len(clientAddrs),
 		"local_site_prefixes", len(localPrefixes), "sites", len(policy.Sites),
-		"site_wire_prefixes", len(sitePrefixes),
-		"acl_allow", compiled.AllowRules, "acl_deny", compiled.DenyRules)
+		"site_wire_prefixes", len(sitePrefixes))
 	return nil
 }
 
-func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr, sites []sitePlan) error {
-	want := make(map[netip.Addr]struct{}, len(active))
-	for _, addr := range active {
+// SetActiveSources replaces active_src in one nft transaction. Session
+// authorization is the source of truth: a VIP enters this set only while its
+// signed authorization is valid and its stream is open.
+func (d *linuxDataPlane) SetActiveSources(ctx context.Context, addrs []netip.Addr) error {
+	d.activeMu.Lock()
+	defer d.activeMu.Unlock()
+	if err := runNft(ctx, renderActiveSources(d.table, addrs)); err != nil {
+		return fmt.Errorf("apply active sources: %w", err)
+	}
+	return nil
+}
+
+func (d *linuxDataPlane) syncRoutes(ctx context.Context, clientAddrs []netip.Addr, sites []sitePlan) error {
+	want := make(map[netip.Addr]struct{}, len(clientAddrs))
+	for _, addr := range clientAddrs {
 		want[addr] = struct{}{}
 	}
 	wantSites := make(map[netip.Prefix]struct{}, len(sites))
@@ -332,7 +332,7 @@ func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr, si
 		}
 		delete(d.routes, addr)
 	}
-	for _, addr := range active {
+	for _, addr := range clientAddrs {
 		if _, ok := d.routes[addr]; ok {
 			continue
 		}
@@ -376,37 +376,6 @@ func (d *linuxDataPlane) syncRoutes(ctx context.Context, active []netip.Addr, si
 		added = append(added, prefix)
 	}
 	return nil
-}
-
-// setAccessGrantACLRules records which compiled rules are access-grant ACL rules. Only
-// rules whose exact /32 destination is an enabled access grant are classified; ACL
-// rules for tporter virtual prefixes remain untracked.
-func (d *linuxDataPlane) setAccessGrantACLRules(rules []acl.Rule, accessGrants []*proto.OverlayGatewayAccessGrant) {
-	classified := classifyAccessGrantACLRules(rules, accessGrants)
-	d.aclMu.Lock()
-	d.accessGrantACLRules = classified
-	d.aclMu.Unlock()
-}
-
-// AccessGrantACLCounters reads nftables per-rule counters for access-grant ACL rules. The
-// nft counter is reset whenever the dynamic chain is rebuilt; callers treat a
-// decrease as a reset rather than negative traffic.
-func (d *linuxDataPlane) AccessGrantACLCounters(ctx context.Context) ([]AccessGrantACLHit, error) {
-	d.aclMu.Lock()
-	rules := make(map[string]accessGrantACLRule, len(d.accessGrantACLRules))
-	for label, rule := range d.accessGrantACLRules {
-		rules[label] = rule
-	}
-	d.aclMu.Unlock()
-	if len(rules) == 0 {
-		return nil, nil
-	}
-
-	out, err := exec.CommandContext(ctx, "nft", "-j", "list", "chain", "ip", d.table, "acl_dynamic").CombinedOutput()
-	if err != nil {
-		return nil, fmt.Errorf("nft list acl counters: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return parseAccessGrantACLCounters(out, rules)
 }
 
 func (d *linuxDataPlane) Close() error {

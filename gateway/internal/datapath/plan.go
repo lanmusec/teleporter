@@ -6,7 +6,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/lanmusec/teleporter/gateway/internal/acl"
 	"github.com/lanmusec/teleporter/shared/overlayaddr"
 )
 
@@ -163,9 +162,7 @@ type policyRender struct {
 	pairs               []prefixMapping
 	local               []LocalPrefix
 	sites               []sitePlan
-	active              []netip.Addr
 	allowedDestinations []netip.Prefix
-	aclRules            []acl.Rule
 }
 
 func renderBase(table, tunName, lanIface string, mtu int) string {
@@ -205,8 +202,6 @@ func renderBase(table, tunName, lanIface string, mtu int) string {
     flags interval
     auto-merge
   }
-  chain acl_dynamic {
-  }
   chain site_acl {
     ip daddr @local_real counter accept
     ip daddr @local_virtual counter accept
@@ -214,9 +209,8 @@ func renderBase(table, tunName, lanIface string, mtu int) string {
   }
   chain acl {
     type filter hook prerouting priority raw; policy accept;
-    iifname "%[2]s" ip saddr @active_src jump acl_dynamic
     iifname "%[2]s" ip saddr @active_src ip daddr != @allowed_dst counter drop comment "deny-unmapped-dst"
-    iifname "%[2]s" ip saddr @active_src counter drop comment "acl-default"
+    iifname "%[2]s" ip saddr @active_src accept
     iifname "%[2]s" ip saddr @remote_real jump site_acl
     iifname "%[2]s" ip saddr @remote_virtual jump site_acl
     iifname "%[2]s" counter drop comment "deny-unbound-src"
@@ -283,18 +277,11 @@ func renderPolicy(p policyRender) (string, error) {
 
 	var b strings.Builder
 	writePrefixSet(&b, p.table, "allowed_dst", p.allowedDestinations)
-	writeAddrSet(&b, p.table, "active_src", p.active)
 	writePrefixSet(&b, p.table, "local_real", reals)
 	writePrefixSet(&b, p.table, "local_virtual", virtuals)
 	writePrefixSet(&b, p.table, "local_virtual_mode_real", localVirtualModeReals)
 	writePrefixSet(&b, p.table, "remote_real", remoteReal)
 	writePrefixSet(&b, p.table, "remote_virtual", remoteVirtual)
-
-	fmt.Fprintf(&b, "flush chain ip %s acl_dynamic\n", p.table)
-	for _, rule := range p.aclRules {
-		b.WriteString(rule.Line)
-		b.WriteByte('\n')
-	}
 
 	// DNAT every local virtual prefix. This serves both inbound virtual-site
 	// packets and tporter connections to virtual access grant addresses.
@@ -323,6 +310,30 @@ func writePrefixSet(b *strings.Builder, table, set string, prefixes []netip.Pref
 		return
 	}
 	fmt.Fprintf(b, "add element ip %s %s { %s }\n", table, set, joinPrefixes(prefixes))
+}
+
+func renderActiveSources(table string, addrs []netip.Addr) string {
+	var b strings.Builder
+	writeAddrSet(&b, table, "active_src", normalizeActiveSources(addrs))
+	return b.String()
+}
+
+func normalizeActiveSources(addrs []netip.Addr) []netip.Addr {
+	seen := make(map[netip.Addr]struct{}, len(addrs))
+	out := make([]netip.Addr, 0, len(addrs))
+	for _, addr := range addrs {
+		addr = addr.Unmap()
+		if !addr.Is4() {
+			continue
+		}
+		if _, ok := seen[addr]; ok {
+			continue
+		}
+		seen[addr] = struct{}{}
+		out = append(out, addr)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Less(out[j]) })
+	return out
 }
 
 func writeAddrSet(b *strings.Builder, table, set string, addrs []netip.Addr) {

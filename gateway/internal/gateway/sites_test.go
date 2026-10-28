@@ -440,11 +440,11 @@ func TestSnapshotKeyIncludesLocalAndRemoteModes(t *testing.T) {
 			Mode: siteModeReal,
 		}},
 	}}
-	base := snapshotKey(nil, nil, nil, nil, local, sites, nil)
+	base := snapshotKey(nil, nil, nil, local, sites, nil)
 	changedLocal := append([]sitePrefixConfig(nil), local...)
 	changedLocal[0].Mode = siteModeVirtual
 	changedLocal[0].ConflictGroup = "conflict-1"
-	if snapshotKey(nil, nil, nil, nil, changedLocal, sites, nil) == base {
+	if snapshotKey(nil, nil, nil, changedLocal, sites, nil) == base {
 		t.Fatal("local mode change must change the apply key")
 	}
 	changedRemote := []remoteSiteConfig{{
@@ -454,7 +454,7 @@ func TestSnapshotKeyIncludesLocalAndRemoteModes(t *testing.T) {
 			Mode: siteModeVirtual, ConflictGroup: "conflict-1",
 		}},
 	}}
-	if snapshotKey(nil, nil, nil, nil, local, changedRemote, nil) == base {
+	if snapshotKey(nil, nil, nil, local, changedRemote, nil) == base {
 		t.Fatal("remote mode change must change the apply key")
 	}
 }

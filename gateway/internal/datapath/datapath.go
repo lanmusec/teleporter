@@ -1,5 +1,5 @@
-// Package datapath owns the Linux TUN, nftables NAT/ACL and per-client routes
-// for tgateway.
+// Package datapath owns the Linux TUN, nftables NAT/coarse ACL and per-client
+// routes for tgateway.
 package datapath
 
 import (
@@ -62,7 +62,6 @@ type Policy struct {
 	AccessGrants  []*proto.OverlayGatewayAccessGrant
 	LocalPrefixes []LocalPrefix
 	Sites         []SitePrefix
-	ACL           []*proto.OverlayAclRule
 }
 
 // DataPlane is the gateway's L3/NAT data path. Apply is idempotent and must be
@@ -72,6 +71,9 @@ type DataPlane interface {
 	Write(p []byte) error
 	IfName() string
 	Apply(ctx context.Context, policy Policy) error
+	// SetActiveSources replaces the active_src set with the VIPs that currently
+	// hold a valid signed session authorization.
+	SetActiveSources(ctx context.Context, addrs []netip.Addr) error
 	Close() error
 }
 
@@ -116,18 +118,4 @@ func ErrorStage(err error) string {
 		return ""
 	}
 	return string(StageValidation)
-}
-
-// AccessGrantACLHit is an aggregated nftables ACL counter for rules whose
-// destination is one of this gateway's access-grant /32s.
-type AccessGrantACLHit struct {
-	Mode    string
-	Action  string
-	Packets uint64
-}
-
-// AccessGrantACLCounterReader is implemented by datapaths that can read nftables
-// counters. Gateways use it for access-grant real/virtual ACL hit metrics.
-type AccessGrantACLCounterReader interface {
-	AccessGrantACLCounters(ctx context.Context) ([]AccessGrantACLHit, error)
 }

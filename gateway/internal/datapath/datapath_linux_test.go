@@ -9,8 +9,6 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
-
-	"github.com/lanmusec/teleporter/gateway/internal/acl"
 )
 
 func TestPrefixNATProbeScript(t *testing.T) {
@@ -73,6 +71,11 @@ func TestRenderPolicyNftIntegration(t *testing.T) {
 		t.Fatalf("base install: %v", err)
 	}
 
+	activeScript := renderActiveSources(table, []netip.Addr{netip.MustParseAddr("100.64.0.10")})
+	if err := runNft(ctx, activeScript); err != nil {
+		t.Fatalf("active sources install: %v", err)
+	}
+
 	pairs := []prefixMapping{
 		{real: netip.MustParsePrefix("192.168.121.0/24"), virtual: netip.MustParsePrefix("10.241.0.0/24")},
 		{real: netip.MustParsePrefix("192.168.122.0/24"), virtual: netip.MustParsePrefix("10.241.1.0/24")},
@@ -87,11 +90,9 @@ func TestRenderPolicyNftIntegration(t *testing.T) {
 			pairs:       pairs,
 			local:       local,
 			sites:       sites,
-			active:      []netip.Addr{netip.MustParseAddr("100.64.0.10")},
 			allowedDestinations: []netip.Prefix{
 				pairs[0].virtual, pairs[1].virtual, netip.MustParsePrefix("192.168.122.10/32"),
 			},
-			aclRules: []acl.Rule{{Line: "add rule ip " + table + " acl_dynamic ip saddr 100.64.0.10 counter accept"}},
 		})
 		if err != nil {
 			t.Fatalf("renderPolicy: %v", err)
@@ -134,10 +135,14 @@ func TestRenderPolicyNftIntegration(t *testing.T) {
 		"remote_virtual",
 		"10.241.2.0/24",
 		"tgd2lan",
+		"100.64.0.10",
 	} {
 		if !strings.Contains(installed, want) {
 			t.Fatalf("installed table missing %q:\n%s", want, installed)
 		}
+	}
+	if strings.Contains(installed, "acl_dynamic") {
+		t.Fatalf("installed table still contains acl_dynamic:\n%s", installed)
 	}
 
 	// Switch the first local prefix back to real mode and make the virtual

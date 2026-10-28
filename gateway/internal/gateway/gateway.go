@@ -52,7 +52,6 @@ type Gateway struct {
 	mappings         []*proto.OverlayPrefixMapping
 	lastClients      []*proto.OverlayClientBinding
 	lastAccessGrants []*proto.OverlayGatewayAccessGrant
-	lastACL          []*proto.OverlayAclRule
 	lastSites        []*proto.OverlaySite
 	lastApplyKey     string
 	lastSync         time.Time
@@ -168,6 +167,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	g.dp = dp
 	defer g.dp.Close()
 	g.sessions = newSessionManager(log, g.metrics, g.dp.Write, node.Host.ID(), g.centerPublicKey())
+	g.sessions.SetActiveSourcesHook(g.updateActiveSources)
 	defer g.sessions.Close()
 	if cfg.SiteMesh.Enabled {
 		g.sites = newSiteManager(ctx, log, g.metrics, node.Host, g.dp.Write, cfg.SiteMesh,
@@ -178,7 +178,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	go serveHealth(ctx, cfg.HealthListen, &g.ready, g.status, log)
 
-	if err := g.applySnapshot(ctx, mappings, nil, nil, nil, nil, 0); err != nil {
+	if err := g.applySnapshot(ctx, mappings, nil, nil, nil, 0); err != nil {
 		return fmt.Errorf("install initial datapath: %w", err)
 	}
 	node.Host.SetStreamHandler(proto.OverlayDataID, func(stream network.Stream) {
@@ -367,11 +367,15 @@ func isAuthError(err error) bool {
 		perr.Code == proto.OverlayError_CODE_NETWORK_FORBIDDEN
 }
 
-func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite, revision uint64) error {
-	return g.applySnapshot(ctx, mappings, clients, accessGrants, acl, sites, revision)
+func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping,
+	clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant,
+	sites []*proto.OverlaySite, revision uint64) error {
+	return g.applySnapshot(ctx, mappings, clients, accessGrants, sites, revision)
 }
 
-func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite, revision uint64) error {
+func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping,
+	clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant,
+	sites []*proto.OverlaySite, revision uint64) error {
 	pairs, err := parseMappingPairs(mappings)
 	if err != nil {
 		return err
@@ -433,7 +437,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 		})
 	}
 
-	key := snapshotKey(mappings, clients, accessGrants, acl, localPrefixes, siteConfigs, siteIssues)
+	key := snapshotKey(mappings, clients, accessGrants, localPrefixes, siteConfigs, siteIssues)
 	if key == g.lastApplyKey {
 		g.sessions.SetState(revision, clients)
 		g.mu.Lock()
@@ -452,7 +456,6 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 		AccessGrants:  accessGrants,
 		LocalPrefixes: datapathLocal,
 		Sites:         sitePrefixes,
-		ACL:           acl,
 	}
 	if err := g.dp.Apply(ctx, policy); err != nil {
 		g.metrics.datapathApplyError(err)
@@ -470,7 +473,6 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 	for _, issue := range siteIssues {
 		g.log.Warn("site prefix excluded from site mesh", "peer", issue.peer, "reason", issue.reason)
 	}
-	g.metrics.aclRules.Set(float64(len(acl)))
 	g.metrics.revision.Set(float64(g.policyRevision()))
 	g.metrics.relays.Set(float64(len(g.relays.Active())))
 	g.metrics.realAccessGrants.Set(float64(len(accessGrants)))
@@ -504,7 +506,7 @@ func clientVirtualAddrs(clients []*proto.OverlayClientBinding) []netip.Addr {
 	return out
 }
 
-func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, rules []*proto.OverlayAclRule, local []sitePrefixConfig, sites []remoteSiteConfig, siteIssues []siteParseIssue) string {
+func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, local []sitePrefixConfig, sites []remoteSiteConfig, siteIssues []siteParseIssue) string {
 	var b strings.Builder
 	for _, m := range mappings {
 		if m != nil {
@@ -520,14 +522,6 @@ func snapshotKey(mappings []*proto.OverlayPrefixMapping, clients []*proto.Overla
 		if t != nil {
 			fmt.Fprintf(&b, "t=%d:%s>%s:%t;", t.GetId(), t.GetRealAddress(), t.GetVirtualAddress(), t.GetEnabled())
 		}
-	}
-	for _, r := range rules {
-		if r == nil {
-			continue
-		}
-		fmt.Fprintf(&b, "a=%s|%s|%s|%s|%s|%t|%d|%d|%d|%v;",
-			r.GetDestPrefix(), r.GetSrcPrefix(), r.GetProtocol(), r.GetPorts(), r.GetAction(),
-			r.GetEnabled(), r.GetPriority(), r.GetNotBefore(), r.GetNotAfter(), r.GetDeviceIds())
 	}
 	for _, prefix := range local {
 		fmt.Fprintf(&b, "l=%s>%s|%s|%s;", prefix.Real, prefix.Virtual, prefix.Mode, prefix.ConflictGroup)
