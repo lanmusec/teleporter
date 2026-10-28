@@ -9,6 +9,8 @@ import (
 
 	protobuf "google.golang.org/protobuf/proto"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
+
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/p2p"
 	"github.com/lanmusec/teleporter/shared/regclient"
@@ -107,12 +109,30 @@ func (g *Gateway) registerOverlay(ctx context.Context, relays []string) ([]*prot
 	if len(reals) == 0 || len(virtuals) == 0 {
 		return nil, errors.New("center returned empty overlay prefix mappings")
 	}
+	centerKey := resp.GetCenterPublicKey()
+	if len(centerKey) == 0 {
+		return nil, errors.New("center returned no session authorization public key")
+	}
+	centerPub, err := crypto.UnmarshalPublicKey(centerKey)
+	if err != nil || centerPub.Type() != crypto.Ed25519 {
+		return nil, errors.New("center session authorization key is not Ed25519")
+	}
 	g.mu.Lock()
+	g.centerPub = centerPub
 	g.mappings = cloneMappings(mappings)
 	g.mu.Unlock()
+	if g.sessions != nil {
+		g.sessions.SetCenterPublicKey(centerPub)
+	}
 	g.saveState()
 	g.log.Info("overlay gateway registered", "network_uid", uid, "relays", len(relays), "prefixes", len(mappings))
 	return mappings, nil
+}
+
+func (g *Gateway) centerPublicKey() crypto.PubKey {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.centerPub
 }
 
 func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
@@ -124,7 +144,8 @@ func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
 	}
 	// A relay change bumps the center revision. Pull the fresh client/access grant/ACL
 	// snapshot immediately instead of waiting for the long-poll to expire.
-	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentACL(), g.currentSites())
+	revision := g.policyRevision()
+	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentACL(), g.currentSites(), revision)
 }
 
 func (g *Gateway) capabilities() []string {
@@ -201,7 +222,7 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 		return err
 	}
 	applyStart := time.Now()
-	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAccessGrants(), resp.GetAcl(), resp.GetSites())
+	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAccessGrants(), resp.GetAcl(), resp.GetSites(), resp.GetPolicyRevision())
 	g.metrics.syncApplyDuration.Observe(time.Since(applyStart).Seconds())
 	if applyErr != nil {
 		g.metrics.syncErrors.Inc()

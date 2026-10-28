@@ -47,6 +47,9 @@ type gatewayMetrics struct {
 	accessGrantACLReadErrors prometheus.Counter
 	syncApplyDuration        prometheus.Histogram
 
+	sessionAuth     *prometheus.CounterVec
+	accessGrantHits *prometheus.CounterVec
+
 	// access-grant ACL counters are read from nftables and converted to cumulative
 	// deltas. The nft counter restarts whenever the dynamic chain is rebuilt.
 	aclMu                  sync.Mutex
@@ -164,6 +167,14 @@ func newGatewayMetrics() *gatewayMetrics {
 			Help:    "Time from a received gateway snapshot to a completed datapath apply.",
 			Buckets: []float64{0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5},
 		}),
+		sessionAuth: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_session_auth_total",
+			Help: "Overlay session authorization results.",
+		}, []string{"result"}),
+		accessGrantHits: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_access_grant_hits_total",
+			Help: "Packets admitted by a signed access grant, by address mode.",
+		}, []string{"mode"}),
 		lastAccessGrantACLHits: make(map[[2]string]uint64),
 	}
 	reg.MustRegister(
@@ -174,6 +185,7 @@ func newGatewayMetrics() *gatewayMetrics {
 		m.sitePacketsIn, m.sitePacketsOut, m.siteBytesIn, m.siteBytesOut, m.siteDrops,
 		m.sitePrefixes, m.siteVirtualPacketsIn, m.siteVirtualPacketsOut, m.datapathApplyErrors,
 		m.accessGrantACLHits, m.accessGrantACLReadErrors, m.syncApplyDuration,
+		m.sessionAuth, m.accessGrantHits,
 	)
 	for _, side := range []string{"local", "remote"} {
 		for _, mode := range []string{"real", "virtual"} {
@@ -188,6 +200,12 @@ func newGatewayMetrics() *gatewayMetrics {
 			m.accessGrantACLHits.WithLabelValues(mode, action).Add(0)
 		}
 	}
+	for _, result := range []string{"ok", "invalid", "expired"} {
+		m.sessionAuth.WithLabelValues(result).Add(0)
+	}
+	for _, mode := range []string{"virtual", "real"} {
+		m.accessGrantHits.WithLabelValues(mode).Add(0)
+	}
 	return m
 }
 
@@ -200,6 +218,14 @@ func (m *gatewayMetrics) setReady(v bool) {
 }
 
 func (m *gatewayMetrics) drop(reason string) { m.drops.WithLabelValues(reason).Inc() }
+
+func (m *gatewayMetrics) sessionAuthResult(result string) {
+	m.sessionAuth.WithLabelValues(result).Inc()
+}
+
+func (m *gatewayMetrics) accessGrantHit(mode string) {
+	m.accessGrantHits.WithLabelValues(mode).Inc()
+}
 
 func (m *gatewayMetrics) siteDrop(reason string) { m.siteDrops.WithLabelValues(reason).Inc() }
 

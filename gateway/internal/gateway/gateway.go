@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 
 	"github.com/lanmusec/teleporter/gateway/internal/datapath"
@@ -47,6 +48,7 @@ type Gateway struct {
 	networkUID       uint64
 	network          string
 	revision         uint64
+	centerPub        libp2pcrypto.PubKey
 	mappings         []*proto.OverlayPrefixMapping
 	lastClients      []*proto.OverlayClientBinding
 	lastAccessGrants []*proto.OverlayGatewayAccessGrant
@@ -165,7 +167,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	g.dp = dp
 	defer g.dp.Close()
-	g.sessions = newSessionManager(log, g.metrics, g.dp.Write)
+	g.sessions = newSessionManager(log, g.metrics, g.dp.Write, node.Host.ID(), g.centerPublicKey())
 	defer g.sessions.Close()
 	if cfg.SiteMesh.Enabled {
 		g.sites = newSiteManager(ctx, log, g.metrics, node.Host, g.dp.Write, cfg.SiteMesh,
@@ -176,10 +178,9 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	go serveHealth(ctx, cfg.HealthListen, &g.ready, g.status, log)
 
-	if err := g.applySnapshot(ctx, mappings, nil, nil, nil, nil); err != nil {
+	if err := g.applySnapshot(ctx, mappings, nil, nil, nil, nil, 0); err != nil {
 		return fmt.Errorf("install initial datapath: %w", err)
 	}
-	go g.aclMetricsLoop(ctx)
 	node.Host.SetStreamHandler(proto.OverlayDataID, func(stream network.Stream) {
 		g.sessions.Open(stream)
 	})
@@ -366,11 +367,11 @@ func isAuthError(err error) bool {
 		perr.Code == proto.OverlayError_CODE_NETWORK_FORBIDDEN
 }
 
-func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
-	return g.applySnapshot(ctx, mappings, clients, accessGrants, acl, sites)
+func (g *Gateway) ApplySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite, revision uint64) error {
+	return g.applySnapshot(ctx, mappings, clients, accessGrants, acl, sites, revision)
 }
 
-func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite) error {
+func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPrefixMapping, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant, acl []*proto.OverlayAclRule, sites []*proto.OverlaySite, revision uint64) error {
 	pairs, err := parseMappingPairs(mappings)
 	if err != nil {
 		return err
@@ -434,6 +435,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 
 	key := snapshotKey(mappings, clients, accessGrants, acl, localPrefixes, siteConfigs, siteIssues)
 	if key == g.lastApplyKey {
+		g.sessions.SetState(revision, clients)
 		g.mu.Lock()
 		g.lastSites = cloneSites(sites)
 		g.mu.Unlock()
@@ -459,7 +461,7 @@ func (g *Gateway) applySnapshot(ctx context.Context, mappings []*proto.OverlayPr
 	if g.sites != nil {
 		g.sites.SetSites(localPrefixes, siteConfigs)
 	}
-	g.sessions.SetState(virtuals, clients, accessGrants)
+	g.sessions.SetState(revision, clients)
 	g.mu.Lock()
 	g.mappings = cloneMappings(mappings)
 	g.lastSites = cloneSites(sites)
