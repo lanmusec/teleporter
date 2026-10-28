@@ -53,7 +53,9 @@ BAD_GW_HEALTH_PORT=${BAD_GW_HEALTH_PORT:-19123}
 SRC_PREFIX=${SRC_PREFIX:-10.240.0.0/16}
 DNS_REAL=${DNS_REAL:-192.168.31.1}
 TARGET_OFFSET=${TARGET_OFFSET:-80}
-TIMEOUT=${TIMEOUT:-300}
+# Client 3 spans the duplicate-login, center-restart and membership-removal
+# phases, so the per-driver timeout must not expire mid-scenario.
+TIMEOUT=${TIMEOUT:-600}
 DEBUG_HOLD=${DEBUG_HOLD:-0}
 
 for pair in "CLIENT_BIN:$CLIENT_BIN" "NETHELPER_BIN:$NETHELPER_BIN" "TCENTER_BIN:$TCENTER_BIN" "TGATEWAY_BIN:$TGATEWAY_BIN" "TRELAY_BIN:$TRELAY_BIN"; do
