@@ -58,13 +58,16 @@ message OverlayJoinResponse {
   bytes center_public_key = 8;
   // 当前用户被授权访问的资源（仅虚拟地址，不含真实 LAN 地址）。
   repeated OverlayAccessGrant access_grants = 9;
-  // 中心托管的中继名称；仅用于客户端展示，旧客户端忽略。
+  // 中心托管的中继名称，仅用于客户端展示。
   repeated OverlayRelay relays = 10;
+  bytes session_tag = 11;
+  repeated OverlaySessionAuthorization session_authorizations = 12;
 }
 
 message OverlaySyncRequest {
   teleporter.client.v1.DeviceAuth auth = 1;
   uint64 since_revision = 2;
+  bytes session_tag = 3;
 }
 
 message OverlaySyncResponse {
@@ -76,8 +79,10 @@ message OverlaySyncResponse {
   uint64 policy_revision = 6;
   bytes center_public_key = 7;
   repeated OverlayAccessGrant access_grants = 8;
-  // 中心托管的中继名称；仅用于客户端展示，旧客户端忽略。
+  // 中心托管的中继名称，仅用于客户端展示。
   repeated OverlayRelay relays = 9;
+  bytes session_tag = 10;
+  repeated OverlaySessionAuthorization session_authorizations = 11;
 }
 
 message OverlayHeartbeatRequest {
@@ -85,11 +90,14 @@ message OverlayHeartbeatRequest {
   uint64 policy_revision = 2;
   bytes gateway_peer_id = 3;
   string relay = 4;
+  bytes session_tag = 5;
 }
 
 message OverlayHeartbeatResponse {
   uint64 policy_revision = 1;
   uint32 renew_interval_sec = 2;
+  bytes session_tag = 3;
+  repeated OverlaySessionAuthorization session_authorizations = 4;
 }
 
 message OverlayAuditRequest {
@@ -129,6 +137,7 @@ message OverlayGatewayRegisterResponse {
   repeated OverlayPrefixMapping prefixes = 2;
   uint64 policy_revision = 3;
   uint32 renew_interval_sec = 4;
+  bytes center_public_key = 5;
 }
 
 message OverlayPrefixMapping {
@@ -137,7 +146,7 @@ message OverlayPrefixMapping {
 }
 
 // 管理员命名、当前用户可访问的单个资源。客户端可以看到名称、真实地址、
-// 虚拟地址和中心推荐的访问地址；ACL 仍由网关强制。
+// 虚拟地址和中心推荐的访问地址；会话授权由网关用户态强制。
 message OverlayAccessGrant {
   uint64 id = 1;
   uint64 network_uid = 2;
@@ -159,6 +168,32 @@ message OverlayAccessGrant {
 message OverlayAccessGrantPermission {
   string protocol = 1;
   string ports = 2;
+}
+
+// 中心对“peer + 用户 + 网关 + 时间窗 + 目标集合”的签名授权。客户端只转发，
+// 不验签；网关用注册响应中的 center_public_key 验签。
+message OverlaySessionAuthorization {
+  uint32 version = 1;              // 固定 1
+  bytes session_tag = 2;           // 16 bytes
+  uint64 user_id = 3;
+  uint64 device_id = 4;
+  bytes peer_id = 5;
+  bytes gateway_peer_id = 6;
+  string virtual_ip = 7;
+  uint64 policy_revision = 8;
+  int64 issued_at = 9;             // Unix 秒
+  int64 expires_at = 10;           // Unix 秒
+  repeated OverlaySessionGrant grants = 11;
+  bytes signature = 12;            // Ed25519 over canonical bytes
+}
+
+message OverlaySessionGrant {
+  uint64 access_grant_id = 1;      // 0 = 网关 allowed_real_addresses 默认放行
+  uint64 network_uid = 2;
+  string dest_prefix = 3;          // /32
+  string protocol = 4;             // any | tcp | udp | icmp
+  string ports = 5;                // 与 AccessGrantPermission 相同语法
+  string mode = 6;                 // virtual | real
 }
 
 // 中心下发给站点的前缀视图。mode 由中心根据同网络真实前缀冲突计算：
@@ -215,6 +250,7 @@ message OverlayClientBinding {
   repeated uint64 networks = 3;
   string virtual_ip = 4;
   int64 last_seen_unix = 5;
+  uint64 user_id = 6;
 }
 
 // OverlayRelay 是中心托管的中继展示名称，仅用于客户端 UI。
@@ -240,9 +276,8 @@ message OverlayGatewayEndpoint {
   // v1 固定 nat；transparent 保留给后续部署模式。
   string forward_mode = 8;
   // 站点能力（access-grant-real-v1/site-mesh-v1/site-mesh-virtual-v1）。
-  // 旧客户端忽略该字段。
   repeated string capabilities = 9;
-  // 中心托管的网关名称；仅用于客户端展示，旧客户端忽略。
+  // 中心托管的网关名称；仅用于客户端展示。
   string display_name = 10;
 }
 
@@ -311,6 +346,8 @@ message OverlayError {
     // the client should re-join. Revoked devices fail authentication earlier
     // with CODE_DEVICE_REVOKED and must not re-join.
     CODE_LEASE_EXPIRED = 9;
+    // 同一 PeerID 的会话已被新登录替换；客户端不得自动 rejoin。
+    CODE_SESSION_SUPERSEDED = 10;
   }
   Code code = 1;
   string message = 2;
