@@ -22,7 +22,7 @@ message OverlayRequest {
     // 网关通过同一控制流注册/续期自己的虚拟网段映射；认证由 libp2p 对端
     // peer_id + 中心已有 enrollment/known peer 完成，不使用 DeviceAuth。
     OverlayGatewayRegisterRequest gateway_register = 5;
-    // 网关拉取本网络的客户端 VIP↔peer 绑定、ACL 和前缀映射。
+    // 网关拉取本网络的客户端 VIP↔peer 绑定、访问授权摘要和前缀映射。
     OverlayGatewaySyncRequest gateway_sync = 6;
   }
 }
@@ -51,7 +51,7 @@ message OverlayJoinResponse {
   string virtual_ip = 1;
   repeated OverlayRoute routes = 2;
   repeated OverlayGatewayEndpoint gateways = 3;
-  repeated OverlayAclRule acl = 4;
+  reserved 4;
   OverlayDnsConfig dns = 5;
   uint64 policy_revision = 6;
   uint32 renew_interval_sec = 7;
@@ -74,7 +74,7 @@ message OverlaySyncResponse {
   string virtual_ip = 1;
   repeated OverlayRoute routes = 2;
   repeated OverlayGatewayEndpoint gateways = 3;
-  repeated OverlayAclRule acl = 4;
+  reserved 4;
   OverlayDnsConfig dns = 5;
   uint64 policy_revision = 6;
   bytes center_public_key = 7;
@@ -124,8 +124,8 @@ message OverlayGatewayRegisterRequest {
   bool overlay_enabled = 7;
   // v1 固定 nat。
   string forward_mode = 8;
-  // 网关声明允许转发的真实目的地址（必须落在 real_prefixes 内）。中心会映射成
-  // 虚拟目的地址并通过 gateway_sync 的 ACL 返回，网关据此生成 nft allowlist。
+  // 网关声明允许转发的真实目的地址（必须落在 real_prefixes 内）。中心把它映射成
+  // 虚拟地址并纳入会话授权；网关按签名授权逐包检查。
   repeated string allowed_real_addresses = 9;
   // 站点能力，例如 access-grant-real-v1、site-mesh-v1、
   // site-mesh-virtual-v1。中心按能力启用真实访问/站点数据面。
@@ -234,8 +234,9 @@ message OverlayGatewaySyncResponse {
   uint64 policy_revision = 1;
   // 本网络当前在线的客户端 VIP↔peer 绑定；网关用于按流校验源地址。
   repeated OverlayClientBinding clients = 2;
-  // ACL 和前缀是全量快照；网关据此生成访问授权 allowlist（P0 仅地址维度）。
-  repeated OverlayAclRule acl = 3;
+  // 前缀和访问授权摘要是全量快照；网关用摘要计算 allowed_dst，逐包授权由会话
+  // 管理器执行。
+  reserved 3;
   repeated OverlayPrefixMapping prefixes = 4;
   uint32 renew_interval_sec = 5;
   // 同 network 的所有在线站点（含调用者）；gateway 过滤自身。
@@ -279,25 +280,6 @@ message OverlayGatewayEndpoint {
   repeated string capabilities = 9;
   // 中心托管的网关名称；仅用于客户端展示。
   string display_name = 10;
-}
-
-message OverlayAclRule {
-  uint64 id = 1;
-  uint64 network_uid = 2;
-  // 空 = 该网络内授权源；非空时按设备限制。
-  repeated uint64 device_ids = 3;
-  string src_prefix = 4;
-  string dest_prefix = 5;
-  string protocol = 6;
-  string ports = 7;
-  string action = 8;
-  bool enabled = 9;
-  uint64 revision = 10;
-  // 数值越大越先匹配；同优先级 deny 先于 allow。默认 0。
-  uint32 priority = 11;
-  // Unix 秒；0 表示不限制。规则仅在 now >= not_before 且 now < not_after 时生效。
-  int64 not_before = 12;
-  int64 not_after = 13;
 }
 
 message OverlayPosture {

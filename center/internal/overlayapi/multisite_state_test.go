@@ -267,7 +267,7 @@ func TestRestoreKeepsUnavailableAccessGrantWhenOwnerMissing(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync A: %v", oerr)
 	}
-	if len(sync.GetAccessGrants()) != 0 || len(sync.GetAcl()) != 0 {
+	if len(sync.GetAccessGrants()) != 0 {
 		t.Fatalf("orphan access grant leaked to site A: %+v", sync)
 	}
 

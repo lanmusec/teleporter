@@ -85,7 +85,7 @@ func mustMarshalPublic(t *testing.T, pub libp2pcrypto.PubKey) []byte {
 
 func TestJoinIssuesPerGatewaySessionAuthorizations(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
-	c := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
+	c := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return now })
 	gw1, gw2 := mustPeer(t), mustPeer(t)
 	registered, err := c.RegisterGateway(gw1, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:               []byte(gw1),

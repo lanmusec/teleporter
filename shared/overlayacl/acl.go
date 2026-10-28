@@ -1,23 +1,12 @@
-// Package overlayacl normalizes and validates overlay ACL rules shared by the
-// center control plane and data-plane gateways.
+// Package overlayacl parses and normalizes access-grant destination and
+// permission syntax shared by the center and its callers.
 package overlayacl
 
 import (
-	"errors"
 	"fmt"
 	"net/netip"
 	"strconv"
 	"strings"
-
-	protocol "github.com/lanmusec/teleporter/proto"
-)
-
-// Action is a normalized ACL verdict.
-type Action string
-
-const (
-	ActionAllow Action = "allow"
-	ActionDeny  Action = "deny"
 )
 
 // Protocol is a normalized IPv4 transport protocol.
@@ -29,18 +18,6 @@ const (
 	ProtocolUDP  Protocol = "udp"
 	ProtocolICMP Protocol = "icmp"
 )
-
-// ParseAction accepts the allow/deny and accept/drop spellings.
-func ParseAction(value string) (Action, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "allow", "accept":
-		return ActionAllow, nil
-	case "deny", "drop":
-		return ActionDeny, nil
-	default:
-		return "", fmt.Errorf("unsupported action %q", value)
-	}
-}
 
 // ParseProtocol normalizes an empty protocol to "any".
 func ParseProtocol(value string) (Protocol, error) {
@@ -106,42 +83,6 @@ func parsePort(value string) (int, error) {
 		return 0, fmt.Errorf("invalid port %q", value)
 	}
 	return port, nil
-}
-
-// ValidateRule checks the fields the gateway enforces. Disabled rules are
-// ignored. Network/device ownership is checked by callers.
-func ValidateRule(rule *protocol.OverlayAclRule) error {
-	if rule == nil {
-		return errors.New("nil rule")
-	}
-	if rule.GetNotBefore() < 0 || rule.GetNotAfter() < 0 {
-		return errors.New("not_before/not_after must be non-negative Unix seconds")
-	}
-	if before, after := rule.GetNotBefore(), rule.GetNotAfter(); before > 0 && after > 0 && after <= before {
-		return errors.New("not_after must be greater than not_before")
-	}
-	if !rule.GetEnabled() {
-		return nil
-	}
-	if _, err := ParseIPv4Prefix(rule.GetDestPrefix(), "dest_prefix"); err != nil {
-		return err
-	}
-	if src := strings.TrimSpace(rule.GetSrcPrefix()); src != "" {
-		if _, err := ParseIPv4Prefix(src, "src_prefix"); err != nil {
-			return err
-		}
-	}
-	protocolName, err := ParseProtocol(rule.GetProtocol())
-	if err != nil {
-		return err
-	}
-	if _, err := ParseAction(rule.GetAction()); err != nil {
-		return err
-	}
-	if _, err := ParsePorts(protocolName, rule.GetPorts()); err != nil {
-		return err
-	}
-	return nil
 }
 
 // ParseIPv4Prefix parses a masked IPv4 prefix, optionally with surrounding

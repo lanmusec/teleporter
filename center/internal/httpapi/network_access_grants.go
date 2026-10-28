@@ -12,8 +12,8 @@ import (
 // registerNetworkAccessGrantRoutes manages per-network LAN access grants. A
 // grant maps one real /32 to a derived virtual /32, is owned by one
 // gateway/site, and carries the users allowed to reach it. The controller
-// expands these grants into virtual-destination ACL rules before every gateway
-// sync.
+// compiles these grants into center-signed session authorizations before every
+// gateway sync; the gateway enforces them in user space.
 func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr OverlayAccessGrantManager, log *slog.Logger) {
 	if mgr == nil {
 		return

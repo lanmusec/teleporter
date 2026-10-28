@@ -13,7 +13,7 @@ import (
 
 func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 	clock := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
-	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return clock })
+	controller := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return clock })
 	network := uint64(100)
 	gwA := snapshotPeerID(t)
 	gwB := snapshotPeerID(t)
@@ -147,7 +147,7 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 
 func TestExpireGatewaysBumpsRevisionOnce(t *testing.T) {
 	clock := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
-	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return clock })
+	controller := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return clock })
 	network := uint64(100)
 	gwA := snapshotPeerID(t)
 	gwB := snapshotPeerID(t)
@@ -188,7 +188,7 @@ func TestExpireGatewaysBumpsRevisionOnce(t *testing.T) {
 
 func TestRestoreGivesGatewaysReconnectGrace(t *testing.T) {
 	sourceClock := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
-	source := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return sourceClock })
+	source := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return sourceClock })
 	network := uint64(100)
 	gateway := snapshotPeerID(t)
 	registerSite(t, source, network, gateway, "site", nil, "192.168.1.0/24")
@@ -198,7 +198,7 @@ func TestRestoreGivesGatewaysReconnectGrace(t *testing.T) {
 	}
 
 	restoreClock := sourceClock.Add(24 * time.Hour)
-	restored := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return restoreClock })
+	restored := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return restoreClock })
 	if err := restored.Restore(data); err != nil {
 		t.Fatalf("Restore: %v", err)
 	}

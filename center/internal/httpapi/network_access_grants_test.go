@@ -144,18 +144,10 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync: %v", oerr)
 	}
-	var gotRules int
-	for _, rule := range syncResp.GetAcl() {
-		if rule.GetDestPrefix() != virtual {
-			continue
-		}
-		gotRules++
-		if len(rule.GetDeviceIds()) != 1 || rule.GetDeviceIds()[0] != 42 || rule.GetAction() != "allow" {
-			t.Fatalf("access grant ACL rule = %+v", rule)
-		}
-	}
-	if gotRules != 2 {
-		t.Fatalf("access grant ACL rules = %d, want 2 (%+v)", gotRules, syncResp.GetAcl())
+	if got := syncResp.GetAccessGrants(); len(got) != 1 ||
+		got[0].GetVirtualAddress() != mapped.String() ||
+		got[0].GetRealAddress() != "192.168.31.90" {
+		t.Fatalf("access grant digest = %+v", got)
 	}
 
 	before := controller.Revision()

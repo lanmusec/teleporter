@@ -473,7 +473,7 @@ func runSynthetic(ctx context.Context, cfg config, log *slog.Logger) error {
 	if cfg.udpReal.IsValid() {
 		proto += "+UDP"
 	}
-	fmt.Printf("%s+ACL/spoof-drop via relay+TUN+NAT in %s\n", proto, time.Since(start).Round(time.Millisecond))
+	fmt.Printf("%s+spoof/destination-drop via relay+TUN+NAT in %s\n", proto, time.Since(start).Round(time.Millisecond))
 	dumpNft(ctx)
 	return nil
 }
@@ -2211,13 +2211,9 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
 
 	aclTarget := fmt.Sprintf("{ %s }", allowedVirtual)
 	setDef := ""
-	aclJump := ""
-	aclChain := ""
 	if cfg.centerState != "" {
 		setDef = "  set allowed_dst {\n    type ipv4_addr\n    flags interval\n  }\n"
 		aclTarget = "@allowed_dst"
-		aclJump = fmt.Sprintf("    iifname \"%s\" jump acl_dynamic\n", ifName)
-		aclChain = "  chain acl_dynamic {\n  }\n"
 	}
 
 	script := fmt.Sprintf(`table ip %s {
@@ -2246,10 +2242,10 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
     iifname "%s" oifname "%s" counter accept
     iifname "%s" oifname "%s" counter accept
   }
-%s  chain acl {
+  chain acl {
     type filter hook prerouting priority raw; policy accept;
     iifname "%s" ip saddr != %s counter drop comment "deny-spoofed-src"
-%s    iifname "%s" ip daddr != %s counter drop comment "deny-virt-dst"
+    iifname "%s" ip daddr != %s counter drop comment "deny-virt-dst"
   }
 }
 `, nftTable, setDef,
@@ -2257,7 +2253,7 @@ func setupNetwork(ctx context.Context, cfg config) (*netState, error) {
 		clientPool, cfg.targetVirtual,
 		clientPool, clientPool, cfg.lanIface, cfg.gatewayIP,
 		ifName, cfg.lanIface, cfg.lanIface, ifName,
-		aclChain, ifName, clientPool, aclJump, ifName, aclTarget)
+		ifName, clientPool, ifName, aclTarget)
 	if err := runNft(ctx, script); err != nil {
 		return nil, err
 	}
@@ -2394,32 +2390,52 @@ func (h *packetHub) readTUN() {
 	}
 }
 
-func updateGatewayACL(ctx context.Context, cfg config, rules []*tpproto.OverlayAclRule, clients []*tpproto.OverlayClientBinding, last *string) error {
+// updateGatewayAllowedDestinations keeps the PoC's coarse nft destination
+// allowlist in sync with the DNAT mappings. Per-user, per-protocol and
+// per-port authorization is exercised by the production tgateway E2E; the
+// PoC remains a control-plane/transport fixture.
+func updateGatewayAllowedDestinations(ctx context.Context, cfg config,
+	grants []*tpproto.OverlayGatewayAccessGrant, last *string) error {
 	if cfg.centerState == "" {
 		return nil
 	}
-	targets := []netip.Addr{cfg.targetVirtual}
+	set := map[string]struct{}{cfg.targetVirtual.String(): {}}
 	if cfg.udpReal.IsValid() {
-		targets = append(targets, udpVirtual)
+		set[udpVirtual.String()] = struct{}{}
 	}
-	update, err := buildGatewayACLScript(nftTable, rules, clients, targets)
-	if err != nil {
-		return err
+	for _, grant := range grants {
+		if grant == nil || !grant.GetEnabled() {
+			continue
+		}
+		addr, err := netip.ParseAddr(strings.TrimSpace(grant.GetVirtualAddress()))
+		if err != nil || !addr.Is4() {
+			continue
+		}
+		set[addr.Unmap().String()] = struct{}{}
 	}
-	// Sync runs several times per second; skipping identical snapshots keeps
-	// nft counters stable and avoids needless ruleset churn.
-	if update.Script == *last {
+	targets := make([]string, 0, len(set))
+	for target := range set {
+		targets = append(targets, target)
+	}
+	sort.Strings(targets)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "flush set ip %s allowed_dst\n", nftTable)
+	if len(targets) > 0 {
+		fmt.Fprintf(&b, "add element ip %s allowed_dst { %s }\n", nftTable, strings.Join(targets, ", "))
+	}
+	script := b.String()
+	if script == *last {
 		return nil
 	}
 	cmd := exec.CommandContext(ctx, "nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(update.Script)
+	cmd.Stdin = strings.NewReader(script)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("nft ACL update: %w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("nft allowed destinations update: %w: %s", err, strings.TrimSpace(string(out)))
 	}
-	*last = update.Script
-	fmt.Printf("gateway ACL: %d allow rules, %d deny rules, %d allowed destinations %v\n",
-		update.AllowRules, update.DenyRules, len(update.Allowed), update.Allowed)
+	*last = script
+	fmt.Printf("gateway destinations: %d allowed\n", len(targets))
 	return nil
 }
 
@@ -2499,7 +2515,7 @@ func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, poli
 		waitSec = uint32(cfg.syncWait / time.Second)
 	}
 	var since uint64
-	var lastACL string
+	var lastDestinations string
 	for {
 		resp, err := callCenter(ctx, gatewayNode, state, &tpproto.OverlayRequest{
 			Kind: &tpproto.OverlayRequest_GatewaySync{GatewaySync: &tpproto.OverlayGatewaySyncRequest{
@@ -2514,27 +2530,26 @@ func runGatewaySync(ctx context.Context, cfg config, gatewayNode *p2p.Node, poli
 		} else if centerErr := resp.GetError(); centerErr != nil {
 			fmt.Printf("gateway sync error: %s (%s)\n", centerErr.Message, centerErr.Code)
 		} else if syncResp := resp.GetGatewaySync(); syncResp != nil {
-			if err := updateGatewayACL(ctx, cfg, syncResp.Acl, syncResp.Clients, &lastACL); err != nil {
-				fmt.Printf("gateway sync: update ACL: %v\n", err)
-			} else {
-				count := policy.replace(syncResp.Clients)
-				if cfg.bindingsFile != "" {
-					snapshot := gatewayBindingsState{PolicyRevision: syncResp.PolicyRevision, Network: cfg.network}
-					for _, binding := range syncResp.Clients {
-						snapshot.Clients = append(snapshot.Clients, gatewayBindingState{
-							DeviceID:  binding.GetDeviceId(),
-							PeerID:    peer.ID(binding.GetPeerId()).String(),
-							VirtualIP: binding.GetVirtualIp(),
-							Networks:  binding.GetNetworks(),
-						})
-					}
-					if err := writeJSONAtomic(cfg.bindingsFile, snapshot); err != nil {
-						fmt.Printf("gateway sync: write bindings: %v\n", err)
-					}
-				}
-				fmt.Printf("gateway sync: revision=%d clients=%d active=%d\n", syncResp.PolicyRevision, len(syncResp.Clients), count)
-				since = syncResp.PolicyRevision
+			if err := updateGatewayAllowedDestinations(ctx, cfg, syncResp.AccessGrants, &lastDestinations); err != nil {
+				fmt.Printf("gateway sync: update allowed destinations: %v\n", err)
 			}
+			count := policy.replace(syncResp.Clients)
+			if cfg.bindingsFile != "" {
+				snapshot := gatewayBindingsState{PolicyRevision: syncResp.PolicyRevision, Network: cfg.network}
+				for _, binding := range syncResp.Clients {
+					snapshot.Clients = append(snapshot.Clients, gatewayBindingState{
+						DeviceID:  binding.GetDeviceId(),
+						PeerID:    peer.ID(binding.GetPeerId()).String(),
+						VirtualIP: binding.GetVirtualIp(),
+						Networks:  binding.GetNetworks(),
+					})
+				}
+				if err := writeJSONAtomic(cfg.bindingsFile, snapshot); err != nil {
+					fmt.Printf("gateway sync: write bindings: %v\n", err)
+				}
+			}
+			fmt.Printf("gateway sync: revision=%d clients=%d active=%d\n", syncResp.PolicyRevision, len(syncResp.Clients), count)
+			since = syncResp.PolicyRevision
 		}
 		select {
 		case <-ctx.Done():
@@ -2570,8 +2585,8 @@ func handleGatewayStream(stream network.Stream, hub *packetHub, timeout time.Dur
 			continue
 		}
 		// The stream belongs to one client; reject inner spoofing even when the
-		// forged source is inside the overlay pool (the nft ACL is defense in
-		// depth for sources outside the pool).
+		// forged source is inside the overlay pool (the nft destination drop is
+		// defense in depth for sources outside the pool).
 		if src := packetSource(pkt); src != allowed {
 			fmt.Printf("gateway drop spoofed source: %s (expected %s for %s) %s\n",
 				src, allowed, remote, packetSummary(pkt))

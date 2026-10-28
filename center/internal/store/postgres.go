@@ -656,8 +656,6 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 	return out, rows.Err()
 }
 
-// —— 目标型代理 ACL ——
-
 // —— PC 客户端设备 ——
 
 const clientDeviceColumns = `id, user_id, peer_id, name, platform, status, created_at, last_seen_at, revoked_at`

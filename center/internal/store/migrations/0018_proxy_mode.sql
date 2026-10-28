@@ -7,7 +7,7 @@
 --      删除 tun_mtu/mss_clamp/datapath_enabled，补充代理资源参数。
 --   3. 删除 teleporter_routes、teleporter_nodes.vnets 与旧 teleporter_acl
 --      （源/目标虚拟段模型不可转换，需按目标型规则重建）。
---   4. 新增 client_devices、proxy_acl 与设备撤销 epoch。
+--   4. 新增 client_devices 与设备撤销 epoch。
 --
 -- Down 迁移明确不支持：路由、旧 ACL、虚拟段数据已在 Up 中删除，必须从迁移前
 -- 备份恢复。
@@ -75,19 +75,7 @@ CREATE INDEX teleporter_client_devices_user ON teleporter_client_devices (user_i
 CREATE INDEX teleporter_client_devices_revoked
     ON teleporter_client_devices (id) WHERE status = 'revoked';
 
--- —— 5. 目标型代理 ACL（默认拒绝）——
-CREATE TABLE teleporter_proxy_acl (
-    id          BIGSERIAL PRIMARY KEY,
-    network_uid BIGINT NOT NULL REFERENCES teleporter_networks (uid) ON DELETE CASCADE,
-    dest_cidr   CIDR NOT NULL,
-    protocol    TEXT NOT NULL CHECK (protocol IN ('tcp', 'udp')),
-    ports       TEXT NOT NULL DEFAULT '',
-    enabled     BOOLEAN NOT NULL DEFAULT TRUE
-);
-
-CREATE INDEX teleporter_proxy_acl_network ON teleporter_proxy_acl (network_uid);
-
--- —— 6. 删除 TUN/虚拟段数据面表 ——
+-- —— 5. 删除 TUN/虚拟段数据面表 ——
 DROP TABLE IF EXISTS teleporter_routes;
 DROP TABLE IF EXISTS teleporter_acl;
 

@@ -29,7 +29,7 @@ func pgDSN(t *testing.T) string {
 func resetPostgresStore(t *testing.T, p *Postgres) {
 	t.Helper()
 	if _, err := p.db.ExecContext(context.Background(),
-		`TRUNCATE teleporter_nodes, teleporter_proxy_acl, teleporter_client_devices,
+		`TRUNCATE teleporter_nodes, teleporter_client_devices,
 			teleporter_networks, teleporter_gateway_invites,
 			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
 			teleporter_users, teleporter_network_members,
@@ -1097,7 +1097,7 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		t.Fatalf("egress node=%q default=%q override=%q", egress, defaultEgress.String, overrideEgress)
 	}
 
-	var staleKeys, hasProxy, hasVnets, routesGone, aclGone bool
+	var staleKeys, hasProxy, hasVnets, routesGone, aclGone, proxyACLGone bool
 	if err := db.QueryRowContext(ctx, `
 		SELECT default_config ? 'tun_mtu' OR default_config ? 'mss_clamp'
 		       OR default_config ? 'datapath_enabled' OR default_config ? 'reachable_subnets',
@@ -1105,13 +1105,15 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		       EXISTS (SELECT 1 FROM information_schema.columns
 		               WHERE table_name = 'teleporter_nodes' AND column_name = 'vnets'),
 		       to_regclass('teleporter_routes') IS NULL,
-		       to_regclass('teleporter_acl') IS NULL
-		FROM teleporter_networks WHERE uid = $1`, netUID).Scan(&staleKeys, &hasProxy, &hasVnets, &routesGone, &aclGone); err != nil {
+		       to_regclass('teleporter_acl') IS NULL,
+		       to_regclass('teleporter_proxy_acl') IS NULL
+		FROM teleporter_networks WHERE uid = $1`, netUID).Scan(
+		&staleKeys, &hasProxy, &hasVnets, &routesGone, &aclGone, &proxyACLGone); err != nil {
 		t.Fatalf("query schema: %v", err)
 	}
-	if staleKeys || !hasProxy || hasVnets || !routesGone || !aclGone {
-		t.Fatalf("schema staleKeys=%v proxy=%v vnets=%v routesGone=%v aclGone=%v",
-			staleKeys, hasProxy, hasVnets, routesGone, aclGone)
+	if staleKeys || !hasProxy || hasVnets || !routesGone || !aclGone || !proxyACLGone {
+		t.Fatalf("schema staleKeys=%v proxy=%v vnets=%v routesGone=%v aclGone=%v proxyACLGone=%v",
+			staleKeys, hasProxy, hasVnets, routesGone, aclGone, proxyACLGone)
 	}
 
 	var overrideStale bool
@@ -1124,15 +1126,14 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		t.Fatal("node config override retained TUN keys")
 	}
 
-	var devices, proxyRules, epoch uint64
+	var devices, epoch uint64
 	if err := db.QueryRowContext(ctx, `
 		SELECT (SELECT count(*) FROM teleporter_client_devices),
-		       (SELECT count(*) FROM teleporter_proxy_acl),
 		       device_revocation_epoch
-		FROM teleporter_meta`).Scan(&devices, &proxyRules, &epoch); err != nil {
+		FROM teleporter_meta`).Scan(&devices, &epoch); err != nil {
 		t.Fatalf("query new tables: %v", err)
 	}
-	if devices != 0 || proxyRules != 0 || epoch != 0 {
-		t.Fatalf("new tables not empty: devices=%d proxy_rules=%d epoch=%d", devices, proxyRules, epoch)
+	if devices != 0 || epoch != 0 {
+		t.Fatalf("new tables not empty: devices=%d epoch=%d", devices, epoch)
 	}
 }

@@ -192,3 +192,28 @@ func TestSiteDataContract(t *testing.T) {
 		t.Fatalf("SiteDataID = %q", SiteDataID)
 	}
 }
+
+func TestOverlayACLContractRemoved(t *testing.T) {
+	file := (&OverlayJoinResponse{}).ProtoReflect().Descriptor().ParentFile()
+	if file.Messages().ByName("OverlayAclRule") != nil {
+		t.Fatal("OverlayAclRule still exists")
+	}
+	for _, message := range []proto.Message{
+		&OverlayJoinResponse{},
+		&OverlaySyncResponse{},
+		&OverlayGatewaySyncResponse{},
+	} {
+		if field := message.ProtoReflect().Descriptor().Fields().ByName("acl"); field != nil {
+			t.Fatalf("%T.acl still exists as field %d", message, field.Number())
+		}
+	}
+}
+
+func TestClientDeviceConflictCodeRemoved(t *testing.T) {
+	if name, ok := ClientError_Code_name[4]; ok {
+		t.Fatalf("client code 4 is still %q", name)
+	}
+	if _, ok := ClientError_Code_value["CODE_DEVICE_CONFLICT"]; ok {
+		t.Fatal("CODE_DEVICE_CONFLICT still exists")
+	}
+}

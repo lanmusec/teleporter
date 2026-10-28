@@ -81,9 +81,6 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	if len(syncB.Prefixes) != 1 || syncB.Prefixes[0].GetVirtualPrefix() != b.Prefixes[0].GetVirtualPrefix() {
 		t.Fatalf("restored prefixes = %+v, want %s", syncB.Prefixes, b.Prefixes[0].GetVirtualPrefix())
 	}
-	if len(syncB.Acl) != 0 {
-		t.Fatalf("unexpected ACL after restore: %+v", syncB.Acl)
-	}
 
 	// Sessions are memory-only: Restore keeps the binding but drops the session,
 	// and the next Sync with the same authenticated identity adopts one.
@@ -179,9 +176,6 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 			DeviceID: 42, PeerID: validPeer.String(), VirtualIP: "10.240.0.1",
 			LastGateway: "not-a-peer",
 		}}}},
-		{"invalid ACL", State{Version: stateVersion, ACL: []ACLState{{
-			NetworkUID: 100, DestPrefix: "", Action: "allow", Enabled: true,
-		}}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -219,6 +213,7 @@ func TestControllerRestoreRejectsLegacySnapshot(t *testing.T) {
 		{"v3 legacy gateway allowlist",
 			`{"version":3,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
 			`unknown field "allowed_targets"`},
+		{"v3 legacy ACL state", `{"version":3,"acl":[]}`, `unknown field "acl"`},
 		{"v3 unknown field", `{"version":3,"extra":true}`, `unknown field "extra"`},
 		{"trailing data", `{"version":3} {}`, "trailing data"},
 	}

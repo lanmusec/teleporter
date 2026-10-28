@@ -16,8 +16,6 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
-	protocol "github.com/lanmusec/teleporter/proto"
-	"github.com/lanmusec/teleporter/shared/overlayacl"
 )
 
 const stateVersion = 3
@@ -30,8 +28,6 @@ type State struct {
 	Revision          uint64             `json:"revision"`
 	Gateways          []GatewayState     `json:"gateways"`
 	Clients           []ClientState      `json:"clients"`
-	ACL               []ACLState         `json:"acl,omitempty"`
-	NextACLID         uint64             `json:"next_acl_id,omitempty"`
 	AccessGrants      []AccessGrantState `json:"access_grants,omitempty"`
 	NextAccessGrantID uint64             `json:"next_access_grant_id,omitempty"`
 }
@@ -51,24 +47,6 @@ type AccessGrantState struct {
 	Enabled             bool                    `json:"enabled"`
 	LastConflict        bool                    `json:"last_conflict,omitempty"`
 	LastRecommendedMode string                  `json:"last_recommended_mode,omitempty"`
-}
-
-// ACLState is the persisted form of protocol.OverlayAclRule. The network UID is
-// explicit so startup/global rules survive as well.
-type ACLState struct {
-	ID         uint64   `json:"id"`
-	NetworkUID uint64   `json:"network_uid"`
-	DeviceIDs  []uint64 `json:"device_ids,omitempty"`
-	SrcPrefix  string   `json:"src_prefix,omitempty"`
-	DestPrefix string   `json:"dest_prefix"`
-	Protocol   string   `json:"protocol,omitempty"`
-	Ports      string   `json:"ports,omitempty"`
-	Action     string   `json:"action"`
-	Enabled    bool     `json:"enabled"`
-	Revision   uint64   `json:"revision,omitempty"`
-	Priority   uint32   `json:"priority,omitempty"`
-	NotBefore  int64    `json:"not_before,omitempty"`
-	NotAfter   int64    `json:"not_after,omitempty"`
 }
 
 type GatewayState struct {
@@ -210,32 +188,6 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 		}
 	}
 	state.NextAccessGrantID = c.nextAccessGrantID
-
-	aclRules := append([]*protocol.OverlayAclRule(nil), c.baseACL...)
-	sort.Slice(aclRules, func(i, j int) bool {
-		if aclRules[i].GetNetworkUid() != aclRules[j].GetNetworkUid() {
-			return aclRules[i].GetNetworkUid() < aclRules[j].GetNetworkUid()
-		}
-		return aclRules[i].GetId() < aclRules[j].GetId()
-	})
-	for _, rule := range aclRules {
-		state.ACL = append(state.ACL, ACLState{
-			ID:         rule.GetId(),
-			NetworkUID: rule.GetNetworkUid(),
-			DeviceIDs:  append([]uint64(nil), rule.GetDeviceIds()...),
-			SrcPrefix:  rule.GetSrcPrefix(),
-			DestPrefix: rule.GetDestPrefix(),
-			Protocol:   rule.GetProtocol(),
-			Ports:      rule.GetPorts(),
-			Action:     rule.GetAction(),
-			Enabled:    rule.GetEnabled(),
-			Revision:   rule.GetRevision(),
-			Priority:   rule.GetPriority(),
-			NotBefore:  rule.GetNotBefore(),
-			NotAfter:   rule.GetNotAfter(),
-		})
-	}
-	state.NextACLID = c.nextACLID
 
 	data, err := json.MarshalIndent(&state, "", "  ")
 	if err != nil {
@@ -438,46 +390,6 @@ func (c *Controller) Restore(data []byte) error {
 		clients[pid] = binding
 	}
 
-	nextACLID := state.NextACLID
-	if nextACLID == 0 {
-		nextACLID = 1
-	}
-	seenACLIDs := make(map[uint64]struct{}, len(state.ACL))
-	acl := make([]*protocol.OverlayAclRule, 0, len(state.ACL))
-	for i, snapshot := range state.ACL {
-		rule := &protocol.OverlayAclRule{
-			Id:         snapshot.ID,
-			NetworkUid: snapshot.NetworkUID,
-			DeviceIds:  append([]uint64(nil), snapshot.DeviceIDs...),
-			SrcPrefix:  snapshot.SrcPrefix,
-			DestPrefix: snapshot.DestPrefix,
-			Protocol:   snapshot.Protocol,
-			Ports:      snapshot.Ports,
-			Action:     snapshot.Action,
-			Enabled:    snapshot.Enabled,
-			Revision:   snapshot.Revision,
-			Priority:   snapshot.Priority,
-			NotBefore:  snapshot.NotBefore,
-			NotAfter:   snapshot.NotAfter,
-		}
-		if err := overlayacl.ValidateRule(rule); err != nil {
-			return fail(fmt.Errorf("overlay state: ACL rule %d: %w", i+1, err))
-		}
-		if rule.Id == 0 {
-			rule.Id = nextACLID
-			nextACLID++
-		} else {
-			if _, duplicate := seenACLIDs[rule.Id]; duplicate {
-				return fail(fmt.Errorf("overlay state: duplicate ACL rule id %d", rule.Id))
-			}
-			if rule.Id >= nextACLID {
-				nextACLID = rule.Id + 1
-			}
-		}
-		seenACLIDs[rule.Id] = struct{}{}
-		acl = append(acl, rule)
-	}
-
 	nextAccessGrantID := state.NextAccessGrantID
 	if nextAccessGrantID == 0 {
 		nextAccessGrantID = 1
@@ -574,8 +486,6 @@ func (c *Controller) Restore(data []byte) error {
 	c.gateways = gateways
 	c.clients = clients
 	c.sessions = make(map[peer.ID]*sessionState)
-	c.baseACL = acl
-	c.nextACLID = nextACLID
 	c.accessGrants = grants
 	c.nextAccessGrantID = nextAccessGrantID
 	c.revision = state.Revision

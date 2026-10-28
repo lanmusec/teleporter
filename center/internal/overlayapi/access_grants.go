@@ -48,7 +48,7 @@ type AccessGrantPermission struct {
 // access grant. GatewayPeerID selects the owning site. It may be omitted when
 // exactly one registered site covers the real address. Allowed users are
 // expanded to their currently joined devices by the center when generating
-// gateway ACL rules.
+// session authorization grants.
 type AccessGrantSpec struct {
 	Name           string                  `json:"name"`
 	RealPrefix     string                  `json:"real_prefix"`
@@ -520,10 +520,10 @@ func (c *Controller) accessGrantVirtualAddrLocked(networkUID uint64, owner peer.
 	return mapped, true
 }
 
-// accessGrantGovernsLocked reports whether an administrator access grant mapping owned by
-// owner covers a virtual destination. Such destinations must not fall back to
-// the legacy gateway-provided any/any access grant allow. Disabled grants still
-// govern so disabling an access grant cannot reopen the legacy allow.
+// accessGrantGovernsLocked reports whether an administrator access grant
+// mapping owned by owner covers a virtual destination. Such destinations must
+// not fall back to the gateway's default allowed-address grant. Disabled grants
+// still govern so disabling one cannot reopen the default allow.
 func (c *Controller) accessGrantGovernsLocked(networkUID uint64, owner peer.ID, dest netip.Addr) bool {
 	for _, t := range c.accessGrants[networkUID] {
 		if t.gatewayPeer != owner {
@@ -537,69 +537,9 @@ func (c *Controller) accessGrantGovernsLocked(networkUID uint64, owner peer.ID, 
 	return false
 }
 
-// appendAccessGrantACLLocked expands allowed users to the devices currently joined
-// to the network and appends the rules for grants owned by owner. It emits the
-// virtual destination always and the real /32 when the owner advertises
-// access grant-real-v1 and the real-access grant switch allows it.
-func (c *Controller) appendAccessGrantACLLocked(networkUID uint64, owner peer.ID, resp *protocol.OverlayGatewaySyncResponse) {
-	grants := c.accessGrants[networkUID]
-	if len(grants) == 0 {
-		return
-	}
-	ownerGateway := c.gatewayLocked(networkUID, owner)
-	if ownerGateway == nil {
-		return
-	}
-	devicesByUser := make(map[uint64][]uint64)
-	for _, binding := range c.clients {
-		if binding.peerID == "" || binding.userID == 0 || !slices.Contains(binding.networks, networkUID) {
-			continue
-		}
-		devicesByUser[binding.userID] = append(devicesByUser[binding.userID], binding.deviceID)
-	}
-	realAccess := c.accessGrantRealAllowedLocked(ownerGateway)
-	for _, t := range grants {
-		if !t.enabled || t.gatewayPeer != owner {
-			continue
-		}
-		virtual, ok := c.accessGrantVirtualAddrLocked(networkUID, owner, t.realAddr)
-		if !ok {
-			continue
-		}
-		devices := make([]uint64, 0)
-		for _, userID := range t.allowedUsers {
-			devices = append(devices, devicesByUser[userID]...)
-		}
-		sort.Slice(devices, func(i, j int) bool { return devices[i] < devices[j] })
-		devices = slices.Compact(devices)
-		if len(devices) == 0 {
-			// A access grant with no currently joined authorized device is denied.
-			continue
-		}
-		dests := []string{netip.PrefixFrom(virtual, 32).String()}
-		if realAccess {
-			dests = append(dests, netip.PrefixFrom(t.realAddr, 32).String())
-		}
-		for _, dest := range dests {
-			for _, permission := range t.permissions {
-				resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
-					NetworkUid: networkUID,
-					DeviceIds:  slices.Clone(devices),
-					DestPrefix: dest,
-					Protocol:   permission.Protocol,
-					Ports:      permission.Ports,
-					Action:     string(overlayacl.ActionAllow),
-					Enabled:    true,
-					Revision:   c.revision,
-				})
-			}
-		}
-	}
-}
-
-// gatewayAccessGrantsLocked returns the enabled access grant digest owned by one site.
-// The gateway uses it for session-level destination admission; nftables
-// remains the enforcement point.
+// gatewayAccessGrantsLocked returns the enabled access grant digest owned by
+// one site. The gateway uses it to compute allowed_dst; packet authorization is
+// enforced by the session manager from center-signed grants.
 func (c *Controller) gatewayAccessGrantsLocked(networkUID uint64, owner peer.ID) []*protocol.OverlayGatewayAccessGrant {
 	grants := append([]*accessGrant(nil), c.accessGrants[networkUID]...)
 	sort.Slice(grants, func(i, j int) bool { return grants[i].id < grants[j].id })

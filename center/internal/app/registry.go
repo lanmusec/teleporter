@@ -47,7 +47,7 @@ type OverlayConfig struct {
 	// GatewayLeaseTTL 是 gateway 站点无注册/同步后的回收时间；sweeper 每个
 	// min(TTL/3, 10s) 运行一次。默认 90s。
 	GatewayLeaseTTL config.Duration `yaml:"gateway_lease_ttl"`
-	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址并下发真实地址 ACL。
+	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址。
 	// 默认 true；设为 false 时所有访问授权强制回到虚拟地址路径。
 	AccessGrantRealAccess bool `yaml:"access_grant_real_access"`
 }

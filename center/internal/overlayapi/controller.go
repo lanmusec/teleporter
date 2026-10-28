@@ -1,7 +1,7 @@
 // Package overlayapi implements the center-side L3 overlay control plane.
 //
 // P0 keeps overlay bindings in memory: gateway real->virtual prefix mappings,
-// stable client virtual IPs, revisioned route/ACL snapshots, leases and an
+// stable client virtual IPs, revisioned route snapshots, leases and an
 // audit buffer. Authentication is intentionally outside this package; the
 // libp2p server passes an authenticated Identity to the controller.
 package overlayapi
@@ -25,7 +25,6 @@ import (
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	protocol "github.com/lanmusec/teleporter/proto"
-	"github.com/lanmusec/teleporter/shared/overlayacl"
 )
 
 // Identity is the authenticated subject of an overlay control request.
@@ -43,11 +42,8 @@ type Options struct {
 	RenewInterval   time.Duration
 	Now             func() time.Time
 	CenterPublicKey []byte
-	// ACL, when non-empty, is returned to clients (filtered by network and
-	// device). When empty, a per-route allow rule is generated.
-	ACL            []*protocol.OverlayAclRule
-	MaxAuditEvents int
-	// AccessGrantRealAccess enables real-address access grant recommendations and ACLs.
+	MaxAuditEvents  int
+	// AccessGrantRealAccess enables real-address access grant recommendations.
 	// Nil defaults to true; false forces every access grant onto the virtual path.
 	AccessGrantRealAccess *bool
 	// Signer is the center Ed25519 identity key used for session authorizations.
@@ -108,10 +104,8 @@ type Controller struct {
 	now       func() time.Time
 	centerKey []byte
 	signer    crypto.PrivKey
-	baseACL   []*protocol.OverlayAclRule
-	nextACLID uint64
 	maxAudit  int
-	// accessGrantReal permits real-address access grant recommendations and ACLs.
+	// accessGrantReal permits real-address access grant recommendations.
 	accessGrantReal bool
 
 	accessGrants      map[uint64][]*accessGrant
@@ -147,29 +141,6 @@ func New(opts Options) (*Controller, error) {
 	if opts.AccessGrantRealAccess != nil {
 		accessGrantReal = *opts.AccessGrantRealAccess
 	}
-	acl := make([]*protocol.OverlayAclRule, 0, len(opts.ACL))
-	for i, rule := range opts.ACL {
-		if rule == nil {
-			continue
-		}
-		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
-		if err := overlayacl.ValidateRule(clone); err != nil {
-			return nil, fmt.Errorf("overlayapi: ACL rule %d: %w", i+1, err)
-		}
-		acl = append(acl, clone)
-	}
-	nextACLID := uint64(1)
-	for _, rule := range acl {
-		if rule.GetId() >= nextACLID {
-			nextACLID = rule.GetId() + 1
-		}
-	}
-	for _, rule := range acl {
-		if rule.GetId() == 0 {
-			rule.Id = nextACLID
-			nextACLID++
-		}
-	}
 	centerKey := slices.Clone(opts.CenterPublicKey)
 	if opts.Signer != nil {
 		if opts.Signer.Type() != crypto.Ed25519 {
@@ -190,8 +161,6 @@ func New(opts Options) (*Controller, error) {
 		now:               now,
 		centerKey:         centerKey,
 		signer:            opts.Signer,
-		baseACL:           acl,
-		nextACLID:         nextACLID,
 		maxAudit:          maxAudit,
 		accessGrantReal:   accessGrantReal,
 		accessGrants:      make(map[uint64][]*accessGrant),
@@ -351,7 +320,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 }
 
 // Join allocates (or reuses) a stable virtual IP for the authenticated device
-// and returns a full route/ACL snapshot.
+// and returns a full route snapshot.
 func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (*protocol.OverlayJoinResponse, *Error) {
 	networks, authErr := authorizeNetworks(identity, req.GetNetworks())
 	if authErr != nil {
@@ -740,51 +709,16 @@ func (c *Controller) WaitForRevision(ctx context.Context, since uint64) uint64 {
 			c.mu.Unlock()
 			return revision
 		}
-		now := c.now()
-		next, hasTransition := c.nextACLTransitionLocked(now)
 		if c.revisionCh == nil {
 			c.revisionCh = make(chan struct{})
 		}
 		changed := c.revisionCh
-		var timer *time.Timer
-		var transition <-chan time.Time
-		if hasTransition {
-			delay := next.Sub(now)
-			if delay <= 0 {
-				// The time-window boundary is due. Bump the revision so the
-				// caller immediately fetches the effective ACL snapshot.
-				c.bumpRevisionLocked()
-				revision := c.revision
-				c.mu.Unlock()
-				return revision
-			}
-			timer = time.NewTimer(delay)
-			transition = timer.C
-		}
 		c.mu.Unlock()
 
 		select {
 		case <-ctx.Done():
-			if timer != nil {
-				timer.Stop()
-			}
 			return c.Revision()
 		case <-changed:
-			if timer != nil {
-				timer.Stop()
-			}
-			// Loop to re-check the revision and the next boundary.
-		case <-transition:
-			c.mu.Lock()
-			if c.revision > since {
-				revision := c.revision
-				c.mu.Unlock()
-				return revision
-			}
-			c.bumpRevisionLocked()
-			revision := c.revision
-			c.mu.Unlock()
-			return revision
 		}
 	}
 }
@@ -796,75 +730,9 @@ func (c *Controller) Revision() uint64 {
 	return c.revision
 }
 
-const maxNetworkACLRules = 1024
-
-// ListNetworkACL returns the administrator rules scoped to one network.
-func (c *Controller) ListNetworkACL(networkUID uint64) []*protocol.OverlayAclRule {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	out := make([]*protocol.OverlayAclRule, 0)
-	for _, rule := range c.baseACL {
-		if rule.GetNetworkUid() != networkUID {
-			continue
-		}
-		out = append(out, proto.Clone(rule).(*protocol.OverlayAclRule))
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].GetId() < out[j].GetId() })
-	return out
-}
-
-// ReplaceNetworkACL atomically replaces the administrator rules of one network.
-// Global rules (network_uid 0, typically startup policy) are preserved. Rule
-// IDs are reassigned; the returned rules carry the new IDs and revision.
-func (c *Controller) ReplaceNetworkACL(networkUID uint64, rules []*protocol.OverlayAclRule) ([]*protocol.OverlayAclRule, uint64, error) {
-	if networkUID == 0 {
-		return nil, 0, errors.New("network_uid is required")
-	}
-	if len(rules) > maxNetworkACLRules {
-		return nil, 0, fmt.Errorf("too many ACL rules (%d > %d)", len(rules), maxNetworkACLRules)
-	}
-	prepared := make([]*protocol.OverlayAclRule, 0, len(rules))
-	for i, rule := range rules {
-		if rule == nil {
-			return nil, 0, fmt.Errorf("ACL rule %d is empty", i+1)
-		}
-		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
-		clone.NetworkUid = networkUID
-		clone.Id = 0
-		if err := overlayacl.ValidateRule(clone); err != nil {
-			return nil, 0, fmt.Errorf("ACL rule %d: %w", i+1, err)
-		}
-		prepared = append(prepared, clone)
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	revision := c.revision + 1
-	kept := make([]*protocol.OverlayAclRule, 0, len(c.baseACL)+len(prepared))
-	for _, rule := range c.baseACL {
-		if rule.GetNetworkUid() != networkUID {
-			kept = append(kept, rule)
-		}
-	}
-	for _, rule := range prepared {
-		c.nextACLID++
-		rule.Id = c.nextACLID
-		rule.Revision = revision
-		kept = append(kept, rule)
-	}
-	c.baseACL = kept
-	c.revision = revision
-	c.notifyRevisionLocked()
-	out := make([]*protocol.OverlayAclRule, 0, len(prepared))
-	for _, rule := range prepared {
-		out = append(out, proto.Clone(rule).(*protocol.OverlayAclRule))
-	}
-	return out, revision, nil
-}
-
 // GatewaySync returns a full snapshot for one registered site: the clients
 // currently bound to its network (VIP and libp2p peer), its own prefix
-// mappings, the network site table, and the ACL/access grants owned by this site.
+// mappings, the network site table, and the access grants owned by this site.
 // Gateways use the client bindings for per-stream source validation.
 func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyncRequest) (*protocol.OverlayGatewaySyncResponse, *Error) {
 	if remote == "" {
@@ -915,109 +783,8 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		})
 	}
 	resp.Sites = c.sitesLocked(networkUID)
-	for _, real := range gw.allowedRealAddresses {
-		for _, realPrefix := range sortedReals(gw.prefixes) {
-			if !realPrefix.Contains(real) {
-				continue
-			}
-			mapped, err := overlay.MapAddr(real, realPrefix, gw.prefixes[realPrefix])
-			if err != nil {
-				continue
-			}
-			// Administrative rules for this destination replace the gateway's
-			// default any/any allow. The gateway then enforces an allowlist:
-			// traffic that matches no admin rule is dropped.
-			if c.adminACLGovernsLocked(networkUID, mapped) ||
-				c.accessGrantGovernsLocked(networkUID, remote, mapped) {
-				break
-			}
-			resp.Acl = append(resp.Acl, &protocol.OverlayAclRule{
-				NetworkUid: networkUID,
-				DestPrefix: mapped.String() + "/32",
-				Protocol:   "any",
-				Ports:      "any",
-				Action:     "allow",
-				Enabled:    true,
-				Revision:   c.revision,
-			})
-			break
-		}
-	}
-	for _, rule := range c.baseACL {
-		if !aclRuleActive(rule, now) {
-			continue
-		}
-		if uid := rule.GetNetworkUid(); uid != 0 && uid != networkUID {
-			continue
-		}
-		clone := proto.Clone(rule).(*protocol.OverlayAclRule)
-		clone.Revision = c.revision
-		resp.Acl = append(resp.Acl, clone)
-	}
-	c.appendAccessGrantACLLocked(networkUID, remote, resp)
 	resp.AccessGrants = c.gatewayAccessGrantsLocked(networkUID, remote)
 	return resp, nil
-}
-
-// aclRuleActive reports whether an enabled ACL rule is inside its optional
-// time window. A zero boundary is unbounded; not_after is exclusive.
-func aclRuleActive(rule *protocol.OverlayAclRule, now time.Time) bool {
-	if rule == nil || !rule.GetEnabled() {
-		return false
-	}
-	unix := now.Unix()
-	if before := rule.GetNotBefore(); before > 0 && unix < before {
-		return false
-	}
-	if after := rule.GetNotAfter(); after > 0 && unix >= after {
-		return false
-	}
-	return true
-}
-
-// nextACLTransitionLocked returns the nearest future time-window boundary of
-// any enabled administrator rule.
-func (c *Controller) nextACLTransitionLocked(now time.Time) (time.Time, bool) {
-	unix := now.Unix()
-	var next time.Time
-	for _, rule := range c.baseACL {
-		if rule == nil || !rule.GetEnabled() {
-			continue
-		}
-		for _, boundary := range []int64{rule.GetNotBefore(), rule.GetNotAfter()} {
-			if boundary <= unix {
-				continue
-			}
-			at := time.Unix(boundary, 0)
-			if next.IsZero() || at.Before(next) {
-				next = at
-			}
-		}
-	}
-	return next, !next.IsZero()
-}
-
-// adminACLGovernsLocked reports whether an enabled administrator rule covers
-// a destination on this network. Device-scoped rules also govern the access
-// grant: the gateway applies them as a complete allowlist, so traffic from
-// other devices falls through to the default drop.
-func (c *Controller) adminACLGovernsLocked(networkUID uint64, dest netip.Addr) bool {
-	for _, rule := range c.baseACL {
-		if !rule.GetEnabled() {
-			continue
-		}
-		if uid := rule.GetNetworkUid(); uid != 0 && uid != networkUID {
-			continue
-		}
-		prefix, err := overlayacl.ParseIPv4Prefix(rule.GetDestPrefix(), "dest_prefix")
-		if err != nil {
-			continue // New rejects malformed enabled rules; stay resilient here.
-		}
-		if prefix.Contains(dest) {
-			return true
-		}
-	}
-	return false
 }
 
 func parseAllowedRealAddresses(raw []string, reals []netip.Prefix) ([]netip.Addr, error) {
@@ -1119,52 +886,8 @@ func (c *Controller) snapshotLocked(binding *clientBinding) *protocol.OverlayJoi
 			}
 		}
 	}
-	resp.Acl = c.aclLocked(binding)
 	resp.AccessGrants = c.clientAccessGrantsLocked(binding)
 	return resp
-}
-
-func (c *Controller) aclLocked(binding *clientBinding) []*protocol.OverlayAclRule {
-	if len(c.baseACL) > 0 {
-		now := c.now()
-		out := make([]*protocol.OverlayAclRule, 0, len(c.baseACL))
-		for _, rule := range c.baseACL {
-			if !aclRuleActive(rule, now) {
-				continue
-			}
-			networkUID := rule.GetNetworkUid()
-			if networkUID != 0 && !slices.Contains(binding.networks, networkUID) {
-				continue
-			}
-			if devices := rule.GetDeviceIds(); len(devices) > 0 &&
-				!slices.Contains(devices, binding.deviceID) {
-				continue
-			}
-			clone := proto.Clone(rule).(*protocol.OverlayAclRule)
-			clone.Revision = c.revision
-			out = append(out, clone)
-		}
-		return out
-	}
-	var out []*protocol.OverlayAclRule
-	for _, network := range binding.networks {
-		for _, gw := range c.networkGatewaysLocked(network) {
-			for _, real := range sortedReals(gw.prefixes) {
-				out = append(out, &protocol.OverlayAclRule{
-					NetworkUid: network,
-					DeviceIds:  []uint64{binding.deviceID},
-					SrcPrefix:  binding.virtualIP.String() + "/32",
-					DestPrefix: gw.prefixes[real].String(),
-					Protocol:   "any",
-					Ports:      "any",
-					Action:     "allow",
-					Enabled:    true,
-					Revision:   c.revision,
-				})
-			}
-		}
-	}
-	return out
 }
 
 func (c *Controller) renewSeconds() uint32 {
