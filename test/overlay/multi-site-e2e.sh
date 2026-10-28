@@ -1159,10 +1159,9 @@ stop_center() {
 
 install_targets() {
   log "creating six Phase B targets (real .2 and virtual-fallback .4 per site)"
-  ACCESS_GRANTS_BODY=$(python3 - "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" <<'PY'
+  ACCESS_GRANTS_BODY=$(python3 - "${GW_PEER[0]}" "${GW_PEER[1]}" "${GW_PEER[2]}" <<'PY'
 import json, sys
-admin = int(sys.argv[1])
-peers = sys.argv[2:5]
+peers = sys.argv[1:4]
 nets = ["192.168.101", "192.168.102", "192.168.103"]
 targets = []
 for i, (peer, base) in enumerate(zip(peers, nets), start=1):
@@ -1171,7 +1170,6 @@ for i, (peer, base) in enumerate(zip(peers, nets), start=1):
             "name": f"site{i}-{label}",
             "real_prefix": f"{base}.{host}/32",
             "gateway_peer_id": peer,
-            "allowed_user_ids": [admin],
             "permissions": [
                 {"protocol": "icmp"},
                 {"protocol": "tcp", "ports": "8080"},

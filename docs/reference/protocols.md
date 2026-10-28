@@ -60,16 +60,17 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 
 | State | Version | Location | Description |
 | --- | --- | --- | --- |
-| Center overlay state | 3 | PostgreSQL `teleporter_overlay_state` | Revision, gateways/sites, client bindings, and access grants; sessions/tags are memory-only |
+| Center overlay state | 4 | PostgreSQL `teleporter_overlay_state` | Revision, gateways/sites, client bindings, and network-wide access grants; sessions/tags are memory-only |
 | Gateway cache | 2 | `state_cache` (default `/var/lib/teleporter/tgateway-state.json`) | Diagnostic snapshot after registration/sync; production startup currently does not read it, and true recovery comes from re-registration + gateway sync |
 | Gateway datapath journal | — | `<state_cache>.datapath` | Records the TUN/nft table and is used to clean up its own resources left behind by an abnormal exit |
 | helper journal | 3 | `<state-dir>/capture.json` | Interface, VIP, base routes, access-grant `/32` routes, conduit path; used for crash recovery |
 | relay | none | none | Configuration is fetched from the center each time; there is no local persistent state |
 
-### Center state v3
+### Center state v4
 
 - Goose `0020` creates the JSONB single-row table; `0022` performs the v2→v3 data migration: `targets`→`access_grants`, `next_target_id`→`next_access_grant_id`, and gateway `allowed_targets`→`allowed_real_addresses`.
-- Runtime accepts only version 3; older versions require migration first, otherwise the center exits fail-closed.
+- `0024` performs the v3→v4 data migration: it removes each access grant's `allowed_user_ids`, making grants network-wide. This migration is irreversible; rollback requires the pre-upgrade backup.
+- Runtime accepts only version 4; older versions require migration first, otherwise the center exits fail-closed.
 - Recovery reallocates virtual segments/VIPs, recomputes conflict groups and access-grant views, and gives recovered sites a full lease.
 - Snapshots are written at startup, every second, and at shutdown; at startup, recovery completes before serving.
 
@@ -107,10 +108,10 @@ The center derives signed session authorizations as follows:
 - Always allow virtual `/32`s in the gateway's mapped `allowed_real_addresses`
   unless an access grant governs that virtual address. Default allow uses
   `access_grant_id=0`, `mode=virtual`, `any/any`.
-- For enabled grants whose `allowed_user_ids` contain the session user, and whose
-  user is a network member, add the virtual `/32`; add the real `/32` when the
-  gateway publishes `access-grant-real-v1` and the global switch is enabled. One
-  grant is emitted per permission, carrying the grant ID and mode.
+- For enabled grants in the session's network (grants are network-wide and add no
+  per-user filter), add the virtual `/32`; add the real `/32` when the gateway
+  publishes `access-grant-real-v1` and the global switch is enabled. One grant is
+  emitted per permission, carrying the grant ID and mode.
 - Deduplicate and sort grants by `(dest_prefix, protocol, ports,
   access_grant_id, mode)` so identical inputs produce identical bytes.
 - Sign deterministic protobuf bytes prefixed with
@@ -125,7 +126,6 @@ Validation:
 - The real address must be a single `/32`.
 - The owning gateway must exist and cover the address, or exactly one registered
   site must cover it.
-- At least one non-zero allowed user; the owner or a member.
 - At least one permission set. Protocols are `any`/`tcp`/`udp`/`icmp`; ports are
   valid only for TCP/UDP.
 - Duplicate `(gateway, real /32)` pairs are not allowed.
@@ -182,7 +182,7 @@ The lease sweep period is `min(TTL/3, 10s)`, with a minimum of 1 second. Client 
 - helper accepts only `1.2`; engine control accepts only `1.1`.
 - The engine must have `access-grant-routes-v1` when using the helper.
 - overlay/site data accepts version 1; overlay data types are 1 (IPv4) and 2 (session auth), and fragments are rejected.
-- The center accepts only state v3; v1/v2 require the Goose `0022` migration.
+- The center accepts only state v4; v1/v2 require Goose `0022`, and v3 requires `0024`.
 - The gateway cache writes only version 2; it currently does not participate in startup recovery.
 - helper journal v3 rejects old keys; older versions are read only during cleanup.
 - `forward_mode` supports only `nat`.

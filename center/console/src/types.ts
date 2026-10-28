@@ -69,8 +69,8 @@ export interface NetworkOverlay {
 }
 
 // One LAN access grant. The virtual /32 is derived by the center from the
-// gateway real-prefix mapping. The center compiles allowed users into ACL
-// device IDs.
+// gateway real-prefix mapping. Every user joined to the network can reach an
+// enabled grant.
 export interface OverlayAccessGrantPermission {
   protocol?: string
   ports?: string
@@ -91,7 +91,6 @@ export interface OverlayAccessGrant {
   recommended_mode?: 'real' | 'virtual' | 'unavailable'
   recommended_address?: string
   unavailable_reason?: string
-  allowed_user_ids: number[]
   permissions: OverlayAccessGrantPermission[]
   enabled: boolean
 }

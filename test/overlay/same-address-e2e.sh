@@ -849,18 +849,16 @@ sys.exit(0 if len(d.get("gateways") or []) == 2 else 1)'
 install_targets() {
   log "creating two targets with the same real /32 but different owners"
   local body code idx
-  body=$(python3 - "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$REAL_TARGET" <<'PY'
+  body=$(python3 - "${GW_PEER[0]}" "${GW_PEER[1]}" "$REAL_TARGET" <<'PY'
 import json, sys
-admin = int(sys.argv[1])
-peers = sys.argv[2:4]
-real = sys.argv[4]
+peers = sys.argv[1:3]
+real = sys.argv[3]
 targets = []
 for i, peer in enumerate(peers, start=1):
     targets.append({
         "name": f"site{i}-same-address",
         "real_prefix": f"{real}/32",
         "gateway_peer_id": peer,
-        "allowed_user_ids": [admin],
         "permissions": [
             {"protocol": "icmp"},
             {"protocol": "tcp", "ports": "8080"},

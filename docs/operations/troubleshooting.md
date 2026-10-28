@@ -82,8 +82,8 @@ use the value assigned by the center.
 
 - Check the relay: whether trelay registered successfully, whether the gateway has a relay reservation, and whether the client obtained candidate relays.
 - Data flows between the client and gateway must use `/p2p-circuit`; direct connections are rejected by connection gating.
-- Check the access grant: whether the destination is `enabled`, whether the user is
-  in `allowed_user_ids` and is a network member, and whether the protocol/port
+- Check the access grant: whether the destination is `enabled`, whether the
+  device's user is a joined member of the network, and whether the protocol/port
   matches.
 - The gateway verifies a signed per-user authorization; check
   `tgateway_session_auth_total{result="invalid"}` and

@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/netip"
-	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -18,7 +17,7 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 )
 
-const stateVersion = 3
+const stateVersion = 4
 
 // State is the persisted overlay control-plane snapshot. It intentionally
 // excludes transport/audit buffers: gateways and clients re-sync, while audit
@@ -42,7 +41,6 @@ type AccessGrantState struct {
 	Name                string                  `json:"name,omitempty"`
 	RealPrefix          string                  `json:"real_prefix"`
 	GatewayPeerID       string                  `json:"gateway_peer_id,omitempty"`
-	AllowedUserIDs      []uint64                `json:"allowed_user_ids"`
 	Permissions         []AccessGrantPermission `json:"permissions"`
 	Enabled             bool                    `json:"enabled"`
 	LastConflict        bool                    `json:"last_conflict,omitempty"`
@@ -179,7 +177,6 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 				Name:                entry.name,
 				RealPrefix:          netip.PrefixFrom(entry.realAddr, 32).String(),
 				GatewayPeerID:       entry.gatewayPeer.String(),
-				AllowedUserIDs:      slices.Clone(entry.allowedUsers),
 				Permissions:         cloneAccessGrantPermissions(entry.permissions),
 				Enabled:             entry.enabled,
 				LastConflict:        view.Conflict,
@@ -410,12 +407,11 @@ func (c *Controller) Restore(data []byte) error {
 			nameForNormalize = "access grant"
 		}
 		normalized, err := normalizeAccessGrant(AccessGrantSpec{
-			Name:           nameForNormalize,
-			RealPrefix:     snapshot.RealPrefix,
-			GatewayPeerID:  snapshot.GatewayPeerID,
-			AllowedUserIDs: snapshot.AllowedUserIDs,
-			Permissions:    snapshot.Permissions,
-			Enabled:        snapshot.Enabled,
+			Name:          nameForNormalize,
+			RealPrefix:    snapshot.RealPrefix,
+			GatewayPeerID: snapshot.GatewayPeerID,
+			Permissions:   snapshot.Permissions,
+			Enabled:       snapshot.Enabled,
 		})
 		if err != nil {
 			return fail(fmt.Errorf("overlay state: access grant %d: %w", i+1, err))
@@ -467,14 +463,13 @@ func (c *Controller) Restore(data []byte) error {
 			name = fmt.Sprintf("Access grant #%d", id)
 		}
 		grants[snapshot.NetworkUID] = append(grants[snapshot.NetworkUID], &accessGrant{
-			id:           id,
-			name:         name,
-			networkUID:   snapshot.NetworkUID,
-			gatewayPeer:  owner,
-			realAddr:     normalized.realAddr,
-			allowedUsers: slices.Clone(normalized.allowedUsers),
-			permissions:  cloneAccessGrantPermissions(normalized.permissions),
-			enabled:      normalized.enabled,
+			id:          id,
+			name:        name,
+			networkUID:  snapshot.NetworkUID,
+			gatewayPeer: owner,
+			realAddr:    normalized.realAddr,
+			permissions: cloneAccessGrantPermissions(normalized.permissions),
+			enabled:     normalized.enabled,
 		})
 	}
 	for networkUID := range grants {

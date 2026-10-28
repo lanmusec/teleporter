@@ -179,10 +179,10 @@ func TestOverlayAccessGrantRoutesMultiSite(t *testing.T) {
 
 	body := fmt.Sprintf(`{"access_grants":[
 		{"name":"a-nas","real_prefix":"192.168.31.10/32","gateway_peer_id":%q,
-		 "allowed_user_ids":[%d],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true},
+		 "permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true},
 		{"name":"b-nas","real_prefix":"192.168.31.10/32","gateway_peer_id":%q,
-		 "allowed_user_ids":[%d],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}
-	]}`, gwA.String(), env.user.ID, gwB.String(), env.user.ID)
+		 "permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}
+	]}`, gwA.String(), gwB.String())
 	code, resp := doJSON(t, admin, http.MethodPut, url, body)
 	if code != http.StatusOK {
 		t.Fatalf("put multi-site access grants = %d %v", code, resp)
@@ -209,15 +209,15 @@ func TestOverlayAccessGrantRoutesMultiSite(t *testing.T) {
 		t.Fatalf("virtual addresses = %+v", virtuals)
 	}
 
-	ambiguous := fmt.Sprintf(`{"access_grants":[{"name":"ambiguous","real_prefix":"192.168.31.10/32",
-		"allowed_user_ids":[%d],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`, env.user.ID)
+	ambiguous := `{"access_grants":[{"name":"ambiguous","real_prefix":"192.168.31.10/32",
+		"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`
 	code, resp = doJSON(t, admin, http.MethodPut, url, ambiguous)
 	if code != http.StatusConflict || resp["error"] != "access_grant_gateway_ambiguous" {
 		t.Fatalf("ambiguous access grant = %d %v", code, resp)
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
 		`{"access_grants":[{"name":"bad","real_prefix":"192.168.31.10/32","gateway_peer_id":"not-a-peer",
-		"allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`)
+		"permissions":[{"protocol":"tcp","ports":"443"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
 		t.Fatalf("invalid owner = %d %v", code, resp)
 	}

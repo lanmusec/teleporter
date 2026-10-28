@@ -79,7 +79,7 @@ tail -f "<userData>/nethelper.log"
 
 - 检查中继：trelay 是否注册成功、网关是否有 relay 预留、客户端是否拿到候选 relay。
 - 客户端和网关的数据流必须出现 `/p2p-circuit`；直连被连接门禁拒绝。
-- 检查访问授权：目标是否 `enabled`、用户是否在 `allowed_user_ids` 且是网络成员、
+- 检查访问授权：目标是否 `enabled`、设备对应用户是否为该网络的已加入成员、
   协议/端口是否匹配。
 - 网关校验的是按用户签名的授权；检查
   `tgateway_session_auth_total{result="invalid"}` 和

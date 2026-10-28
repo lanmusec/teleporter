@@ -7,15 +7,18 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-VERSION=${VERSION:-$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)}
+VERSION=${VERSION:-$(cat VERSION 2>/dev/null)}
 COMMIT=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}
 DATE=${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+PLATFORM=${PLATFORM:-linux/$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')}
 PKG="teleporter-relay-$VERSION"
 OUT="dist/$PKG"
 DRY_RUN=${PACK_DRY_RUN:-0}
 
-if ! [[ "$VERSION" =~ ^[A-Za-z0-9_.-]+$ ]]; then
-  echo "VERSION contains characters that are unsafe for Docker tags/paths: $VERSION" >&2
+# Release versions are semantic versions from the repository VERSION file.
+# COMMIT and DATE are diagnostic metadata, never the version itself.
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "VERSION must be a semantic version from the repository VERSION file (for example 0.2.0), got: $VERSION" >&2
   exit 1
 fi
 
@@ -25,7 +28,7 @@ mkdir -p "$OUT"/{images,configs}
 
 if [ "$DRY_RUN" != 1 ]; then
   echo "-- build trelay image teleporter-trelay:${VERSION}"
-  docker build -q -f deploy/center/Dockerfile --target relay \
+  docker build -q --platform "$PLATFORM" -f deploy/center/Dockerfile --target relay \
     --build-arg VERSION="$VERSION" --build-arg COMMIT="$COMMIT" \
     -t "teleporter-trelay:$VERSION" . >/dev/null
 
@@ -48,7 +51,7 @@ echo "-- pin package version"
 sed "s|__VERSION__|$VERSION|g" "$OUT/up.sh" > "$OUT/up.sh.tmp" && mv "$OUT/up.sh.tmp" "$OUT/up.sh"
 sed "s|__VERSION__|$VERSION|g" "$OUT/docker-compose.yml" > "$OUT/docker-compose.yml.tmp" && mv "$OUT/docker-compose.yml.tmp" "$OUT/docker-compose.yml"
 chmod +x "$OUT/up.sh"
-printf 'version=%s\ncommit=%s\ndate=%s\narch=%s\n' "$VERSION" "$COMMIT" "$DATE" "$(uname -m)" > "$OUT/BUILD"
+printf 'version=%s\ncommit=%s\ndate=%s\narch=%s\n' "$VERSION" "$COMMIT" "$DATE" "${PLATFORM#linux/}" > "$OUT/BUILD"
 
 if [ "$DRY_RUN" = 1 ]; then
   echo "-- dry run staged $OUT (not archived):"

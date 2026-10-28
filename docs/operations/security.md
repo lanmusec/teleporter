@@ -46,10 +46,10 @@
 
 ## Access grants and session authorization
 
-- Default deny; only enabled grants whose `allowed_user_ids` include the current
-  user, and whose user is a network member, are reachable.
+- Default deny; every user joined to the network can reach its enabled grants.
+  Membership is checked when the client joins; there is no per-grant user list.
 - Grants are defined by the real `/32`, and the center derives the virtual `/32`.
-  The same grant applies to every eligible user on the same network.
+  The same grant applies to every network member.
 - For every active `(user, peer)` session, the center signs one short-lived
   authorization per gateway. The gateway verifies the signature and checks each
   packet's destination, protocol, and port in user space.

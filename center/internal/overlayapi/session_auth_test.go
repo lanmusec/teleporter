@@ -116,18 +116,18 @@ func TestJoinIssuesPerGatewaySessionAuthorizations(t *testing.T) {
 	}
 	if _, _, err := c.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{
 		{
-			Name: "user7-nas", RealPrefix: "192.168.31.10/32", GatewayPeerID: gw1.String(),
-			AllowedUserIDs: []uint64{7}, Enabled: true,
+			Name: "nas-a", RealPrefix: "192.168.31.10/32", GatewayPeerID: gw1.String(),
+			Enabled:     true,
 			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}, {Protocol: "icmp"}},
 		},
 		{
-			Name: "user8-nas", RealPrefix: "192.168.31.20/32", GatewayPeerID: gw1.String(),
-			AllowedUserIDs: []uint64{8}, Enabled: true,
+			Name: "nas-b", RealPrefix: "192.168.31.20/32", GatewayPeerID: gw1.String(),
+			Enabled:     true,
 			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}, {Protocol: "icmp"}},
 		},
 		{
 			Name: "disabled", RealPrefix: "192.168.31.30/32", GatewayPeerID: gw1.String(),
-			AllowedUserIDs: []uint64{7}, Enabled: false,
+			Enabled:     false,
 			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
 		},
 	}); err != nil {
@@ -162,17 +162,21 @@ func TestJoinIssuesPerGatewaySessionAuthorizations(t *testing.T) {
 	v20 := mustMapped(t, registered.GetPrefixes(), "192.168.31.20")
 	v30 := mustMapped(t, registered.GetPrefixes(), "192.168.31.30")
 	v99 := mustMapped(t, registered.GetPrefixes(), "192.168.31.99")
-	wantUser7 := []string{
+	wantNetwork := []string{
 		"0|100|" + v99 + "|any|any|virtual",
 		"1|100|" + v10 + "|tcp|443|virtual",
 		"1|100|192.168.31.10/32|tcp|443|real",
 		"1|100|" + v10 + "|icmp|any|virtual",
 		"1|100|192.168.31.10/32|icmp|any|real",
+		"2|100|" + v20 + "|tcp|443|virtual",
+		"2|100|192.168.31.20/32|tcp|443|real",
+		"2|100|" + v20 + "|icmp|any|virtual",
+		"2|100|192.168.31.20/32|icmp|any|real",
 	}
+	sort.Strings(wantNetwork)
 	gotUser7 := grantStrings(authForGateway(t, join.GetSessionAuthorizations(), gw1).GetGrants())
-	sort.Strings(wantUser7)
-	if fmt.Sprint(gotUser7) != fmt.Sprint(wantUser7) {
-		t.Fatalf("user7 grants = %v, want %v", gotUser7, wantUser7)
+	if fmt.Sprint(gotUser7) != fmt.Sprint(wantNetwork) {
+		t.Fatalf("user7 grants = %v, want %v", gotUser7, wantNetwork)
 	}
 	if grants := authForGateway(t, join.GetSessionAuthorizations(), gw2).GetGrants(); len(grants) != 0 {
 		t.Fatalf("gw2 grants = %v, want none", grants)
@@ -195,21 +199,13 @@ func TestJoinIssuesPerGatewaySessionAuthorizations(t *testing.T) {
 	if bytes.Equal(join.GetSessionTag(), join8.GetSessionTag()) {
 		t.Fatal("user switch must mint a new tag")
 	}
-	wantUser8 := []string{
-		"0|100|" + v99 + "|any|any|virtual",
-		"2|100|" + v20 + "|tcp|443|virtual",
-		"2|100|192.168.31.20/32|tcp|443|real",
-		"2|100|" + v20 + "|icmp|any|virtual",
-		"2|100|192.168.31.20/32|icmp|any|real",
-	}
 	gotUser8 := grantStrings(authForGateway(t, join8.GetSessionAuthorizations(), gw1).GetGrants())
-	sort.Strings(wantUser8)
-	if fmt.Sprint(gotUser8) != fmt.Sprint(wantUser8) {
-		t.Fatalf("user8 grants = %v, want %v", gotUser8, wantUser8)
+	if fmt.Sprint(gotUser8) != fmt.Sprint(wantNetwork) {
+		t.Fatalf("user8 grants = %v, want the same network-wide grants %v", gotUser8, wantNetwork)
 	}
 	for _, line := range gotUser8 {
-		if bytes.Contains([]byte(line), []byte(v10)) || bytes.Contains([]byte(line), []byte(v30)) {
-			t.Fatalf("other user's grant leaked into %v", gotUser8)
+		if bytes.Contains([]byte(line), []byte(v30)) {
+			t.Fatalf("disabled grant leaked into %v", gotUser8)
 		}
 	}
 }
@@ -237,8 +233,8 @@ func TestAccessGrantSuppressesDefaultAllowedRealAuthorization(t *testing.T) {
 	}
 
 	spec := AccessGrantSpec{
-		Name: "user7-nas", RealPrefix: "192.168.31.99/32", GatewayPeerID: gateway.String(),
-		AllowedUserIDs: []uint64{7}, Enabled: true,
+		Name: "nas", RealPrefix: "192.168.31.99/32", GatewayPeerID: gateway.String(),
+		Enabled:     true,
 		Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
 	}
 	saved, _, grantErr := c.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{spec})
@@ -278,12 +274,12 @@ func TestAccessGrantSuppressesDefaultAllowedRealAuthorization(t *testing.T) {
 	auth8 := authForGateway(t, join8.GetSessionAuthorizations(), gateway)
 	for _, grant := range auth8.GetGrants() {
 		if grant.GetDestPrefix() == v99 && grant.GetAccessGrantId() == 0 {
-			t.Fatalf("user outside AllowedUserIDs received the default grant for %s: %v",
-				v99, grantStrings(auth8.GetGrants()))
+			t.Fatalf("default grant leaked for access-grant destination %s: %v", v99, grantStrings(auth8.GetGrants()))
 		}
 	}
-	if got := grantStrings(auth8.GetGrants()); len(got) != 0 {
-		t.Fatalf("user outside AllowedUserIDs received authorizations %v, want none for %s", got, v99)
+	got8 := grantStrings(auth8.GetGrants())
+	if fmt.Sprint(got8) != fmt.Sprint(want7) {
+		t.Fatalf("another network user's grants = %v, want the same network-wide grants %v", got8, want7)
 	}
 
 	spec.Enabled = false

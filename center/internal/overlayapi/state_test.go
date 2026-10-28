@@ -205,17 +205,21 @@ func TestControllerRestoreRejectsLegacySnapshot(t *testing.T) {
 		data string
 		want string
 	}{
-		{"version 1", `{"version":1}`, "unsupported version 1 (need 3)"},
-		{"version 2", `{"version":2,"targets":[]}`, "unsupported version 2 (need 3)"},
-		{"missing version", `{"revision":1}`, "unsupported version 0 (need 3)"},
-		{"v3 legacy top-level targets", `{"version":3,"targets":[]}`, `unknown field "targets"`},
-		{"v3 legacy next target id", `{"version":3,"next_target_id":2}`, `unknown field "next_target_id"`},
-		{"v3 legacy gateway allowlist",
-			`{"version":3,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
+		{"version 1", `{"version":1}`, "unsupported version 1 (need 4)"},
+		{"version 2", `{"version":2,"targets":[]}`, "unsupported version 2 (need 4)"},
+		{"version 3", `{"version":3,"access_grants":[]}`, "unsupported version 3 (need 4)"},
+		{"missing version", `{"revision":1}`, "unsupported version 0 (need 4)"},
+		{"v4 legacy top-level targets", `{"version":4,"targets":[]}`, `unknown field "targets"`},
+		{"v4 legacy next target id", `{"version":4,"next_target_id":2}`, `unknown field "next_target_id"`},
+		{"v4 legacy gateway allowlist",
+			`{"version":4,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
 			`unknown field "allowed_targets"`},
-		{"v3 legacy ACL state", `{"version":3,"acl":[]}`, `unknown field "acl"`},
-		{"v3 unknown field", `{"version":3,"extra":true}`, `unknown field "extra"`},
-		{"trailing data", `{"version":3} {}`, "trailing data"},
+		{"v4 legacy ACL state", `{"version":4,"acl":[]}`, `unknown field "acl"`},
+		{"v4 per-user access grant",
+			`{"version":4,"access_grants":[{"network_uid":1,"real_prefix":"192.168.31.90/32","permissions":[],"enabled":true,"allowed_user_ids":[7]}]}`,
+			`unknown field "allowed_user_ids"`},
+		{"v4 unknown field", `{"version":4,"extra":true}`, `unknown field "extra"`},
+		{"trailing data", `{"version":4} {}`, "trailing data"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

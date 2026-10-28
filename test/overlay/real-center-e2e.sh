@@ -439,13 +439,13 @@ wait_binding "$GW_BINDINGS" "$VIP" || {
 }
 
 # Center access grant: one real /32 host with a derived virtual /32.
-# Only the admin user's joined devices may use ICMP and TCP/443. TCP/22 and
-# every other unmapped access grant stays default-denied.
+# Every joined network user may use ICMP and TCP/443. TCP/22 and every other
+# unmapped access grant stays default-denied.
 ACCESS_GRANTS_BODY=$(python3 -c 'import json,sys
-real,user=sys.argv[1].split("/")[0],int(sys.argv[2])
+real=sys.argv[1].split("/")[0]
 print(json.dumps({"access_grants":[
- {"name":"e2e-target","real_prefix":real+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
-]}))' "$TARGET_REAL" "$ADMIN_USER_ID")
+ {"name":"e2e-target","real_prefix":real+"/32","permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True}
+]}))' "$TARGET_REAL")
 ACCESS_GRANTS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants"
 ACCESS_GRANTS_CODE=$(curl -sS -o "$ACCESS_GRANTS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
@@ -632,10 +632,9 @@ if [ "$RESTART_CHECK" = "1" ]; then
 d=json.load(open(sys.argv[1]))
 targets=d.get("access_grants",[])
 ok=(len(targets)==1 and targets[0].get("name")=="e2e-target"
-    and targets[0].get("allowed_user_ids")==[int(sys.argv[2])]
     and any(p.get("protocol")=="icmp" for p in targets[0].get("permissions",[]))
     and any(p.get("protocol")=="tcp" and p.get("ports")=="443" for p in targets[0].get("permissions",[])))
-sys.exit(0 if ok else 1)' "$ACCESS_GRANTS_AFTER" "$ADMIN_USER_ID" 2>/dev/null; then
+sys.exit(0 if ok else 1)' "$ACCESS_GRANTS_AFTER" 2>/dev/null; then
       ACCESS_GRANTS_RESTORED=1
       break
     fi

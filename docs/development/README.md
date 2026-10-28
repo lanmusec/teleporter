@@ -47,11 +47,12 @@ make web            # 控制台 dist
 make center-pkg    # center offline package
 make relay-pkg     # relay offline package
 make packages      # both center and relay packages
+make check-version # verify VERSION matches package versions
 make gw-pkg         # 网关离线包
 make clean
 ```
 
-Version information is injected into `shared/version` via ldflags: `VERSION`, `COMMIT`, `DATE`.
+Release versions come from the repository `VERSION` file (a semantic version such as `0.2.0`) and are injected into `shared/version` via ldflags. `COMMIT` and `DATE` are diagnostic metadata, never the version itself. `make check-version` verifies that `VERSION` is a semantic version and matches `porter/ui/package.json` and `center/console/package.json`.
 
 ## Local development
 

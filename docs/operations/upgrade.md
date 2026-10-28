@@ -12,7 +12,7 @@ Main reasons:
 
 - The libp2p protocol ID is fixed at `1.0.0`, with no version negotiation;
 - The helper control protocol accepts only `1.2`, and engine control accepts only `1.1`;
-- The center overlay state accepts only v3;
+- The center overlay state accepts only v4;
 - Configuration uses strict YAML, and old keys cause startup failure;
 - helper journal v3 is incompatible with the old `target_routes`.
 - The client→gateway Overlay data frame v1 is redefined in place (session tag and
@@ -39,9 +39,9 @@ Main reasons:
 
 1. **tcenter + PostgreSQL**
    - Deploy the new binary/image;
-   - Goose runs migrations automatically on startup (including `0022_overlay_access_grants`);
+   - Goose runs migrations automatically on startup (including `0022_overlay_access_grants` and `0024_overlay_network_access_grants`);
    - Confirm that `/v1/healthz`, `/v1/networks`, the access grant count, and the audit chain are normal;
-   - If migration fails or state is not v3, the center exits fail-closed; do not skip the backup and retry.
+   - If migration fails or state is not v4, the center exits fail-closed; do not skip the backup and retry.
 2. **Console**
    - Deploy `center/console/dist` at the same version as tcenter;
    - The UI displays a banner when versions do not match.
@@ -62,10 +62,12 @@ Main reasons:
 
 ## Migrations and configuration changes
 
-- overlay state: still v3. The base device migration `0018_proxy_mode.sql` now
-  defines `(user_id, peer_id)`; existing development/test databases must be
-  rebuilt. Old overlay snapshots containing ACL fields fail strict decoding;
-  there is no converter.
+- overlay state: v4 (Goose `0024`). Access grants are network-wide and no longer
+  store `allowed_user_ids`; `0024` drops the field. The migration is irreversible,
+  so roll back by restoring the pre-upgrade backup, not by running Goose Down.
+  The base device migration `0018_proxy_mode.sql` now defines `(user_id, peer_id)`;
+  existing development/test databases must be rebuilt. Old overlay snapshots
+  containing ACL fields fail strict decoding; there is no converter.
 - Sessions and 16-byte session tags are memory-only and are not persisted across
   a center restart; clients reclaim them with the old tag on heartbeat, and
   re-join if the binding was lost.
@@ -84,8 +86,9 @@ Main reasons:
 Rollback likewise requires stopping all new components:
 
 1. Stop the new center, console, gateways, relays, and clients.
-2. Restore the pre-upgrade PostgreSQL backup; or, after confirming the backup is complete, manually run Goose Down to
-   before `0022` (state returns to v2).
+2. Restore the pre-upgrade PostgreSQL backup. Do not rely on Goose Down from
+   `0024`: v4 discards per-grant user lists and the down migration fails
+   intentionally.
 3. Restore the pre-upgrade center/relay configuration, center/relay/gateway
    identities, and gateway cache/journal.
 4. Start the old binaries, old console, and old relay package.

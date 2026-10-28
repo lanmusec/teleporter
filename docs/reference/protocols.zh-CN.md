@@ -73,18 +73,20 @@
 
 | 状态 | 版本 | 位置 | 说明 |
 | --- | --- | --- | --- |
-| 中心 overlay 状态 | 3 | PostgreSQL `teleporter_overlay_state` | revision、网关/站点、客户端绑定、访问授权；会话和标签只在内存中，不持久化 |
+| 中心 overlay 状态 | 4 | PostgreSQL `teleporter_overlay_state` | revision、网关/站点、客户端绑定、网络级访问授权；会话和标签只在内存中，不持久化 |
 | 网关 cache | 2 | `state_cache`（默认 `/var/lib/teleporter/tgateway-state.json`） | 注册/同步后的诊断快照；当前生产启动不读取，真正的恢复来自重新注册 + gateway sync |
 | 网关 datapath journal | — | `<state_cache>.datapath` | 记录 TUN/nft 表，用于清理非正常退出留下的自身资源 |
 | helper journal | 3 | `<state-dir>/capture.json` | 接口、VIP、基础路由、访问授权 `/32` 路由、conduit 路径；用于崩溃恢复 |
 | relay | 无 | 无 | 配置每次从中心获取；没有本地持久状态 |
 
-### 中心 state v3
+### 中心 state v4
 
 - Goose `0020` 创建 JSONB 单行表；`0022` 执行 v2→v3 数据迁移：
   `targets`→`access_grants`、`next_target_id`→`next_access_grant_id`、gateway
   `allowed_targets`→`allowed_real_addresses`。
-- 运行时只接受 version 3；旧版本需要先执行迁移，否则中心 fail-closed 退出。
+- `0024` 执行 v3→v4 数据迁移：删除每条访问授权的 `allowed_user_ids`，改为网络级
+  授权。该迁移不可逆；回滚需要升级前备份。
+- 运行时只接受 version 4；旧版本需要先执行迁移，否则中心 fail-closed 退出。
 - 恢复时重新分配虚拟段/VIP、重算冲突组和访问授权视图，并给恢复的站点一个完整租约。
 - 快照在启动、每秒和关闭时写入；启动时先恢复再提供服务。
 
@@ -126,7 +128,7 @@
   用户/设备 ID、VIP、网关 PeerID 和 `issued_at`/`expires_at`。
 - 网关 `allowed_real_addresses` 中可映射的虚拟 `/32` 默认放行（`access_grant_id=0`、
   `mode=virtual`、`any/any`），但被任一访问授权覆盖的地址除外。
-- 对 `enabled`、`allowed_user_ids` 包含当前用户且用户是网络成员的访问授权，加入
+- 对会话所属网络中 `enabled` 的访问授权（授权是网络级的，不再按用户过滤），加入
   虚拟 `/32`；网关发布 `access-grant-real-v1` 且全局开关启用时再加入真实 `/32`。
   每个 permission 生成一条授权，携带授权 ID 和 mode。
 - 按 `(dest_prefix, protocol, ports, access_grant_id, mode)` 去重排序，保证同样输入
@@ -140,7 +142,6 @@
 
 - 真实地址必须是单个 `/32`。
 - 所属网关必须存在并覆盖该地址，或恰好一个已注册站点覆盖它。
-- 至少一个非零允许用户，且必须是 owner 或成员。
 - 至少一组 permission；协议为 `any`/`tcp`/`udp`/`icmp`，端口只对 TCP/UDP 有效。
 - 不允许重复的 `(gateway, real /32)`。
 
@@ -196,7 +197,7 @@
 - engine 使用 helper 时必须具备 `access-grant-routes-v1`。
 - `overlay/site data` 仅接受 version 1；overlay data 的 type 为 1（IPv4）和
   2（会话授权），并拒绝分片。
-- 中心只接受 state v3；v1/v2 需要 Goose `0022` 迁移。
+- 中心只接受 state v4；v1/v2 需要 Goose `0022` 迁移，v3 需要 `0024`。
 - 网关 cache 只写 version 2；当前不参与启动恢复。
 - helper journal v3 拒绝旧键；旧版本只在清理时读取。
 - `forward_mode` 只支持 `nat`。

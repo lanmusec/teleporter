@@ -17,9 +17,9 @@ requiring no client on the LAN side.
    `/32` can be used safely, the destination address is not rewritten; when
    addresses are duplicated or conflict with local routes, the center-assigned
    virtual address is used instead, and existing routes are never overridden.
-3. **Default deny**: access grants decide "which user, which device, which
-   target, and which protocols/ports"; the gateway is the final enforcement
-   point.
+3. **Default deny**: network membership decides who may use the overlay; access
+   grants decide which target and protocols/ports. The gateway is the final
+   enforcement point.
 4. **relay-only data plane**: all overlay traffic goes through trelay's Circuit
    Relay v2; no direct gateway/client connections are established and no hole
    punching is performed.
@@ -145,8 +145,9 @@ plan is delivered or capture is rebuilt.
 `AccessGrant` is the only authorization management object:
 
 - Name, owning network, real LAN `/32`, and center-derived virtual `/32`.
-- Allowed user list. A user must also be a member of the network; both conditions
-  are evaluated when the center signs an authorization.
+- Grants are network-wide. Every user joined to the network can reach an enabled
+  grant; membership is checked when the client joins, and there is no per-grant
+  user list.
 - At least one protocol/port set; `enabled` controls whether it takes effect.
 - The owning gateway can be specified explicitly; when omitted, the center
   derives it from gateways covering the address and rejects ambiguity.
@@ -245,7 +246,7 @@ Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`; clients renew at
 - Source address anti-spoofing: the gateway binds each data stream to the signed
   authorization's session tag and PeerID, then validates the source VIP and drops
   forged sources.
-- Default deny: traffic outside the signed per-user grants is dropped by the
+- Default deny: traffic outside the signed session grants is dropped by the
   gateway's user-space authorization check; nftables adds coarse fail-closed
   gates.
 - Management plane: the console listens only on loopback by default; prefer SSH

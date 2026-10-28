@@ -77,8 +77,8 @@ A typical access flow:
 
 1. An administrator generates a one-time invitation for the network in the
    console; `tgateway` redeems it and registers its real prefix.
-2. The administrator creates an access grant: name + real LAN `/32` + allowed
-   users + protocol/port.
+2. The administrator creates an access grant: name + real LAN `/32` +
+   protocol/port. Every network member can reach it.
 3. `tporter` logs in and joins the network, receiving a client virtual IP,
    virtual prefixes, and the list of grants accessible to that user.
 4. The privileged helper adds only VIP/virtual prefix routes; in real access
@@ -154,10 +154,10 @@ helper:
 
 An access grant is currently the only authorization management object. Each
 grant contains: name, owning network and site, real `/32`, center-derived
-virtual `/32`, allowed users, protocol/port, and enabled state. During gateway
-sync, the center expands users into device-level ACLs and delivers accessible
-resource names and addresses to clients; unauthorized traffic is denied by
-default.
+virtual `/32`, protocol/port, and enabled state. Every user joined to the
+network can access an enabled grant. During gateway sync, the center signs
+per-user session authorizations and delivers accessible resource names and
+addresses to clients; unauthorized traffic is denied by default.
 
 The management API is `GET/PUT /v1/networks/{network}/access-grants`, with the
 field consistently named `access_grants`. The legacy `/targets` endpoint
@@ -165,7 +165,7 @@ provides no alias.
 
 ### Versions and Protocols
 
-- Center overlay state: v3 (Goose migration `0022`).
+- Center overlay state: v4 (Goose migration `0024`).
 - Gateway cache: v2 (diagnostic snapshot, currently not used for startup
   recovery); helper journal: v3.
 - helper protocol: `1.2` (capability `access-grant-routes-v1`).

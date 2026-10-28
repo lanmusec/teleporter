@@ -173,7 +173,6 @@ Adding a member has idempotent error semantics: a duplicate member returns `alre
       "name": "db-01",
       "real_prefix": "192.168.31.9/32",
       "gateway_peer_id": "12D3Koo...",
-      "allowed_user_ids": [2, 3],
       "permissions": [{"protocol": "tcp", "ports": "5432"}],
       "enabled": true
     }
@@ -188,14 +187,13 @@ Constraints:
 - `name` is required, at most 64 characters, and must not contain control characters.
 - `real_prefix` must be an IPv4 `/32`.
 - `gateway_peer_id` may be omitted; when omitted, the center infers it among gateways covering that address, and returns 409 if ambiguous.
-- At least one allowed user is required, and users must be the owner or a member.
-- `allowed_user_ids` is evaluated together with network membership when the center
-  signs a per-user `OverlaySessionAuthorization`; changing either takes effect on
-  the next sync/heartbeat.
+- Grants are network-wide: every user joined to the network can access an enabled
+  grant. The center stores no per-grant user list; membership is enforced when a
+  client joins and is reflected in the next sync/heartbeat.
 - At least one protocol/port set is required; protocols are `any`/`tcp`/`udp`/`icmp`, and ports are valid only for TCP/UDP; `enabled` defaults to `true`.
 - Each grant returned by `GET` also contains derived fields such as `virtual_prefix`, `recommended_mode`, `recommended_address`, `site_online`, `conflict`, `conflict_group`, and `unavailable_reason`.
 
-The old `PUT /v1/networks/{network}/targets` has been removed; old `{"targets":...}` request bodies are not supported.
+The old `PUT /v1/networks/{network}/targets` has been removed; old `{"targets":...}` request bodies are not supported. The removed `allowed_user_ids` field is rejected as an unknown field.
 
 ### Network overlay view
 

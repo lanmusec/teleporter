@@ -47,11 +47,12 @@ make web            # 控制台 dist
 make center-pkg    # 中心离线包
 make relay-pkg     # 中继离线包
 make packages      # 同时构建中心和中继包
+make check-version # 校验 VERSION 与各包版本一致
 make gw-pkg         # 网关离线包
 make clean
 ```
 
-版本通过 ldflags 注入 `shared/version`：`VERSION`、`COMMIT`、`DATE`。
+发布版本号来自仓库根目录的 `VERSION` 文件（语义化版本，例如 `0.2.0`），通过 ldflags 注入 `shared/version`。`COMMIT` 和 `DATE` 只是诊断元数据，不作为版本号。`make check-version` 校验 `VERSION` 为语义化版本，并与 `porter/ui/package.json`、`center/console/package.json` 保持一致。
 
 ## 本地开发
 

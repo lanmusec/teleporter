@@ -11,7 +11,7 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 
 - libp2p 协议 ID 固定为 `1.0.0`，没有版本协商；
 - helper 控制协议只接受 `1.2`，engine 控制只接受 `1.1`；
-- 中心 overlay state 只接受 v3；
+- 中心 overlay state 只接受 v4；
 - 配置使用严格 YAML，旧键会导致启动失败；
 - helper journal v3 与旧 `target_routes` 不兼容。
 - 客户端到网关的 Overlay 数据帧 v1 原地重定义（会话标签和认证帧）；没有 v2，
@@ -37,9 +37,9 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 
 1. **tcenter + PostgreSQL**
    - 部署新二进制/镜像；
-   - 启动时 Goose 自动执行迁移（包括 `0022_overlay_access_grants`）；
+   - 启动时 Goose 自动执行迁移（包括 `0022_overlay_access_grants` 和 `0024_overlay_network_access_grants`）；
    - 确认 `/v1/healthz`、`/v1/networks`、访问授权数量和审计链正常；
-   - 迁移失败或 state 非 v3 时中心 fail-closed 退出，不要跳过备份重试。
+   - 迁移失败或 state 非 v4 时中心 fail-closed 退出，不要跳过备份重试。
 2. **控制台**
    - 部署与 tcenter 同版本的 `center/console/dist`；
    - 版本不一致时 UI 会显示横幅。
@@ -61,7 +61,9 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 
 ## 迁移与配置变化
 
-- overlay 状态仍为 v3。基础设备迁移 `0018_proxy_mode.sql` 现在定义
+- overlay 状态为 v4（Goose `0024`）。访问授权改为网络级，不再保存
+  `allowed_user_ids`，`0024` 会删除该字段。该迁移不可逆，回滚请恢复升级前备份，
+  不要依赖 Goose Down。基础设备迁移 `0018_proxy_mode.sql` 现在定义
   `(user_id, peer_id)`；已有开发/测试数据库必须重建。包含 ACL 字段的旧 overlay
   快照会被严格解码拒绝，不提供转换器。
 - 会话和 16 字节会话标签只存在内存中，中心重启不会持久化；客户端用旧标签心跳
@@ -80,8 +82,8 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 回滚同样要求停止所有新组件：
 
 1. 停止新中心、控制台、网关、relay 和客户端。
-2. 恢复升级前的 PostgreSQL 备份；或在确认备份完整后手工执行 Goose Down 到
-   `0022` 之前（state 回到 v2）。
+2. 恢复升级前的 PostgreSQL 备份。不要依赖从 `0024` 执行 Goose Down：v4 已删除
+   按授权的用户列表，down 迁移会主动失败。
 3. 恢复升级前的中心/中继配置、中心/中继/网关身份、gateway cache/journal。
 4. 启动旧二进制、旧控制台和旧中继包。
 5. 旧 helper 不能读取 v3 journal；必须清理新 helper 的资源或恢复升级前备份。

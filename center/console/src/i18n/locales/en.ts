@@ -291,11 +291,11 @@ const en = {
       revoked: 'Invitation revoked',
     },
     membersHint:
-      'Members can join this network; access grants apply to allowed users.',
+      'Members can join this network; every network member can reach its access grants.',
   },
 
   accessGrants: {
-    hint: 'Each access grant names one real LAN /32 host and its owning gateway/site, plus allowed users and protocols/ports; the virtual /32 is derived from the site mapping. Only joined devices of allowed users can reach the host; unauthorized traffic is denied by default.',
+    hint: 'Each access grant names one real LAN /32 host and its owning gateway/site, plus protocols/ports; the virtual /32 is derived from the site mapping. Every joined user in the network can reach the host; unauthorized traffic is denied by default.',
     revision: 'Current revision {{revision}}',
     dirty: 'You have unsaved access grant changes. Save to apply them.',
     empty: 'No access grants yet; every LAN host is denied by default.',
@@ -327,10 +327,6 @@ const en = {
     realAddressExtra: 'Enter a single LAN IPv4 host; the center derives the virtual address.',
     realRequired: 'Real address is required',
     invalidIp: 'Enter a single IPv4 address (CIDR is not supported)',
-    allowedUsers: 'Authorized users',
-    allowedUsersExtra: 'Only joined devices of these users can reach this host.',
-    allowedUsersPlaceholder: 'Select the network owner or a member',
-    userRequired: 'Select at least one authorized user',
     permissions: 'Allowed protocols/ports',
     permissionRequired: 'Add at least one protocol/port',
     protocolRequired: 'Select a protocol',
@@ -344,7 +340,6 @@ const en = {
       real: 'Real address',
       virtual: 'Virtual address',
       access: 'Recommended access',
-      users: 'Authorized users',
       permissions: 'Protocols/ports',
     },
   },

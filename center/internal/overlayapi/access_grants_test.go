@@ -27,7 +27,7 @@ func joinUserDevice(t *testing.T, controller *Controller, network, device, user 
 	}
 }
 
-func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
+func TestClientVisibleAccessGrantsNetworkWide(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	gateway := testPeerID(t, "gateway-client-targets")
 	registered := registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
@@ -38,25 +38,22 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 
 	saved, _, err := controller.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{
 		{
-			Name:           "nas",
-			RealPrefix:     "192.168.31.90/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			Name:        "nas",
+			RealPrefix:  "192.168.31.90/32",
+			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:     true,
 		},
 		{
-			Name:           "printer",
-			RealPrefix:     "192.168.31.91/32",
-			AllowedUserIDs: []uint64{8},
-			Permissions:    []AccessGrantPermission{{Protocol: "icmp"}},
-			Enabled:        true,
+			Name:        "printer",
+			RealPrefix:  "192.168.31.91/32",
+			Permissions: []AccessGrantPermission{{Protocol: "icmp"}},
+			Enabled:     true,
 		},
 		{
-			Name:           "disabled",
-			RealPrefix:     "192.168.31.92/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "icmp"}},
-			Enabled:        false,
+			Name:        "disabled",
+			RealPrefix:  "192.168.31.92/32",
+			Permissions: []AccessGrantPermission{{Protocol: "icmp"}},
+			Enabled:     false,
 		},
 	})
 	if err != nil {
@@ -74,12 +71,15 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 		t.Fatalf("Join: %v", oerr)
 	}
 	targets := joinResp.GetAccessGrants()
-	if len(targets) != 1 {
-		t.Fatalf("client access grants = %+v, want only the allowed enabled grant", targets)
+	if len(targets) != 2 {
+		t.Fatalf("client access grants = %+v, want both enabled network grants", targets)
 	}
 	if got := targets[0]; got.GetName() != "nas" || got.GetNetworkUid() != 100 ||
 		got.GetVirtualAddress() != wantVirtual.String() || got.GetId() != saved[0].ID {
 		t.Fatalf("client access grant = %+v, want name=nas address=%s", got, wantVirtual)
+	}
+	if got := targets[1]; got.GetName() != "printer" || got.GetId() != saved[1].ID {
+		t.Fatalf("client access grant = %+v, want name=printer", got)
 	}
 
 	syncResp, oerr := controller.Sync(Identity{
@@ -88,8 +88,8 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
-	if len(syncResp.GetAccessGrants()) != 1 || syncResp.GetAccessGrants()[0].GetName() != "nas" {
-		t.Fatalf("sync access grants = %+v", syncResp.GetAccessGrants())
+	if got := syncResp.GetAccessGrants(); len(got) != 2 || got[0].GetName() != "nas" || got[1].GetName() != "printer" {
+		t.Fatalf("sync access grants = %+v, want both network grants", got)
 	}
 
 	otherResp, oerr := controller.Join(Identity{
@@ -98,8 +98,8 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("Join other user: %v", oerr)
 	}
-	if got := otherResp.GetAccessGrants(); len(got) != 1 || got[0].GetName() != "printer" {
-		t.Fatalf("other user access grants = %+v, want only printer", got)
+	if got := otherResp.GetAccessGrants(); len(got) != 2 || got[0].GetName() != "nas" || got[1].GetName() != "printer" {
+		t.Fatalf("other user access grants = %+v, want both network grants", got)
 	}
 }
 
@@ -107,11 +107,10 @@ func TestAccessGrantValidationAndMapping(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	registerGateway(t, controller, 100, testPeerID(t, "gateway-validation"), "192.168.31.0/24")
 	valid := AccessGrantSpec{
-		Name:           "file-server",
-		RealPrefix:     "192.168.31.90/32",
-		AllowedUserIDs: []uint64{7},
-		Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-		Enabled:        true,
+		Name:        "file-server",
+		RealPrefix:  "192.168.31.90/32",
+		Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+		Enabled:     true,
 	}
 	revision := controller.Revision()
 
@@ -120,18 +119,16 @@ func TestAccessGrantValidationAndMapping(t *testing.T) {
 		specs  []AccessGrantSpec
 		mapped bool
 	}{
-		{"no name", []AccessGrantSpec{{RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"blank name", []AccessGrantSpec{{Name: "  ", RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"long name", []AccessGrantSpec{{Name: strings.Repeat("x", 65), RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"no allowed users", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"zero user", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, AllowedUserIDs: []uint64{0}, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"no permissions", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Enabled: true}}, true},
-		{"cidr target", []AccessGrantSpec{{Name: valid.Name, RealPrefix: "192.168.31.0/24", AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, true},
-		{"unsupported protocol", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: []AccessGrantPermission{{Protocol: "sctp"}}, Enabled: true}}, true},
-		{"ports on icmp", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: []AccessGrantPermission{{Protocol: "icmp", Ports: "443"}}, Enabled: true}}, true},
+		{"no name", []AccessGrantSpec{{RealPrefix: valid.RealPrefix, Permissions: valid.Permissions, Enabled: true}}, true},
+		{"blank name", []AccessGrantSpec{{Name: "  ", RealPrefix: valid.RealPrefix, Permissions: valid.Permissions, Enabled: true}}, true},
+		{"long name", []AccessGrantSpec{{Name: strings.Repeat("x", 65), RealPrefix: valid.RealPrefix, Permissions: valid.Permissions, Enabled: true}}, true},
+		{"no permissions", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, Enabled: true}}, true},
+		{"cidr target", []AccessGrantSpec{{Name: valid.Name, RealPrefix: "192.168.31.0/24", Permissions: valid.Permissions, Enabled: true}}, true},
+		{"unsupported protocol", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, Permissions: []AccessGrantPermission{{Protocol: "sctp"}}, Enabled: true}}, true},
+		{"ports on icmp", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, Permissions: []AccessGrantPermission{{Protocol: "icmp", Ports: "443"}}, Enabled: true}}, true},
 		{"duplicate real", []AccessGrantSpec{valid, valid}, true},
-		{"outside mapping", []AccessGrantSpec{{Name: valid.Name, RealPrefix: "192.168.32.90/32", AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, false},
-		{"no gateway", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, AllowedUserIDs: valid.AllowedUserIDs, Permissions: valid.Permissions, Enabled: true}}, false},
+		{"outside mapping", []AccessGrantSpec{{Name: valid.Name, RealPrefix: "192.168.32.90/32", Permissions: valid.Permissions, Enabled: true}}, false},
+		{"no gateway", []AccessGrantSpec{{Name: valid.Name, RealPrefix: valid.RealPrefix, Permissions: valid.Permissions, Enabled: true}}, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,14 +149,13 @@ func TestAccessGrantValidationAndMapping(t *testing.T) {
 		})
 	}
 	if controller.Revision() != revision {
-		t.Fatalf("invalid targets bumped revision from %d to %d", revision, controller.Revision())
+		t.Fatalf("invalid access grants bumped revision from %d to %d", revision, controller.Revision())
 	}
 
 	// Duplicate permissions are collapsed; ports are canonicalized.
 	saved, _, err := controller.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{{
-		Name:           "  file-server  ",
-		RealPrefix:     valid.RealPrefix,
-		AllowedUserIDs: []uint64{7, 7},
+		Name:       "  file-server  ",
+		RealPrefix: valid.RealPrefix,
 		Permissions: []AccessGrantPermission{
 			{Protocol: "tcp", Ports: "443, 8443"},
 			{Protocol: "tcp", Ports: "443,8443"},
@@ -167,11 +163,11 @@ func TestAccessGrantValidationAndMapping(t *testing.T) {
 		Enabled: true,
 	}})
 	if err != nil {
-		t.Fatalf("normalize target: %v", err)
+		t.Fatalf("normalize access grant: %v", err)
 	}
-	if len(saved) != 1 || saved[0].Name != "file-server" || len(saved[0].AllowedUserIDs) != 1 ||
+	if len(saved) != 1 || saved[0].Name != "file-server" ||
 		len(saved[0].Permissions) != 1 || saved[0].Permissions[0].Ports != "443,8443" {
-		t.Fatalf("normalized target = %+v", saved)
+		t.Fatalf("normalized access grant = %+v", saved)
 	}
 }
 
@@ -182,11 +178,10 @@ func TestAccessGrantSnapshotRestore(t *testing.T) {
 	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
 	joinUserDevice(t, controller, 100, 42, 7, client)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{{
-		Name:           "file-server",
-		RealPrefix:     "192.168.31.90/32",
-		AllowedUserIDs: []uint64{7},
-		Permissions:    []AccessGrantPermission{{Protocol: "icmp"}},
-		Enabled:        true,
+		Name:        "file-server",
+		RealPrefix:  "192.168.31.90/32",
+		Permissions: []AccessGrantPermission{{Protocol: "icmp"}},
+		Enabled:     true,
 	}}); err != nil {
 		t.Fatalf("ReplaceNetworkAccessGrants: %v", err)
 	}

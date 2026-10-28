@@ -604,11 +604,11 @@ if real not in rp: raise SystemExit("DNS_REAL is outside REAL_PREFIX")
 print(vp.network_address + int(real) - int(rp.network_address))' "$DNS_REAL" "$REAL_PREFIX" "$ROUTE") || exit 1
 ACCESS_GRANTS_URL="$ADMIN_BASE/v1/networks/$NETWORK_ID/access-grants"
 ACCESS_GRANTS_BODY=$(python3 -c 'import json,sys
-target,dns,user,other=sys.argv[1],sys.argv[2],int(sys.argv[3]),int(sys.argv[4])
+target,dns=sys.argv[1],sys.argv[2]
 print(json.dumps({"access_grants":[
- {"name":"e2e-target","real_prefix":target+"/32","allowed_user_ids":[user],"permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
- {"name":"e2e-dns","real_prefix":dns+"/32","allowed_user_ids":[user,other],"permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
-]}))' "$TARGET_REAL" "$DNS_REAL" "$ADMIN_USER_ID" "$B_USER_ID")
+ {"name":"e2e-target","real_prefix":target+"/32","permissions":[{"protocol":"icmp"},{"protocol":"tcp","ports":"443"}],"enabled":True},
+ {"name":"e2e-dns","real_prefix":dns+"/32","permissions":[{"protocol":"udp","ports":"53"}],"enabled":True}
+]}))' "$TARGET_REAL" "$DNS_REAL")
 ACCESS_GRANTS_CODE=$(curl -sS -o "$ACCESS_GRANTS_JSON" -w '%{http_code}' -b "$COOKIE" \
   -H "Origin: $ADMIN_BASE" -H 'Content-Type: application/json' \
   -X PUT -d "$ACCESS_GRANTS_BODY" "$ACCESS_GRANTS_URL")
@@ -854,8 +854,9 @@ for _ in $(seq 1 100); do
   sleep 0.2
 done
 if [ "$B_DNS_OK" -ne 1 ]; then echo "user B DNS access failed"; tail -60 "$CLIENT2_LOG"; exit 1; fi
-ip netns exec "$NS2" ping -c 1 -W 2 -I "$VIP2" "$TARGET" >/dev/null 2>&1 &&
-  { echo "user B reached the admin-only target"; exit 1; }
+if ! wait_ping "$NS2" "$VIP2"; then
+  echo "user B cannot reach the network access grant target"; tail -60 "$CLIENT2_LOG"; exit 1
+fi
 
 B_DEVICE_ID=$(curl -fsS -b "$COOKIE" "$ADMIN_BASE/v1/users/$B_USER_ID/devices" |
   python3 -c 'import json,sys

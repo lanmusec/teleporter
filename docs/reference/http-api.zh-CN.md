@@ -189,7 +189,6 @@ Cookie。
       "name": "db-01",
       "real_prefix": "192.168.31.9/32",
       "gateway_peer_id": "12D3Koo...",
-      "allowed_user_ids": [2, 3],
       "permissions": [{"protocol": "tcp", "ports": "5432"}],
       "enabled": true
     }
@@ -204,9 +203,8 @@ Cookie。
 - 名称必填，最长 64 个字符，不能含控制字符。
 - `real_prefix` 必须是 IPv4 `/32`。
 - `gateway_peer_id` 可省略；省略时由中心在覆盖该地址的网关中推导，歧义时返回 409。
-- 至少一个允许用户，且用户必须是 owner 或成员。
-- 中心签发按用户的 `OverlaySessionAuthorization` 时同时判断
-  `allowed_user_ids` 和网络成员关系；任一变化在下一次 sync/heartbeat 生效。
+- 访问授权是网络级的：该网络的所有已加入用户都可访问启用的授权。中心不保存
+  按授权的用户列表；成员关系在客户端加入时校验，并在下一次 sync/heartbeat 生效。
 - 至少一组协议/端口；协议为 `any`/`tcp`/`udp`/`icmp`，端口只对 TCP/UDP 有效；
   `enabled` 默认 `true`。
 - `GET` 返回的每条授权还包含 `virtual_prefix`、`recommended_mode`、
@@ -214,7 +212,7 @@ Cookie。
   `unavailable_reason` 等推导字段。
 
 旧 `PUT /v1/networks/{network}/targets` 已移除；旧 `{"targets":...}` 请求体不会
-被兼容。
+被兼容。已删除的 `allowed_user_ids` 字段会作为未知字段被拒绝。
 
 ### 网络 overlay 视图
 

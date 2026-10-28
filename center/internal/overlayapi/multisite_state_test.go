@@ -176,13 +176,12 @@ func TestRestoreInfersAccessGrantOwner(t *testing.T) {
 			}},
 		}},
 		AccessGrants: []AccessGrantState{{
-			ID:             3,
-			NetworkUID:     100,
-			Name:           "legacy-nas",
-			RealPrefix:     "192.168.1.10/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			ID:          3,
+			NetworkUID:  100,
+			Name:        "legacy-nas",
+			RealPrefix:  "192.168.1.10/32",
+			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:     true,
 		}},
 	}
 	data, err := json.Marshal(&state)
@@ -234,14 +233,13 @@ func TestRestoreKeepsUnavailableAccessGrantWhenOwnerMissing(t *testing.T) {
 			}},
 		}},
 		AccessGrants: []AccessGrantState{{
-			ID:             8,
-			NetworkUID:     100,
-			Name:           "orphan",
-			RealPrefix:     "192.168.1.10/32",
-			GatewayPeerID:  gwB.String(),
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			ID:            8,
+			NetworkUID:    100,
+			Name:          "orphan",
+			RealPrefix:    "192.168.1.10/32",
+			GatewayPeerID: gwB.String(),
+			Permissions:   []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:       true,
 		}},
 	}
 	data, err := json.Marshal(&state)
@@ -299,9 +297,8 @@ func TestRestoreKeepsAmbiguousLegacyAccessGrantUnavailable(t *testing.T) {
 		},
 		AccessGrants: []AccessGrantState{{
 			ID: 1, NetworkUID: 100, Name: "unowned", RealPrefix: "192.168.1.10/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:     true,
 		}},
 	}
 	data, err := json.Marshal(&state)

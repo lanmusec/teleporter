@@ -50,7 +50,7 @@ func (c *Controller) sessionAuthorizationsLocked(session *sessionState, binding 
 				PolicyRevision: c.revision,
 				IssuedAt:       now.Unix(),
 				ExpiresAt:      expires.Unix(),
-				Grants:         c.sessionGrantsLocked(network, gw, session.userID),
+				Grants:         c.sessionGrantsLocked(network, gw),
 			}
 			if err := sessionauth.Sign(c.signer, auth); err != nil {
 				return nil, newError(protocol.OverlayError_CODE_INTERNAL, "sign session authorization: %v", err)
@@ -61,10 +61,11 @@ func (c *Controller) sessionAuthorizationsLocked(session *sessionState, binding 
 	return out, nil
 }
 
-// sessionGrantsLocked builds the default gateway allows plus the current
-// user's enabled access grants. Administrative access grants (even disabled)
-// suppress the default allow for the same virtual destination.
-func (c *Controller) sessionGrantsLocked(networkUID uint64, gw *gateway, userID uint64) []*protocol.OverlaySessionGrant {
+// sessionGrantsLocked builds the default gateway allows plus the network's
+// enabled access grants. Grants are network-wide, so every member of the
+// network receives them. Administrative access grants (even disabled) suppress
+// the default allow for the same virtual destination.
+func (c *Controller) sessionGrantsLocked(networkUID uint64, gw *gateway) []*protocol.OverlaySessionGrant {
 	seen := make(map[sessionGrantKey]struct{})
 	var values []sessionGrantValue
 	add := func(accessGrantID uint64, dest netip.Addr, protocolName, ports, mode string) {
@@ -106,7 +107,7 @@ func (c *Controller) sessionGrantsLocked(networkUID uint64, gw *gateway, userID 
 	}
 
 	for _, grant := range c.accessGrants[networkUID] {
-		if !grant.enabled || grant.gatewayPeer != gw.peerID || !slices.Contains(grant.allowedUsers, userID) {
+		if !grant.enabled || grant.gatewayPeer != gw.peerID {
 			continue
 		}
 		virtual, ok := c.accessGrantVirtualAddrLocked(networkUID, grant.gatewayPeer, grant.realAddr)

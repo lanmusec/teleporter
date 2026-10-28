@@ -70,12 +70,11 @@ func sitePrefixFor(t *testing.T, site *protocol.OverlaySite, real string) *proto
 
 func testAccessGrant(name, real, owner string) AccessGrantSpec {
 	return AccessGrantSpec{
-		Name:           name,
-		RealPrefix:     real,
-		GatewayPeerID:  owner,
-		AllowedUserIDs: []uint64{7},
-		Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-		Enabled:        true,
+		Name:          name,
+		RealPrefix:    real,
+		GatewayPeerID: owner,
+		Permissions:   []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+		Enabled:       true,
 	}
 }
 

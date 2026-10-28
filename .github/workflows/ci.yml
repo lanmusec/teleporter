@@ -32,6 +32,8 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: center/console/package-lock.json
+      - name: Version consistency
+        run: make check-version
       - name: Console test/build
         working-directory: center/console
         run: npm ci && npm test && npm run build

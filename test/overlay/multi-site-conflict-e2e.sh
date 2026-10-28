@@ -1172,9 +1172,9 @@ fetch_overlay() {
 install_targets() {
   local phase=$1 peer3=${GW_PEER[2]:-} code
   log "installing targets ($phase)"
-  ACCESS_GRANTS_BODY=$(python3 - "$phase" "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
+  ACCESS_GRANTS_BODY=$(python3 - "$phase" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
 import json, sys
-phase, admin, peers = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+phase, peers = sys.argv[1], sys.argv[2:]
 sites = [(1, peers[0], "192.168.121"), (2, peers[1], "192.168.122")]
 if phase == "conflict":
     sites.append((3, peers[2], "192.168.121"))
@@ -1185,7 +1185,6 @@ for site, peer, base in sites:
             "name": f"site{site}-host{host}",
             "real_prefix": f"{base}.{host}/32",
             "gateway_peer_id": peer,
-            "allowed_user_ids": [admin],
             "permissions": [
                 {"protocol": "icmp"},
                 {"protocol": "tcp", "ports": "8080"},

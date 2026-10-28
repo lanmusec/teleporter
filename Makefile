@@ -2,13 +2,27 @@ MODULE    := github.com/lanmusec/teleporter
 TARGETS   := tcenter=center trelay=relay
 PLATFORMS := linux/amd64 linux/arm64
 
-VERSION ?= $(shell git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)
+VERSION ?= $(shell cat VERSION 2>/dev/null)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
 
 LDFLAGS := -X $(MODULE)/shared/version.Version=$(VERSION) -X $(MODULE)/shared/version.Commit=$(COMMIT) -X $(MODULE)/shared/version.Date=$(DATE)
 
-.PHONY: build build-all gateway engine client-driver nethelper nethelper-host vet test check-layout web clean center-pkg relay-pkg packages gw-pkg overlay-poc
+.PHONY: build build-all gateway engine client-driver nethelper nethelper-host vet test check-layout check-version web clean center-pkg relay-pkg packages gw-pkg overlay-poc
+
+# Release versions are semantic versions from the repository VERSION file.
+# COMMIT and DATE are diagnostic metadata, never the version itself.
+check-version:
+	@v="$(VERSION)"; \
+	if ! printf '%s\n' "$$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$$'; then \
+		echo "VERSION must be a semantic version (for example 0.2.0), got: $$v" >&2; exit 1; \
+	fi; \
+	app=$$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*/\1/p' porter/ui/package.json | head -n1); \
+	console=$$(sed -n 's/^[[:space:]]*"version": "\([^"]*\)".*/\1/p' center/console/package.json | head -n1); \
+	if [ "$$app" != "$$v" ] || [ "$$console" != "$$v" ]; then \
+		echo "version mismatch: VERSION=$$v porter/ui=$$app center/console=$$console" >&2; exit 1; \
+	fi; \
+	echo "version ok: $$v"
 
 build:
 	@mkdir -p bin

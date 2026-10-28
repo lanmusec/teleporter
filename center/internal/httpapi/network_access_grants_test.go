@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/netip"
 	"testing"
@@ -97,13 +96,12 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	readOnly, _ := loginAs(t, srv, "grant-member", testPassword)
 	url := srv.URL + "/v1/networks/grant-net/access-grants"
 
-	body := fmt.Sprintf(`{"access_grants":[{
+	body := `{"access_grants":[{
 		"name":"file-server",
 		"real_prefix":"192.168.31.90/32",
-		"allowed_user_ids":[%d],
 		"permissions":[{"protocol":"tcp","ports":"443"},{"protocol":"icmp"}],
 		"enabled":true
-	}]}`, env.user.ID)
+	}]}`
 	code, resp := doJSON(t, admin, http.MethodPut, url, body)
 	if code != http.StatusOK {
 		t.Fatalf("put access grants = %d %v", code, resp)
@@ -117,6 +115,9 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	if virtual != expectedVirtual || view["id"].(float64) == 0 || view["name"] != "file-server" ||
 		view["gateway_display_name"] != "Grant Gateway" {
 		t.Fatalf("saved access grant view = %v, want virtual %s", view, expectedVirtual)
+	}
+	if _, ok := view["allowed_user_ids"]; ok {
+		t.Fatalf("saved access grant still exposes allowed_user_ids: %v", view)
 	}
 	revision := resp["revision"].(float64)
 	if revision <= 1 {
@@ -152,20 +153,20 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 
 	before := controller.Revision()
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[999],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
-	if code != http.StatusBadRequest || resp["error"] != "invalid_user" {
-		t.Fatalf("invalid user access grant = %d %v", code, resp)
+		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[7],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+	if code != http.StatusBadRequest || resp["error"] != "invalid_json" {
+		t.Fatalf("per-user access grant = %d %v, want invalid_json", code, resp)
 	}
 	if controller.Revision() != before {
 		t.Fatal("invalid access grant bumped revision")
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"access_grants":[{"real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+		`{"access_grants":[{"real_prefix":"192.168.31.90/32","permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
 		t.Fatalf("access grant without name = %d %v", code, resp)
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.0/24","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`],"permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
+		`{"access_grants":[{"name":"file-server","real_prefix":"192.168.31.0/24","permissions":[{"protocol":"icmp"}],"enabled":true}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_access_grant" {
 		t.Fatalf("cidr access grant = %d %v", code, resp)
 	}
@@ -176,7 +177,7 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 		t.Fatalf("legacy targets route = %d, want 404", code)
 	}
 	code, resp = doJSON(t, admin, http.MethodPut, url,
-		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.90/32","allowed_user_ids":[`+fmt.Sprint(env.user.ID)+`]}]}`)
+		`{"targets":[{"name":"file-server","real_prefix":"192.168.31.90/32"}]}`)
 	if code != http.StatusBadRequest || resp["error"] != "invalid_json" {
 		t.Fatalf("legacy targets body = %d %v", code, resp)
 	}

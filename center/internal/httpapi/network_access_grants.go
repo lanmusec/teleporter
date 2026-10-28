@@ -10,10 +10,10 @@ import (
 )
 
 // registerNetworkAccessGrantRoutes manages per-network LAN access grants. A
-// grant maps one real /32 to a derived virtual /32, is owned by one
-// gateway/site, and carries the users allowed to reach it. The controller
-// compiles these grants into center-signed session authorizations before every
-// gateway sync; the gateway enforces them in user space.
+// grant maps one real /32 to a derived virtual /32 and is owned by one
+// gateway/site; every user in the network may reach an enabled grant. The
+// controller compiles these grants into center-signed session authorizations
+// before every gateway sync; the gateway enforces them in user space.
 func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr OverlayAccessGrantManager, log *slog.Logger) {
 	if mgr == nil {
 		return
@@ -46,12 +46,11 @@ func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr Over
 		}
 		var req struct {
 			AccessGrants []struct {
-				Name           string                             `json:"name"`
-				RealPrefix     string                             `json:"real_prefix"`
-				GatewayPeerID  string                             `json:"gateway_peer_id"`
-				AllowedUserIDs []uint64                           `json:"allowed_user_ids"`
-				Permissions    []overlayapi.AccessGrantPermission `json:"permissions"`
-				Enabled        *bool                              `json:"enabled,omitempty"`
+				Name          string                             `json:"name"`
+				RealPrefix    string                             `json:"real_prefix"`
+				GatewayPeerID string                             `json:"gateway_peer_id"`
+				Permissions   []overlayapi.AccessGrantPermission `json:"permissions"`
+				Enabled       *bool                              `json:"enabled,omitempty"`
 			} `json:"access_grants"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
@@ -61,45 +60,18 @@ func registerNetworkAccessGrantRoutes(mux *http.ServeMux, a *authState, mgr Over
 			return
 		}
 
-		allowedUsers := map[uint64]struct{}{net.OwnerUserID: {}}
-		members, err := a.store.ListNetworkMembers(r.Context(), net.UID)
-		if err != nil {
-			storeErr(w, log, "list network members for access grants", err)
-			return
-		}
-		for _, member := range members {
-			allowedUsers[member.UserID] = struct{}{}
-		}
-
 		specs := make([]overlayapi.AccessGrantSpec, 0, len(req.AccessGrants))
 		for _, entry := range req.AccessGrants {
-			for _, userID := range entry.AllowedUserIDs {
-				if userID == 0 {
-					writeJSON(w, http.StatusBadRequest, map[string]string{
-						"error":   "invalid_user",
-						"message": "allowed_user_ids must be non-zero",
-					})
-					return
-				}
-				if _, ok := allowedUsers[userID]; !ok {
-					writeJSON(w, http.StatusBadRequest, map[string]string{
-						"error":   "invalid_user",
-						"message": "user is not the network owner or a member",
-					})
-					return
-				}
-			}
 			enabled := true
 			if entry.Enabled != nil {
 				enabled = *entry.Enabled
 			}
 			specs = append(specs, overlayapi.AccessGrantSpec{
-				Name:           entry.Name,
-				RealPrefix:     entry.RealPrefix,
-				GatewayPeerID:  entry.GatewayPeerID,
-				AllowedUserIDs: append([]uint64(nil), entry.AllowedUserIDs...),
-				Permissions:    append([]overlayapi.AccessGrantPermission(nil), entry.Permissions...),
-				Enabled:        enabled,
+				Name:          entry.Name,
+				RealPrefix:    entry.RealPrefix,
+				GatewayPeerID: entry.GatewayPeerID,
+				Permissions:   append([]overlayapi.AccessGrantPermission(nil), entry.Permissions...),
+				Enabled:       enabled,
 			})
 		}
 
