@@ -14,11 +14,19 @@ const (
 	Version = 1
 	// TypeIPv4 marks a raw IPv4 packet payload.
 	TypeIPv4 = 1
+	// TypeSessionAuth marks a protobuf OverlaySessionAuthorization payload.
+	TypeSessionAuth = 2
+	// TagSize is the per-session routing tag in every client/gateway frame.
+	TagSize = 16
 
 	// MaxPacket is the maximum IPv4 packet length (16-bit total length).
 	MaxPacket = 65535
-	// MaxBody is the version/type header plus the largest packet.
-	MaxBody = 2 + MaxPacket
+	// SiteMaxBody is the maximum untagged site-mesh frame body.
+	SiteMaxBody = 2 + MaxPacket
+	// MaxBody is the maximum tagged IPv4 frame body.
+	MaxBody = 2 + TagSize + MaxPacket
+	// MaxAuthBody bounds one session authorization frame.
+	MaxAuthBody = 1 << 20
 )
 
 var (
@@ -32,7 +40,7 @@ var (
 	ErrFragmented = fmt.Errorf("%w: fragmented packets are not supported", ErrBadPacket)
 )
 
-// WriteFrame writes one versioned IPv4 packet frame. It rejects malformed or
+// WriteFrame writes one untagged site-mesh frame. It rejects malformed or
 // oversized packets before writing anything.
 func WriteFrame(w io.Writer, packet []byte) error {
 	if err := ValidateIPv4(packet); err != nil {
@@ -62,7 +70,7 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	bodyLen := binary.BigEndian.Uint32(hdr[:])
-	if bodyLen < 2 || bodyLen > MaxBody {
+	if bodyLen < 2 || bodyLen > SiteMaxBody {
 		return nil, fmt.Errorf("%w: %d", ErrBadLength, bodyLen)
 	}
 	body := make([]byte, bodyLen)
@@ -83,6 +91,96 @@ func ReadFrame(r io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	return packet, nil
+}
+
+// WriteSessionFrame writes one tagged client/gateway frame. The body length
+// includes the version, type and 16-byte tag.
+func WriteSessionFrame(w io.Writer, typ byte, tag [TagSize]byte, body []byte) error {
+	if err := validateSessionBody(typ, body); err != nil {
+		return err
+	}
+	hdr := make([]byte, 4+2+TagSize)
+	binary.BigEndian.PutUint32(hdr[0:4], uint32(2+TagSize+len(body)))
+	hdr[4] = Version
+	hdr[5] = typ
+	copy(hdr[6:], tag[:])
+	if _, err := w.Write(hdr); err != nil {
+		return fmt.Errorf("overlaydata: write session header: %w", err)
+	}
+	if _, err := w.Write(body); err != nil {
+		return fmt.Errorf("overlaydata: write session body: %w", err)
+	}
+	return nil
+}
+
+// ReadSessionFrame reads one tagged frame without trusting the declared length
+// before it checks the frame type and the per-type cap.
+func ReadSessionFrame(r io.Reader) (byte, [TagSize]byte, []byte, error) {
+	var zero [TagSize]byte
+	var length [4]byte
+	if _, err := io.ReadFull(r, length[:]); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, zero, nil, ErrShortFrame
+		}
+		return 0, zero, nil, err
+	}
+	bodyLen := binary.BigEndian.Uint32(length[:])
+	if bodyLen < 2+TagSize {
+		return 0, zero, nil, fmt.Errorf("%w: %d", ErrBadLength, bodyLen)
+	}
+	hdr := make([]byte, 2+TagSize)
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, zero, nil, ErrShortFrame
+		}
+		return 0, zero, nil, err
+	}
+	if hdr[0] != Version {
+		return 0, zero, nil, fmt.Errorf("%w: %d", ErrBadVersion, hdr[0])
+	}
+	typ := hdr[1]
+	var cap uint32
+	switch typ {
+	case TypeIPv4:
+		cap = MaxBody
+	case TypeSessionAuth:
+		cap = 2 + TagSize + MaxAuthBody
+	default:
+		return 0, zero, nil, fmt.Errorf("%w: %d", ErrBadType, typ)
+	}
+	if bodyLen > cap {
+		return 0, zero, nil, fmt.Errorf("%w: %d > %d", ErrBadLength, bodyLen, cap)
+	}
+	var tag [TagSize]byte
+	copy(tag[:], hdr[2:])
+	body := make([]byte, int(bodyLen)-2-TagSize)
+	if _, err := io.ReadFull(r, body); err != nil {
+		if errors.Is(err, io.ErrUnexpectedEOF) {
+			return 0, zero, nil, ErrShortFrame
+		}
+		return 0, zero, nil, err
+	}
+	if err := validateSessionBody(typ, body); err != nil {
+		return 0, zero, nil, err
+	}
+	return typ, tag, body, nil
+}
+
+func validateSessionBody(typ byte, body []byte) error {
+	switch typ {
+	case TypeIPv4:
+		if len(body) > MaxPacket {
+			return fmt.Errorf("%w: packet length %d", ErrBadLength, len(body))
+		}
+		return ValidateIPv4(body)
+	case TypeSessionAuth:
+		if len(body) == 0 || len(body) > MaxAuthBody {
+			return fmt.Errorf("%w: auth length %d", ErrBadLength, len(body))
+		}
+		return nil
+	default:
+		return fmt.Errorf("%w: %d", ErrBadType, typ)
+	}
 }
 
 // ValidateIPv4 checks the fixed IPv4 header and declared total length. The
