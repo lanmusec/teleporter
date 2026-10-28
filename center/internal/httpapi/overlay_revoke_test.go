@@ -53,11 +53,12 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 	}
 
 	h, err := Handler(Options{
-		Store:          st,
-		Log:            discardLogger(),
-		Auth:           AuthConfig{},
-		PeerID:         "test-peer",
-		OverlayRevoker: controller,
+		Store:           st,
+		Log:             discardLogger(),
+		Auth:            AuthConfig{},
+		PeerID:          "test-peer",
+		OverlayRevoker:  controller,
+		OverlaySessions: controller,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -65,7 +66,17 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 	srv := newHTTPTestServer(t, h)
 	adminClient, _ := loginAs(t, srv, "admin", testPassword)
 
-	code, body := doJSON(t, adminClient, http.MethodDelete, srv.URL+"/v1/devices/"+itoa(device.ID), "")
+	code, body := doJSON(t, adminClient, http.MethodGet,
+		srv.URL+"/v1/users/"+itoa(alice.ID)+"/devices", "")
+	if code != http.StatusOK {
+		t.Fatalf("list devices = %d %v", code, body)
+	}
+	if got := body["devices"].([]any)[0].(map[string]any)["online"]; got != true {
+		t.Fatalf("joined device online = %v, want true", got)
+	}
+
+	code, body = doJSON(t, adminClient, http.MethodDelete,
+		srv.URL+"/v1/users/"+itoa(alice.ID)+"/devices/"+itoa(device.ID), "")
 	if code != http.StatusOK {
 		t.Fatalf("revoke device = %d %v", code, body)
 	}
@@ -75,6 +86,17 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 	if _, _, ok := controller.ClientBinding(device.ID); ok {
 		t.Fatal("overlay client binding still exists after device revoke")
 	}
+
+	code, body = doJSON(t, adminClient, http.MethodGet,
+		srv.URL+"/v1/users/"+itoa(alice.ID)+"/devices", "")
+	if code != http.StatusOK {
+		t.Fatalf("list devices after revoke = %d %v", code, body)
+	}
+	deviceView := body["devices"].([]any)[0].(map[string]any)
+	if deviceView["status"] != "revoked" || deviceView["online"] != false {
+		t.Fatalf("revoked device view = %v", deviceView)
+	}
+
 	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte(gateway),
 		NetworkUid: 100,
@@ -83,7 +105,8 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 		t.Fatalf("revoked device still synced: %+v, %v", syncResp, oerr)
 	}
 
-	code, _ = doJSON(t, adminClient, http.MethodDelete, srv.URL+"/v1/devices/"+itoa(device.ID), "")
+	code, _ = doJSON(t, adminClient, http.MethodDelete,
+		srv.URL+"/v1/users/"+itoa(alice.ID)+"/devices/"+itoa(device.ID), "")
 	if code != http.StatusNotFound {
 		t.Fatalf("revoke again = %d, want 404", code)
 	}

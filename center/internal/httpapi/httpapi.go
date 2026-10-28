@@ -19,6 +19,11 @@ type OverlayRevoker interface {
 	ReleaseDevice(deviceID uint64) bool
 }
 
+// OverlaySessionStatus reports whether a device row has an active session.
+type OverlaySessionStatus interface {
+	SessionStatus(userID, deviceID uint64) bool
+}
+
 // OverlayAccessGrantManager stores per-network LAN access grants and derives
 // their user-based access rules for gateway sync.
 type OverlayAccessGrantManager interface {
@@ -56,6 +61,7 @@ type Options struct {
 	OverlayStatus       OverlayStatus             // optional
 	OverlayGatewayTTL   time.Duration             // site online cutoff for healthz
 	OverlayRevoker      OverlayRevoker            // optional
+	OverlaySessions     OverlaySessionStatus      // optional
 	OverlayAccessGrants OverlayAccessGrantManager // optional
 	OverlayMembership   OverlayMembership         // optional
 	OverlayInspector    OverlayInspector          // optional
@@ -124,7 +130,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerUserRoutes(mux, authState, opts.OverlayRevoker, log)
 	registerNetworkRoutes(mux, authState, opts.OverlayMembership, opts.OverlayInspector, log)
 	registerMemberRoutes(mux, authState, opts.OverlayMembership, log)
-	registerDeviceRoutes(mux, authState, opts.OverlayRevoker, log)
+	registerUserDeviceRoutes(mux, authState, opts.OverlayRevoker, opts.OverlaySessions, log)
 	registerNetworkAccessGrantRoutes(mux, authState, opts.OverlayAccessGrants, log)
 	registerGatewayInviteRoutes(mux, authState, log)
 	registerDisplayNameRoutes(mux, authState, log)

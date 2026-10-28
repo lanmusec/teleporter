@@ -311,40 +311,6 @@ func TestNetworkNodeResources(t *testing.T) {
 	}
 }
 
-func TestDeviceAdminRoutes(t *testing.T) {
-	env := newAuthedEnv(t)
-	alice := mustCreateUser(t, env.st, "alice", store.UserRoleUser)
-	aliceClient, _ := loginAs(t, env.srv, "alice", testPassword)
-	device, err := env.st.CreateClientDevice(context.Background(), store.ClientDevice{
-		UserID: alice.ID, PeerID: "device-a", Name: "laptop", Platform: "linux",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	base := env.srv.URL
-
-	code, body := doJSON(t, env.client, http.MethodGet, base+"/v1/devices", "")
-	if code != http.StatusOK || len(body["devices"].([]any)) != 1 {
-		t.Fatalf("admin devices = %d %v", code, body)
-	}
-	if body["devices"].([]any)[0].(map[string]any)["username"] != "alice" {
-		t.Fatalf("device view = %v", body)
-	}
-	if code, _ := doJSON(t, aliceClient, http.MethodGet, base+"/v1/devices", ""); code != http.StatusForbidden {
-		t.Fatalf("user devices = %d, want 403", code)
-	}
-	if code, _ := doJSON(t, aliceClient, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), ""); code != http.StatusForbidden {
-		t.Fatalf("user revoke device = %d, want 403", code)
-	}
-	code, body = doJSON(t, env.client, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), "")
-	if code != http.StatusOK || body["epoch"].(float64) != 1 {
-		t.Fatalf("admin revoke device = %d %v", code, body)
-	}
-	if code, _ := doJSON(t, env.client, http.MethodDelete, base+"/v1/devices/"+itoa(device.ID), ""); code != http.StatusNotFound {
-		t.Fatalf("revoke again = %d, want 404", code)
-	}
-}
-
 func TestRelayConfigAndListing(t *testing.T) {
 	env := newAuthedEnv(t)
 	mustCreateUser(t, env.st, "plain-user", store.UserRoleUser)

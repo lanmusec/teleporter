@@ -120,15 +120,13 @@ func registerMemberRoutes(mux *http.ServeMux, a *authState, membership OverlayMe
 		overlayReleased := 0
 		var overlayRevision uint64
 		if membership != nil {
-			devices, err := s.ListClientDevices(r.Context())
+			devices, err := s.ListClientDevicesByUser(r.Context(), userID)
 			if err != nil {
 				log.Warn("list devices for overlay release", "user_id", userID, "err", err)
 			} else {
-				deviceIDs := make([]uint64, 0)
+				deviceIDs := make([]uint64, 0, len(devices))
 				for _, device := range devices {
-					if device.UserID == userID {
-						deviceIDs = append(deviceIDs, device.ID)
-					}
+					deviceIDs = append(deviceIDs, device.ID)
 				}
 				var affected []uint64
 				affected, overlayRevision = membership.RemoveNetworkBindings(net.UID, deviceIDs)

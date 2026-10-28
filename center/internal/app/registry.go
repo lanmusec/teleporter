@@ -390,6 +390,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		OverlayStatus:       overlayController,
 		OverlayGatewayTTL:   cfg.Overlay.GatewayLeaseTTL.D(),
 		OverlayRevoker:      overlayController,
+		OverlaySessions:     overlayController,
 		OverlayAccessGrants: overlayController,
 		OverlayMembership:   overlayController,
 		OverlayInspector:    overlayController,
