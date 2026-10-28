@@ -47,7 +47,10 @@ func (c *Controller) newSessionLocked(binding *clientBinding, now time.Time) (*s
 func (c *Controller) requireSessionLocked(identity Identity, tag []byte, now time.Time) (*sessionState, *Error) {
 	binding := c.clients[identity.PeerID]
 	if binding == nil {
-		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+		// The binding can be gone after release, lease expiry, or state loss.
+		// Report an expired lease so the engine re-joins with a fresh tag
+		// instead of treating this as an authentication failure.
+		return nil, newError(protocol.OverlayError_CODE_LEASE_EXPIRED, "overlay binding expired; rejoin required")
 	}
 	if len(tag) != sessionauth.TagSize {
 		return nil, newError(protocol.OverlayError_CODE_INVALID_REQUEST, "session_tag is required")

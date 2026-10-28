@@ -256,7 +256,7 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 		t.Fatalf("expired = %v, want [%d]", expired, identity.DeviceID)
 	}
 	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{SessionTag: tag})
-	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
 	syncResp, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte("gateway-b"),
 		NetworkUid: 100,
@@ -285,12 +285,12 @@ func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 		t.Fatalf("Join: %v", oerr)
 	}
 	// Bindings are keyed by PeerID: a different peer cannot take over the
-	// binding through a heartbeat; it must join and get its own session.
+	// binding through a heartbeat. It has no binding, so it is told to join.
 	newIdentity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-2"), Networks: []uint64{100}}
 	_, oerr = controller.Heartbeat(newIdentity, &protocol.OverlayHeartbeatRequest{
 		SessionTag: join.GetSessionTag(),
 	})
-	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
 	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte(gateway),
 		NetworkUid: 100,
@@ -301,6 +301,42 @@ func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 	if len(syncResp.Clients) != 1 || string(syncResp.Clients[0].GetPeerId()) != "device-peer-1" ||
 		syncResp.Clients[0].GetVirtualIp() != join.VirtualIp {
 		t.Fatalf("gateway binding changed by foreign heartbeat: %+v", syncResp.Clients)
+	}
+}
+
+func TestMissingBindingReturnsLeaseExpired(t *testing.T) {
+	controller := newTestController(t, "10.240.0.0/16")
+	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	identity := Identity{DeviceID: 7, UserID: 3, PeerID: peer.ID("device-7"), Networks: []uint64{100}}
+	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join: %v", oerr)
+	}
+	tag := join.GetSessionTag()
+
+	// Losing the binding must surface as an expired lease so the engine can
+	// re-join, not as an authentication failure that forces a re-login.
+	if !controller.ReleaseDevice(identity.DeviceID) {
+		t.Fatal("ReleaseDevice = false")
+	}
+	_, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
+	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{SessionTag: tag})
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
+	if controller.SessionStatus(identity.UserID, identity.DeviceID) {
+		t.Fatal("sync/heartbeat adopted a session after binding removal")
+	}
+
+	// Re-joining is the only recovery and mints a fresh tag and binding.
+	rejoin, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("rejoin: %v", oerr)
+	}
+	if bytes.Equal(tag, rejoin.GetSessionTag()) {
+		t.Fatal("rejoin reused the old session tag")
+	}
+	if _, _, ok := controller.ClientBinding(identity.DeviceID); !ok {
+		t.Fatal("binding missing after rejoin")
 	}
 }
 
@@ -851,7 +887,7 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
 
 	_, oerr := controller.Sync(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
-	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
+	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
 
 	join, oerr := controller.Join(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
