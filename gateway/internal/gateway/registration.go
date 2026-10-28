@@ -140,9 +140,10 @@ func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
 	if err != nil {
 		return err
 	}
-	// A relay change bumps the center revision. Pull the fresh
-	// client/access grant snapshot immediately instead of waiting for the
-	// long-poll to expire.
+	// registerOverlay refreshes the mappings and session authorization key but
+	// does not fetch client/access grant state. Re-apply the snapshot cached by
+	// the last sync so the datapath policy follows the new relay path; fresh
+	// center state still arrives with the next GatewaySync.
 	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentSites(), g.policyRevision())
 }
 
@@ -323,6 +324,7 @@ func cloneBindings(in []*proto.OverlayClientBinding) []*proto.OverlayClientBindi
 			Networks:     append([]uint64(nil), c.GetNetworks()...),
 			VirtualIp:    c.GetVirtualIp(),
 			LastSeenUnix: c.GetLastSeenUnix(),
+			UserId:       c.GetUserId(),
 		})
 	}
 	return out

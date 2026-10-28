@@ -57,9 +57,11 @@
   The old client exits with `session_superseded` and does not auto-rejoin.
 - Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`. After a center
   outage longer than the TTL, the gateway stops forwarding.
-- Revoking a device or removing a network member deletes the session and signed
-  authorizations; the gateway closes the stream on the next sync. Other gateways
-  stop within one TTL.
+- Revoking a device deletes the session and signed authorizations; the gateway
+  closes the stream on the next sync. Removing a network member only drops that
+  network's grants: if the device is still bound to another network, the center
+  session and binding survive, and the removed network's gateway closes the
+  stream on the next sync. Other gateways stop within one TTL.
 - Real-address access can be disabled globally with
   `overlay.access_grant_real_access: false`.
 - For conflicting groups that share the same real `/32`, all members use virtual
