@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
 	"sync"
@@ -18,6 +19,7 @@ import (
 	"github.com/lanmusec/teleporter/shared/overlaydata"
 	"github.com/lanmusec/teleporter/shared/p2p"
 	"github.com/lanmusec/teleporter/shared/relaysel"
+	"github.com/lanmusec/teleporter/shared/sessionauth"
 )
 
 const (
@@ -50,6 +52,15 @@ type gatewayEndpoint struct {
 	Candidates  []relaysel.Candidate
 }
 
+// dataStream is the subset of network.Stream used by a gateway data stream.
+// Tests provide net.Pipe or an in-memory implementation.
+type dataStream interface {
+	io.Reader
+	io.Writer
+	Close() error
+	Reset() error
+}
+
 // dataPlane owns the capture device and one relay stream per gateway. It is
 // rebuilt by the session whenever the center snapshot changes routing.
 type dataPlane struct {
@@ -60,13 +71,15 @@ type dataPlane struct {
 	cap    packetCapture
 	vip    netip.Addr
 
-	mu           sync.RWMutex
-	routes       []routeEntry
-	accessGrants []accessGrantRoute
-	gws          map[peer.ID]*gatewayStream
-	up           *atomic.Uint64
-	down         *atomic.Uint64
-	onRelay      func(peer.ID, string)
+	mu             sync.RWMutex
+	routes         []routeEntry
+	accessGrants   []accessGrantRoute
+	gws            map[peer.ID]*gatewayStream
+	sessionTag     [sessionauth.TagSize]byte
+	authorizations map[peer.ID]*proto.OverlaySessionAuthorization
+	up             *atomic.Uint64
+	down           *atomic.Uint64
+	onRelay        func(peer.ID, string)
 
 	fatal     chan error
 	fatalOnce sync.Once
@@ -76,20 +89,35 @@ type dataPlane struct {
 
 func newDataPlane(parent context.Context, log *slog.Logger, tr *transport.Client, capture packetCapture,
 	vip netip.Addr, routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute,
+	sessionTag [sessionauth.TagSize]byte, authorizations map[peer.ID]*proto.OverlaySessionAuthorization,
 	up, down *atomic.Uint64, onRelay func(peer.ID, string)) *dataPlane {
 	ctx, cancel := context.WithCancel(parent)
 	dp := &dataPlane{
 		ctx: ctx, cancel: cancel, log: log, tr: tr, cap: capture, vip: vip,
-		routes:       append([]routeEntry(nil), routes...),
-		accessGrants: append([]accessGrantRoute(nil), accessGrants...),
-		up:           up, down: down, onRelay: onRelay,
+		routes:         append([]routeEntry(nil), routes...),
+		accessGrants:   append([]accessGrantRoute(nil), accessGrants...),
+		sessionTag:     sessionTag,
+		authorizations: cloneSessionAuthorizations(authorizations),
+		up:             up, down: down, onRelay: onRelay,
 		fatal: make(chan error, 1),
 	}
-	dp.gws = dp.makeGateways(routes, endpoints, accessGrants)
+	dp.gws = dp.makeGateways(routes, endpoints, accessGrants, sessionTag, authorizations)
 	return dp
 }
 
-func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute) map[peer.ID]*gatewayStream {
+func cloneSessionAuthorizations(in map[peer.ID]*proto.OverlaySessionAuthorization) map[peer.ID]*proto.OverlaySessionAuthorization {
+	out := make(map[peer.ID]*proto.OverlaySessionAuthorization, len(in))
+	for gateway, auth := range in {
+		if auth != nil {
+			out[gateway] = auth
+		}
+	}
+	return out
+}
+
+func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoint,
+	accessGrants []accessGrantRoute, sessionTag [sessionauth.TagSize]byte,
+	authorizations map[peer.ID]*proto.OverlaySessionAuthorization) map[peer.ID]*gatewayStream {
 	used := make(map[peer.ID]struct{}, len(routes)+len(accessGrants))
 	for _, r := range routes {
 		used[r.Gateway] = struct{}{}
@@ -105,6 +133,7 @@ func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoi
 		ctx, cancel := context.WithCancel(dp.ctx)
 		out[ep.ID] = &gatewayStream{
 			dp: dp, ctx: ctx, cancel: cancel, id: ep.ID, candidates: ep.Candidates,
+			tag: sessionTag, auth: authorizations[ep.ID],
 			queue: make(chan []byte, gatewayQueueSize),
 			done:  make(chan struct{}),
 			wake:  make(chan struct{}, 1),
@@ -133,8 +162,11 @@ func (dp *dataPlane) Start() {
 // Update swaps the routing table and gateway endpoint set without touching the
 // TUN capture. Center revisions that only change gateway/relay endpoints must
 // not tear down local routes or the helper journal.
-func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute) {
-	next := dp.makeGateways(routes, endpoints, accessGrants)
+func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint,
+	accessGrants []accessGrantRoute, sessionTag [sessionauth.TagSize]byte,
+	authorizations map[peer.ID]*proto.OverlaySessionAuthorization) {
+	next := dp.makeGateways(routes, endpoints, accessGrants, sessionTag, authorizations)
+	var authUpdates []gatewayAuthUpdate
 	dp.mu.Lock()
 	previous := dp.gws
 	merged := make(map[peer.ID]*gatewayStream, len(next))
@@ -145,14 +177,22 @@ func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, ac
 			existing.setCandidates(candidate.candidates)
 			candidate.cancel()
 			merged[id] = existing
+			authUpdates = append(authUpdates, gatewayAuthUpdate{
+				gs: existing, tag: sessionTag, auth: authorizations[id], present: authorizations[id] != nil,
+			})
 			continue
 		}
 		merged[id] = candidate
 	}
 	dp.routes = append([]routeEntry(nil), routes...)
 	dp.accessGrants = append([]accessGrantRoute(nil), accessGrants...)
+	dp.sessionTag = sessionTag
+	dp.authorizations = cloneSessionAuthorizations(authorizations)
 	dp.gws = merged
 	dp.mu.Unlock()
+	for _, update := range authUpdates {
+		update.gs.updateAuth(update.tag, update.auth, update.present)
+	}
 	for id, gs := range previous {
 		if merged[id] != gs {
 			gs.stop()
@@ -164,6 +204,35 @@ func (dp *dataPlane) Update(routes []routeEntry, endpoints []gatewayEndpoint, ac
 			dp.wg.Add(1)
 			go gs.run()
 		}
+	}
+}
+
+type gatewayAuthUpdate struct {
+	gs      *gatewayStream
+	tag     [sessionauth.TagSize]byte
+	auth    *proto.OverlaySessionAuthorization
+	present bool
+}
+
+// UpdateSessionAuthorizations renews the token on live streams without
+// rebuilding routes. A tag change closes the stream so the next dial sends the
+// first-frame authorization for the new session.
+func (dp *dataPlane) UpdateSessionAuthorizations(tag [sessionauth.TagSize]byte,
+	authorizations map[peer.ID]*proto.OverlaySessionAuthorization) {
+	if dp.ctx.Err() != nil {
+		return
+	}
+	dp.mu.Lock()
+	dp.sessionTag = tag
+	dp.authorizations = cloneSessionAuthorizations(authorizations)
+	updates := make([]gatewayAuthUpdate, 0, len(dp.gws))
+	for id, gs := range dp.gws {
+		auth := authorizations[id]
+		updates = append(updates, gatewayAuthUpdate{gs: gs, tag: tag, auth: auth, present: auth != nil})
+	}
+	dp.mu.Unlock()
+	for _, update := range updates {
+		update.gs.updateAuth(update.tag, update.auth, update.present)
 	}
 }
 
@@ -281,6 +350,8 @@ type gatewayStream struct {
 	cancel     context.CancelFunc
 	id         peer.ID
 	candidates []relaysel.Candidate
+	tag        [sessionauth.TagSize]byte
+	auth       *proto.OverlaySessionAuthorization
 	queue      chan []byte
 	done       chan struct{}
 	wake       chan struct{}
@@ -334,10 +405,27 @@ func (gs *gatewayStream) send(packet []byte) bool {
 	}
 }
 
-func (gs *gatewayStream) setActive(sc *streamConn) {
+func (gs *gatewayStream) updateAuth(tag [sessionauth.TagSize]byte,
+	auth *proto.OverlaySessionAuthorization, present bool) {
 	gs.mu.Lock()
-	gs.active = sc
+	oldTag := gs.tag
+	gs.tag = tag
+	gs.auth = auth
+	sc := gs.active
 	gs.mu.Unlock()
+	if sc != nil {
+		if !present || oldTag != tag || sc.currentTag() != tag {
+			sc.close()
+		} else {
+			sc.setAuth(auth)
+		}
+	}
+	if present {
+		select {
+		case gs.wake <- struct{}{}:
+		default:
+		}
+	}
 }
 
 func (gs *gatewayStream) clearActive(sc *streamConn) {
@@ -354,6 +442,20 @@ func (gs *gatewayStream) run() {
 	idx := 0
 	backoff := reconnectMin
 	for {
+		gs.mu.Lock()
+		hasAuth := gs.auth != nil
+		gs.mu.Unlock()
+		if !hasAuth {
+			gs.dp.log.Warn("gateway has no session authorization", "gateway", gs.id.String())
+			select {
+			case <-gs.ctx.Done():
+				return
+			case <-gs.wake:
+				continue
+			case <-time.After(reconnectMax):
+				continue
+			}
+		}
 		if gs.ctx.Err() != nil {
 			return
 		}
@@ -382,7 +484,6 @@ func (gs *gatewayStream) run() {
 			idx = (idx + i) % len(candidates)
 			connected = true
 			backoff = reconnectMin
-			gs.setActive(sc)
 			if gs.dp.onRelay != nil {
 				gs.dp.onRelay(gs.id, cand.Relay)
 			}
@@ -420,6 +521,12 @@ func (gs *gatewayStream) run() {
 }
 
 func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
+	gs.mu.Lock()
+	tag, auth := gs.tag, gs.auth
+	gs.mu.Unlock()
+	if auth == nil {
+		return nil, errors.New("gateway session authorization is not available")
+	}
 	if err := gs.dp.tr.Connect(gs.ctx, gs.id, []string{cand.Circuit}); err != nil {
 		return nil, err
 	}
@@ -431,12 +538,19 @@ func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
 		_ = stream.Reset()
 		return nil, fmt.Errorf("overlay data connection to %s is not relayed", gs.id)
 	}
-	sc := &streamConn{
-		stream: stream,
-		queue:  make(chan []byte, gatewayQueueSize),
-		done:   make(chan struct{}),
-		dp:     gs.dp,
+	sc, err := newStreamConn(gs.dp, stream, tag, auth)
+	if err != nil {
+		_ = stream.Reset()
+		return nil, err
 	}
+	gs.mu.Lock()
+	if gs.closedForAuthChange(tag, auth) {
+		gs.mu.Unlock()
+		sc.close()
+		return nil, errors.New("gateway session authorization changed while opening the stream")
+	}
+	gs.active = sc
+	gs.mu.Unlock()
 	go sc.writeLoop()
 	// A data-plane shutdown must not wait for a healthy gateway stream to end
 	// on its own; close it so readLoop can return promptly.
@@ -450,12 +564,74 @@ func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
 	return sc, nil
 }
 
+// closedForAuthChange reports whether the authorization snapshot used to open
+// the stream is already stale. Callers must hold gs.mu.
+func (gs *gatewayStream) closedForAuthChange(tag [sessionauth.TagSize]byte,
+	auth *proto.OverlaySessionAuthorization) bool {
+	return gs.tag != tag || gs.auth != auth
+}
+
 type streamConn struct {
-	stream network.Stream
+	stream dataStream
+	tag    [sessionauth.TagSize]byte
 	queue  chan []byte
+	authCh chan streamAuthFrame
 	done   chan struct{}
 	once   sync.Once
 	dp     *dataPlane
+}
+
+type streamAuthFrame struct {
+	tag  [sessionauth.TagSize]byte
+	auth *proto.OverlaySessionAuthorization
+}
+
+// newStreamConn writes the mandatory first TypeSessionAuth frame before any
+// packet is queued. The caller starts writeLoop only after this succeeds.
+func newStreamConn(dp *dataPlane, stream dataStream, tag [sessionauth.TagSize]byte,
+	auth *proto.OverlaySessionAuthorization) (*streamConn, error) {
+	if auth == nil {
+		return nil, errors.New("engine: nil session authorization")
+	}
+	body, err := sessionauth.Encode(auth)
+	if err != nil {
+		return nil, err
+	}
+	if err := overlaydata.WriteSessionFrame(stream, overlaydata.TypeSessionAuth, tag, body); err != nil {
+		return nil, err
+	}
+	return &streamConn{
+		stream: stream, tag: tag,
+		queue:  make(chan []byte, gatewayQueueSize),
+		authCh: make(chan streamAuthFrame, 1),
+		done:   make(chan struct{}),
+		dp:     dp,
+	}, nil
+}
+
+func (sc *streamConn) currentTag() [sessionauth.TagSize]byte {
+	return sc.tag
+}
+
+// setAuth queues the latest renewal. A full queue drops the older renewal
+// because only the most recent signed authorization matters.
+func (sc *streamConn) setAuth(auth *proto.OverlaySessionAuthorization) {
+	if auth == nil {
+		return
+	}
+	frame := streamAuthFrame{tag: sc.tag, auth: auth}
+	select {
+	case sc.authCh <- frame:
+	default:
+		select {
+		case <-sc.authCh:
+		default:
+		}
+		select {
+		case sc.authCh <- frame:
+		default:
+		}
+	}
 }
 
 func (sc *streamConn) close() {
@@ -470,26 +646,47 @@ func (sc *streamConn) writeLoop() {
 		select {
 		case <-sc.done:
 			return
+		case frame := <-sc.authCh:
+			body, err := sessionauth.Encode(frame.auth)
+			if err == nil && frame.tag == sc.currentTag() {
+				err = overlaydata.WriteSessionFrame(sc.stream, overlaydata.TypeSessionAuth, frame.tag, body)
+			}
+			if err != nil {
+				sc.failWrite(err)
+				return
+			}
 		case packet := <-sc.queue:
-			if err := overlaydata.WriteFrame(sc.stream, packet); err != nil {
-				sc.dp.log.Debug("overlay data write failed", "err", err)
-				_ = sc.stream.Reset()
-				sc.close()
+			if err := overlaydata.WriteSessionFrame(sc.stream, overlaydata.TypeIPv4, sc.currentTag(), packet); err != nil {
+				sc.failWrite(err)
 				return
 			}
 		}
 	}
 }
 
+func (sc *streamConn) failWrite(err error) {
+	sc.dp.log.Debug("overlay data write failed", "err", err)
+	_ = sc.stream.Reset()
+	sc.close()
+}
+
 func (sc *streamConn) readLoop(gs *gatewayStream) error {
 	defer sc.close()
 	for {
-		packet, err := overlaydata.ReadFrame(sc.stream)
+		typ, tag, packet, err := overlaydata.ReadSessionFrame(sc.stream)
 		if err != nil {
 			if sc.dp.ctx.Err() != nil || errors.Is(err, network.ErrReset) {
 				return nil
 			}
 			return err
+		}
+		if typ != overlaydata.TypeIPv4 {
+			sc.dp.log.Debug("dropping non-packet gateway frame", "type", typ)
+			continue
+		}
+		if tag != sc.currentTag() {
+			sc.dp.log.Debug("dropping return packet with a stale session tag")
+			continue
 		}
 		_, dst, err := packetEndpoints(packet)
 		if err != nil {

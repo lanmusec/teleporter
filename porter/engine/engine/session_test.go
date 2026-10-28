@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"net/netip"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/helperapi"
 	"github.com/lanmusec/teleporter/shared/overlayclient"
+	"github.com/lanmusec/teleporter/shared/sessionauth"
 )
 
 const (
@@ -256,6 +258,7 @@ func TestClassifyFatal(t *testing.T) {
 		{&overlayclient.ProtocolError{Code: proto.OverlayError_CODE_DEVICE_REVOKED, Message: "revoked"}, true, StateUnauthorized},
 		{&overlayclient.ProtocolError{Code: proto.OverlayError_CODE_NO_CAPACITY, Message: "full"}, true, StateError},
 		{&overlayclient.ProtocolError{Code: proto.OverlayError_CODE_INTERNAL, Message: "oops"}, false, ""},
+		{&overlayclient.ProtocolError{Code: proto.OverlayError_CODE_SESSION_SUPERSEDED, Message: "replaced"}, true, StateUnauthorized},
 		{&center.Error{Code: "CODE_DEVICE_REVOKED"}, true, StateUnauthorized},
 		{&center.Error{Code: "CODE_CREDENTIAL_EXPIRED"}, true, StateUnauthorized},
 		{&center.Error{Code: "CODE_RATE_LIMITED"}, false, ""},
@@ -299,5 +302,107 @@ func TestRelayCandidateBuilder(t *testing.T) {
 	}
 	if snap.endpoints[0].ID != testGatewayID(t) {
 		t.Fatalf("gateway = %s", snap.endpoints[0].ID)
+	}
+}
+
+func testSessionAuth(t *testing.T, tag [sessionauth.TagSize]byte) *proto.OverlaySessionAuthorization {
+	t.Helper()
+	return &proto.OverlaySessionAuthorization{
+		Version:       sessionauth.Version,
+		SessionTag:    append([]byte(nil), tag[:]...),
+		GatewayPeerId: []byte(testGatewayID(t)),
+	}
+}
+
+func TestApplySessionState(t *testing.T) {
+	ra := relayAddr("203.0.113.7", testRelayA)
+	ep := testEndpoint(t, ra)
+	snap, err := buildSnapshot("10.240.0.9", []*proto.OverlayRoute{testRoute("10.241.1.0/24", ep)},
+		[]*proto.OverlayGatewayEndpoint{ep}, nil, 7, 30*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tag := [sessionauth.TagSize]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16}
+	auth := testSessionAuth(t, tag)
+	if err := applySessionState(snap, tag[:], []*proto.OverlaySessionAuthorization{auth}); err != nil {
+		t.Fatalf("applySessionState: %v", err)
+	}
+	if snap.sessionTag != tag {
+		t.Fatalf("session tag = %x", snap.sessionTag)
+	}
+	if len(snap.sessionAuthorizations) != 1 {
+		t.Fatalf("authorizations = %d", len(snap.sessionAuthorizations))
+	}
+	if got := snap.sessionAuthorizations[testGatewayID(t)]; got == nil || !bytes.Equal(got.GetSessionTag(), tag[:]) {
+		t.Fatalf("gateway authorization = %+v", got)
+	}
+}
+
+func TestApplySessionStateRejectsMalformed(t *testing.T) {
+	tag := [sessionauth.TagSize]byte{1}
+	good := testSessionAuth(t, tag)
+	otherGateway := func() *proto.OverlaySessionAuthorization {
+		a := testSessionAuth(t, tag)
+		a.GatewayPeerId = []byte("not-a-peer-id")
+		return a
+	}
+	wrongTag := testSessionAuth(t, tag)
+	wrongTag.SessionTag = []byte{9, 9}
+	badVersion := testSessionAuth(t, tag)
+	badVersion.Version = 0
+	cases := []struct {
+		name string
+		tag  []byte
+		raw  []*proto.OverlaySessionAuthorization
+		want string
+	}{
+		{"short tag", tag[:15], []*proto.OverlaySessionAuthorization{good}, "session_tag"},
+		{"nil authorization", tag[:], []*proto.OverlaySessionAuthorization{nil}, "nil"},
+		{"bad gateway", tag[:], []*proto.OverlaySessionAuthorization{otherGateway()}, "gateway_peer_id"},
+		{"duplicate gateway", tag[:], []*proto.OverlaySessionAuthorization{good, testSessionAuth(t, tag)}, "duplicate"},
+		{"embedded tag", tag[:], []*proto.OverlaySessionAuthorization{wrongTag}, "session_tag"},
+		{"version", tag[:], []*proto.OverlaySessionAuthorization{badVersion}, "version"},
+	}
+	for _, tt := range cases {
+		t.Run(tt.name, func(t *testing.T) {
+			snap := &centerSnapshot{}
+			err := applySessionState(snap, tt.tag, tt.raw)
+			if err == nil || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("applySessionState = %v, want %q", err, tt.want)
+			}
+			if len(snap.sessionAuthorizations) != 0 || snap.sessionTag != ([sessionauth.TagSize]byte{}) {
+				t.Fatalf("failed apply mutated snapshot: %+v", snap)
+			}
+		})
+	}
+}
+
+func TestStaleSnapshot(t *testing.T) {
+	prev := &centerSnapshot{tagEpoch: 2}
+	if !staleSnapshot(prev, &centerSnapshot{tagEpoch: 1}) {
+		t.Fatal("older tag epoch must be stale")
+	}
+	if staleSnapshot(prev, &centerSnapshot{tagEpoch: 2}) {
+		t.Fatal("same tag epoch is current")
+	}
+	if staleSnapshot(nil, &centerSnapshot{tagEpoch: 1}) {
+		t.Fatal("no previous snapshot cannot be stale")
+	}
+}
+
+func TestClassifyFatalSessionSuperseded(t *testing.T) {
+	err := &overlayclient.ProtocolError{
+		Code: proto.OverlayError_CODE_SESSION_SUPERSEDED, Message: "replaced",
+	}
+	fatal, state, msg := classifyFatal(err)
+	if !fatal || state != StateUnauthorized || msg != "replaced" {
+		t.Fatalf("classifyFatal = %v,%q,%q", fatal, state, msg)
+	}
+	code, mapped := mapCenterError(err)
+	if code != "session_superseded" || !strings.Contains(mapped, "会话") {
+		t.Fatalf("mapCenterError = %q,%q", code, mapped)
+	}
+	if got := fatalErrorCode(err); got != "session_superseded" {
+		t.Fatalf("fatalErrorCode = %q, want session_superseded", got)
 	}
 }
