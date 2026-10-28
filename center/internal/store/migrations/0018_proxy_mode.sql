@@ -61,13 +61,14 @@ ALTER TABLE teleporter_meta ADD COLUMN device_revocation_epoch BIGINT NOT NULL D
 CREATE TABLE teleporter_client_devices (
     id           BIGSERIAL PRIMARY KEY,
     user_id      BIGINT NOT NULL REFERENCES teleporter_users (id) ON DELETE CASCADE,
-    peer_id      TEXT NOT NULL UNIQUE,
+    peer_id      TEXT NOT NULL,
     name         TEXT NOT NULL DEFAULT '',
     platform     TEXT NOT NULL DEFAULT '',
     status       TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
     created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
     last_seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-    revoked_at   TIMESTAMPTZ
+    revoked_at   TIMESTAMPTZ,
+    UNIQUE (user_id, peer_id)
 );
 
 CREATE INDEX teleporter_client_devices_user ON teleporter_client_devices (user_id);

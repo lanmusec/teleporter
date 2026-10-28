@@ -195,8 +195,6 @@ func (s *Server) handleEnroll(ctx context.Context, remote peer.ID, req *protocol
 	case err == nil:
 	case errors.Is(err, store.ErrDeviceRevoked):
 		return errResp(protocol.ClientError_CODE_DEVICE_REVOKED, "device has been revoked")
-	case errors.Is(err, store.ErrExists):
-		return errResp(protocol.ClientError_CODE_DEVICE_CONFLICT, "device is bound to another user")
 	case errors.Is(err, store.ErrNotFound):
 		return errResp(protocol.ClientError_CODE_INTERNAL, "store failure")
 	default:
@@ -310,7 +308,7 @@ func (s *Server) authenticate(ctx context.Context, remote peer.ID, auth *protoco
 		}
 	}
 
-	device, err := s.store.GetClientDeviceByPeer(ctx, remote.String())
+	device, err := s.store.GetClientDeviceByUserPeer(ctx, cred.UserId, remote.String())
 	if errors.Is(err, store.ErrNotFound) {
 		return fail(protocol.ClientError_CODE_UNAUTHORIZED, "device is not enrolled")
 	}

@@ -210,6 +210,60 @@ func TestEnrollRejectsPeerMismatch(t *testing.T) {
 	}
 }
 
+func TestEnrollReusesDeviceRow(t *testing.T) {
+	e := newEnv(t)
+	first := e.enroll(t).Credential
+	second := e.enroll(t).Credential
+	if first.DeviceId != second.DeviceId {
+		t.Fatalf("device id = %d then %d, want stable row", first.DeviceId, second.DeviceId)
+	}
+	devices, err := e.store.ListClientDevicesByUser(context.Background(), e.userID)
+	if err != nil || len(devices) != 1 || devices[0].ID != first.DeviceId {
+		t.Fatalf("ListClientDevicesByUser = %+v, %v", devices, err)
+	}
+}
+
+func TestEnrollSamePeerDifferentUsers(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t)
+	aliceCred := e.enroll(t).Credential
+
+	hash, err := bcrypt.GenerateFromPassword([]byte("bob password"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobID, err := e.store.CreateUser(ctx, store.User{Username: "bob", PasswordHash: string(hash), Role: store.UserRoleUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	devicePub := e.devicePriv.GetPublic()
+	pubB, err := crypto.MarshalPublicKey(devicePub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp := e.server.dispatch(ctx, e.deviceID, &protocol.ClientRequest{
+		Kind: &protocol.ClientRequest_Enroll{Enroll: &protocol.EnrollRequest{
+			Username: "bob", Password: "bob password", DeviceName: "bob-laptop", Platform: "linux",
+			PeerId: []byte(e.deviceID), DevicePublicKey: pubB,
+		}},
+	})
+	if err := resp.GetError(); err != nil {
+		t.Fatalf("bob enroll error: %v", err)
+	}
+	bobCred := resp.GetEnroll().Credential
+	if bobCred.DeviceId == aliceCred.DeviceId {
+		t.Fatalf("device id = %d, want a distinct row per user", bobCred.DeviceId)
+	}
+	aliceDevice, err := e.store.GetClientDeviceByUserPeer(ctx, e.userID, e.deviceID.String())
+	if err != nil || aliceDevice.ID != aliceCred.DeviceId || aliceDevice.UserID != e.userID {
+		t.Fatalf("alice device = %+v, %v", aliceDevice, err)
+	}
+	bobDevice, err := e.store.GetClientDeviceByUserPeer(ctx, bobID, e.deviceID.String())
+	if err != nil || bobDevice.ID != bobCred.DeviceId || bobDevice.UserID != bobID {
+		t.Fatalf("bob device = %+v, %v", bobDevice, err)
+	}
+}
+
 func TestRefreshRevokedDevice(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t)

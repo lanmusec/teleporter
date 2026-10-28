@@ -346,11 +346,13 @@ type Store interface {
 
 	// —— PC 客户端设备 ——
 
-	// CreateClientDevice 创建或更新（同一 peer_id 且属于同一用户）设备绑定。
-	// peer_id 已被其他用户占用 → ErrExists；设备已吊销 → ErrDeviceRevoked。
+	// CreateClientDevice creates or refreshes the (user_id, peer_id) row.
+	// The same peer id may be enrolled by different users, but a revoked row
+	// cannot be revived (ErrDeviceRevoked).
 	CreateClientDevice(ctx context.Context, d ClientDevice) (ClientDevice, error)
-	GetClientDeviceByPeer(ctx context.Context, peerID string) (ClientDevice, error)
+	GetClientDeviceByUserPeer(ctx context.Context, userID uint64, peerID string) (ClientDevice, error)
 	ListClientDevices(ctx context.Context) ([]ClientDevice, error)
+	ListClientDevicesByUser(ctx context.Context, userID uint64) ([]ClientDevice, error)
 	// RevokeClientDevice 吊销设备并返回新的撤销 epoch；不存在/已吊销 → ErrNotFound。
 	RevokeClientDevice(ctx context.Context, id uint64) (uint64, error)
 	TouchClientDevice(ctx context.Context, id uint64, at time.Time) error

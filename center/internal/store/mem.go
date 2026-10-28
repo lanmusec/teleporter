@@ -419,11 +419,8 @@ func (m *Mem) CreateClientDevice(_ context.Context, d ClientDevice) (ClientDevic
 		return ClientDevice{}, ErrNotFound
 	}
 	for id, existing := range m.devices {
-		if existing.PeerID != d.PeerID {
+		if existing.UserID != d.UserID || existing.PeerID != d.PeerID {
 			continue
-		}
-		if existing.UserID != d.UserID {
-			return ClientDevice{}, ErrExists
 		}
 		if existing.Status == ClientDeviceRevoked {
 			return ClientDevice{}, ErrDeviceRevoked
@@ -432,7 +429,7 @@ func (m *Mem) CreateClientDevice(_ context.Context, d ClientDevice) (ClientDevic
 		existing.Platform = d.Platform
 		existing.LastSeenAt = time.Now()
 		m.devices[id] = existing
-		return existing, nil
+		return cloneDevice(existing), nil
 	}
 	now := time.Now()
 	d.ID = m.nextDevice
@@ -442,14 +439,14 @@ func (m *Mem) CreateClientDevice(_ context.Context, d ClientDevice) (ClientDevic
 	d.LastSeenAt = now
 	d.RevokedAt = nil
 	m.devices[d.ID] = d
-	return d, nil
+	return cloneDevice(d), nil
 }
 
-func (m *Mem) GetClientDeviceByPeer(_ context.Context, peerID string) (ClientDevice, error) {
+func (m *Mem) GetClientDeviceByUserPeer(_ context.Context, userID uint64, peerID string) (ClientDevice, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
 	for _, d := range m.devices {
-		if d.PeerID == peerID {
+		if d.UserID == userID && d.PeerID == peerID {
 			return cloneDevice(d), nil
 		}
 	}
@@ -463,7 +460,26 @@ func (m *Mem) ListClientDevices(_ context.Context) ([]ClientDevice, error) {
 	for _, d := range m.devices {
 		out = append(out, cloneDevice(d))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].LastSeenAt.Equal(out[j].LastSeenAt) {
+			return out[i].LastSeenAt.After(out[j].LastSeenAt)
+		}
+		return out[i].ID > out[j].ID
+	})
+	return out, nil
+}
+
+func (m *Mem) ListClientDevicesByUser(_ context.Context, userID uint64) ([]ClientDevice, error) {
+	all, err := m.ListClientDevices(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	out := make([]ClientDevice, 0, len(all))
+	for _, d := range all {
+		if d.UserID == userID {
+			out = append(out, d)
+		}
+	}
 	return out, nil
 }
 

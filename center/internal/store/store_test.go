@@ -395,11 +395,18 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err != nil || d1again.ID != d1.ID || d1again.Name != "laptop-2" {
 		t.Fatalf("CreateClientDevice(update) = %+v, %v", d1again, err)
 	}
-	if _, err := s.CreateClientDevice(ctx, ClientDevice{UserID: bobID, PeerID: "device-a"}); !errors.Is(err, ErrExists) {
-		t.Fatalf("CreateClientDevice(other user) err = %v, want ErrExists", err)
+	bobDevice, err := s.CreateClientDevice(ctx, ClientDevice{UserID: bobID, PeerID: "device-a", Name: "bob-laptop"})
+	if err != nil || bobDevice.ID == d1.ID {
+		t.Fatalf("CreateClientDevice(other user) = %+v, %v", bobDevice, err)
 	}
-	if got, err := s.GetClientDeviceByPeer(ctx, "device-a"); err != nil || got.ID != d1.ID {
-		t.Fatalf("GetClientDeviceByPeer = %+v, %v", got, err)
+	if got, err := s.GetClientDeviceByUserPeer(ctx, aliceID, "device-a"); err != nil || got.ID != d1.ID {
+		t.Fatalf("GetClientDeviceByUserPeer = %+v, %v", got, err)
+	}
+	if got, err := s.GetClientDeviceByUserPeer(ctx, aliceID, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("GetClientDeviceByUserPeer(absent) = %+v, %v", got, err)
+	}
+	if list, err := s.ListClientDevicesByUser(ctx, aliceID); err != nil || len(list) != 1 || list[0].ID != d1.ID {
+		t.Fatalf("ListClientDevicesByUser = %+v, %v", list, err)
 	}
 	if err := s.TouchClientDevice(ctx, d1.ID, later); err != nil {
 		t.Fatalf("TouchClientDevice: %v", err)
@@ -414,13 +421,19 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if _, err := s.CreateClientDevice(ctx, ClientDevice{UserID: aliceID, PeerID: "device-a"}); !errors.Is(err, ErrDeviceRevoked) {
 		t.Fatalf("CreateClientDevice(revoked) err = %v, want ErrDeviceRevoked", err)
 	}
+	if _, err := s.CreateClientDevice(ctx, ClientDevice{UserID: bobID, PeerID: "device-a", Name: "bob-renamed"}); err != nil {
+		t.Fatalf("CreateClientDevice(bob after alice revoke) = %v", err)
+	}
+	if got, err := s.GetClientDeviceByUserPeer(ctx, aliceID, "device-a"); err != nil || got.Status != ClientDeviceRevoked {
+		t.Fatalf("revoked device lookup = %+v, %v", got, err)
+	}
 	if ids, err := s.ListRevokedDeviceIDs(ctx); err != nil || len(ids) != 1 || ids[0] != d1.ID {
 		t.Fatalf("ListRevokedDeviceIDs = %v, %v", ids, err)
 	}
 	if got, err := s.RevocationEpoch(ctx); err != nil || got != 1 {
 		t.Fatalf("RevocationEpoch = %d, %v", got, err)
 	}
-	if devices, err := s.ListClientDevices(ctx); err != nil || len(devices) != 1 || devices[0].Status != ClientDeviceRevoked {
+	if devices, err := s.ListClientDevices(ctx); err != nil || len(devices) != 2 {
 		t.Fatalf("ListClientDevices = %+v, %v", devices, err)
 	}
 

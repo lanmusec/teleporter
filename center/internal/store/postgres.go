@@ -682,90 +682,96 @@ func (p *Postgres) CreateClientDevice(ctx context.Context, d ClientDevice) (Clie
 	if d.UserID == 0 || d.PeerID == "" {
 		return ClientDevice{}, ErrInvalidArgument
 	}
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ClientDevice{}, err
-	}
-	defer tx.Rollback()
-
 	var userID uint64
-	err = tx.QueryRowContext(ctx, `SELECT id FROM teleporter_users WHERE id = $1`, d.UserID).Scan(&userID)
+	err := p.db.QueryRowContext(ctx,
+		`SELECT id FROM teleporter_users WHERE id = $1`, d.UserID).Scan(&userID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientDevice{}, ErrNotFound
 	}
 	if err != nil {
 		return ClientDevice{}, err
 	}
-
-	var (
-		existingID     uint64
-		existingUserID uint64
-		status         string
-	)
-	err = tx.QueryRowContext(ctx, `
-		SELECT id, user_id, status FROM teleporter_client_devices
-		WHERE peer_id = $1 FOR UPDATE`, d.PeerID).Scan(&existingID, &existingUserID, &status)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		row := tx.QueryRowContext(ctx, `
+	// ON CONFLICT ... WHERE skips the row when it is revoked. Distinguish that
+	// from a concurrent delete/insert race, and retry the upsert at most once.
+	for attempt := 0; attempt < 2; attempt++ {
+		row := p.db.QueryRowContext(ctx, `
 			INSERT INTO teleporter_client_devices (user_id, peer_id, name, platform, status)
 			VALUES ($1, $2, $3, $4, 'active')
+			ON CONFLICT (user_id, peer_id) DO UPDATE
+			SET name = EXCLUDED.name,
+			    platform = EXCLUDED.platform,
+			    last_seen_at = now()
+			WHERE teleporter_client_devices.status = 'active'
 			RETURNING `+clientDeviceColumns,
 			d.UserID, d.PeerID, d.Name, d.Platform)
 		saved, err := scanClientDevice(row)
-		if err != nil {
-			return ClientDevice{}, fmt.Errorf("insert client device: %w", err)
+		if err == nil {
+			return saved, nil
 		}
-		if err := tx.Commit(); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
+			return ClientDevice{}, fmt.Errorf("upsert client device: %w", err)
+		}
+		var status string
+		err = p.db.QueryRowContext(ctx, `
+			SELECT status FROM teleporter_client_devices
+			WHERE user_id = $1 AND peer_id = $2`, d.UserID, d.PeerID).Scan(&status)
+		if errors.Is(err, sql.ErrNoRows) {
+			// The row vanished between the upsert and the status read. Try the
+			// upsert once more instead of recursing without a bound.
+			continue
+		}
+		if err != nil {
 			return ClientDevice{}, err
 		}
-		return saved, nil
-	case err != nil:
-		return ClientDevice{}, err
-	}
-	if existingUserID != d.UserID {
+		if status == ClientDeviceRevoked {
+			return ClientDevice{}, ErrDeviceRevoked
+		}
 		return ClientDevice{}, ErrExists
 	}
-	if status == ClientDeviceRevoked {
-		return ClientDevice{}, ErrDeviceRevoked
-	}
-	row := tx.QueryRowContext(ctx, `
-		UPDATE teleporter_client_devices
-		SET name = $2, platform = $3, last_seen_at = now()
-		WHERE id = $1
-		RETURNING `+clientDeviceColumns,
-		existingID, d.Name, d.Platform)
-	saved, err := scanClientDevice(row)
-	if err != nil {
-		return ClientDevice{}, fmt.Errorf("update client device: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return ClientDevice{}, err
-	}
-	return saved, nil
+	return ClientDevice{}, fmt.Errorf("upsert client device: concurrent delete/insert race did not settle")
 }
 
-func (p *Postgres) GetClientDeviceByPeer(ctx context.Context, peerID string) (ClientDevice, error) {
-	row := p.db.QueryRowContext(ctx,
-		`SELECT `+clientDeviceColumns+` FROM teleporter_client_devices WHERE peer_id = $1`, peerID)
+func (p *Postgres) GetClientDeviceByUserPeer(ctx context.Context, userID uint64, peerID string) (ClientDevice, error) {
+	row := p.db.QueryRowContext(ctx, `
+		SELECT `+clientDeviceColumns+`
+		FROM teleporter_client_devices
+		WHERE user_id = $1 AND peer_id = $2`, userID, peerID)
 	d, err := scanClientDevice(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ClientDevice{}, ErrNotFound
 	}
-	if err != nil {
-		return ClientDevice{}, err
-	}
-	return d, nil
+	return d, err
 }
 
 func (p *Postgres) ListClientDevices(ctx context.Context) ([]ClientDevice, error) {
 	rows, err := p.db.QueryContext(ctx,
-		`SELECT `+clientDeviceColumns+` FROM teleporter_client_devices ORDER BY id`)
+		`SELECT `+clientDeviceColumns+` FROM teleporter_client_devices ORDER BY last_seen_at DESC, id DESC`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
+	var out []ClientDevice
+	for rows.Next() {
+		d, err := scanClientDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+func (p *Postgres) ListClientDevicesByUser(ctx context.Context, userID uint64) ([]ClientDevice, error) {
+	rows, err := p.db.QueryContext(ctx, `
+		SELECT `+clientDeviceColumns+`
+		FROM teleporter_client_devices
+		WHERE user_id = $1
+		ORDER BY last_seen_at DESC, id DESC`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
 	var out []ClientDevice
 	for rows.Next() {
 		d, err := scanClientDevice(rows)
