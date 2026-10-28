@@ -213,3 +213,95 @@ func TestJoinIssuesPerGatewaySessionAuthorizations(t *testing.T) {
 		}
 	}
 }
+
+// TestAccessGrantSuppressesDefaultAllowedRealAuthorization covers the
+// default-allow suppression contract: an administrator access grant, even a
+// disabled one, owns its virtual destination and must never fall back to the
+// gateway's default allowed_real_address grant.
+func TestAccessGrantSuppressesDefaultAllowedRealAuthorization(t *testing.T) {
+	now := time.Unix(1_800_000_100, 0)
+	c := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return now })
+	gateway := mustPeer(t)
+	registered, err := c.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
+		PeerId:               []byte(gateway),
+		NetworkUid:           100,
+		Region:               "site-a",
+		RelayAddrs:           []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
+		RealPrefixes:         []string{"192.168.31.0/24"},
+		AllowedRealAddresses: []string{"192.168.31.99"},
+		Capabilities:         []string{protocol.CapabilityAccessGrantRealV1},
+		OverlayEnabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("register gateway: %v", err)
+	}
+
+	spec := AccessGrantSpec{
+		Name: "user7-nas", RealPrefix: "192.168.31.99/32", GatewayPeerID: gateway.String(),
+		AllowedUserIDs: []uint64{7}, Enabled: true,
+		Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+	}
+	saved, _, grantErr := c.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{spec})
+	if grantErr != nil {
+		t.Fatalf("ReplaceNetworkAccessGrants: %v", grantErr)
+	}
+	if len(saved) != 1 {
+		t.Fatalf("saved grants = %+v, want one", saved)
+	}
+	v99 := mustMapped(t, registered.GetPrefixes(), "192.168.31.99")
+
+	user7 := Identity{DeviceID: 71, UserID: 7, PeerID: mustPeer(t), Networks: []uint64{100}}
+	join7, oerr := c.Join(user7, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join user7: %v", oerr)
+	}
+	auth7 := authForGateway(t, join7.GetSessionAuthorizations(), gateway)
+	for _, grant := range auth7.GetGrants() {
+		if grant.GetDestPrefix() == v99 && grant.GetAccessGrantId() == 0 {
+			t.Fatalf("default grant leaked for access-grant destination %s: %v", v99, grantStrings(auth7.GetGrants()))
+		}
+	}
+	want7 := []string{
+		fmt.Sprintf("%d|100|%s|tcp|443|virtual", saved[0].ID, v99),
+		fmt.Sprintf("%d|100|192.168.31.99/32|tcp|443|real", saved[0].ID),
+	}
+	sort.Strings(want7)
+	if got := grantStrings(auth7.GetGrants()); fmt.Sprint(got) != fmt.Sprint(want7) {
+		t.Fatalf("enabled access grant grants = %v, want only grant-derived authorizations %v", got, want7)
+	}
+
+	user8 := Identity{DeviceID: 81, UserID: 8, PeerID: mustPeer(t), Networks: []uint64{100}}
+	join8, oerr := c.Join(user8, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if oerr != nil {
+		t.Fatalf("Join user8: %v", oerr)
+	}
+	auth8 := authForGateway(t, join8.GetSessionAuthorizations(), gateway)
+	for _, grant := range auth8.GetGrants() {
+		if grant.GetDestPrefix() == v99 && grant.GetAccessGrantId() == 0 {
+			t.Fatalf("user outside AllowedUserIDs received the default grant for %s: %v",
+				v99, grantStrings(auth8.GetGrants()))
+		}
+	}
+	if got := grantStrings(auth8.GetGrants()); len(got) != 0 {
+		t.Fatalf("user outside AllowedUserIDs received authorizations %v, want none for %s", got, v99)
+	}
+
+	spec.Enabled = false
+	if _, _, err := c.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{spec}); err != nil {
+		t.Fatalf("ReplaceNetworkAccessGrants(disabled): %v", err)
+	}
+	sync7, oerr := c.Sync(user7, &protocol.OverlaySyncRequest{SessionTag: join7.GetSessionTag()})
+	if oerr != nil {
+		t.Fatalf("Sync user7 after disabling grant: %v", oerr)
+	}
+	auth7Disabled := authForGateway(t, sync7.GetSessionAuthorizations(), gateway)
+	for _, grant := range auth7Disabled.GetGrants() {
+		if grant.GetDestPrefix() == v99 && grant.GetAccessGrantId() == 0 {
+			t.Fatalf("disabled access grant reopened the default grant for %s: %v",
+				v99, grantStrings(auth7Disabled.GetGrants()))
+		}
+	}
+	if got := grantStrings(auth7Disabled.GetGrants()); len(got) != 0 {
+		t.Fatalf("disabled access grant produced authorizations %v, want none for %s", got, v99)
+	}
+}
