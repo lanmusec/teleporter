@@ -47,7 +47,7 @@ func TestServerOverlayStream(t *testing.T) {
 			if action == devicecred.ActionOverlaySync {
 				return Identity{}, newError(protocol.OverlayError_CODE_DEVICE_REVOKED, "device revoked")
 			}
-			return Identity{DeviceID: 42, PeerID: remote, Networks: []uint64{100}}, nil
+			return Identity{DeviceID: 42, UserID: 1, PeerID: remote, Networks: []uint64{100}}, nil
 		},
 		AuthenticateGateway: func(_ context.Context, _ peer.ID, _ *protocol.OverlayGatewayRegisterRequest) error {
 			return nil

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
-	"time"
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
@@ -51,10 +50,7 @@ func TestNetworkOverlayMultiSiteModesAndCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := overlayapi.New(overlayapi.Options{Pools: pools, RenewInterval: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	controller := newOverlayTestController(t, pools)
 	gwA := httpTestPeerID(t)
 	gwB := httpTestPeerID(t)
 	for _, gateway := range []struct {
@@ -140,10 +136,7 @@ func TestOverlayAccessGrantRoutesMultiSite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := overlayapi.New(overlayapi.Options{Pools: pools, RenewInterval: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
+	controller := newOverlayTestController(t, pools)
 	gwA := httpTestPeerID(t)
 	gwB := httpTestPeerID(t)
 	for _, gateway := range []struct {

@@ -6,9 +6,6 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
-	"time"
-
-	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	"github.com/lanmusec/teleporter/center/internal/overlayapi"
@@ -48,11 +45,8 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := overlayapi.New(overlayapi.Options{Pools: pools, RenewInterval: 10 * time.Second})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateway := peer.ID("gateway-grant-http")
+	controller := newOverlayTestController(t, pools)
+	gateway := testOverlayPeerID(t, "gateway-grant-http")
 	registered, oerr := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:         []byte(gateway),
 		NetworkUid:     network.UID,
@@ -73,7 +67,7 @@ func TestOverlayAccessGrantRoutes(t *testing.T) {
 	}
 	expectedVirtual := netip.PrefixFrom(mapped, 32).String()
 	if _, oerr := controller.Join(overlayapi.Identity{
-		DeviceID: 42, UserID: env.user.ID, PeerID: peer.ID("grant-client"), Networks: []uint64{network.UID},
+		DeviceID: 42, UserID: env.user.ID, PeerID: testOverlayPeerID(t, "grant-client"), Networks: []uint64{network.UID},
 	}, &protocol.OverlayJoinRequest{Networks: []uint64{network.UID}}); oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}

@@ -35,7 +35,7 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	b := registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
 	c := registerGateway(t, controller, 101, gatewayC, "192.168.31.0/24")
-	identity := Identity{DeviceID: 42, PeerID: clientPeer, Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 42, UserID: 1, PeerID: clientPeer, Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -104,7 +104,7 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	}
 
 	// The restored client address is reserved for other peers.
-	other, oerr := restored.Join(Identity{DeviceID: 43, PeerID: clientPeer2, Networks: []uint64{100}},
+	other, oerr := restored.Join(Identity{DeviceID: 43, UserID: 1, PeerID: clientPeer2, Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("new client join: %v", oerr)

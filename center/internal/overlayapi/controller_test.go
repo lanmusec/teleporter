@@ -3,16 +3,35 @@ package overlayapi
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"net/netip"
 	"strconv"
 	"testing"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	protocol "github.com/lanmusec/teleporter/proto"
 )
+
+// testPeerID derives a stable, valid peer ID from a test name. Signed session
+// authorizations are keyed by real libp2p peer IDs, so tests cannot use
+// arbitrary strings as identities.
+func testPeerID(t *testing.T, name string) peer.ID {
+	t.Helper()
+	sum := sha256.Sum256([]byte(name))
+	priv, _, err := crypto.GenerateEd25519Key(bytes.NewReader(sum[:]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := peer.IDFromPrivateKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
 
 func newTestController(t *testing.T, clientPool string) *Controller {
 	t.Helper()
@@ -35,7 +54,13 @@ func newTestControllerWithClock(t *testing.T, clientPool string, acl []*protocol
 	if err != nil {
 		t.Fatalf("NewPools: %v", err)
 	}
-	controller, err := New(Options{Pools: pools, RenewInterval: 10 * time.Second, ACL: acl, Now: now})
+	signer, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatalf("GenerateEd25519Key: %v", err)
+	}
+	controller, err := New(Options{
+		Pools: pools, RenewInterval: 10 * time.Second, ACL: acl, Now: now, Signer: signer,
+	})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -72,8 +97,8 @@ func requireCode(t *testing.T, err *Error, code protocol.OverlayError_Code) {
 
 func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	b := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
-	c := registerGateway(t, controller, 101, peer.ID("gateway-c"), "192.168.31.0/24")
+	b := registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
+	c := registerGateway(t, controller, 101, testPeerID(t, "gateway-c"), "192.168.31.0/24")
 	if len(b.Prefixes) != 1 || len(c.Prefixes) != 1 {
 		t.Fatalf("prefixes: b=%v c=%v", b.Prefixes, c.Prefixes)
 	}
@@ -92,7 +117,7 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 		t.Fatalf("UnmapAddr = %s, %v", unmapped, err)
 	}
 
-	identity := Identity{DeviceID: 42, PeerID: peer.ID("device-42"), Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 42, UserID: 1, PeerID: testPeerID(t, "device-42"), Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{
 		Networks: []uint64{100, 101},
 		Posture:  &protocol.OverlayPosture{Os: "linux"},
@@ -142,7 +167,7 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	}
 
 	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
-		GatewayPeerId: []byte("gateway-b"),
+		GatewayPeerId: []byte(testPeerID(t, "gateway-b")),
 		Relay:         "relay-b",
 		SessionTag:    tag,
 	})
@@ -171,27 +196,27 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 		t.Fatalf("unexpected audit events: %+v", got)
 	}
 
-	syncB, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
-		PeerId:     []byte("gateway-b"),
+	syncB, oerr := controller.GatewaySync(testPeerID(t, "gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(testPeerID(t, "gateway-b")),
 		NetworkUid: 100,
 	})
 	if oerr != nil {
 		t.Fatalf("GatewaySync B: %v", oerr)
 	}
 	if len(syncB.Clients) != 1 || syncB.Clients[0].VirtualIp != vip ||
-		string(syncB.Clients[0].PeerId) != "device-42" ||
+		peer.ID(syncB.Clients[0].PeerId) != testPeerID(t, "device-42") ||
 		len(syncB.Prefixes) != 1 {
 		t.Fatalf("unexpected gateway B sync: %+v", syncB)
 	}
-	syncC, oerr := controller.GatewaySync(peer.ID("gateway-c"), &protocol.OverlayGatewaySyncRequest{
-		PeerId:     []byte("gateway-c"),
+	syncC, oerr := controller.GatewaySync(testPeerID(t, "gateway-c"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(testPeerID(t, "gateway-c")),
 		NetworkUid: 101,
 	})
 	if oerr != nil || len(syncC.Clients) != 1 || syncC.Clients[0].VirtualIp != vip {
 		t.Fatalf("unexpected gateway C sync: %+v, %v", syncC, oerr)
 	}
-	_, oerr = controller.GatewaySync(peer.ID("gateway-c"), &protocol.OverlayGatewaySyncRequest{
-		PeerId:     []byte("gateway-c"),
+	_, oerr = controller.GatewaySync(testPeerID(t, "gateway-c"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(testPeerID(t, "gateway-c")),
 		NetworkUid: 100,
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
@@ -203,15 +228,15 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	if _, _, ok := controller.ClientBinding(42); ok {
 		t.Fatal("expired client binding still exists")
 	}
-	syncAfter, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
-		PeerId:     []byte("gateway-b"),
+	syncAfter, oerr := controller.GatewaySync(testPeerID(t, "gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(testPeerID(t, "gateway-b")),
 		NetworkUid: 100,
 	})
 	if oerr != nil || len(syncAfter.Clients) != 0 {
 		t.Fatalf("expired client still synced: %+v, %v", syncAfter, oerr)
 	}
 
-	_, oerr = controller.Join(Identity{DeviceID: 42, PeerID: peer.ID("device-42"), Networks: []uint64{100}}, &protocol.OverlayJoinRequest{
+	_, oerr = controller.Join(Identity{DeviceID: 42, UserID: 1, PeerID: testPeerID(t, "device-42"), Networks: []uint64{100}}, &protocol.OverlayJoinRequest{
 		Networks: []uint64{101},
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
@@ -222,8 +247,8 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 	clock := time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC)
 	controller.now = func() time.Time { return clock }
 
-	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
-	identity := Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}}
+	registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
+	identity := Identity{DeviceID: 7, UserID: 1, PeerID: testPeerID(t, "device-7"), Networks: []uint64{100}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -257,8 +282,8 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 	}
 	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{SessionTag: tag})
 	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
-	syncResp, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
-		PeerId:     []byte("gateway-b"),
+	syncResp, oerr := controller.GatewaySync(testPeerID(t, "gateway-b"), &protocol.OverlayGatewaySyncRequest{
+		PeerId:     []byte(testPeerID(t, "gateway-b")),
 		NetworkUid: 100,
 	})
 	if oerr != nil || len(syncResp.Clients) != 0 {
@@ -277,16 +302,16 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 
 func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
-	identity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-1"), Networks: []uint64{100}}
+	identity := Identity{DeviceID: 11, UserID: 1, PeerID: testPeerID(t, "device-peer-1"), Networks: []uint64{100}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
 	// Bindings are keyed by PeerID: a different peer cannot take over the
 	// binding through a heartbeat. It has no binding, so it is told to join.
-	newIdentity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-2"), Networks: []uint64{100}}
+	newIdentity := Identity{DeviceID: 11, UserID: 1, PeerID: testPeerID(t, "device-peer-2"), Networks: []uint64{100}}
 	_, oerr = controller.Heartbeat(newIdentity, &protocol.OverlayHeartbeatRequest{
 		SessionTag: join.GetSessionTag(),
 	})
@@ -298,7 +323,7 @@ func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync: %v", oerr)
 	}
-	if len(syncResp.Clients) != 1 || string(syncResp.Clients[0].GetPeerId()) != "device-peer-1" ||
+	if len(syncResp.Clients) != 1 || peer.ID(syncResp.Clients[0].GetPeerId()) != testPeerID(t, "device-peer-1") ||
 		syncResp.Clients[0].GetVirtualIp() != join.VirtualIp {
 		t.Fatalf("gateway binding changed by foreign heartbeat: %+v", syncResp.Clients)
 	}
@@ -306,8 +331,8 @@ func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 
 func TestMissingBindingReturnsLeaseExpired(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
-	identity := Identity{DeviceID: 7, UserID: 3, PeerID: peer.ID("device-7"), Networks: []uint64{100}}
+	registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
+	identity := Identity{DeviceID: 7, UserID: 3, PeerID: testPeerID(t, "device-7"), Networks: []uint64{100}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -367,7 +392,7 @@ func hasRule(rules []*protocol.OverlayAclRule, dest, protoName, ports, action st
 
 func TestReplaceNetworkACL(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	gatewayWithAccessGrant(t, controller, 100, gateway, "192.168.31.80")
 
 	baseline, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
@@ -493,12 +518,12 @@ func TestSnapshotRestoresACL(t *testing.T) {
 
 func TestRemoveNetworkBindingsAndNetwork(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gatewayB := peer.ID("gateway-b")
-	gatewayC := peer.ID("gateway-c")
-	gatewayD := peer.ID("gateway-d")
+	gatewayB := testPeerID(t, "gateway-b")
+	gatewayC := testPeerID(t, "gateway-c")
+	gatewayD := testPeerID(t, "gateway-d")
 	registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
 	registerGateway(t, controller, 101, gatewayC, "192.168.32.0/24")
-	identity := Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 7, UserID: 1, PeerID: testPeerID(t, "device-7"), Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -532,7 +557,7 @@ func TestRemoveNetworkBindingsAndNetwork(t *testing.T) {
 	if _, _, ok := controller.ClientBinding(7); ok {
 		t.Fatal("binding survived last-network removal")
 	}
-	newJoin, oerr := controller.Join(Identity{DeviceID: 8, PeerID: peer.ID("device-8"), Networks: []uint64{100}},
+	newJoin, oerr := controller.Join(Identity{DeviceID: 8, UserID: 1, PeerID: testPeerID(t, "device-8"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("new join: %v", oerr)
@@ -569,9 +594,9 @@ func TestRemoveNetworkBindingsAndNetwork(t *testing.T) {
 
 func TestRemoveGatewayKeepsClients(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
-	identity := Identity{DeviceID: 9, PeerID: peer.ID("device-9"), Networks: []uint64{100}}
+	identity := Identity{DeviceID: 9, UserID: 1, PeerID: testPeerID(t, "device-9"), Networks: []uint64{100}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -590,7 +615,7 @@ func TestRemoveGatewayKeepsClients(t *testing.T) {
 	}); oerr == nil {
 		t.Fatal("removed gateway still accepted sync")
 	}
-	replacement := peer.ID("gateway-new")
+	replacement := testPeerID(t, "gateway-new")
 	resp := registerGateway(t, controller, 100, replacement, "192.168.31.0/24")
 	if len(resp.Prefixes) != 1 {
 		t.Fatalf("replacement prefixes = %+v", resp.Prefixes)
@@ -605,16 +630,16 @@ func TestRemoveGatewayKeepsClients(t *testing.T) {
 
 func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gatewayB := peer.ID("gateway-b")
-	gatewayC := peer.ID("gateway-c")
+	gatewayB := testPeerID(t, "gateway-b")
+	gatewayC := testPeerID(t, "gateway-c")
 	registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
 	registerGateway(t, controller, 101, gatewayC, "192.168.32.0/24")
-	identity := Identity{DeviceID: 12, PeerID: peer.ID("device-12"), Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 12, UserID: 1, PeerID: testPeerID(t, "device-12"), Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
-	reduced := Identity{DeviceID: 12, PeerID: identity.PeerID, Networks: []uint64{100}}
+	reduced := Identity{DeviceID: 12, UserID: 1, PeerID: identity.PeerID, Networks: []uint64{100}}
 	if _, oerr := controller.Heartbeat(reduced, &protocol.OverlayHeartbeatRequest{
 		SessionTag: join.GetSessionTag(),
 	}); oerr != nil {
@@ -626,7 +651,7 @@ func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 	if len(syncC.Clients) != 0 {
 		t.Fatalf("revoked network still synced: %+v", syncC.Clients)
 	}
-	none := Identity{DeviceID: 12, PeerID: identity.PeerID}
+	none := Identity{DeviceID: 12, UserID: 1, PeerID: identity.PeerID}
 	_, oerr = controller.Heartbeat(none, &protocol.OverlayHeartbeatRequest{
 		SessionTag: join.GetSessionTag(),
 	})
@@ -634,7 +659,7 @@ func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 	if _, _, ok := controller.ClientBinding(12); ok {
 		t.Fatal("binding survived empty membership")
 	}
-	newJoin, oerr := controller.Join(Identity{DeviceID: 13, PeerID: peer.ID("device-13"), Networks: []uint64{100}},
+	newJoin, oerr := controller.Join(Identity{DeviceID: 13, UserID: 1, PeerID: testPeerID(t, "device-13"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil || newJoin.VirtualIp != join.VirtualIp {
 		t.Fatalf("released VIP not reused: %+v, %v", newJoin, oerr)
@@ -677,7 +702,7 @@ func TestWaitForRevision(t *testing.T) {
 func TestACLTimeWindows(t *testing.T) {
 	now := time.Unix(1000, 0)
 	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	gatewayWithAccessGrant(t, controller, 100, gateway, "192.168.31.80")
 	if _, _, err := controller.ReplaceNetworkACL(100, []*protocol.OverlayAclRule{
 		{
@@ -760,9 +785,9 @@ func TestWaitForRevisionWakesOnACLTransition(t *testing.T) {
 
 func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	first := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	first := registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
 	revision := first.PolicyRevision
-	second := registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	second := registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
 	if second.PolicyRevision != revision {
 		t.Fatalf("idempotent register bumped revision: %d -> %d", revision, second.PolicyRevision)
 	}
@@ -771,19 +796,19 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	}
 
 	req := &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-d"),
+		PeerId:         []byte(testPeerID(t, "gateway-d")),
 		NetworkUid:     100,
 		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
 		RealPrefixes:   []string{"192.168.31.0/24"},
 		OverlayEnabled: true,
 	}
-	_, oerr := controller.RegisterGateway(peer.ID("gateway-d"), req)
+	_, oerr := controller.RegisterGateway(testPeerID(t, "gateway-d"), req)
 	if oerr != nil {
 		t.Fatalf("second gateway registration: %v", oerr)
 	}
 
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-b"), &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-x"),
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-b"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(testPeerID(t, "gateway-x")),
 		NetworkUid:     100,
 		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
 		RealPrefixes:   []string{"192.168.31.0/24"},
@@ -791,16 +816,16 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-e"),
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(testPeerID(t, "gateway-e")),
 		NetworkUid:     102,
 		RealPrefixes:   []string{"192.168.31.0/24"},
 		OverlayEnabled: true,
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-e"),
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(testPeerID(t, "gateway-e")),
 		NetworkUid:     102,
 		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
 		RealPrefixes:   []string{"192.168.0.0/16", "192.168.1.0/24"},
@@ -808,8 +833,8 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-e"),
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(testPeerID(t, "gateway-e")),
 		NetworkUid:     102,
 		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
 		RealPrefixes:   []string{"192.168.31.0/31"},
@@ -817,8 +842,8 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-e"), &protocol.OverlayGatewayRegisterRequest{
-		PeerId:         []byte("gateway-e"),
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-e"), &protocol.OverlayGatewayRegisterRequest{
+		PeerId:         []byte(testPeerID(t, "gateway-e")),
 		NetworkUid:     102,
 		RelayAddrs:     []string{"/ip4/127.0.0.1/udp/4002/quic-v1"},
 		RealPrefixes:   []string{"10.240.1.0/24"},
@@ -829,11 +854,11 @@ func TestGatewayRegistrationValidationAndIdempotency(t *testing.T) {
 
 func TestClientAddressAllocationAndRelease(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/30")
-	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
 
 	join := func(device uint64) *protocol.OverlayJoinResponse {
 		t.Helper()
-		resp, oerr := controller.Join(Identity{DeviceID: device, PeerID: peer.ID("device-" + strconv.FormatUint(device, 10)), Networks: []uint64{100}},
+		resp, oerr := controller.Join(Identity{DeviceID: device, UserID: 1, PeerID: testPeerID(t, "device-"+strconv.FormatUint(device, 10)), Networks: []uint64{100}},
 			&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 		if oerr != nil {
 			t.Fatalf("Join(%d): %v", device, oerr)
@@ -845,7 +870,7 @@ func TestClientAddressAllocationAndRelease(t *testing.T) {
 	if first.VirtualIp == second.VirtualIp {
 		t.Fatalf("two devices got the same virtual IP %s", first.VirtualIp)
 	}
-	_, oerr := controller.Join(Identity{DeviceID: 3, PeerID: peer.ID("device-3"), Networks: []uint64{100}},
+	_, oerr := controller.Join(Identity{DeviceID: 3, UserID: 1, PeerID: testPeerID(t, "device-3"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NO_CAPACITY)
 
@@ -874,8 +899,13 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	signer, _, err := crypto.GenerateEd25519Key(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	controller, err := New(Options{
-		Pools: pools,
+		Pools:  pools,
+		Signer: signer,
 		ACL: []*protocol.OverlayAclRule{
 			{NetworkUid: 100, DestPrefix: "10.0.0.0/8", Protocol: "tcp", Action: "deny", Enabled: true},
 			{NetworkUid: 101, DestPrefix: "10.0.0.0/8", Protocol: "tcp", Action: "deny", Enabled: true},
@@ -884,12 +914,12 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registerGateway(t, controller, 100, peer.ID("gateway-b"), "192.168.31.0/24")
+	registerGateway(t, controller, 100, testPeerID(t, "gateway-b"), "192.168.31.0/24")
 
-	_, oerr := controller.Sync(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
+	_, oerr := controller.Sync(Identity{DeviceID: 7, UserID: 1, PeerID: testPeerID(t, "device-7"), Networks: []uint64{100}}, &protocol.OverlaySyncRequest{})
 	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
 
-	join, oerr := controller.Join(Identity{DeviceID: 7, PeerID: peer.ID("device-7"), Networks: []uint64{100}},
+	join, oerr := controller.Join(Identity{DeviceID: 7, UserID: 1, PeerID: testPeerID(t, "device-7"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -904,7 +934,7 @@ func TestSyncRequiresJoinAndBaseACL(t *testing.T) {
 
 func TestGatewayAllowedAccessGrantACL(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	req := &protocol.OverlayGatewayRegisterRequest{
 		PeerId:               []byte(gateway),
 		NetworkUid:           100,
@@ -934,10 +964,10 @@ func TestGatewayAllowedAccessGrantACL(t *testing.T) {
 		t.Fatalf("allowed target ACL missing: %+v", syncResp.Acl)
 	}
 
-	req.PeerId = []byte("gateway-c")
+	req.PeerId = []byte(testPeerID(t, "gateway-c"))
 	req.NetworkUid = 101
 	req.AllowedRealAddresses = []string{"10.0.0.1"}
-	_, oerr = controller.RegisterGateway(peer.ID("gateway-c"), req)
+	_, oerr = controller.RegisterGateway(testPeerID(t, "gateway-c"), req)
 	requireCode(t, oerr, protocol.OverlayError_CODE_INVALID_REQUEST)
 }
 
@@ -952,7 +982,7 @@ func TestGatewayAdminACLReplacesAccessGrantAllowlist(t *testing.T) {
 			Protocol: "tcp", Ports: "22", Action: "deny", Enabled: true,
 		},
 	})
-	gateway := peer.ID("gateway-b")
+	gateway := testPeerID(t, "gateway-b")
 	req := &protocol.OverlayGatewayRegisterRequest{
 		PeerId:               []byte(gateway),
 		NetworkUid:           100,
@@ -1022,7 +1052,7 @@ func TestBaseACLValidation(t *testing.T) {
 func TestSessionLastJoinWinsAndTracksIdentity(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	c := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
-	peerA := peer.ID("peer-a")
+	peerA := testPeerID(t, "peer-a")
 	identityA := Identity{DeviceID: 11, UserID: 7, PeerID: peerA, Networks: []uint64{100}}
 	identityB := Identity{DeviceID: 11, UserID: 8, PeerID: peerA, Networks: []uint64{100}}
 
@@ -1090,9 +1120,9 @@ func TestSessionLastJoinWinsAndTracksIdentity(t *testing.T) {
 func TestGatewaySyncCarriesUserAndPeer(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	c := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
-	gatewayPeer := peer.ID("gateway-a")
+	gatewayPeer := testPeerID(t, "gateway-a")
 	registerGateway(t, c, 100, gatewayPeer, "172.20.10.0/24")
-	if _, err := c.Join(Identity{DeviceID: 11, UserID: 7, PeerID: peer.ID("peer-a"), Networks: []uint64{100}},
+	if _, err := c.Join(Identity{DeviceID: 11, UserID: 7, PeerID: testPeerID(t, "peer-a"), Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}}); err != nil {
 		t.Fatalf("join: %v", err)
 	}
@@ -1106,7 +1136,7 @@ func TestGatewaySyncCarriesUserAndPeer(t *testing.T) {
 		t.Fatalf("clients = %d", len(resp.GetClients()))
 	}
 	binding := resp.GetClients()[0]
-	if binding.GetUserId() != 7 || binding.GetDeviceId() != 11 || peer.ID(binding.GetPeerId()) != peer.ID("peer-a") {
+	if binding.GetUserId() != 7 || binding.GetDeviceId() != 11 || peer.ID(binding.GetPeerId()) != testPeerID(t, "peer-a") {
 		t.Fatalf("binding = %+v", binding)
 	}
 }

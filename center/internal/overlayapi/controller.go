@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 	"google.golang.org/protobuf/proto"
@@ -49,6 +50,8 @@ type Options struct {
 	// AccessGrantRealAccess enables real-address access grant recommendations and ACLs.
 	// Nil defaults to true; false forces every access grant onto the virtual path.
 	AccessGrantRealAccess *bool
+	// Signer is the center Ed25519 identity key used for session authorizations.
+	Signer crypto.PrivKey
 }
 
 // Error is a control-plane error with an OverlayError code.
@@ -104,6 +107,7 @@ type Controller struct {
 	renew     time.Duration
 	now       func() time.Time
 	centerKey []byte
+	signer    crypto.PrivKey
 	baseACL   []*protocol.OverlayAclRule
 	nextACLID uint64
 	maxAudit  int
@@ -166,11 +170,26 @@ func New(opts Options) (*Controller, error) {
 			nextACLID++
 		}
 	}
+	centerKey := slices.Clone(opts.CenterPublicKey)
+	if opts.Signer != nil {
+		if opts.Signer.Type() != crypto.Ed25519 {
+			return nil, errors.New("overlayapi: signer must be Ed25519")
+		}
+		signerPub, err := crypto.MarshalPublicKey(opts.Signer.GetPublic())
+		if err != nil {
+			return nil, fmt.Errorf("overlayapi: marshal signer public key: %w", err)
+		}
+		if len(centerKey) > 0 && !bytes.Equal(centerKey, signerPub) {
+			return nil, errors.New("overlayapi: center public key does not match signer")
+		}
+		centerKey = signerPub
+	}
 	return &Controller{
 		pools:             opts.Pools,
 		renew:             renew,
 		now:               now,
-		centerKey:         slices.Clone(opts.CenterPublicKey),
+		centerKey:         centerKey,
+		signer:            opts.Signer,
 		baseACL:           acl,
 		nextACLID:         nextACLID,
 		maxAudit:          maxAudit,
@@ -320,6 +339,7 @@ func (c *Controller) RegisterGateway(remote peer.ID, req *protocol.OverlayGatewa
 		NetworkUid:       gw.networkUID,
 		PolicyRevision:   c.revision,
 		RenewIntervalSec: c.renewSeconds(),
+		CenterPublicKey:  slices.Clone(c.centerKey),
 	}
 	for _, real := range sortedReals(gw.prefixes) {
 		resp.Prefixes = append(resp.Prefixes, &protocol.OverlayPrefixMapping{
@@ -385,8 +405,14 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 	if changed {
 		c.bumpRevisionLocked()
 	}
+	auths, aErr := c.sessionAuthorizationsLocked(session, binding, now)
+	if aErr != nil {
+		delete(c.sessions, identity.PeerID)
+		return nil, aErr
+	}
 	resp := c.snapshotLocked(binding)
 	resp.SessionTag = slices.Clone(session.tag[:])
+	resp.SessionAuthorizations = auths
 	return resp, nil
 }
 
@@ -407,16 +433,21 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 		c.bumpRevisionLocked()
 	}
 	binding.lastSeen = now
+	auths, aErr := c.sessionAuthorizationsLocked(session, binding, now)
+	if aErr != nil {
+		return nil, aErr
+	}
 	snapshot := c.snapshotLocked(binding)
 	return &protocol.OverlaySyncResponse{
-		VirtualIp:       snapshot.VirtualIp,
-		Routes:          snapshot.Routes,
-		Gateways:        snapshot.Gateways,
-		Dns:             snapshot.Dns,
-		PolicyRevision:  snapshot.PolicyRevision,
-		CenterPublicKey: snapshot.CenterPublicKey,
-		AccessGrants:    snapshot.AccessGrants,
-		SessionTag:      slices.Clone(session.tag[:]),
+		VirtualIp:             snapshot.VirtualIp,
+		Routes:                snapshot.Routes,
+		Gateways:              snapshot.Gateways,
+		Dns:                   snapshot.Dns,
+		PolicyRevision:        snapshot.PolicyRevision,
+		CenterPublicKey:       snapshot.CenterPublicKey,
+		AccessGrants:          snapshot.AccessGrants,
+		SessionTag:            slices.Clone(session.tag[:]),
+		SessionAuthorizations: auths,
 	}, nil
 }
 
@@ -449,10 +480,15 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	if relay := req.GetRelay(); relay != "" {
 		binding.lastRelay = relay
 	}
+	auths, aErr := c.sessionAuthorizationsLocked(session, binding, now)
+	if aErr != nil {
+		return nil, aErr
+	}
 	return &protocol.OverlayHeartbeatResponse{
-		PolicyRevision:   c.revision,
-		RenewIntervalSec: c.renewSeconds(),
-		SessionTag:       slices.Clone(session.tag[:]),
+		PolicyRevision:        c.revision,
+		RenewIntervalSec:      c.renewSeconds(),
+		SessionTag:            slices.Clone(session.tag[:]),
+		SessionAuthorizations: auths,
 	}, nil
 }
 

@@ -5,9 +5,6 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
-	"time"
-
-	"github.com/libp2p/go-libp2p/core/peer"
 
 	"github.com/lanmusec/teleporter/center/internal/overlay"
 	"github.com/lanmusec/teleporter/center/internal/overlayapi"
@@ -36,14 +33,8 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := overlayapi.New(overlayapi.Options{
-		Pools:         pools,
-		RenewInterval: 10 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gateway := peer.ID("gateway-overlay")
+	controller := newOverlayTestController(t, pools)
+	gateway := testOverlayPeerID(t, "gateway-overlay")
 	if _, oerr := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:               []byte(gateway),
 		NetworkUid:           100,
@@ -55,7 +46,7 @@ func TestDeviceRevokeReleasesOverlayBinding(t *testing.T) {
 		t.Fatalf("RegisterGateway: %v", oerr)
 	}
 	identity := overlayapi.Identity{
-		DeviceID: device.ID, PeerID: peer.ID("device-client"), Networks: []uint64{100},
+		DeviceID: device.ID, UserID: alice.ID, PeerID: testOverlayPeerID(t, "device-client"), Networks: []uint64{100},
 	}
 	if _, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100}}); oerr != nil {
 		t.Fatalf("Join: %v", oerr)

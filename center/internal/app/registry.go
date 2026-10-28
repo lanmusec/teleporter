@@ -306,6 +306,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Pools:                 overlayPools,
 		RenewInterval:         cfg.Overlay.RenewInterval.D(),
 		CenterPublicKey:       clientSrv.CenterPublicKey(),
+		Signer:                node.PrivateKey(),
 		AccessGrantRealAccess: &cfg.Overlay.AccessGrantRealAccess,
 	})
 	if err != nil {

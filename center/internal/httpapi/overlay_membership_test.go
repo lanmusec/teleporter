@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/netip"
 	"testing"
-	"time"
 
 	"github.com/libp2p/go-libp2p/core/peer"
 
@@ -61,14 +60,8 @@ func newOverlayMembershipFixture(t *testing.T) *overlayMembershipFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	controller, err := overlayapi.New(overlayapi.Options{
-		Pools:         pools,
-		RenewInterval: 10 * time.Second,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	gatewayPeer := peer.ID("gateway-member")
+	controller := newOverlayTestController(t, pools)
+	gatewayPeer := testOverlayPeerID(t, "gateway-member")
 	if _, oerr := controller.RegisterGateway(gatewayPeer, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:         []byte(gatewayPeer),
 		NetworkUid:     network.UID,
@@ -78,9 +71,9 @@ func newOverlayMembershipFixture(t *testing.T) *overlayMembershipFixture {
 	}); oerr != nil {
 		t.Fatalf("RegisterGateway: %v", oerr)
 	}
-	clientPeerID := peer.ID("member-client-peer")
+	clientPeerID := testOverlayPeerID(t, "member-client-peer")
 	if _, oerr := controller.Join(overlayapi.Identity{
-		DeviceID: device.ID, PeerID: clientPeerID, Networks: []uint64{network.UID},
+		DeviceID: device.ID, UserID: alice.ID, PeerID: clientPeerID, Networks: []uint64{network.UID},
 	}, &protocol.OverlayJoinRequest{Networks: []uint64{network.UID}}); oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}

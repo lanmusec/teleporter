@@ -39,7 +39,7 @@ func accessGrantACLRules(resp *protocol.OverlayGatewaySyncResponse, dest string)
 
 func TestAccessGrantsCompileToUserDevices(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-targets")
+	gateway := testPeerID(t, "gateway-targets")
 	registered := registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
 	realPrefix := netip.MustParsePrefix("192.168.31.0/24")
 	virtualPrefix := netip.MustParsePrefix(registered.Prefixes[0].VirtualPrefix)
@@ -50,8 +50,8 @@ func TestAccessGrantsCompileToUserDevices(t *testing.T) {
 	}
 	virtualTarget := netip.PrefixFrom(virtualAddr, 32).String()
 
-	joinUserDevice(t, controller, 100, 42, 7, peer.ID("device-42"))
-	joinUserDevice(t, controller, 100, 43, 8, peer.ID("device-43"))
+	joinUserDevice(t, controller, 100, 42, 7, testPeerID(t, "device-42"))
+	joinUserDevice(t, controller, 100, 43, 8, testPeerID(t, "device-43"))
 
 	saved, revision, err := controller.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{{
 		Name:           "file-server",
@@ -98,7 +98,7 @@ func TestAccessGrantsCompileToUserDevices(t *testing.T) {
 
 	// A second device belonging to the allowed user is included on the next
 	// gateway sync without changing the target entry.
-	joinUserDevice(t, controller, 100, 44, 7, peer.ID("device-44"))
+	joinUserDevice(t, controller, 100, 44, 7, testPeerID(t, "device-44"))
 	syncResp, oerr = controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gateway), NetworkUid: 100,
 	})
@@ -136,12 +136,12 @@ func TestAccessGrantsCompileToUserDevices(t *testing.T) {
 
 func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-client-targets")
+	gateway := testPeerID(t, "gateway-client-targets")
 	registered := registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
 	realPrefix := netip.MustParsePrefix("192.168.31.0/24")
 	virtualPrefix := netip.MustParsePrefix(registered.Prefixes[0].VirtualPrefix)
-	joinUserDevice(t, controller, 100, 42, 7, peer.ID("device-user-7"))
-	joinUserDevice(t, controller, 100, 43, 8, peer.ID("device-user-8"))
+	joinUserDevice(t, controller, 100, 42, 7, testPeerID(t, "device-user-7"))
+	joinUserDevice(t, controller, 100, 43, 8, testPeerID(t, "device-user-8"))
 
 	saved, _, err := controller.ReplaceNetworkAccessGrants(100, []AccessGrantSpec{
 		{
@@ -175,7 +175,7 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	}
 
 	joinResp, oerr := controller.Join(Identity{
-		DeviceID: 42, UserID: 7, PeerID: peer.ID("device-user-7"), Networks: []uint64{100},
+		DeviceID: 42, UserID: 7, PeerID: testPeerID(t, "device-user-7"), Networks: []uint64{100},
 	}, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -190,7 +190,7 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	}
 
 	syncResp, oerr := controller.Sync(Identity{
-		DeviceID: 42, UserID: 7, PeerID: peer.ID("device-user-7"), Networks: []uint64{100},
+		DeviceID: 42, UserID: 7, PeerID: testPeerID(t, "device-user-7"), Networks: []uint64{100},
 	}, &protocol.OverlaySyncRequest{SessionTag: joinResp.GetSessionTag()})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
@@ -200,7 +200,7 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 	}
 
 	otherResp, oerr := controller.Join(Identity{
-		DeviceID: 43, UserID: 8, PeerID: peer.ID("device-user-8"), Networks: []uint64{100},
+		DeviceID: 43, UserID: 8, PeerID: testPeerID(t, "device-user-8"), Networks: []uint64{100},
 	}, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("Join other user: %v", oerr)
@@ -212,7 +212,7 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 
 func TestAccessGrantValidationAndMapping(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	registerGateway(t, controller, 100, peer.ID("gateway-validation"), "192.168.31.0/24")
+	registerGateway(t, controller, 100, testPeerID(t, "gateway-validation"), "192.168.31.0/24")
 	valid := AccessGrantSpec{
 		Name:           "file-server",
 		RealPrefix:     "192.168.31.90/32",
@@ -350,7 +350,7 @@ func TestAccessGrantSnapshotRestore(t *testing.T) {
 
 func TestAccessGrantSuppressesLegacyGatewayAutoAllow(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
-	gateway := peer.ID("gateway-legacy-target")
+	gateway := testPeerID(t, "gateway-legacy-target")
 	mapped, oerr := controller.RegisterGateway(gateway, &protocol.OverlayGatewayRegisterRequest{
 		PeerId:               []byte(gateway),
 		NetworkUid:           100,
@@ -371,7 +371,7 @@ func TestAccessGrantSuppressesLegacyGatewayAutoAllow(t *testing.T) {
 		t.Fatalf("MapAddr: %v", err)
 	}
 	dest := netip.PrefixFrom(virtual, 32).String()
-	joinUserDevice(t, controller, 100, 42, 7, peer.ID("legacy-device"))
+	joinUserDevice(t, controller, 100, 42, 7, testPeerID(t, "legacy-device"))
 
 	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gateway), NetworkUid: 100,

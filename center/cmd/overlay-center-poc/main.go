@@ -106,6 +106,7 @@ func main() {
 		Pools:         pools,
 		RenewInterval: *renew,
 		ACL:           adminACL,
+		Signer:        node.PrivateKey(),
 	})
 	if err != nil {
 		fatal(fmt.Errorf("controller: %w", err))
