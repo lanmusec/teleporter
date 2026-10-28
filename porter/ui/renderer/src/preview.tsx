@@ -23,6 +23,7 @@ const state: InitState = {
     deviceName: 'workstation',
     deviceId: 42,
     peerId: '12D3KooWSoQNtMoEWu49Cv3hMeczTk9V1Ydd2eoJDtDmJrKXKUTf',
+    loggedIn: true,
   },
   settings: {
     language: 'zh-CN',
@@ -91,7 +92,13 @@ const api: TeleporterAPI = {
   unlock: async () => state.status,
   lock: async () => ({ ...state.status, state: 'locked' }),
   refresh: async () => state.status,
-  logout: async () => ({ ...state, identity: null, status: { state: 'locked', traffic_up: 0, traffic_down: 0 } }),
+  logout: async () => ({
+    ...state,
+    identity: state.identity
+      ? { ...state.identity, center: undefined, loggedIn: false }
+      : null,
+    status: { state: 'stopped', traffic_up: 0, traffic_down: 0 },
+  }),
   getLogs: async () => state.logs,
   updateSettings: async (patch) => ({ ...state.settings, ...patch }),
   repairHelper: async () => state.helper,

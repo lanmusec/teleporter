@@ -20,7 +20,7 @@ export default function DevicePage({
     { label: t('device.userId'), value: status.user_id ? String(status.user_id) : '—' },
     { label: t('device.peerId'), value: status.peer_id || identity.peerId || '—', copy: true },
     { label: t('device.virtualIp'), value: status.virtual_ip || '—', copy: true },
-    { label: t('device.center'), value: identity.center, copy: true },
+    { label: t('device.center'), value: identity.center ?? '—', copy: true },
     { label: t('device.capture'), value: status.capture_state || 'disabled' },
     { label: t('device.policy'), value: String(status.policy_revision ?? 0) },
     {

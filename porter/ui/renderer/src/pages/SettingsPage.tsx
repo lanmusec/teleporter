@@ -154,7 +154,7 @@ export default function SettingsPage({
         <div className="device-grid">
           <div className="device-stat">
             <span className="kicker">{t('settings.center')}</span>
-            <div className="device-stat__hint mono">{identity.center}</div>
+            <div className="device-stat__hint mono">{identity.center ?? '—'}</div>
           </div>
           <div className="device-stat">
             <span className="kicker">{t('settings.deviceName')}</span>

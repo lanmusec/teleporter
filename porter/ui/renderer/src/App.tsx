@@ -251,7 +251,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
         <span className="kicker">{t('app.loading')}</span>
       </div>
     )
-  } else if (!identity || status.state === 'unauthorized') {
+  } else if (!identity || !identity.loggedIn || status.state === 'unauthorized') {
     content = (
       <BindPage
         identity={identity}

@@ -57,24 +57,17 @@ export default function BindPage({
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
   const [customName, setCustomName] = useState(false)
-  const rebind = identity !== null
+  const signedIn = identity?.loggedIn === true
+  const relogin = identity !== null
   const suggested = suggestedDeviceName(identity?.deviceName, defaultDeviceName)
-  const title = rebind
-    ? t('bind.titleRebind')
-    : loggedOut
-      ? t('bind.titleRelogin')
-      : t('bind.titleBind')
-  const subtitle = rebind
-    ? t('bind.subtitleRebind')
-    : loggedOut
-      ? t('bind.subtitleRelogin')
-      : t('bind.subtitleBind')
+  const title = relogin ? t('bind.titleRelogin') : t('bind.titleBind')
+  const subtitle = relogin ? t('bind.subtitleRelogin') : t('bind.subtitleBind')
   const notice = buildNotice(
     {
       encryptionAvailable,
       err,
       lastError: status.last_error,
-      loggedOut: loggedOut && !rebind,
+      loggedOut,
     },
     t,
   )
@@ -259,7 +252,7 @@ export default function BindPage({
                 },
               ]}
               extra={
-                rebind ? t('bind.deviceNameExtraRebind') : t('bind.deviceNameExtra')
+                relogin ? t('bind.deviceNameExtraExisting') : t('bind.deviceNameExtra')
               }
             >
               <Input
@@ -277,15 +270,11 @@ export default function BindPage({
               disabled={!encryptionAvailable}
               onClick={() => void submit()}
             >
-              {rebind
-                ? t('bind.submitRebind')
-                : loggedOut
-                  ? t('bind.submitLogin')
-                  : t('bind.submitBind')}
+              {relogin ? t('bind.submitLogin') : t('bind.submitBind')}
             </Button>
           </Form>
 
-          {rebind && (
+          {signedIn && (
             <div className="login-account">
               <span className="kicker">
                 {t('bind.boundAs', { name: identity?.deviceName ?? '' })}
