@@ -162,13 +162,13 @@ func (c *Controller) Snapshot() ([]byte, uint64, error) {
 		}
 	}
 
-	deviceIDs := make([]uint64, 0, len(c.clients))
-	for deviceID := range c.clients {
-		deviceIDs = append(deviceIDs, deviceID)
+	peerIDs := make([]peer.ID, 0, len(c.clients))
+	for pid := range c.clients {
+		peerIDs = append(peerIDs, pid)
 	}
-	sort.Slice(deviceIDs, func(i, j int) bool { return deviceIDs[i] < deviceIDs[j] })
-	for _, deviceID := range deviceIDs {
-		binding := c.clients[deviceID]
+	sort.Slice(peerIDs, func(i, j int) bool { return peerIDs[i].String() < peerIDs[j].String() })
+	for _, pid := range peerIDs {
+		binding := c.clients[pid]
 		snapshot := ClientState{
 			DeviceID:     binding.deviceID,
 			UserID:       binding.userID,
@@ -262,8 +262,7 @@ func (c *Controller) Restore(data []byte) error {
 		return fmt.Errorf("overlay state: trailing data")
 	}
 	if header.Version != stateVersion {
-		return fmt.Errorf("overlay state: unsupported version %d (need %d): run store migration 0022 with the matching tcenter",
-			header.Version, stateVersion)
+		return fmt.Errorf("overlay state: unsupported version %d (need %d)", header.Version, stateVersion)
 	}
 	var state State
 	decoder := json.NewDecoder(bytes.NewReader(data))
@@ -279,7 +278,7 @@ func (c *Controller) Restore(data []byte) error {
 	}
 
 	gateways := make(map[uint64]map[peer.ID]*gateway, len(state.Gateways))
-	clients := make(map[uint64]*clientBinding, len(state.Clients))
+	clients := make(map[peer.ID]*clientBinding, len(state.Clients))
 	var reservedSegments []netip.Prefix
 	var reservedClients []netip.Addr
 	fail := func(err error) error {
@@ -394,51 +393,49 @@ func (c *Controller) Restore(data []byte) error {
 		}
 	}
 
-	for i, snapshot := range state.Clients {
-		if snapshot.DeviceID == 0 {
+	for i, cs := range state.Clients {
+		if cs.DeviceID == 0 {
 			return fail(fmt.Errorf("overlay state: client %d has no device_id", i+1))
 		}
-		if _, exists := clients[snapshot.DeviceID]; exists {
-			return fail(fmt.Errorf("overlay state: duplicate device %d", snapshot.DeviceID))
+		pid, err := peer.Decode(cs.PeerID)
+		if err != nil || pid == "" {
+			return fail(fmt.Errorf("overlay state: client %d peer %q: %w", i+1, cs.PeerID, err))
 		}
-		peerID, err := peer.Decode(snapshot.PeerID)
-		if err != nil {
-			return fail(fmt.Errorf("overlay state: device %d peer %q: %w",
-				snapshot.DeviceID, snapshot.PeerID, err))
+		if _, exists := clients[pid]; exists {
+			return fail(fmt.Errorf("overlay state: duplicate client peer id %s", pid))
 		}
-		vip, err := netip.ParseAddr(snapshot.VirtualIP)
+		vip, err := netip.ParseAddr(cs.VirtualIP)
 		if err != nil || !vip.Is4() {
-			return fail(fmt.Errorf("overlay state: device %d virtual_ip %q", snapshot.DeviceID, snapshot.VirtualIP))
+			return fail(fmt.Errorf("overlay state: client %d virtual_ip %q", i+1, cs.VirtualIP))
 		}
 		if err := c.pools.ReserveClient(vip); err != nil {
-			return fail(fmt.Errorf("overlay state: device %d virtual_ip %s: %w",
-				snapshot.DeviceID, vip, err))
+			return fail(fmt.Errorf("overlay state: client %d virtual_ip %s: %w", i+1, vip, err))
 		}
 		reservedClients = append(reservedClients, vip.Unmap())
-		lastSeen := time.Unix(snapshot.LastSeenUnix, 0)
-		if snapshot.LastSeenUnix <= 0 {
+		lastSeen := time.Unix(cs.LastSeenUnix, 0)
+		if cs.LastSeenUnix <= 0 {
 			lastSeen = c.now()
 		}
 		binding := &clientBinding{
-			deviceID:   snapshot.DeviceID,
-			userID:     snapshot.UserID,
-			peerID:     peerID,
+			deviceID:   cs.DeviceID,
+			userID:     cs.UserID,
+			peerID:     pid,
 			virtualIP:  vip.Unmap(),
-			networks:   normalizeNetworks(snapshot.Networks),
-			platform:   snapshot.Platform,
-			appVersion: snapshot.AppVersion,
-			lastRelay:  snapshot.LastRelay,
+			networks:   normalizeNetworks(cs.Networks),
+			platform:   cs.Platform,
+			appVersion: cs.AppVersion,
+			lastRelay:  cs.LastRelay,
 			lastSeen:   lastSeen,
 		}
-		if snapshot.LastGateway != "" {
-			gatewayPeer, err := peer.Decode(snapshot.LastGateway)
+		if cs.LastGateway != "" {
+			gatewayPeer, err := peer.Decode(cs.LastGateway)
 			if err != nil {
-				return fail(fmt.Errorf("overlay state: device %d last_gateway %q: %w",
-					snapshot.DeviceID, snapshot.LastGateway, err))
+				return fail(fmt.Errorf("overlay state: client %d last_gateway %q: %w",
+					i+1, cs.LastGateway, err))
 			}
 			binding.lastGateway = gatewayPeer
 		}
-		clients[snapshot.DeviceID] = binding
+		clients[pid] = binding
 	}
 
 	nextACLID := state.NextACLID
@@ -576,6 +573,7 @@ func (c *Controller) Restore(data []byte) error {
 
 	c.gateways = gateways
 	c.clients = clients
+	c.sessions = make(map[peer.ID]*sessionState)
 	c.baseACL = acl
 	c.nextACLID = nextACLID
 	c.accessGrants = grants

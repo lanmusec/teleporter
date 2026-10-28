@@ -31,7 +31,7 @@ func registerSite(t *testing.T, controller *Controller, network uint64, gateway 
 	return resp
 }
 
-func joinTestClient(t *testing.T, controller *Controller, network, userID uint64) Identity {
+func joinTestClient(t *testing.T, controller *Controller, network, userID uint64) (Identity, []byte) {
 	t.Helper()
 	identity := Identity{
 		DeviceID: 42,
@@ -39,10 +39,11 @@ func joinTestClient(t *testing.T, controller *Controller, network, userID uint64
 		PeerID:   snapshotPeerID(t),
 		Networks: []uint64{network},
 	}
-	if _, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{network}}); oerr != nil {
+	resp, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{network}})
+	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
-	return identity
+	return identity, resp.GetSessionTag()
 }
 
 func siteForPeer(t *testing.T, sites []*protocol.OverlaySite, want peer.ID) *protocol.OverlaySite {
@@ -109,8 +110,8 @@ func TestMultiGatewayRoutesAndSiteTable(t *testing.T) {
 		t.Fatalf("sites reused a virtual segment: a=%+v b=%+v c=%+v", a.Prefixes, b.Prefixes, c.Prefixes)
 	}
 
-	identity := joinTestClient(t, controller, network, 7)
-	join, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	identity, tag := joinTestClient(t, controller, network, 7)
+	join, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -306,7 +307,7 @@ func TestRemoveGatewayKeepsOtherSites(t *testing.T) {
 	registerSite(t, controller, network, gwA, "a", nil, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "b", nil, "192.168.2.0/24")
 	registerSite(t, controller, network, gwC, "c", nil, "192.168.3.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 
 	if !controller.RemoveGateway(network, gwB.String()) {
 		t.Fatal("RemoveGateway B = false")
@@ -333,7 +334,7 @@ func TestRemoveGatewayKeepsOtherSites(t *testing.T) {
 			t.Fatal("removed site still present")
 		}
 	}
-	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -352,7 +353,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 	gwB := snapshotPeerID(t)
 	registerSite(t, controller, network, gwA, "site-a", nil, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "site-b", nil, "192.168.1.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 
 	views, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
@@ -409,7 +410,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 		t.Fatalf("sync B targets = %+v", syncB.GetAccessGrants())
 	}
 
-	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync client: %v", oerr)
 	}
@@ -470,7 +471,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 	if current[0].Conflict {
 		t.Fatalf("single available access grant still marked conflict: %+v", current[0])
 	}
-	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync after removal: %v", oerr)
 	}
@@ -496,7 +497,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		[]string{protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "site-b",
 		[]string{protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
 		testAccessGrant("b-nas", "192.168.1.10/32", gwB.String()),
@@ -506,7 +507,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		t.Fatalf("ReplaceNetworkAccessGrants: %v", err)
 	}
 
-	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -574,7 +575,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 			t.Fatalf("access-grant view with real access disabled = %+v", view)
 		}
 	}
-	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync with real access disabled: %v", oerr)
 	}

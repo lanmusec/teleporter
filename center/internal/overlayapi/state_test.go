@@ -44,6 +44,7 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	if _, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
 		GatewayPeerId: []byte(gatewayB),
 		Relay:         "relay-b",
+		SessionTag:    join.GetSessionTag(),
 	}); oerr != nil {
 		t.Fatalf("Heartbeat: %v", oerr)
 	}
@@ -84,9 +85,17 @@ func TestControllerSnapshotRestore(t *testing.T) {
 		t.Fatalf("unexpected ACL after restore: %+v", syncB.Acl)
 	}
 
-	// A re-join keeps the restored stable VIP and only updates the peer.
-	rejoin, oerr := restored.Join(Identity{DeviceID: 42, PeerID: clientPeer2, Networks: []uint64{100, 101}},
-		&protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	// Sessions are memory-only: Restore keeps the binding but drops the session,
+	// and the next Sync with the same authenticated identity adopts one.
+	syncAfterRestore, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{
+		SessionTag: join.GetSessionTag(),
+	})
+	if oerr != nil || syncAfterRestore.GetVirtualIp() != vip {
+		t.Fatalf("Sync after restore = %+v, %v; want VIP %s", syncAfterRestore, oerr, vip)
+	}
+
+	// A re-join with the same stable PeerID keeps the restored stable VIP.
+	rejoin, oerr := restored.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("rejoin: %v", oerr)
 	}
@@ -94,8 +103,8 @@ func TestControllerSnapshotRestore(t *testing.T) {
 		t.Fatalf("rejoin VIP = %s, want %s", rejoin.VirtualIp, vip)
 	}
 
-	// The restored client address is reserved for other devices.
-	other, oerr := restored.Join(Identity{DeviceID: 43, PeerID: snapshotPeerID(t), Networks: []uint64{100}},
+	// The restored client address is reserved for other peers.
+	other, oerr := restored.Join(Identity{DeviceID: 43, PeerID: clientPeer2, Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("new client join: %v", oerr)
@@ -119,6 +128,8 @@ func TestControllerSnapshotRestore(t *testing.T) {
 
 func TestControllerRestoreInvalidState(t *testing.T) {
 	validPeer := snapshotPeerID(t)
+	clientPeerA := snapshotPeerID(t)
+	clientPeerB := snapshotPeerID(t)
 	validGateway := func(network uint64) GatewayState {
 		return GatewayState{
 			NetworkUID:     network,
@@ -131,10 +142,10 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 			}},
 		}
 	}
-	validClient := func(deviceID uint64, vip string) ClientState {
+	validClient := func(deviceID uint64, clientPeer peer.ID, vip string) ClientState {
 		return ClientState{
 			DeviceID:  deviceID,
-			PeerID:    validPeer.String(),
+			PeerID:    clientPeer.String(),
 			VirtualIP: vip,
 			Networks:  []uint64{100},
 		}
@@ -156,10 +167,13 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 			AllowedRealAddresses: []string{"192.168.32.1"},
 		}}}},
 		{"duplicate VIP", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
-			validClient(42, "10.240.0.1"), validClient(43, "10.240.0.1"),
+			validClient(42, clientPeerA, "10.240.0.1"), validClient(43, clientPeerB, "10.240.0.1"),
+		}}},
+		{"duplicate client peer id", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+			validClient(42, clientPeerA, "10.240.0.1"), validClient(43, clientPeerA, "10.240.0.2"),
 		}}},
 		{"VIP outside pool", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
-			validClient(42, "192.0.2.1"),
+			validClient(42, clientPeerA, "192.0.2.1"),
 		}}},
 		{"invalid last gateway", State{Version: stateVersion, Clients: []ClientState{{
 			DeviceID: 42, PeerID: validPeer.String(), VirtualIP: "10.240.0.1",
@@ -197,9 +211,9 @@ func TestControllerRestoreRejectsLegacySnapshot(t *testing.T) {
 		data string
 		want string
 	}{
-		{"version 1", `{"version":1}`, "migration 0022"},
-		{"version 2", `{"version":2,"targets":[]}`, "migration 0022"},
-		{"missing version", `{"revision":1}`, "migration 0022"},
+		{"version 1", `{"version":1}`, "unsupported version 1 (need 3)"},
+		{"version 2", `{"version":2,"targets":[]}`, "unsupported version 2 (need 3)"},
+		{"missing version", `{"revision":1}`, "unsupported version 0 (need 3)"},
 		{"v3 legacy top-level targets", `{"version":3,"targets":[]}`, `unknown field "targets"`},
 		{"v3 legacy next target id", `{"version":3,"next_target_id":2}`, `unknown field "next_target_id"`},
 		{"v3 legacy gateway allowlist",

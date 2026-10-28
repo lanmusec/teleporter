@@ -571,6 +571,10 @@ func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *o
 				log.Info("overlay client leases expired",
 					"devices", expired, "revision", controller.Revision())
 			}
+			expiredSessions := controller.ExpireSessions(now)
+			if len(expiredSessions) > 0 {
+				log.Info("expired overlay sessions", "count", len(expiredSessions))
+			}
 		}
 	}
 }

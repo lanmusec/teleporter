@@ -20,7 +20,7 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 	a := registerSite(t, controller, network, gwA, "site-a", nil, "192.168.1.0/24")
 	oldVirtual := a.GetPrefixes()[0].GetVirtualPrefix()
 
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("nas", "192.168.1.10/32", gwA.String()),
 	}); err != nil {
@@ -39,7 +39,7 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 		before[0].VirtualPrefix != netip.PrefixFrom(wantBefore, 32).String() {
 		t.Fatalf("access grant before expiry = %+v", before)
 	}
-	clientBefore, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	clientBefore, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync before expiry: %v", oerr)
 	}
@@ -83,7 +83,7 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 		after[0].VirtualPrefix != "" || after[0].UnavailableReason == "" {
 		t.Fatalf("access grant after expiry = %+v", after)
 	}
-	clientAfter, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	clientAfter, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync after expiry: %v", oerr)
 	}
@@ -123,7 +123,7 @@ func TestGatewayLeaseRenewExpireAndReRegister(t *testing.T) {
 		after[0].VirtualPrefix != wantTarget {
 		t.Fatalf("access grant after re-registration = %+v, want %s", after[0], wantTarget)
 	}
-	clientNew, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	clientNew, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync after re-registration: %v", oerr)
 	}
@@ -153,7 +153,7 @@ func TestExpireGatewaysBumpsRevisionOnce(t *testing.T) {
 	gwB := snapshotPeerID(t)
 	registerSite(t, controller, network, gwA, "a", nil, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "b", nil, "192.168.2.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 
 	clock = clock.Add(time.Minute)
 	revision := controller.Revision()
@@ -177,7 +177,7 @@ func TestExpireGatewaysBumpsRevisionOnce(t *testing.T) {
 	if got := controller.Revision(); got != revision+1 {
 		t.Fatalf("empty sweep changed revision to %d", got)
 	}
-	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}

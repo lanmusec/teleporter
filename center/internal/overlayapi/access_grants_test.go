@@ -191,7 +191,7 @@ func TestClientVisibleAccessGrantsByAllowedUser(t *testing.T) {
 
 	syncResp, oerr := controller.Sync(Identity{
 		DeviceID: 42, UserID: 7, PeerID: peer.ID("device-user-7"), Networks: []uint64{100},
-	}, &protocol.OverlaySyncRequest{})
+	}, &protocol.OverlaySyncRequest{SessionTag: joinResp.GetSessionTag()})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}

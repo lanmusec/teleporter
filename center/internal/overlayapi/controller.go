@@ -116,7 +116,8 @@ type Controller struct {
 	revision   uint64
 	revisionCh chan struct{}
 	gateways   map[uint64]map[peer.ID]*gateway
-	clients    map[uint64]*clientBinding
+	clients    map[peer.ID]*clientBinding
+	sessions   map[peer.ID]*sessionState
 	audit      []*protocol.OverlayAuditEvent
 }
 
@@ -179,7 +180,8 @@ func New(opts Options) (*Controller, error) {
 		revision:          1,
 		revisionCh:        make(chan struct{}),
 		gateways:          make(map[uint64]map[peer.ID]*gateway),
-		clients:           make(map[uint64]*clientBinding),
+		clients:           make(map[peer.ID]*clientBinding),
+		sessions:          make(map[peer.ID]*sessionState),
 	}, nil
 }
 
@@ -340,7 +342,7 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	binding := c.clients[identity.DeviceID]
+	binding := c.clients[identity.PeerID]
 	changed := false
 	if binding == nil {
 		addr, err := c.pools.AllocateClient()
@@ -353,19 +355,19 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 			peerID:    identity.PeerID,
 			virtualIP: addr,
 		}
-		c.clients[identity.DeviceID] = binding
+		c.clients[identity.PeerID] = binding
 		changed = true
-	}
-	if identity.UserID != 0 && binding.userID != identity.UserID {
-		binding.userID = identity.UserID
-		changed = true
+	} else {
+		if binding.deviceID != identity.DeviceID || binding.userID != identity.UserID {
+			// Last join wins: release any session still using this peer id.
+			delete(c.sessions, identity.PeerID)
+			binding.deviceID = identity.DeviceID
+			binding.userID = identity.UserID
+			changed = true
+		}
 	}
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
-		changed = true
-	}
-	if binding.peerID != identity.PeerID {
-		binding.peerID = identity.PeerID
 		changed = true
 	}
 	if posture := req.GetPosture(); posture != nil {
@@ -376,10 +378,16 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 	binding.platform = req.GetPlatform()
 	binding.appVersion = req.GetAppVersion()
 	binding.lastSeen = now
+	session, sErr := c.newSessionLocked(binding, now)
+	if sErr != nil {
+		return nil, sErr
+	}
 	if changed {
 		c.bumpRevisionLocked()
 	}
-	return c.snapshotLocked(binding), nil
+	resp := c.snapshotLocked(binding)
+	resp.SessionTag = slices.Clone(session.tag[:])
+	return resp, nil
 }
 
 // Sync returns a full snapshot (P0 ignores since_revision; the revision is
@@ -387,31 +395,28 @@ func (c *Controller) Join(identity Identity, req *protocol.OverlayJoinRequest) (
 func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (*protocol.OverlaySyncResponse, *Error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	binding := c.clients[identity.DeviceID]
-	if binding == nil {
-		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
+	now := c.now()
+	session, err := c.requireSessionLocked(identity, req.GetSessionTag(), now)
+	if err != nil {
+		return nil, err
 	}
+	binding := c.clients[identity.PeerID]
 	networks := intersectNetworks(binding.networks, identity.Networks)
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
 		c.bumpRevisionLocked()
 	}
-	if identity.UserID != 0 && binding.userID != identity.UserID {
-		binding.userID = identity.UserID
-		c.bumpRevisionLocked()
-	}
-	binding.lastSeen = c.now()
+	binding.lastSeen = now
 	snapshot := c.snapshotLocked(binding)
 	return &protocol.OverlaySyncResponse{
 		VirtualIp:       snapshot.VirtualIp,
 		Routes:          snapshot.Routes,
 		Gateways:        snapshot.Gateways,
-		Acl:             snapshot.Acl,
 		Dns:             snapshot.Dns,
 		PolicyRevision:  snapshot.PolicyRevision,
 		CenterPublicKey: snapshot.CenterPublicKey,
 		AccessGrants:    snapshot.AccessGrants,
+		SessionTag:      slices.Clone(session.tag[:]),
 	}, nil
 }
 
@@ -419,37 +424,25 @@ func (c *Controller) Sync(identity Identity, req *protocol.OverlaySyncRequest) (
 func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeatRequest) (*protocol.OverlayHeartbeatResponse, *Error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
-	binding := c.clients[identity.DeviceID]
-	if binding == nil {
-		return nil, newError(protocol.OverlayError_CODE_LEASE_EXPIRED, "overlay lease expired; re-join required")
+	now := c.now()
+	session, err := c.requireSessionLocked(identity, req.GetSessionTag(), now)
+	if err != nil {
+		return nil, err
 	}
-	// A client may reconnect with a new libp2p identity (e.g. agent restart)
-	// without re-joining; keep the VIP but move the peer binding so gateways
-	// update their per-stream source policy on the next sync.
-	if identity.PeerID != "" && binding.peerID != identity.PeerID {
-		binding.peerID = identity.PeerID
-		c.bumpRevisionLocked()
-	}
-	if identity.UserID != 0 && binding.userID != identity.UserID {
-		binding.userID = identity.UserID
-		c.bumpRevisionLocked()
-	}
-	// The authenticator supplies the current network membership; drop networks
-	// the device can no longer use (e.g. member removed) even if the management
-	// linkage missed it.
+	binding := c.clients[identity.PeerID]
 	networks := intersectNetworks(binding.networks, identity.Networks)
 	if !slices.Equal(binding.networks, networks) {
 		binding.networks = networks
 		c.bumpRevisionLocked()
 		if len(networks) == 0 {
 			_ = c.pools.ReleaseClient(binding.virtualIP)
-			delete(c.clients, identity.DeviceID)
+			delete(c.clients, identity.PeerID)
+			delete(c.sessions, identity.PeerID)
 			return nil, newError(protocol.OverlayError_CODE_NETWORK_FORBIDDEN,
 				"device has no authorized overlay networks")
 		}
 	}
-	binding.lastSeen = c.now()
+	binding.lastSeen = now
 	if gatewayID := req.GetGatewayPeerId(); len(gatewayID) > 0 {
 		binding.lastGateway = peer.ID(gatewayID)
 	}
@@ -459,6 +452,7 @@ func (c *Controller) Heartbeat(identity Identity, req *protocol.OverlayHeartbeat
 	return &protocol.OverlayHeartbeatResponse{
 		PolicyRevision:   c.revision,
 		RenewIntervalSec: c.renewSeconds(),
+		SessionTag:       slices.Clone(session.tag[:]),
 	}, nil
 }
 
@@ -467,7 +461,7 @@ func (c *Controller) Audit(identity Identity, req *protocol.OverlayAuditRequest)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	binding := c.clients[identity.DeviceID]
+	binding := c.clients[identity.PeerID]
 	if binding == nil {
 		return nil, newError(protocol.OverlayError_CODE_UNAUTHENTICATED, "overlay join required")
 	}
@@ -496,19 +490,26 @@ func (c *Controller) Audit(identity Identity, req *protocol.OverlayAuditRequest)
 	return &protocol.OverlayAuditResponse{Accepted: accepted}, nil
 }
 
-// ReleaseDevice drops a device binding and frees its virtual IP. It is called
-// on revocation/expiry by the control-plane owner.
+// ReleaseDevice drops every binding for a device and frees its virtual IP. It is
+// called on revocation/expiry by the control-plane owner. Bindings are keyed by
+// peer ID, so the device ID is looked up across the binding values.
 func (c *Controller) ReleaseDevice(deviceID uint64) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	binding := c.clients[deviceID]
-	if binding == nil {
-		return false
+	released := false
+	for pid, binding := range c.clients {
+		if binding.deviceID != deviceID {
+			continue
+		}
+		_ = c.pools.ReleaseClient(binding.virtualIP)
+		delete(c.clients, pid)
+		delete(c.sessions, pid)
+		released = true
 	}
-	_ = c.pools.ReleaseClient(binding.virtualIP)
-	delete(c.clients, deviceID)
-	c.bumpRevisionLocked()
-	return true
+	if released {
+		c.bumpRevisionLocked()
+	}
+	return released
 }
 
 // RemoveNetworkBindings removes networkUID from the given devices' overlay
@@ -526,9 +527,15 @@ func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64
 			deviceSet[deviceID] = struct{}{}
 		}
 	}
+	peerIDs := make([]peer.ID, 0, len(deviceSet))
+	for pid, binding := range c.clients {
+		if _, ok := deviceSet[binding.deviceID]; ok {
+			peerIDs = append(peerIDs, pid)
+		}
+	}
 	var affected []uint64
-	for deviceID := range deviceSet {
-		binding := c.clients[deviceID]
+	for _, pid := range peerIDs {
+		binding := c.clients[pid]
 		if binding == nil || !slices.Contains(binding.networks, networkUID) {
 			continue
 		}
@@ -541,9 +548,10 @@ func (c *Controller) RemoveNetworkBindings(networkUID uint64, deviceIDs []uint64
 		binding.networks = next
 		if len(next) == 0 {
 			_ = c.pools.ReleaseClient(binding.virtualIP)
-			delete(c.clients, deviceID)
+			delete(c.clients, pid)
+			delete(c.sessions, pid)
 		}
-		affected = append(affected, deviceID)
+		affected = append(affected, binding.deviceID)
 	}
 	if len(affected) > 0 {
 		c.bumpRevisionLocked()
@@ -573,7 +581,7 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 		delete(c.gateways, networkUID)
 	}
 	affected := 0
-	for deviceID, binding := range c.clients {
+	for pid, binding := range c.clients {
 		if !slices.Contains(binding.networks, networkUID) {
 			continue
 		}
@@ -587,7 +595,8 @@ func (c *Controller) RemoveNetwork(networkUID uint64) (int, bool, uint64) {
 		affected++
 		if len(next) == 0 {
 			_ = c.pools.ReleaseClient(binding.virtualIP)
-			delete(c.clients, deviceID)
+			delete(c.clients, pid)
+			delete(c.sessions, pid)
 		}
 	}
 	if gatewayRemoved || affected > 0 {
@@ -853,6 +862,7 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		}
 		resp.Clients = append(resp.Clients, &protocol.OverlayClientBinding{
 			DeviceId:     binding.deviceID,
+			UserId:       binding.userID,
 			PeerId:       []byte(binding.peerID),
 			Networks:     slices.Clone(binding.networks),
 			VirtualIp:    binding.virtualIP.String(),
@@ -860,9 +870,6 @@ func (c *Controller) GatewaySync(remote peer.ID, req *protocol.OverlayGatewaySyn
 		})
 	}
 	sort.Slice(resp.Clients, func(i, j int) bool {
-		if resp.Clients[i].DeviceId != resp.Clients[j].DeviceId {
-			return resp.Clients[i].DeviceId < resp.Clients[j].DeviceId
-		}
 		return bytes.Compare(resp.Clients[i].PeerId, resp.Clients[j].PeerId) < 0
 	})
 	for _, real := range sortedReals(gw.prefixes) {
@@ -1016,13 +1023,14 @@ func (c *Controller) ExpireClients(before time.Time) []uint64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	var expired []uint64
-	for deviceID, binding := range c.clients {
+	for pid, binding := range c.clients {
 		if !binding.lastSeen.Before(before) {
 			continue
 		}
 		_ = c.pools.ReleaseClient(binding.virtualIP)
-		delete(c.clients, deviceID)
-		expired = append(expired, deviceID)
+		delete(c.clients, pid)
+		delete(c.sessions, pid)
+		expired = append(expired, binding.deviceID)
 	}
 	if len(expired) > 0 {
 		c.bumpRevisionLocked()
@@ -1035,11 +1043,12 @@ func (c *Controller) ExpireClients(before time.Time) []uint64 {
 func (c *Controller) ClientBinding(deviceID uint64) (netip.Addr, []uint64, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	binding := c.clients[deviceID]
-	if binding == nil {
-		return netip.Addr{}, nil, false
+	for _, binding := range c.clients {
+		if binding.deviceID == deviceID {
+			return binding.virtualIP, slices.Clone(binding.networks), true
+		}
 	}
-	return binding.virtualIP, slices.Clone(binding.networks), true
+	return netip.Addr{}, nil, false
 }
 
 // AuditEvents returns a copy of the accepted audit buffer.

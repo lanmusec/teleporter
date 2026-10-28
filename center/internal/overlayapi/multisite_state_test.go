@@ -20,7 +20,7 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 	registerSite(t, controller, network, gwB, "site-b",
 		[]string{protocol.CapabilitySiteMeshV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwC, "site-c", nil, "192.168.2.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
 		testAccessGrant("b-nas", "192.168.1.10/32", gwB.String()),
@@ -120,7 +120,7 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 			t.Fatalf("restored access grant %d = %+v, want %+v", i, after[i], before[i])
 		}
 	}
-	sync, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{})
+	sync, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("client Sync: %v", oerr)
 	}

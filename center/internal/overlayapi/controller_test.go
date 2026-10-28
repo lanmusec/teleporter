@@ -1,6 +1,7 @@
 package overlayapi
 
 import (
+	"bytes"
 	"context"
 	"net/netip"
 	"strconv"
@@ -127,8 +128,12 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	if again.PolicyRevision != revision {
 		t.Fatalf("revision changed on idempotent rejoin: %d -> %d", revision, again.PolicyRevision)
 	}
+	tag := again.GetSessionTag()
 
-	syncResp, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SinceRevision: revision})
+	syncResp, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{
+		SinceRevision: revision,
+		SessionTag:    tag,
+	})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -139,6 +144,7 @@ func TestGatewayMappingsAndStableClientJoin(t *testing.T) {
 	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
 		GatewayPeerId: []byte("gateway-b"),
 		Relay:         "relay-b",
+		SessionTag:    tag,
 	})
 	if oerr != nil {
 		t.Fatalf("Heartbeat: %v", oerr)
@@ -223,11 +229,12 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 		t.Fatalf("Join: %v", oerr)
 	}
 	vip := join.VirtualIp
+	tag := join.GetSessionTag()
 
 	// A heartbeat after the TTL window renews the lease: a cutoff of t0+3s is
 	// older than the t0+8s heartbeat and must not expire the binding.
 	clock = clock.Add(8 * time.Second)
-	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{})
+	beat, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Heartbeat: %v", oerr)
 	}
@@ -248,8 +255,8 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 	if len(expired) != 1 || expired[0] != identity.DeviceID {
 		t.Fatalf("expired = %v, want [%d]", expired, identity.DeviceID)
 	}
-	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{})
-	requireCode(t, oerr, protocol.OverlayError_CODE_LEASE_EXPIRED)
+	_, oerr = controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{SessionTag: tag})
+	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
 	syncResp, oerr := controller.GatewaySync(peer.ID("gateway-b"), &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte("gateway-b"),
 		NetworkUid: 100,
@@ -268,7 +275,7 @@ func TestHeartbeatRenewsClientLease(t *testing.T) {
 	}
 }
 
-func TestHeartbeatMovesPeerBinding(t *testing.T) {
+func TestHeartbeatDoesNotMovePeerBinding(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	gateway := peer.ID("gateway-b")
 	registerGateway(t, controller, 100, gateway, "192.168.31.0/24")
@@ -277,15 +284,13 @@ func TestHeartbeatMovesPeerBinding(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
-	revision := join.PolicyRevision
+	// Bindings are keyed by PeerID: a different peer cannot take over the
+	// binding through a heartbeat; it must join and get its own session.
 	newIdentity := Identity{DeviceID: 11, PeerID: peer.ID("device-peer-2"), Networks: []uint64{100}}
-	beat, oerr := controller.Heartbeat(newIdentity, &protocol.OverlayHeartbeatRequest{})
-	if oerr != nil {
-		t.Fatalf("Heartbeat: %v", oerr)
-	}
-	if beat.PolicyRevision != revision+1 {
-		t.Fatalf("heartbeat peer move revision = %d, want %d", beat.PolicyRevision, revision+1)
-	}
+	_, oerr = controller.Heartbeat(newIdentity, &protocol.OverlayHeartbeatRequest{
+		SessionTag: join.GetSessionTag(),
+	})
+	requireCode(t, oerr, protocol.OverlayError_CODE_UNAUTHENTICATED)
 	syncResp, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
 		PeerId:     []byte(gateway),
 		NetworkUid: 100,
@@ -293,9 +298,9 @@ func TestHeartbeatMovesPeerBinding(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync: %v", oerr)
 	}
-	if len(syncResp.Clients) != 1 || string(syncResp.Clients[0].GetPeerId()) != "device-peer-2" ||
+	if len(syncResp.Clients) != 1 || string(syncResp.Clients[0].GetPeerId()) != "device-peer-1" ||
 		syncResp.Clients[0].GetVirtualIp() != join.VirtualIp {
-		t.Fatalf("gateway binding not moved: %+v", syncResp.Clients)
+		t.Fatalf("gateway binding changed by foreign heartbeat: %+v", syncResp.Clients)
 	}
 }
 
@@ -574,7 +579,9 @@ func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 		t.Fatalf("Join: %v", oerr)
 	}
 	reduced := Identity{DeviceID: 12, PeerID: identity.PeerID, Networks: []uint64{100}}
-	if _, oerr := controller.Heartbeat(reduced, &protocol.OverlayHeartbeatRequest{}); oerr != nil {
+	if _, oerr := controller.Heartbeat(reduced, &protocol.OverlayHeartbeatRequest{
+		SessionTag: join.GetSessionTag(),
+	}); oerr != nil {
 		t.Fatalf("Heartbeat: %v", oerr)
 	}
 	syncC, _ := controller.GatewaySync(gatewayC, &protocol.OverlayGatewaySyncRequest{
@@ -584,7 +591,9 @@ func TestHeartbeatDropsRevokedMembership(t *testing.T) {
 		t.Fatalf("revoked network still synced: %+v", syncC.Clients)
 	}
 	none := Identity{DeviceID: 12, PeerID: identity.PeerID}
-	_, oerr = controller.Heartbeat(none, &protocol.OverlayHeartbeatRequest{})
+	_, oerr = controller.Heartbeat(none, &protocol.OverlayHeartbeatRequest{
+		SessionTag: join.GetSessionTag(),
+	})
 	requireCode(t, oerr, protocol.OverlayError_CODE_NETWORK_FORBIDDEN)
 	if _, _, ok := controller.ClientBinding(12); ok {
 		t.Fatal("binding survived empty membership")
@@ -971,5 +980,97 @@ func TestBaseACLValidation(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("invalid base ACL was accepted")
+	}
+}
+
+func TestSessionLastJoinWinsAndTracksIdentity(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	c := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
+	peerA := peer.ID("peer-a")
+	identityA := Identity{DeviceID: 11, UserID: 7, PeerID: peerA, Networks: []uint64{100}}
+	identityB := Identity{DeviceID: 11, UserID: 8, PeerID: peerA, Networks: []uint64{100}}
+
+	first, err := c.Join(identityA, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if err != nil {
+		t.Fatalf("first join: %v", err)
+	}
+	if len(first.GetSessionTag()) != 16 || len(first.GetSessionAuthorizations()) != 0 {
+		t.Fatalf("first join session fields = %d/%d", len(first.GetSessionTag()), len(first.GetSessionAuthorizations()))
+	}
+	second, err := c.Join(identityB, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if err != nil {
+		t.Fatalf("second join: %v", err)
+	}
+	if bytes.Equal(first.GetSessionTag(), second.GetSessionTag()) {
+		t.Fatal("each Join must mint a new session tag")
+	}
+	if !c.SessionStatus(8, 11) || c.SessionStatus(7, 11) {
+		t.Fatal("only the last joined user/device must be online")
+	}
+	if vip, _, ok := c.ClientBinding(11); !ok || vip.String() != second.GetVirtualIp() {
+		t.Fatalf("binding = %s, %t", vip, ok)
+	}
+
+	if _, err := c.Sync(identityA, &protocol.OverlaySyncRequest{
+		SessionTag: first.GetSessionTag(),
+	}); err == nil || err.Code != protocol.OverlayError_CODE_SESSION_SUPERSEDED {
+		t.Fatalf("old tag sync = %v, want superseded", err)
+	}
+	if _, err := c.Sync(identityB, &protocol.OverlaySyncRequest{
+		SessionTag: second.GetSessionTag(),
+	}); err != nil {
+		t.Fatalf("current tag sync: %v", err)
+	}
+	if _, err := c.Heartbeat(identityB, &protocol.OverlayHeartbeatRequest{
+		SessionTag: second.GetSessionTag(),
+	}); err != nil {
+		t.Fatalf("current tag heartbeat: %v", err)
+	}
+	if _, err := c.Heartbeat(identityA, &protocol.OverlayHeartbeatRequest{
+		SessionTag: first.GetSessionTag(),
+	}); err == nil || err.Code != protocol.OverlayError_CODE_SESSION_SUPERSEDED {
+		t.Fatalf("old tag heartbeat = %v, want superseded", err)
+	}
+	now = now.Add(91 * time.Second)
+	if expired := c.ExpireSessions(now); len(expired) != 1 || expired[0] != peerA {
+		t.Fatalf("ExpireSessions = %v", expired)
+	}
+	if c.SessionStatus(8, 11) {
+		t.Fatal("expired session must be offline")
+	}
+	if _, _, ok := c.ClientBinding(11); !ok {
+		t.Fatal("binding must survive session expiry for re-join adoption")
+	}
+	if _, err := c.Heartbeat(identityB, &protocol.OverlayHeartbeatRequest{}); err == nil ||
+		err.Code != protocol.OverlayError_CODE_INVALID_REQUEST {
+		t.Fatalf("missing tag = %v, want INVALID_REQUEST", err)
+	}
+	joinAgain, err := c.Join(identityB, &protocol.OverlayJoinRequest{Networks: []uint64{100}})
+	if err != nil || joinAgain.GetVirtualIp() != second.GetVirtualIp() {
+		t.Fatalf("rejoin after expiry = %+v, %v", joinAgain, err)
+	}
+}
+
+func TestGatewaySyncCarriesUserAndPeer(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	c := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return now })
+	gatewayPeer := peer.ID("gateway-a")
+	registerGateway(t, c, 100, gatewayPeer, "172.20.10.0/24")
+	if _, err := c.Join(Identity{DeviceID: 11, UserID: 7, PeerID: peer.ID("peer-a"), Networks: []uint64{100}},
+		&protocol.OverlayJoinRequest{Networks: []uint64{100}}); err != nil {
+		t.Fatalf("join: %v", err)
+	}
+	resp, err := c.GatewaySync(gatewayPeer, &protocol.OverlayGatewaySyncRequest{
+		PeerId: []byte(gatewayPeer), NetworkUid: 100,
+	})
+	if err != nil {
+		t.Fatalf("GatewaySync: %v", err)
+	}
+	if len(resp.GetClients()) != 1 {
+		t.Fatalf("clients = %d", len(resp.GetClients()))
+	}
+	binding := resp.GetClients()[0]
+	if binding.GetUserId() != 7 || binding.GetDeviceId() != 11 || peer.ID(binding.GetPeerId()) != peer.ID("peer-a") {
+		t.Fatalf("binding = %+v", binding)
 	}
 }
