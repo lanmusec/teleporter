@@ -13,13 +13,14 @@ SOCKS/HTTP/system proxy modes.
 
 ## Installation Identity
 
-The Electron main process creates one libp2p key on first launch and stores it in
-`<userData>/identity.bin`, encrypted with the platform's `safeStorage` mechanism.
-Enrollment sends the public key; the private key never leaves the machine.
-Logout clears the saved credential and stops the overlay session but keeps the
-key. Account switch, credential refresh, and application upgrade reuse it, so the
-PeerID and VIP stay stable. One installation has at most one active overlay
-session; signing in again supersedes the previous session.
+On the first successful enrollment, the engine generates one libp2p key; the
+Electron main process stores it in `<userData>/identity.bin`, encrypted with the
+platform's `safeStorage` mechanism. Enrollment sends only the public key; the
+private key never leaves the machine. Logout clears the saved credential and
+stops the overlay session but keeps the key. Account switch, credential refresh,
+and application upgrade reuse it, so the PeerID and VIP stay stable. One
+installation has at most one active overlay session; signing in again supersedes
+the previous session.
 
 There is no reset button. Deleting `identity.bin`, clearing the application's
 Keychain/credential-store entries, or deleting the whole `userData` directory

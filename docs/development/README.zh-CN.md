@@ -13,7 +13,7 @@
 | `porter/engine/` | 客户端 overlay engine |
 | `porter/nethelper/` | 特权 TUN/utun helper 与 packet conduit |
 | `porter/ui/` | Electron 主进程/preload/renderer |
-| `shared/` | 地址、帧、ACL、helper 协议、relay 选择等共享包 |
+| `shared/` | 地址、帧、会话授权、helper 协议、relay 选择等共享包 |
 | `proto/` | libp2p 控制协议与 capability |
 | `deploy/` | compose、nginx、systemd、网关/中心/中继安装包 |
 | `test/overlay/` | 隔离 E2E 脚本、无头客户端与证据 |

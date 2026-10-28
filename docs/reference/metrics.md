@@ -69,7 +69,7 @@ Note: if `overlay.online_clients` appears in the endpoint, it represents the sna
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `session_auth_missing`, `session_auth_invalid`, `session_tag_mismatch`, `session_auth_expired`, `destination_denied`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
+| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `session_auth_missing`, `session_auth_invalid`, `session_tag_mismatch`, `session_auth_expired`, `session_vip_mismatch`, `destination_denied`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
 | `tgateway_site_drops_total` | `reason` | Site-path drops; includes non-relayed, unknown site, oversized/fragmented, mode mismatch, source spoofing, destination not local, queue full, and others |
 | `tgateway_datapath_apply_errors_total` | `stage` | Data-plane application failures; `validation`/`nft`/`route`/`other` |
 

@@ -12,7 +12,7 @@
 
 ## 安装身份
 
-Electron 主进程在首次启动时生成一个 libp2p 私钥，保存在
+首次成功 enroll 时，engine 生成一个 libp2p 私钥，Electron 主进程把它保存在
 `<userData>/identity.bin`，并使用平台 `safeStorage` 加密。enroll 只上传公钥，
 私钥永不离开本机。登出会清除保存的凭据并停止 overlay 会话，但保留私钥；切换
 账号、刷新凭据和应用升级都复用它，因此 PeerID 和 VIP 保持稳定。一个安装同时

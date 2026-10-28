@@ -185,7 +185,7 @@ tgateway:
 | `relay.health_interval` | `20s` | Relay health check interval |
 | `sync.wait` | `5s` | Long-poll wait, configuration range 0–15 seconds; the center server timeout is 15 seconds, and the practical usable value is about 13 seconds |
 | `sync.retry_interval` | `1s` | Retry interval after a sync failure |
-| `policy.max_stale` | `0s` | v1 reserved field; currently does not actively expire applied ACLs |
+| `policy.max_stale` | `0s` | v1 reserved field; no effect |
 | `site_mesh.enabled` | `false` | Enable LAN mutual access between gateways in the same network |
 | `site_mesh.connect_timeout` | `10s` | Site stream connection timeout |
 | `site_mesh.min_backoff` / `max_backoff` | `1s` / `30s` | Reconnect backoff |

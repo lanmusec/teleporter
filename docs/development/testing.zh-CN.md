@@ -76,13 +76,13 @@ PoC 脚本还需要 `BIN`（overlay-gateway-poc）和 `CENTER_BIN`
 
 | 脚本 | 内容 |
 | --- | --- |
-| `center-e2e.sh` | PoC 中心：join/ACL/租约/撤销 |
+| `center-e2e.sh` | PoC 中心：join/租约/撤销 |
 | `center-rehydrate-e2e.sh` | PoC 文件快照重启/rehydrate |
 | `netns-e2e.sh` | 静态 netns 回归 |
 | `two-region-e2e.sh` | 双区域重叠 LAN |
 | `member-removal-e2e.sh` | 成员/用户/设备回收 |
 | `real-center-e2e.sh` | 真实 tcenter + PostgreSQL + 可选 trelay：访问授权、租约/rejoin、重启、撤销、relay 切换 |
-| `gateway-e2e.sh` | 生产 tgateway + 真实中心 + 2×trelay + 2 个 engine/helper 客户端：TCP/UDP/ICMP、ACL、默认拒绝、relay 切换、租约、网关/engine/helper 重启与清理 |
+| `gateway-e2e.sh` | 生产 `tgateway` + 真实 tcenter + 2×trelay + 2 个主要生产 engine 客户端 + 1 个重复会话客户端 + 3 个特权 net-helper：TCP/UDP/ICMP、按用户签名的会话授权、登出/切换账号后 PeerID 稳定、顶号处理、默认拒绝、relay 故障切换、租约 rejoin、网关/engine/helper 重启、helper 退出清理 |
 | `multi-site-e2e.sh` | 多站点：3×tgateway + 3×LAN、真实/虚拟访问、站点互访、重启、租约、helper 崩溃恢复、清理 |
 | `same-address-e2e.sh` | 两个站点共享真实前缀和同一 `/32`，全部使用虚拟地址 |
 | `multi-site-conflict-e2e.sh` | 三站点冲突拓扑、virtual/virtual 与 real/virtual 互访、prefix NAT、撤销与清理 |

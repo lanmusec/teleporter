@@ -190,7 +190,7 @@ tgateway:
 | `relay.health_interval` | `20s` | 中继健康检查间隔 |
 | `sync.wait` | `5s` | 长轮询等待，配置范围 0–15 秒；中心服务端超时 15 秒，实际可用约 13 秒 |
 | `sync.retry_interval` | `1s` | 同步失败重试间隔 |
-| `policy.max_stale` | `0s` | v1 保留字段；当前不主动过期已应用的 ACL |
+| `policy.max_stale` | `0s` | v1 保留字段；当前无效果 |
 | `site_mesh.enabled` | `false` | 启用同网络网关间的 LAN 互访 |
 | `site_mesh.connect_timeout` | `10s` | 站点流连接超时 |
 | `site_mesh.min_backoff` / `max_backoff` | `1s` / `30s` | 重连退避 |

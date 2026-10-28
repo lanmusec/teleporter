@@ -73,7 +73,7 @@ conflict_prefixes/access_grants/unmappable_access_grants/revision）。
 
 | 指标 | 标签 | 含义 |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | 客户端路径丢包；原因包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`session_auth_missing`、`session_auth_invalid`、`session_tag_mismatch`、`session_auth_expired`、`destination_denied`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
+| `tgateway_drops_total` | `reason` | 客户端路径丢包；原因包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`session_auth_missing`、`session_auth_invalid`、`session_tag_mismatch`、`session_auth_expired`、`session_vip_mismatch`、`destination_denied`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
 | `tgateway_site_drops_total` | `reason` | 站点路径丢弃；包括非 relayed、未知站点、超大/分片、模式不匹配、源伪造、目的不在本端、队列满等 |
 | `tgateway_datapath_apply_errors_total` | `stage` | 数据面应用失败；`validation`/`nft`/`route`/`other` |
 

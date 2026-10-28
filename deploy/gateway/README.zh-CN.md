@@ -18,8 +18,8 @@
   多站点部署需逐个生成，不能复用同一个邀请
 - 邀请上限为每网络 20 个待兑换、每用户每分钟 10 次创建
 
-v1 网关使用 **前缀级 DNAT/SNAT + 中心 overlay ACL**：不要求逐个枚举真实目标；
-ACL 默认拒绝，需在控制台为对应网络添加访问授权（AccessGrant）。
+v1 网关使用 **前缀级 DNAT/SNAT + 中心签名的按用户会话授权**：不要求逐个枚举真实
+目标；授权默认拒绝，需在控制台为对应网络添加访问授权（AccessGrant）。
 
 ## 安装
 
@@ -115,9 +115,10 @@ curl -s http://127.0.0.1:9102/metrics | grep tgateway_site_
 
 其他观测项：
 
-- `tgateway_access_grant_acl_hits_total{mode,action}`：命中访问授权真实/虚拟
-  `/32` ACL 规则的包数，来自 nftables 计数器增量；ACL 链重建导致计数器归零时按重置
-  处理。读取失败计入 `tgateway_access_grant_acl_counter_read_errors_total`。
+- `tgateway_session_auth_total{result}`：会话授权校验结果
+  （`ok`/`invalid`/`expired`）。
+- `tgateway_access_grant_hits_total{mode}`：被签名访问授权放行的包
+  （`virtual`/`real`）。
 - `tgateway_datapath_apply_errors_total{stage}`：按 `validation`、`nft`、`route`
   分类的应用失败；路由失败时网关保持 not ready 并重试。
 - `tgateway_sync_apply_seconds`：从收到中心快照到数据面应用完成的耗时。

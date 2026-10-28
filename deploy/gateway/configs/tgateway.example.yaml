@@ -21,7 +21,7 @@ tgateway:
 
   # Real LAN prefixes behind this gateway. The center allocates same-mask
   # virtual prefixes. No per-access-grant allowlist is required; authorization
-  # is the center overlay ACL (default deny).
+  # is the center-signed per-user session authorization (default deny).
   real_prefixes:
     - 192.168.1.0/24
 
@@ -68,7 +68,7 @@ tgateway:
   # Site streams: tgateway_sites, tgateway_site_routes, tgateway_site_sessions,
   # tgateway_site_reconnects_total, tgateway_site_queue_depth.
   # Traffic: tgateway_site_virtual_packets_{in,out}_total,
-  # tgateway_access_grant_acl_hits_total{mode,action}.
+  # tgateway_session_auth_total{result}, tgateway_access_grant_hits_total{mode}.
   # Datapath: tgateway_datapath_apply_errors_total{stage},
   # tgateway_sync_apply_seconds.
   metrics_listen: 127.0.0.1:9102

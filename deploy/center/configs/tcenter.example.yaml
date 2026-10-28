@@ -22,7 +22,7 @@ tcenter:
     # gateway 站点无注册/同步后的回收时间；过期会释放虚拟前缀并保留
     # 访问授权配置（标记不可用）。gateway_lease_ttl >= renew_interval
     gateway_lease_ttl: 90s
-    # 允许中心推荐访问授权的真实地址并下发真实地址 ACL。默认 true；
+    # 允许中心推荐访问授权的真实地址并签发真实 `/32` 授权。默认 true；
     # 设为 false 时所有访问授权强制回到虚拟地址路径。
     access_grant_real_access: true
   # 网关/PC 客户端接入公网端点（控制台"安装命令"据此拼接；留空则显示占位提示）

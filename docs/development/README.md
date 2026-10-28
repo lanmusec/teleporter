@@ -13,7 +13,7 @@
 | `porter/engine/` | Client overlay engine |
 | `porter/nethelper/` | Privileged TUN/utun helper and packet conduit |
 | `porter/ui/` | Electron main process/preload/renderer |
-| `shared/` | Shared packages for addresses, frames, ACLs, helper protocol, relay selection, etc. |
+| `shared/` | Shared packages for addresses, frames, session authorization, helper protocol, relay selection, etc. |
 | `proto/` | libp2p control protocol and capability |
 | `deploy/` | compose, nginx, systemd, gateway/center/relay installation packages |
 | `test/overlay/` | Isolated E2E scripts, headless client, and evidence |

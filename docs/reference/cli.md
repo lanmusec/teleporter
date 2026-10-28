@@ -141,4 +141,4 @@ overlay-center-poc \
   --networks 100,101
 ```
 
-Common arguments: `--listen`, `--identity-key`, `--state-file`, `--networks`, `--device-id`, `--renew`, `--lease-ttl`, `--sweep-interval`, `--acl-file`, `--overlay-state`. It uses permissive test authentication and must not be exposed to production networks.
+Common arguments: `--listen`, `--identity-key`, `--state-file`, `--networks`, `--device-id`, `--renew`, `--lease-ttl`, `--sweep-interval`, `--overlay-state`. It uses permissive test authentication and must not be exposed to production networks.

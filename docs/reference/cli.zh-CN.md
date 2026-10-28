@@ -160,5 +160,5 @@ overlay-center-poc \
 ```
 
 常用参数：`--listen`、`--identity-key`、`--state-file`、`--networks`、
-`--device-id`、`--renew`、`--lease-ttl`、`--sweep-interval`、`--acl-file`、
-`--overlay-state`。它使用宽松的测试认证，不得暴露到生产网络。
+`--device-id`、`--renew`、`--lease-ttl`、`--sweep-interval`、`--overlay-state`。
+它使用宽松的测试认证，不得暴露到生产网络。
