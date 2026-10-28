@@ -29,12 +29,14 @@ import (
 
 const (
 	heartbeatCallTimeout = 10 * time.Second
-	syncInterval         = 30 * time.Second
 	refreshCheckInterval = 30 * time.Second
 	refreshLead          = 10 * time.Minute
 	startupTimeout       = 30 * time.Second
 	updateQueueSize      = 8
 )
+
+// syncInterval is a variable so tests can drive the sync loop quickly.
+var syncInterval = 30 * time.Second
 
 // centerSnapshot is the validated client view of the center's join/sync reply.
 type centerSnapshot struct {
@@ -473,6 +475,39 @@ func (s *session) reportFatalCode(state, code, msg string) {
 
 var errSessionTagChanged = errors.New("engine: center changed the session tag without a new join")
 
+// errStaleSessionSupersede marks a CODE_SESSION_SUPERSEDED response to a
+// request that was sent with a session tag/epoch a local rejoin has since
+// replaced. It belongs to the old session, so it is not fatal.
+var errStaleSessionSupersede = errors.New("engine: center superseded a request from a replaced session tag")
+
+// sessionRequest is the session tag/epoch a Sync or Heartbeat was sent with.
+type sessionRequest struct {
+	tag   [sessionauth.TagSize]byte
+	epoch uint64
+}
+
+// staleSupersede reports whether err is a CODE_SESSION_SUPERSEDED response to
+// req after a rejoin advanced the session. The center rejects a request whose
+// tag no longer matches the current session; when that old request was sent by
+// this engine, the response describes the session the rejoin replaced and must
+// not stop the new one. The next request carries the current tag. A supersede
+// response for the current tag/epoch keeps its fatal classification.
+func (s *session) staleSupersede(err error, req sessionRequest) bool {
+	if overlayCode(err) != proto.OverlayError_CODE_SESSION_SUPERSEDED {
+		return false
+	}
+	s.stateMu.RLock()
+	replaced := s.current != nil && (req.epoch < s.tagEpoch || req.tag != s.current.sessionTag)
+	epoch := s.tagEpoch
+	s.stateMu.RUnlock()
+	if !replaced {
+		return false
+	}
+	s.log.Info("ignoring supersede response for a replaced session tag",
+		"request_epoch", req.epoch, "session_epoch", epoch)
+	return true
+}
+
 // parseSessionState validates the center session fields before any of them
 // reach a data stream. The engine does not verify signatures; the gateway does.
 func parseSessionState(tag []byte, raw []*proto.OverlaySessionAuthorization) ([sessionauth.TagSize]byte, map[peer.ID]*proto.OverlaySessionAuthorization, error) {
@@ -751,11 +786,11 @@ func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
 func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSnapshot, error) {
 	cur := s.snapshot()
 	rev := uint64(0)
-	epoch := uint64(0)
+	req := sessionRequest{}
 	var sessionTag []byte
 	if cur != nil {
 		rev = cur.revision
-		epoch = cur.tagEpoch
+		req = sessionRequest{tag: cur.sessionTag, epoch: cur.tagEpoch}
 		sessionTag = append([]byte(nil), cur.sessionTag[:]...)
 	}
 	auth, err := s.e.auth(devicecred.ActionOverlaySync)
@@ -766,6 +801,9 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 		Auth: auth, SinceRevision: rev, SessionTag: sessionTag,
 	})
 	if err != nil {
+		if s.staleSupersede(err, req) {
+			return nil, errStaleSessionSupersede
+		}
 		return nil, fmt.Errorf("overlay sync: %w", err)
 	}
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
@@ -779,7 +817,7 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 	if err := applySessionState(snap, resp.GetSessionTag(), resp.GetSessionAuthorizations()); err != nil {
 		return nil, err
 	}
-	snap.tagEpoch = epoch
+	snap.tagEpoch = req.epoch
 	snap.relayNames = relayNamesFromProto(resp.GetRelays())
 	return snap, nil
 }
@@ -804,11 +842,13 @@ func (s *session) heartbeatLoop() {
 		}
 		cur := s.snapshot()
 		revision := uint64(0)
+		req := sessionRequest{}
 		var gwID []byte
 		var sessionTag []byte
 		relay := ""
 		if cur != nil {
 			revision = cur.revision
+			req = sessionRequest{tag: cur.sessionTag, epoch: cur.tagEpoch}
 			sessionTag = append([]byte(nil), cur.sessionTag[:]...)
 			if id, r := cur.primaryGateway(); id != "" {
 				gwID = []byte(id)
@@ -827,6 +867,9 @@ func (s *session) heartbeatLoop() {
 		})
 		cancel()
 		if err != nil {
+			if s.staleSupersede(err, req) {
+				continue
+			}
 			code := overlayCode(err)
 			switch code {
 			case proto.OverlayError_CODE_SESSION_SUPERSEDED:
@@ -876,6 +919,9 @@ func (s *session) heartbeatLoop() {
 		if hb.GetPolicyRevision() > revision {
 			snap, serr := s.fetchSync(s.ctx, s.renewInterval())
 			if serr != nil {
+				if errors.Is(serr, errStaleSessionSupersede) {
+					continue
+				}
 				if fatal, state, msg := classifyFatal(serr); fatal {
 					s.reportFatalCode(state, fatalErrorCode(serr), msg)
 					return
@@ -913,6 +959,9 @@ func (s *session) syncLoop() {
 		case <-t.C:
 			snap, err := s.fetchSync(s.ctx, s.renewInterval())
 			if err != nil {
+				if errors.Is(err, errStaleSessionSupersede) {
+					continue
+				}
 				if fatal, state, msg := classifyFatal(err); fatal {
 					s.reportFatalCode(state, fatalErrorCode(err), msg)
 					return

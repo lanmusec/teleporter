@@ -406,3 +406,34 @@ func TestClassifyFatalSessionSuperseded(t *testing.T) {
 		t.Fatalf("fatalErrorCode = %q, want session_superseded", got)
 	}
 }
+
+func TestStaleSupersede(t *testing.T) {
+	oldTag := [sessionauth.TagSize]byte{0x01}
+	newTag := [sessionauth.TagSize]byte{0x02}
+	s := &session{log: testPumpLogger()}
+	superseded := &overlayclient.ProtocolError{
+		Code: proto.OverlayError_CODE_SESSION_SUPERSEDED, Message: "replaced",
+	}
+	s.current = &centerSnapshot{sessionTag: oldTag, tagEpoch: 1}
+	s.tagEpoch = 1
+	if s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("supersede for the current tag/epoch must stay fatal")
+	}
+	// A rejoin advanced the session epoch but its snapshot is still queued.
+	s.tagEpoch = 2
+	if !s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("supersede for a replaced epoch must be ignored")
+	}
+	// The rejoin snapshot has been applied.
+	s.current = &centerSnapshot{sessionTag: newTag, tagEpoch: 2}
+	if !s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("supersede for the previous tag must be ignored")
+	}
+	if s.staleSupersede(superseded, sessionRequest{tag: newTag, epoch: 2}) {
+		t.Fatal("supersede for the new tag/epoch must stay fatal")
+	}
+	internal := &overlayclient.ProtocolError{Code: proto.OverlayError_CODE_INTERNAL, Message: "oops"}
+	if s.staleSupersede(internal, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("non-supersede errors must be classified normally")
+	}
+}
