@@ -419,6 +419,17 @@ func TestStaleSupersede(t *testing.T) {
 	if s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
 		t.Fatal("supersede for the current tag/epoch must stay fatal")
 	}
+	// A rejoin is in flight: the center may have minted the new tag while the
+	// engine's join() has not advanced the epoch yet.
+	s.rejoinActive = true
+	if !s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("supersede while a rejoin is in flight must be ignored")
+	}
+	s.rejoinActive = false
+	// A failed rejoin clears the marker, so the same response is fatal again.
+	if s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {
+		t.Fatal("supersede after a failed rejoin must stay fatal")
+	}
 	// A rejoin advanced the session epoch but its snapshot is still queued.
 	s.tagEpoch = 2
 	if !s.staleSupersede(superseded, sessionRequest{tag: oldTag, epoch: 1}) {

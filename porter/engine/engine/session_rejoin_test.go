@@ -46,13 +46,18 @@ type rejoinCenter struct {
 
 	firstSync    atomic.Bool
 	supersedeAll atomic.Bool
+	joinHeld     atomic.Bool
 
-	syncSeen    sync.Once
-	syncSeenCh  chan struct{}
-	releaseSync sync.Once
-	releaseCh   chan struct{}
-	syncCurrent sync.Once
-	currentCh   chan struct{}
+	syncSeen       sync.Once
+	syncSeenCh     chan struct{}
+	syncCurrent    sync.Once
+	currentCh      chan struct{}
+	joinMinted     sync.Once
+	joinMintedCh   chan struct{}
+	releaseJoin    sync.Once
+	releaseJoinCh  chan struct{}
+	oldSyncAgain   sync.Once
+	oldSyncAgainCh chan struct{}
 }
 
 func newRejoinCenter(t *testing.T) *rejoinCenter {
@@ -75,8 +80,9 @@ func newRejoinCenter(t *testing.T) *rejoinCenter {
 	}
 	c := &rejoinCenter{
 		node: node, priv: priv, pub: pub, pubB: pubB,
-		syncSeenCh: make(chan struct{}), releaseCh: make(chan struct{}),
-		currentCh: make(chan struct{}),
+		syncSeenCh: make(chan struct{}), currentCh: make(chan struct{}),
+		joinMintedCh: make(chan struct{}), releaseJoinCh: make(chan struct{}),
+		oldSyncAgainCh: make(chan struct{}),
 	}
 	node.Host.SetStreamHandler(libp2pprotocol.ID(proto.OverlayID), c.handle)
 	t.Cleanup(func() { _ = node.Close() })
@@ -108,6 +114,11 @@ func (c *rejoinCenter) rejoined() bool {
 	return c.joins >= 2
 }
 
+// releaseHeldJoin lets the rejoin Join handler write its response.
+func (c *rejoinCenter) releaseHeldJoin() {
+	c.releaseJoin.Do(func() { close(c.releaseJoinCh) })
+}
+
 func (c *rejoinCenter) handle(stream network.Stream) {
 	defer stream.Close()
 	var req proto.OverlayRequest
@@ -121,16 +132,27 @@ func (c *rejoinCenter) handle(stream network.Stream) {
 	switch k := req.GetKind().(type) {
 	case *proto.OverlayRequest_Join:
 		tag := c.mintTag()
+		if c.rejoined() {
+			// Withhold the rejoin response so the in-flight old-tag Sync is
+			// answered while the engine's join() has not yet installed the new
+			// tag. This is the window the rejoin-in-progress marker covers.
+			c.joinHeld.Store(true)
+			c.joinMinted.Do(func() { close(c.joinMintedCh) })
+			<-c.releaseJoinCh
+			c.joinHeld.Store(false)
+		}
 		resp.Kind = &proto.OverlayResponse_Join{Join: &proto.OverlayJoinResponse{
 			VirtualIp: rejoinTestVIP, PolicyRevision: 1, RenewIntervalSec: 1,
 			CenterPublicKey: c.pubB, SessionTag: append([]byte(nil), tag[:]...),
 		}}
 	case *proto.OverlayRequest_Sync:
-		if c.firstSync.CompareAndSwap(false, true) {
+		first := c.firstSync.CompareAndSwap(false, true)
+		if first {
 			// Model a Sync that was already in flight when the rejoin reached
-			// the center: hold it until the rejoin has minted the new tag.
+			// the center: answer it once the rejoin has minted the new tag,
+			// while the Join response is still withheld.
 			c.syncSeen.Do(func() { close(c.syncSeenCh) })
-			<-c.releaseCh
+			<-c.joinMintedCh
 		}
 		if c.supersedeAll.Load() {
 			fail(proto.OverlayError_CODE_SESSION_SUPERSEDED, "session replaced")
@@ -138,6 +160,11 @@ func (c *rejoinCenter) handle(stream network.Stream) {
 		}
 		tag := c.currentTag()
 		if !bytes.Equal(k.Sync.GetSessionTag(), tag[:]) {
+			if !first && c.joinHeld.Load() {
+				// The engine is still sending the replaced tag while the Join
+				// response is withheld: it survived the earlier supersede.
+				c.oldSyncAgain.Do(func() { close(c.oldSyncAgainCh) })
+			}
 			fail(proto.OverlayError_CODE_SESSION_SUPERSEDED, "session replaced")
 			break
 		}
@@ -155,14 +182,12 @@ func (c *rejoinCenter) handle(stream network.Stream) {
 		tag := c.currentTag()
 		switch {
 		case rejoined && bytes.Equal(k.Heartbeat.GetSessionTag(), tag[:]):
-			c.releaseSync.Do(func() { close(c.releaseCh) })
 			resp.Kind = &proto.OverlayResponse_Heartbeat{Heartbeat: &proto.OverlayHeartbeatResponse{
 				PolicyRevision: 1, RenewIntervalSec: 1, SessionTag: append([]byte(nil), tag[:]...),
 			}}
 		case rejoined:
 			// The queued rejoin snapshot has not been applied yet, so this
 			// heartbeat still carries the replaced tag.
-			c.releaseSync.Do(func() { close(c.releaseCh) })
 			fail(proto.OverlayError_CODE_SESSION_SUPERSEDED, "session replaced")
 		default:
 			// The first heartbeat expires the lease once the old-tag Sync is
@@ -234,6 +259,7 @@ func TestSessionSurvivesSupersedeForReplacedTag(t *testing.T) {
 		select {
 		case <-s.done:
 		case <-time.After(5 * time.Second):
+			t.Error("session did not stop within 5s of cancel")
 		}
 	})
 
@@ -247,13 +273,32 @@ func TestSessionSurvivesSupersedeForReplacedTag(t *testing.T) {
 		t.Fatal("timed out waiting for the first sync")
 	}
 
-	// The first heartbeat expires the lease, the engine rejoins (new tag), and
-	// the delayed old-tag Sync is answered with CODE_SESSION_SUPERSEDED. The
-	// sync loop must treat it as stale, stay online, and sync with the new tag.
+	// The first heartbeat expires the lease and the engine rejoins. The center
+	// mints a new tag but withholds the Join response, so the delayed old-tag
+	// Sync is answered with CODE_SESSION_SUPERSEDED while join() is still before
+	// its epoch bump. The engine must stay online and keep syncing with the
+	// replaced tag while the Join response is withheld.
+	select {
+	case <-center.oldSyncAgainCh:
+	case <-s.done:
+		t.Fatalf("session ended while the Join response was withheld: state=%q code=%q msg=%q",
+			s.fatalState, s.fatalCode, s.fatalMsg)
+	case <-s.ctx.Done():
+		t.Fatalf("session context ended while the Join response was withheld: %v", s.ctx.Err())
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for another old-tag sync while the Join response was withheld")
+	}
+	if err := s.ctx.Err(); err != nil {
+		t.Fatalf("session context ended while the Join response was withheld: %v", err)
+	}
+
+	// Releasing the Join response installs the new tag; the sync loop must pick
+	// it up and keep the data plane on the new session.
+	center.releaseHeldJoin()
 	select {
 	case <-center.currentCh:
 	case <-s.done:
-		t.Fatalf("session ended after a stale supersede: state=%q code=%q msg=%q",
+		t.Fatalf("session ended after releasing the Join response: state=%q code=%q msg=%q",
 			s.fatalState, s.fatalCode, s.fatalMsg)
 	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for a sync with the new tag")

@@ -182,6 +182,10 @@ type session struct {
 	captureState string
 	renew        time.Duration
 	tagEpoch     uint64
+	// rejoinActive covers the window between sending a Join and applying its
+	// new tag. A supersede response to an old-tag request during that window
+	// belongs to the session the Join is replacing.
+	rejoinActive bool
 	// accessGrantResults is the helper's final access decision for current.accessGrants.
 	// It is kept separate from the center snapshot so a local fallback does not
 	// trigger a policy reapply.
@@ -487,17 +491,19 @@ type sessionRequest struct {
 }
 
 // staleSupersede reports whether err is a CODE_SESSION_SUPERSEDED response to
-// req after a rejoin advanced the session. The center rejects a request whose
-// tag no longer matches the current session; when that old request was sent by
-// this engine, the response describes the session the rejoin replaced and must
-// not stop the new one. The next request carries the current tag. A supersede
-// response for the current tag/epoch keeps its fatal classification.
+// req after a rejoin advanced the session or while a rejoin is still in
+// flight. The center rejects a request whose tag no longer matches the current
+// session; when that old request was sent by this engine, the response
+// describes the session the rejoin is replacing and must not stop the new one.
+// The next request carries the current tag. A supersede response for the
+// current tag/epoch once no rejoin is pending keeps its fatal classification.
 func (s *session) staleSupersede(err error, req sessionRequest) bool {
 	if overlayCode(err) != proto.OverlayError_CODE_SESSION_SUPERSEDED {
 		return false
 	}
 	s.stateMu.RLock()
-	replaced := s.current != nil && (req.epoch < s.tagEpoch || req.tag != s.current.sessionTag)
+	replaced := s.current != nil &&
+		(s.rejoinActive || req.epoch < s.tagEpoch || req.tag != s.current.sessionTag)
 	epoch := s.tagEpoch
 	s.stateMu.RUnlock()
 	if !replaced {
@@ -754,6 +760,14 @@ func heartbeatInterval(seconds uint32) time.Duration {
 }
 
 func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
+	s.stateMu.Lock()
+	s.rejoinActive = true
+	s.stateMu.Unlock()
+	defer func() {
+		s.stateMu.Lock()
+		s.rejoinActive = false
+		s.stateMu.Unlock()
+	}()
 	auth, err := s.e.auth(devicecred.ActionOverlayJoin)
 	if err != nil {
 		return nil, err
