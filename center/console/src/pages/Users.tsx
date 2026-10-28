@@ -15,6 +15,7 @@ import {
   message,
 } from 'antd'
 import { PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { api } from '../api'
 import { useAuth } from '../auth'
@@ -234,7 +235,7 @@ export default function Users() {
               dataIndex: 'username',
               render: (_: string, r) => (
                 <Space size={6}>
-                  <span>{r.username}</span>
+                  <Link to={`/users/${r.id}`}>{r.username}</Link>
                   <span className="kicker mono">#{r.id}</span>
                   {r.id === user?.id && <Tag>{t('users.current')}</Tag>}
                 </Space>

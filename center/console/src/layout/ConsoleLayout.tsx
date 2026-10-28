@@ -7,7 +7,6 @@ import {
   AuditOutlined,
   ClusterOutlined,
   DashboardOutlined,
-  DesktopOutlined,
   DownOutlined,
   LockOutlined,
   LogoutOutlined,
@@ -29,7 +28,6 @@ import { APP_VERSION } from '../version'
 function selectedKey(pathname: string): string {
   if (pathname.startsWith('/networks')) return '/networks'
   if (pathname.startsWith('/relays')) return '/relays'
-  if (pathname.startsWith('/devices')) return '/devices'
   if (pathname.startsWith('/users')) return '/users'
   if (pathname.startsWith('/audit')) return '/audit'
   return '/'
@@ -110,7 +108,6 @@ export default function ConsoleLayout() {
     { key: '/relays', icon: <ApiOutlined />, label: t('nav.relays') },
     ...(admin
       ? [
-          { key: '/devices', icon: <DesktopOutlined />, label: t('nav.devices') },
           { key: '/users', icon: <TeamOutlined />, label: t('nav.users') },
           { key: '/audit', icon: <AuditOutlined />, label: t('nav.audit') },
         ]

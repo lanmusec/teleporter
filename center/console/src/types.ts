@@ -130,15 +130,15 @@ export interface KnownPeer {
   first_enrolled_at: string
 }
 
-// PC 客户端设备（GET /v1/devices，admin）。
+// PC 客户端设备（GET /v1/users/:user_id/devices，admin）。
 export interface ClientDevice {
   id: number
   user_id: number
-  username?: string
   peer_id: string
   name: string
   platform: string
   status: 'active' | 'revoked'
+  online: boolean
   created_at: string
   last_seen_at: string
   revoked_at?: string | null
