@@ -125,6 +125,26 @@ punching are established. The site lease defaults to 90 seconds; after expiry,
 the center removes the site, releases the virtual prefixes, and marks the
 related access grants unavailable; the gateway re-registers after recovery.
 
+## Session Authorization and Data Path
+
+- The registration response carries `center_public_key`; the gateway uses it to
+  verify every `OverlaySessionAuthorization`.
+- A client data stream starts with a `TypeSessionAuth` frame containing the
+  signed authorization and its 16-byte session tag. The gateway binds the stream
+  to the peer, user, device, tag, and grants, then replaces any existing stream
+  for the same PeerID.
+- Every client packet is checked in user space against the current
+  authorization's destination `/32`, protocol, and port. A missing, invalid,
+  expired, or mismatched authorization is dropped and counted; there is no
+  per-device nftables ACL fallback.
+- The client refreshes authorizations on heartbeat/sync. The gateway accepts a
+  new authorization for the same tag in place; a new tag belongs to a new
+  session.
+- nftables keeps `active_src` and `allowed_dst` as coarse fail-closed gates and
+  performs DNAT/SNAT and site-mesh prefix NAT. It does not create `acl_dynamic`.
+- Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`. If the center is
+  unreachable longer than the TTL, the data plane stops (fail-closed).
+
 ## Resources and Cleanup
 
 The gateway creates:
@@ -163,7 +183,9 @@ the binary, systemd unit, and sysctl file; `/etc/teleporter/tgateway.yaml` and
 - The gateway, center, client, and helper must be the same version; old
   protocols/old configuration keys will fail.
 - After upgrading, check `readyz`, relay reservations, access grants, and
-  site-to-site access.
+  `tgateway_session_auth_total`; verify that client streams carry a session auth
+  frame and that denied destinations increment
+  `tgateway_drops_total{reason="destination_denied"}`.
 
 For more detailed installation, metrics, and troubleshooting, see
 [`../../deploy/gateway/README.md`](../../deploy/gateway/README.md).

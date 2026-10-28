@@ -79,11 +79,26 @@ tail -f "<userData>/nethelper.log"
 
 - 检查中继：trelay 是否注册成功、网关是否有 relay 预留、客户端是否拿到候选 relay。
 - 客户端和网关的数据流必须出现 `/p2p-circuit`；直连被连接门禁拒绝。
-- 检查访问授权：目标是否 `enabled`、用户是否在允许列表、协议/端口是否匹配。
-- 网关 ACL 默认拒绝；确认授权对应的设备已同步到网关。
+- 检查访问授权：目标是否 `enabled`、用户是否在 `allowed_user_ids` 且是网络成员、
+  协议/端口是否匹配。
+- 网关校验的是按用户签名的授权；检查
+  `tgateway_session_auth_total{result="invalid"}` 和
+  `tgateway_drops_total{reason=...}`。nftables 表只是粗粒度门禁。
 - 检查 MTU：默认 1350，IPv4 分片不支持；大包依赖 DF/PMTUD。
 - 多站点互访还要求 `site_mesh.enabled: true`、对端站点在线，并且 LAN 主机有回程
   路由（默认网关指向本端网关，或路由器有静态路由）。
+
+## 会话被顶号、授权过期或时钟偏差
+
+- **应用提示会话已被替换**：同一 PeerID 再次登录（例如另一个应用实例，或在第二
+  个实例登录同一账号）。后登录者胜出；旧客户端停止且不自动 rejoin。关闭另一个
+  实例后重新登录。
+- **约 1–5 分钟后流量停止**：中心不可达导致授权过期，或续期失败。检查中心健康、
+  `overlay.renew_interval` 和网关
+  `tgateway_session_auth_total{result="expired"}`。
+- **授权签名或时间窗错误**：客户端、网关和中心时钟必须相差不超过 60 秒；启用
+  NTP。`issued_at` 超前超过 60 秒或 `expires_at` 已过去都会被拒绝。
+- **`session_superseded`**：不可重试；用户需重新登录以获得新的会话标签。
 
 ## 真实地址回退为虚拟地址
 

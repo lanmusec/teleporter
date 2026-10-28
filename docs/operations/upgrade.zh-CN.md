@@ -14,6 +14,10 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 - 中心 overlay state 只接受 v3；
 - 配置使用严格 YAML，旧键会导致启动失败；
 - helper journal v3 与旧 `target_routes` 不兼容。
+- 客户端到网关的 Overlay 数据帧 v1 原地重定义（会话标签和认证帧）；没有 v2，
+  也不做双解析；
+- 删除 `CODE_DEVICE_CONFLICT`，新增 `CODE_SESSION_SUPERSEDED`；
+- 不提供旧 `identity.bin` 格式或 ACL 状态的迁移。
 
 ## 升级前
 
@@ -25,7 +29,7 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
    - 每个网关的 `identity_key`、`state_cache`、`<state_cache>.datapath`、配置和
      systemd/sysctl 单元；
    - 每个中继包的 `data/trelay/`、生成的 `trelay.yaml`、compose/config 和身份；
-   - 客户端设备身份/设置（如需要保留绑定）。
+   - 客户端 `identity.bin` 和设置（保留同一 PeerID 必须保留该私钥；它不会上传中心）。
 3. 记录当前版本、PeerID、网络/网关/访问授权数量和审计链状态。
 4. 准备回滚所需的旧二进制和旧配置。
 
@@ -57,9 +61,13 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 
 ## 迁移与配置变化
 
-- overlay state：v2 → v3（Goose `0022`），`targets` → `access_grants`，
-  `next_target_id` → `next_access_grant_id`，gateway `allowed_targets` →
-  `allowed_real_addresses`。
+- overlay 状态仍为 v3。基础设备迁移 `0018_proxy_mode.sql` 现在定义
+  `(user_id, peer_id)`；已有开发/测试数据库必须重建。包含 ACL 字段的旧 overlay
+  快照会被严格解码拒绝，不提供转换器。
+- 会话和 16 字节会话标签只存在内存中，中心重启不会持久化；客户端用旧标签心跳
+  认领，绑定丢失时重新 Join。
+- 不迁移旧设备凭据和旧 `identity.bin` 格式。没有保存设备私钥的客户端按新身份
+  enroll；刷新凭据保留私钥，因此 PeerID 不变。
 - 网关 cache：version 2；当前启动不读取它，升级时保留用于诊断即可。
 - helper journal：version 3；旧 v1/v2 仅用于清理，不能作为新 helper 的恢复来源。
 - 配置键：`overlay.target_real_access` → `overlay.access_grant_real_access`；
@@ -77,7 +85,7 @@ teleporter 是**硬切**升级：中心、控制台、网关、engine 和 helper
 3. 恢复升级前的中心/中继配置、中心/中继/网关身份、gateway cache/journal。
 4. 启动旧二进制、旧控制台和旧中继包。
 5. 旧 helper 不能读取 v3 journal；必须清理新 helper 的资源或恢复升级前备份。
-6. 验证注册、VIP、relay、ACL、审计和客户端访问。
+6. 验证注册、VIP、relay、会话授权、审计和客户端访问。
 
 不要只回滚部分组件；旧中心/旧网关/旧客户端与新协议不兼容。
 

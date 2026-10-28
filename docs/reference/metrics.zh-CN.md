@@ -56,26 +56,26 @@ conflict_prefixes/access_grants/unmappable_access_grants/revision）。
 
 ### 基础指标
 
-| 指标 | 含义 |
-| --- | --- |
-| `tgateway_ready` | 完成注册、同步和数据面应用后为 1 |
-| `tgateway_sync_total` / `tgateway_sync_errors_total` | 同步次数/失败次数 |
-| `tgateway_sessions` | 活跃客户端 overlay 流 |
-| `tgateway_policy_revision` | 已应用的策略 revision |
-| `tgateway_relays` | 已发布的 relay 预留数 |
-| `tgateway_acl_rules` | 编译出的动态 ACL 规则数 |
-| `tgateway_real_access_grants` | 启用真实访问的授权 `/32` 数 |
-| `tgateway_packets_in_total` / `tgateway_packets_out_total` | 客户端路径包数 |
-| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | 客户端路径字节数 |
+| 指标 | 标签 | 含义 |
+| --- | --- | --- |
+| `tgateway_ready` | — | 完成注册、同步和数据面应用后为 1 |
+| `tgateway_sync_total` / `tgateway_sync_errors_total` | — | 同步次数/失败次数 |
+| `tgateway_sessions` | — | 活跃客户端 overlay 流 |
+| `tgateway_policy_revision` | — | 已应用的策略 revision |
+| `tgateway_relays` | — | 已发布的 relay 预留数 |
+| `tgateway_session_auth_total` | `result`（`ok`/`invalid`/`expired`） | 会话授权校验结果 |
+| `tgateway_access_grant_hits_total` | `mode`（`virtual`/`real`） | 被签名访问授权放行的包 |
+| `tgateway_real_access_grants` | — | 启用真实访问的授权 `/32` 数 |
+| `tgateway_packets_in_total` / `tgateway_packets_out_total` | — | 客户端路径包数 |
+| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | — | 客户端路径字节数 |
 
 ### 丢弃与错误
 
 | 指标 | 标签 | 含义 |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | 客户端路径丢弃；reason 包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`destination_not_mapped`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
+| `tgateway_drops_total` | `reason` | 客户端路径丢包；原因包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`session_auth_missing`、`session_auth_invalid`、`session_tag_mismatch`、`session_auth_expired`、`destination_denied`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
 | `tgateway_site_drops_total` | `reason` | 站点路径丢弃；包括非 relayed、未知站点、超大/分片、模式不匹配、源伪造、目的不在本端、队列满等 |
 | `tgateway_datapath_apply_errors_total` | `stage` | 数据面应用失败；`validation`/`nft`/`route`/`other` |
-| `tgateway_access_grant_acl_counter_read_errors_total` | — | 读取 nftables ACL 计数器失败 |
 
 ### 站点互访
 
@@ -92,14 +92,14 @@ conflict_prefixes/access_grants/unmappable_access_grants/revision）。
 | `tgateway_site_virtual_packets_{in,out}_total` | — | 经过虚拟端点转换的包 |
 | `tgateway_site_prefixes` | `side`, `mode` | 本端/远端 real/virtual 前缀数 |
 
-### ACL 与同步
+### 会话授权与 sync
 
 | 指标 | 标签 | 含义 |
 | --- | --- | --- |
-| `tgateway_access_grant_acl_hits_total` | `mode`, `action` | 命中的真实/虚拟授权 ACL；来自 nftables 计数器增量 |
-| `tgateway_sync_apply_seconds` | — | 从收到快照到数据面应用完成的耗时 |
+| `tgateway_session_auth_total` | `result` | `ok`/`invalid`/`expired` 授权校验 |
+| `tgateway_sync_apply_seconds` | — | 从收到快照到完成数据面应用的时间 |
 
-ACL 计数器在链重建时会归零；指标按增量处理，不把归零当作真实回退。
+不再有 nftables ACL 计数器指标；授权在用户态执行，nftables 计数仅用于诊断。
 
 ### 健康端点
 
@@ -142,7 +142,10 @@ Electron `userData` 的 `app.log`；macOS helper 另写 `nethelper.log`，Linux 
 1. `/readyz` 不为 ready：检查注册、同步、relay 预留和数据面应用错误。
 2. `tgateway_sync_errors_total` 增长：检查中心可达性、鉴权、revision 和日志。
 3. `tgateway_drops_total{reason="source_spoof"}`：客户端源 VIP 与 PeerID 绑定不一致。
-4. `destination_not_mapped`：访问授权/ACL 未覆盖目标，或客户端用了未授权地址。
-5. `tgateway_datapath_apply_errors_total{stage="nft"}`：nftables 规则/内核能力问题。
-6. `tcenter_overlay_access_grants_unmappable` 增长：所属站点离线、地址不在站点前缀内或映射冲突。
-7. relay 相关故障：检查 center relay 列表、预留数和客户端当前 relay。
+4. `tgateway_drops_total{reason="destination_denied"}`：目的地址/协议/端口不在
+   签名授权内，或用户失去网络成员资格。
+5. `tgateway_session_auth_total{result="invalid"}`：签名、标签、peer、网关或时间窗
+   不匹配；检查中心和网关时钟（60 秒偏差）。
+6. `tgateway_datapath_apply_errors_total{stage="nft"}`：nftables 规则/内核能力问题。
+7. `tcenter_overlay_access_grants_unmappable` 增长：所属站点离线、地址不在站点前缀内或映射冲突。
+8. relay 相关故障：检查 center relay 列表、预留数和客户端当前 relay。

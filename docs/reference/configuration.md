@@ -60,7 +60,7 @@ tcenter:
 | `overlay.renew_interval` | `30s` | Client/gateway renewal interval |
 | `overlay.lease_ttl` | `90s` | Client overlay binding lease; must be ≥ renew_interval |
 | `overlay.gateway_lease_ttl` | `90s` | Gateway site lease; must be ≥ renew_interval |
-| `overlay.access_grant_real_access` | `true` | Allow recommending real addresses and delivering real ACLs; when disabled, all traffic uses virtual addresses |
+| `overlay.access_grant_real_access` | `true` | Allow recommending real addresses and signing real `/32` grants; when disabled, all traffic uses virtual addresses |
 | `admin_user` | `admin` | Administrator username created on first startup |
 | `admin_password` | empty | Plaintext password (≤72 bytes), development only; choose one of this and the hash |
 | `admin_password_hash` | empty | bcrypt hash, takes precedence over plaintext |
@@ -82,6 +82,11 @@ tcenter:
 - `renew_interval`, `lease_ttl`, and `gateway_lease_ttl` must be positive.
 - Both leases must be ≥ `renew_interval` to avoid expiring immediately after renewal.
 - If `overlay.pool` is empty, overlay validation is skipped and runtime defaults are used; production configurations should explicitly specify the address pools.
+
+Session authorization TTL is derived from `overlay.renew_interval` as
+`clamp(3 × renew_interval, 60s, 300s)`; there is no separate configuration key.
+Clients refresh at half the renew interval, and gateways fail closed when the
+authorization expires.
 
 ## trelay
 

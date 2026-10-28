@@ -6,10 +6,25 @@ The client consists of three parts:
 
 - `tporter-engine`: overlay session, relay selection, VIP/route plan, data plane;
 - `tporter-net-helper`: privileged TUN/utun and packet conduit;
-- Electron shell: login/binding, home, networks/accessible resources, devices, settings, logs.
+- Electron shell: login/logout, home, networks/accessible resources, settings, logs.
 
 The client does not install a default route, modify system DNS, or provide
 SOCKS/HTTP/system proxy modes.
+
+## Installation Identity
+
+The Electron main process creates one libp2p key on first launch and stores it in
+`<userData>/identity.bin`, encrypted with the platform's `safeStorage` mechanism.
+Enrollment sends the public key; the private key never leaves the machine.
+Logout clears the saved credential and stops the overlay session but keeps the
+key. Account switch, credential refresh, and application upgrade reuse it, so the
+PeerID and VIP stay stable. One installation has at most one active overlay
+session; signing in again supersedes the previous session.
+
+There is no reset button. Deleting `identity.bin`, clearing the application's
+Keychain/credential-store entries, or deleting the whole `userData` directory
+permanently creates a new PeerID. The center keeps one device row per
+`(user, peer)`; revoke unwanted rows from the user's detail page in the console.
 
 ## Build Installation Packages
 
@@ -127,8 +142,8 @@ You can also double-click `porter/uninstall-tporter.command` or add `--yes`. The
 script stops the App/engine, instructs the helper to clean up utun/routes/journal,
 deletes old LaunchDaemons, the App, user data, tokens, and Keychain entries, and
 checks for leftovers; it does not modify other VPNs, default routes, or system
-DNS, and does not delete center-side device records (revoke them on the console
-device page).
+DNS, and does not delete center-side device records (revoke them from the user's
+detail page in the console).
 
 On Windows, uninstalling the NSIS package runs the service uninstall hook and
 removes `%ProgramData%\tporter\net-helper` and the app. Uninstalling the MSI
@@ -140,8 +155,9 @@ run:
 Remove-Item "$env:ProgramData\tporter\net-helper" -Recurse -Force
 ```
 
-Revoke the device on the console device page; uninstalling the client never
-deletes center-side records.
+Revoke the device from the user's detail page in the console; uninstalling the
+client never deletes center-side records. Back up `identity.bin` before deleting
+`userData` if the same PeerID must be preserved.
 
 ## See More
 

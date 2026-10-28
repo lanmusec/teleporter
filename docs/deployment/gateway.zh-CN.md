@@ -103,6 +103,20 @@ curl -s http://127.0.0.1:9102/metrics | grep tgateway_
 站点流量同样只走 relay，不建立直连或打洞。站点租约默认 90 秒，过期后中心移除
 站点、释放虚拟前缀并把相关访问授权标记不可用；网关恢复后重新注册。
 
+## 会话授权与数据路径
+
+- 注册响应携带 `center_public_key`；网关用它验证每个
+  `OverlaySessionAuthorization`。
+- 客户端数据流的第一帧是 `TypeSessionAuth`，包含签名授权和 16 字节会话标签。
+  网关把流绑定到 peer、用户、设备、标签和授权，并替换同一 PeerID 的已有流。
+- 每个客户端包都在用户态按当前授权的目的 `/32`、协议和端口校验。缺失、无效、
+  过期或不匹配的授权会被丢弃并计数；没有设备维度 nftables ACL 兜底。
+- 客户端在 heartbeat/sync 时刷新授权；同一标签的授权原地更新，新标签属于新会话。
+- nftables 只用 `active_src` 和 `allowed_dst` 做粗粒度 fail-closed 门禁，并执行
+  DNAT/SNAT 与站点 mesh 前缀 NAT；不再创建 `acl_dynamic`。
+- 授权 TTL 为 `clamp(3 × renew_interval, 60s, 300s)`；中心不可达超过 TTL 时数据面
+  停止（fail-closed）。
+
 ## 资源与清理
 
 网关会创建：
@@ -135,6 +149,8 @@ sudo ./uninstall.sh
 
 - 新包使用 `install.sh` 覆盖安装；先备份 `identity_key`、`state_cache` 和配置。
 - 网关、中心、客户端和 helper 必须同版本；旧协议/旧配置键会失败。
-- 升级后检查 `readyz`、relay 预留、访问授权和站点互访。
+- 升级后检查 `readyz`、relay 预留、访问授权和
+  `tgateway_session_auth_total`；确认客户端流携带会话授权帧，拒绝的目的地址会使
+  `tgateway_drops_total{reason="destination_denied"}` 增加。
 
 更细的安装、指标和排查见 [`../../deploy/gateway/README.zh-CN.md`](../../deploy/gateway/README.zh-CN.md)。

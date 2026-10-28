@@ -101,8 +101,13 @@ Cookie。
 | `PUT` | `/v1/users/{id}/password` | 重置密码；重置他人会撤销其会话并强制改密 |
 | `PUT` | `/v1/users/{id}/disabled` | 启用/禁用用户；禁用会撤销会话并释放 overlay 绑定 |
 | `PUT` | `/v1/users/{id}/role` | 修改全局角色；保护最后一个启用管理员 |
-| `GET` | `/v1/devices` | PC 设备与绑定用户列表 |
-| `DELETE` | `/v1/devices/{id}` | 吊销设备凭据并尽力释放 overlay 绑定 |
+| `GET` | `/v1/users/{id}/devices` | 该用户的设备行列表，含 `peer_id`、`status`、`online` 和时间戳 |
+| `DELETE` | `/v1/users/{id}/devices/{device_id}` | 校验设备行属于该用户后吊销；释放 overlay 绑定并删除会话 |
+
+`GET` 返回 `{"devices":[{"id","user_id","peer_id","name","platform","status","online","created_at","last_seen_at","revoked_at"}]}`，按 `last_seen_at DESC, id DESC` 排序。
+`online` 仅在设备行 `active` 且存在未过期 overlay 会话时为 true。顶层
+`GET /v1/devices`、`DELETE /v1/devices/{id}`、控制台页面和导航项已删除并返回
+404；用户详情是唯一的设备管理入口。
 
 用户创建/重置的密码长度为 8–72 字节。角色变更、禁用和撤销会立即影响后续请求。
 
@@ -200,6 +205,8 @@ Cookie。
 - `real_prefix` 必须是 IPv4 `/32`。
 - `gateway_peer_id` 可省略；省略时由中心在覆盖该地址的网关中推导，歧义时返回 409。
 - 至少一个允许用户，且用户必须是 owner 或成员。
+- 中心签发按用户的 `OverlaySessionAuthorization` 时同时判断
+  `allowed_user_ids` 和网络成员关系；任一变化在下一次 sync/heartbeat 生效。
 - 至少一组协议/端口；协议为 `any`/`tcp`/`udp`/`icmp`，端口只对 TCP/UDP 有效；
   `enabled` 默认 `true`。
 - `GET` 返回的每条授权还包含 `virtual_prefix`、`recommended_mode`、

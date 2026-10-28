@@ -25,12 +25,12 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 
 | 组件 | 代码 | 职责 |
 | --- | --- | --- |
-| `tcenter` | `center/` | 身份/设备认证、网络与成员、网关邀请、虚拟地址与站点表、访问授权/ACL、租约、审计、管理 HTTP API |
+| `tcenter` | `center/` | 身份与稳定 PeerID 会话、网络与成员、网关邀请、虚拟地址与站点表、访问授权与签名会话授权、租约、审计、管理 HTTP API |
 | `trelay` | `relay/` | Circuit Relay v2；转发加密流，不解析或路由 IP |
-| `tgateway` | `gateway/` | Linux 上的 TUN、nftables DNAT/SNAT/ACL、站点互访、真实/虚拟地址转换 |
-| `tporter-engine` | `porter/engine/` | 客户端 overlay 会话、relay 选择、VIP/路由计划、数据面 |
+| `tgateway` | `gateway/` | Linux 上的 TUN、逐包会话授权、nftables DNAT/SNAT 与粗粒度源/目的门禁、站点互访、真实/虚拟地址转换 |
+| `tporter-engine` | `porter/engine/` | 客户端 overlay 会话、稳定安装身份、relay 选择、VIP/路由计划、签名授权刷新、数据面 |
 | `tporter-net-helper` | `porter/nethelper/` | 特权 TUN/utun/Wintun 创建、VIP/前缀/`/32` 路由、Unix socket 或命名管道 packet conduit、journal 恢复、Windows LocalSystem 服务 |
-| 控制台 | `center/console/` | 网络/成员/访问授权/网关邀请/设备/审计管理，中/繁/英三语 |
+| 控制台 | `center/console/` | 网络/成员/访问授权/网关邀请/用户设备/审计管理，中/繁/英三语 |
 | PostgreSQL | 部署依赖 | 用户、网络、设备、邀请、审计、overlay state |
 | Redis | 可选 HA 依赖 | 多 tcenter 实例共享会话与登录限流 |
 | nginx | 部署依赖 | 同源托管控制台，将 `/v1` 反代到 tcenter |
@@ -69,7 +69,7 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 
 | 流量 | 路径 |
 | --- | --- |
-| 客户端 → 授权真实目标 | 客户端 TUN → trelay circuit → 目标站点 tgateway → LAN；网关做 ACL 与源地址 SNAT |
+| 客户端 → 授权真实目标 | 客户端 TUN → trelay circuit → 目标站点 tgateway → LAN；网关校验按用户签名的会话授权并对源地址 SNAT |
 | 客户端 → 授权虚拟目标 | 客户端 TUN → trelay circuit → 目标站点 tgateway → DNAT 到真实地址并 SNAT |
 | LAN A → LAN B（real，无冲突） | LAN A 主机 → tgateway A TUN → trelay circuit → tgateway B → LAN B；保留真实源/目的地址 |
 | LAN A → LAN B（virtual，冲突） | LAN A 主机使用虚拟目的 → tgateway A → trelay → tgateway B → 虚拟↔真实转换；源地址在源站做 1:1 转换 |
@@ -98,7 +98,7 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 
 | 模式 | 客户端路由 | 网关行为 | 适用 |
 | --- | --- | --- | --- |
-| `real` | 精确真实 `/32` 走 TUN | 校验真实目的 ACL，SNAT 源地址 | 地址唯一、本机无冲突 |
+| `real` | 精确真实 `/32` 走 TUN | 校验签名会话授权，SNAT 源地址 | 地址唯一、本机无冲突 |
 | `virtual` | 虚拟前缀走 TUN | DNAT 到真实地址并 SNAT | 地址冲突、本机路由冲突或中心关闭真实访问 |
 
 helper 会在应用计划时重新评估；以下情况回退虚拟地址或标记不可用：
@@ -113,22 +113,29 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
 避免劫持已有 VPN 或容器/虚拟机网络。helper 不会持续监控路由表；回退状态会保持
 到下一次计划下发或 capture 重建。
 
-## 访问授权与 ACL
+## 访问授权与会话授权
 
-`AccessGrant` 是唯一的授权管理对象：
+`AccessGrant` 仍是唯一的授权管理对象：
 
 - 名称、所属网络、真实 LAN `/32`、中心推导的虚拟 `/32`。
-- 允许用户列表；中心在 gateway sync 时展开为这些用户当前绑定的设备。
+- 允许用户列表；用户还必须是网络成员，两个条件在中心签名授权时同时判断。
 - 至少一组协议/端口；`enabled` 控制是否生效。
 - 可显式指定所属网关；省略时由中心在覆盖该地址的网关中推导，歧义时拒绝。
-- 网关在 session 层做目的准入，在 nftables 中做最终 ACL；默认拒绝。
-- 客户端只收到本人可访问的授权（名称、真实/虚拟/推荐地址、协议端口），不会收到
-  未授权目标。
+- 对每个活跃 `(user, peer)` 会话，中心按网关签发
+  `OverlaySessionAuthorization`，绑定 peer、用户、设备、网关、16 字节会话标签、
+  虚拟/真实目的地址、协议/端口、授权 ID 和签发/过期时间，由中心身份私钥签名。
+- 网关使用注册响应中的中心公钥验签，再在用户态逐包匹配目的地址、协议和端口；
+  不匹配的包被丢弃并计数。
+- nftables 只负责粗粒度源/目的门禁、DNAT/SNAT 和站点互访，不再编译设备维度 ACL。
+- 同一 PeerID 只有一个活跃会话；新的 Join 覆盖旧会话（后登录者胜出），生成新
+  tag，旧客户端收到 `CODE_SESSION_SUPERSEDED`。
+- 客户端只收到本人会话的签名授权，不会收到未授权目标。
 - 真实地址能力可由 `overlay.access_grant_real_access` 全局关闭；关闭后所有授权
-  只走虚拟地址。
+  使用虚拟地址。
 
-底层 ACL 支持优先级、协议/端口和时间窗；当前管理入口是访问授权，控制台不提供
-单独的网络级 ACL 编辑页。
+不再有 ACL 优先级、deny 规则或时间窗。禁用授权、非网络成员以及签名授权之外的
+目的地址一律拒绝。授权 TTL 为 `clamp(3 × renew_interval, 60s, 300s)`，客户端每
+`renew_interval / 2` 刷新。
 
 ## 多站点
 
@@ -154,8 +161,11 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
 
 ## 租约与恢复
 
-- 客户端加入后获得 VIP 和路由；设备凭据有效期 1 小时、每 20 分钟续期；overlay
-  绑定按 `overlay.renew_interval`（默认 30 秒）心跳。
+- 安装拥有一个 libp2p 私钥和 PeerID，并在整个生命周期内保持不变。登出和切换账号
+  保留私钥；使用同一私钥重新 enroll 得到同一 PeerID 和 VIP。设备凭据短时有效，
+  刷新凭据不会改变 PeerID。
+- 客户端加入后获得 VIP 和路由；overlay 绑定和签名授权按
+  `overlay.renew_interval`（默认 30 秒）心跳续期。
 - 超过 `overlay.lease_ttl`（默认 90 秒）没有心跳，中心回收绑定并递增 revision；
   客户端重新认证并入网。
 - 网关站点超过 `overlay.gateway_lease_ttl`（默认 90 秒）没有注册/同步，中心移除
@@ -170,9 +180,13 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
   或 API Token。
 - 网关入网：网络级一次性邀请，30 分钟有效、单次兑换；服务端只存 SHA-256，明文
   只在创建响应中出现一次。
-- 设备：客户端使用设备凭据认证；管理员可吊销设备，吊销会释放 overlay 绑定。
-- 源地址防伪：网关按 PeerID ↔ VIP 绑定校验源地址，伪造源 VIP 的包被丢弃。
-- 默认拒绝：访问授权之外的流量在网关和客户端两侧都不会被放行。
+- 设备：每个安装把身份私钥保存在操作系统加密的 `<userData>/identity.bin`，私钥
+  永不离开本机。中心按 `(user, peer)` 保留设备行，并按 PeerID 只保留一个活跃会话；
+  管理员在用户详情中吊销。
+- 源地址防伪：网关把数据流绑定到签名授权的会话标签和 PeerID，再校验源 VIP，
+  伪造源地址的包被丢弃。
+- 默认拒绝：签名授权之外的流量由网关用户态校验丢弃；nftables 提供粗粒度
+  fail-closed 兜底。
 - 管理面：控制台默认只监听 loopback；远程访问优先 SSH 隧道；对公网暴露必须在
   nginx 终结 TLS 并设置 `admin_cookie_secure: true`。
 - 观测面：Prometheus/健康端点默认绑定 loopback，不应直接暴露。

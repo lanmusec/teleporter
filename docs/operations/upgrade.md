@@ -15,6 +15,10 @@ Main reasons:
 - The center overlay state accepts only v3;
 - Configuration uses strict YAML, and old keys cause startup failure;
 - helper journal v3 is incompatible with the old `target_routes`.
+- The client→gateway Overlay data frame v1 is redefined in place (session tag and
+  auth frame); there is no v2 or dual parser;
+- `CODE_DEVICE_CONFLICT` is removed and `CODE_SESSION_SUPERSEDED` is new;
+- there is no migration for the old `identity.bin` format or for ACL state.
 
 ## Before upgrading
 
@@ -26,7 +30,8 @@ Main reasons:
    - each gateway's `identity_key`, `state_cache`, `<state_cache>.datapath`, configuration, and
      systemd/sysctl units;
    - each relay package's `data/trelay/`, generated `trelay.yaml`, compose/config, and identity;
-   - client device identity/settings (if bindings need to be preserved).
+   - client `identity.bin` and settings (the key is required to preserve the same
+     PeerID; it is never sent to the center).
 3. Record the current versions, PeerIDs, counts of networks/gateways/access grants, and audit chain status.
 4. Prepare the old binaries and old configuration needed for rollback.
 
@@ -57,9 +62,16 @@ Main reasons:
 
 ## Migrations and configuration changes
 
-- overlay state: v2 → v3 (Goose `0022`), `targets` → `access_grants`,
-  `next_target_id` → `next_access_grant_id`, gateway `allowed_targets` →
-  `allowed_real_addresses`.
+- overlay state: still v3. The base device migration `0018_proxy_mode.sql` now
+  defines `(user_id, peer_id)`; existing development/test databases must be
+  rebuilt. Old overlay snapshots containing ACL fields fail strict decoding;
+  there is no converter.
+- Sessions and 16-byte session tags are memory-only and are not persisted across
+  a center restart; clients reclaim them with the old tag on heartbeat, and
+  re-join if the binding was lost.
+- Old device credentials and old `identity.bin` formats are not migrated. A
+  client without a saved device key enrolls as a new identity. Credential
+  refresh keeps the saved key and therefore the same PeerID.
 - Gateway cache: version 2; current startup does not read it, so simply retain it for diagnostics during upgrades.
 - helper journal: version 3; old v1/v2 are only for cleanup and cannot be used as a recovery source for the new helper.
 - Configuration keys: `overlay.target_real_access` → `overlay.access_grant_real_access`;
@@ -78,7 +90,8 @@ Rollback likewise requires stopping all new components:
    identities, and gateway cache/journal.
 4. Start the old binaries, old console, and old relay package.
 5. Old helpers cannot read the v3 journal; you must clean up the new helper's resources or restore the pre-upgrade backup.
-6. Verify registration, VIP, relay, ACL, audit, and client access.
+6. Verify registration, VIP, relay, session authorization, audit, and client
+   access.
 
 Do not roll back only some components; an old center, gateway, or client is incompatible with the new protocol.
 

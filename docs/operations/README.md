@@ -21,7 +21,8 @@ At a minimum, monitor:
   `tcenter_overlay_access_grants_unmappable`, and the RPC error rate.
 - Gateway: `ready`, `sync_errors_total`, `drops_total{reason}`,
   `site_drops_total{reason}`, `datapath_apply_errors_total`.
-- Client: console devices page, client status/events, and `app.log` (on macOS, also `nethelper.log`).
+- Client: user detail pages in the console, client status/events, and `app.log`
+  (on macOS, also `nethelper.log`).
 - Relay: process/port liveness, center relay list, client's current relay, and switchover logs.
 
 ## Pages
@@ -30,7 +31,7 @@ At a minimum, monitor:
 | --- | --- |
 | [upgrade.md](upgrade.md) | Upgrade order, database migrations, rollback, compatibility boundaries |
 | [troubleshooting.md](troubleshooting.md) | Joining, data plane, real address fallback, helper, console, and upgrade issues |
-| [security.md](security.md) | Accounts/sessions, invitations, ACLs, credentials, exposure surface, audit, and backups |
+| [security.md](security.md) | Accounts/sessions, invitations, session authorization, credentials, exposure surface, audit, and backups |
 
 ## Change principles
 
@@ -38,7 +39,8 @@ At a minimum, monitor:
 2. Before making changes, back up PostgreSQL, center/relay/gateway identities, certificates, and configuration.
 3. Validate on a small scope first (one network/site/client), then expand.
 4. After any policy or address change, check the revision, access grant status, and gateway `ready`.
-5. During failures, prioritize fail-closed behavior: do not loosen ACLs or bypass the relay just to let traffic through.
+5. During failures, prioritize fail-closed behavior: do not weaken session
+   authorization or bypass the relay just to let traffic through.
 
 ## Common recovery commands
 

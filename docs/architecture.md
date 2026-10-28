@@ -34,12 +34,12 @@ requiring no client on the LAN side.
 
 | Component | Code | Responsibility |
 | --- | --- | --- |
-| `tcenter` | `center/` | Identity/device authentication, networks and members, gateway invitations, virtual addresses and site table, access grants/ACLs, leases, audit, management HTTP API |
+| `tcenter` | `center/` | Identity and stable-PeerID sessions, networks and members, gateway invitations, virtual addresses and site table, access grants and signed session authorizations, leases, audit, management HTTP API |
 | `trelay` | `relay/` | Circuit Relay v2; forwards encrypted streams and does not parse or route IP |
-| `tgateway` | `gateway/` | TUN, nftables DNAT/SNAT/ACL on Linux, site-to-site access, real/virtual address translation |
-| `tporter-engine` | `porter/engine/` | Client overlay session, relay selection, VIP/route plan, data plane |
+| `tgateway` | `gateway/` | TUN, per-packet session authorization, nftables DNAT/SNAT and coarse source/destination gates on Linux, site-to-site access, real/virtual address translation |
+| `tporter-engine` | `porter/engine/` | Client overlay session, stable installation identity, relay selection, VIP/route plan, signed authorization refresh, data plane |
 | `tporter-net-helper` | `porter/nethelper/` | Privileged TUN/utun/Wintun creation, VIP/prefix/`/32` routes, Unix-socket or named-pipe packet conduit, journal recovery, Windows LocalSystem service |
-| Console | `center/console/` | Network/member/access grant/gateway invitation/device/audit management, in Simplified Chinese/Traditional Chinese/English |
+| Console | `center/console/` | Network/member/access grant/gateway invitation/user-device/audit management, in Simplified Chinese/Traditional Chinese/English |
 | PostgreSQL | Deployment dependency | Users, networks, devices, invitations, audit, overlay state |
 | Redis | Optional HA dependency | Shared sessions and login rate limiting across multiple tcenter instances |
 | nginx | Deployment dependency | Serves the console same-origin and reverse-proxies `/v1` to tcenter |
@@ -82,7 +82,7 @@ requiring no client on the LAN side.
 
 | Traffic | Path |
 | --- | --- |
-| Client → authorized real target | Client TUN → trelay circuit → target-site tgateway → LAN; the gateway enforces the ACL and SNATs the source address |
+| Client → authorized real target | Client TUN → trelay circuit → target-site tgateway → LAN; the gateway verifies the signed per-user session authorization and SNATs the source address |
 | Client → authorized virtual target | Client TUN → trelay circuit → target-site tgateway → DNAT to the real address and SNAT |
 | LAN A → LAN B (real, no conflict) | LAN A host → tgateway A TUN → trelay circuit → tgateway B → LAN B; real source/destination addresses are preserved |
 | LAN A → LAN B (virtual, conflict) | LAN A host uses the virtual destination → tgateway A → trelay → tgateway B → virtual↔real translation; the source address is translated 1:1 at the source site |
@@ -118,7 +118,7 @@ All defaults are configurable:
 
 | Mode | Client route | Gateway behavior | Applicable |
 | --- | --- | --- | --- |
-| `real` | Exact real `/32` via TUN | Validate the real destination ACL, SNAT the source address | Unique address, no local conflict |
+| `real` | Exact real `/32` via TUN | Validate the signed session authorization, SNAT the source address | Unique address, no local conflict |
 | `virtual` | Virtual prefix via TUN | DNAT to the real address and SNAT | Address conflict, local route conflict, or real access disabled by the center |
 
 The helper re-evaluates when applying the plan; the following cases fall back to
@@ -140,27 +140,38 @@ hijacking existing VPN or container/virtual machine networks. The helper does no
 continuously monitor the route table; the fallback state persists until the next
 plan is delivered or capture is rebuilt.
 
-## Access Grants and ACL
+## Access Grants and Session Authorization
 
 `AccessGrant` is the only authorization management object:
 
 - Name, owning network, real LAN `/32`, and center-derived virtual `/32`.
-- Allowed user list; during gateway sync, the center expands it into the devices
-  currently bound to those users.
+- Allowed user list. A user must also be a member of the network; both conditions
+  are evaluated when the center signs an authorization.
 - At least one protocol/port set; `enabled` controls whether it takes effect.
 - The owning gateway can be specified explicitly; when omitted, the center
   derives it from gateways covering the address and rejects ambiguity.
-- The gateway performs destination admission at the session layer and final ACL
-  in nftables; default deny.
-- Clients receive only the grants accessible to them (name, real/virtual/
-  recommended address, protocol ports) and do not receive unauthorized targets.
+- For every active `(user, peer)` session, the center signs one
+  `OverlaySessionAuthorization` per gateway. It binds the peer, user, device,
+  gateway, 16-byte session tag, virtual/real destinations, protocols/ports,
+  access-grant ID, and issue/expiry times with the center identity key.
+- The gateway verifies the signature with the center public key received during
+  registration, then matches each packet's destination, protocol, and port in
+  user space. Unmatched packets are dropped and counted.
+- nftables provides only coarse source/destination gates, DNAT/SNAT, and site
+  mesh. It does not compile per-device ACL rules.
+- One session per PeerID is active. A new Join replaces the old session (last
+  join wins), issues a new tag, and the old client receives
+  `CODE_SESSION_SUPERSEDED`.
+- Clients receive only the signed grants for their own session and do not receive
+  unauthorized destinations.
 - Real-address capability can be disabled globally via
   `overlay.access_grant_real_access`; after disabling it, all grants use virtual
   addresses only.
 
-The underlying ACL supports priority, protocol/port, and time windows; the
-current management entry point is access grants, and the console does not
-provide a separate network-level ACL editing page.
+There are no ACL priority levels, deny rules, or time windows. Disabled grants,
+network non-membership, and destinations outside the signed grants are denied.
+Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`; clients renew at
+`renew_interval / 2`.
 
 ## Multi-Site
 
@@ -199,9 +210,13 @@ provide a separate network-level ACL editing page.
 
 ## Leases and Recovery
 
-- After a client joins, it receives a VIP and routes; device credentials are
-  valid for 1 hour and renewed every 20 minutes; overlay bindings use heartbeats
-  according to `overlay.renew_interval` (default 30 seconds).
+- An installation owns one libp2p private key and PeerID for its lifetime.
+  Logout and account switch keep the key; enrolling with the same key yields the
+  same PeerID and VIP. Device credentials are short-lived and can be refreshed
+  without changing the PeerID.
+- After a client joins, it receives a VIP and routes; overlay bindings and signed
+  authorizations use heartbeats according to `overlay.renew_interval` (default
+  30 seconds).
 - If no heartbeat is received for longer than `overlay.lease_ttl` (default 90
   seconds), the center reclaims the binding and increments the revision; the
   client re-authenticates and rejoins.
@@ -223,12 +238,16 @@ provide a separate network-level ACL editing page.
 - Gateway enrollment: network-level one-time invitation, valid for 30 minutes,
   redeemed once; the server stores only SHA-256, and the plaintext appears only
   once in the creation response.
-- Devices: clients authenticate with device credentials; administrators can
-  revoke a device, and revocation releases the overlay binding.
-- Source address anti-spoofing: the gateway validates source addresses against
-  the PeerID ↔ VIP binding, and packets with forged source VIPs are dropped.
-- Default deny: traffic outside access grants is not allowed on either the
-  gateway or the client side.
+- Devices: each installation stores one identity key in OS-encrypted
+  `<userData>/identity.bin`; the private key never leaves the machine. The center
+  keeps one device row per `(user, peer)` and one active session per PeerID;
+  administrators revoke rows from user detail.
+- Source address anti-spoofing: the gateway binds each data stream to the signed
+  authorization's session tag and PeerID, then validates the source VIP and drops
+  forged sources.
+- Default deny: traffic outside the signed per-user grants is dropped by the
+  gateway's user-space authorization check; nftables adds coarse fail-closed
+  gates.
 - Management plane: the console listens only on loopback by default; prefer SSH
   tunnels for remote access; public exposure requires terminating TLS in nginx
   and setting `admin_cookie_secure: true`.
