@@ -33,6 +33,10 @@ porter\build-windows.cmd
 ```
 
 - 输出 NSIS/MSI 到 `porter\dist\`；MSI 需要 WiX，可加 `-NsisOnly`
+- 首次打包会从 GitHub 下载 Electron、NSIS/7-Zip 以及 MSI 所需的 WiX。可用
+  `ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指定镜像；离线主机可
+  从其他构建机复制 `%LOCALAPPDATA%\electron-builder\Cache`。electron-builder
+  使用自己的 Electron 缓存，不会复用 `%LOCALAPPDATA%\electron\Cache`
 - 支持 `-Arch arm64`、`-SkipTests`、`-NoInstall`
 - 自动下载并校验官方 Wintun 0.14.1；离线可用
   `TPORTER_WINTUN_ZIP=<已校验 zip>`

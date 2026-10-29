@@ -36,6 +36,12 @@ LocalSystem `tporter-net-helper` 服务（二进制位于 `%ProgramData%\tporter
 应用通过 UAC 安装/修复服务；卸载 MSI 会保留服务与 ProgramData 目录，需要在
 管理员终端运行 `tporter-net-helper.exe uninstall-service` 手动清理。
 
+首次打包会从 GitHub 下载 Electron、NSIS/7-Zip 以及 MSI 所需的 WiX。可用
+`ELECTRON_MIRROR` / `ELECTRON_BUILDER_BINARIES_MIRROR` 指定镜像；离线主机可
+从其他构建机复制 `%LOCALAPPDATA%\electron-builder\Cache`。electron-builder
+使用自己的 Electron 缓存，不会复用 `%LOCALAPPDATA%\electron\Cache`。无法
+下载 WiX 时可加 `-NsisOnly` 只构建 NSIS。
+
 ### 使用已有二进制
 
 ```bash

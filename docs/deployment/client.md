@@ -42,6 +42,13 @@ installs/repairs the service through UAC on first use. MSI uninstall leaves the
 service and ProgramData root behind; remove them with an elevated
 `tporter-net-helper.exe uninstall-service`.
 
+First packaging downloads Electron, NSIS/7-Zip, and the MSI's WiX from GitHub.
+Set `ELECTRON_MIRROR` and `ELECTRON_BUILDER_BINARIES_MIRROR` to download through
+mirrors; for offline hosts, copy a populated
+`%LOCALAPPDATA%\electron-builder\Cache` from another build machine.
+electron-builder uses its own Electron cache and does not reuse
+`%LOCALAPPDATA%\electron\Cache`. Add `-NsisOnly` when WiX cannot be downloaded.
+
 ### Using Existing Binaries
 
 ```bash

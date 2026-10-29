@@ -134,12 +134,21 @@ $compatPreload = $null
 $nodeProbe = @'
 const { spawn } = require('child_process')
 const encoded = Buffer.from('exit 0', 'utf16le').toString('base64')
-const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: 'ignore' })
-child.on('error', () => process.exit(1))
-child.on('exit', (code) => process.exit(code === 0 ? 0 : 1))
+try {
+  const child = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { stdio: 'ignore' })
+  child.on('error', () => process.exit(1))
+  child.on('exit', (code) => process.exit(code === 0 ? 0 : 1))
+} catch {
+  // uv_spawn can throw EPERM synchronously when the policy blocks it.
+  process.exit(1)
+}
 '@
-& node -e $nodeProbe 2>$null
-if ($LASTEXITCODE -ne 0) {
+# Do not redirect stderr here: PowerShell 5.1 turns redirected native stderr
+# into NativeCommandError records, which $ErrorActionPreference = 'Stop' makes
+# fatal. The probe exits nonzero instead and prints nothing.
+& node -e $nodeProbe
+$probeExit = $LASTEXITCODE
+if ($probeExit -ne 0) {
     $compatPreload = Join-Path $Root 'porter\ui\scripts\electron-builder-compat.cjs'
     if (-not (Test-Path $compatPreload)) {
         throw "encoded PowerShell is blocked and the compatibility preload is missing: $compatPreload"

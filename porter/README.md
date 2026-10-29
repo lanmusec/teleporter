@@ -36,6 +36,11 @@ porter\build-windows.cmd
 ```
 
 - Outputs NSIS/MSI to `porter\dist\`; MSI requires WiX; add `-NsisOnly`
+- First packaging downloads Electron, NSIS/7-Zip, and the MSI's WiX from GitHub.
+  Set `ELECTRON_MIRROR` and `ELECTRON_BUILDER_BINARIES_MIRROR` to use mirrors;
+  for offline hosts, copy a populated `%LOCALAPPDATA%\electron-builder\Cache`
+  from another build machine. electron-builder uses its own Electron cache and
+  does not reuse `%LOCALAPPDATA%\electron\Cache`
 - Supports `-Arch arm64`, `-SkipTests`, `-NoInstall`
 - Automatically downloads and verifies official Wintun 0.14.1; for offline use,
   `TPORTER_WINTUN_ZIP=<verified-zip>`
