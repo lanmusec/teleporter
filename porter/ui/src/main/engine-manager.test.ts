@@ -22,7 +22,7 @@ function retryManager(): {
 } {
   const updateCredential = vi.fn()
   const secure = {
-    load: () => identity,
+    load: async () => identity,
     updateCredential,
     clear: vi.fn(),
   } as unknown as SecureStore
@@ -45,8 +45,9 @@ function retryManager(): {
 }
 
 describe('EngineManager.identity', () => {
-  it('reports sign-in state from the stored credential', () => {
+  it('reports sign-in state from the stored credential', async () => {
     const { manager } = retryManager()
+    await manager.init()
 
     expect(manager.isSignedIn()).toBe(true)
     expect(manager.identity()).toMatchObject({
@@ -62,7 +63,7 @@ describe('EngineManager.logout', () => {
     const save = vi.fn()
     const clear = vi.fn()
     const secure = {
-      load: vi.fn(() => identity),
+      load: vi.fn(async () => identity),
       save,
       updateCredential: vi.fn(),
       clear,
@@ -204,7 +205,7 @@ describe('EngineManager.enroll', () => {
     }
     const save = vi.fn()
     const secure = {
-      load: vi.fn(() => retained),
+      load: vi.fn(async () => retained),
       save,
       updateCredential: vi.fn(),
       clear: vi.fn(),

@@ -18,6 +18,11 @@
 账号、刷新凭据和应用升级都复用它，因此 PeerID 和 VIP 保持稳定。一个安装同时
 只有一个活跃 overlay 会话；再次登录会顶掉旧会话。
 
+Linux 上 `safeStorage` 使用桌面 Secret Service（gnome-keyring）或 KWallet。没有
+密钥环的会话（例如 SSH 或无桌面的启动环境）会退化为 `basic_text` 后端：文件仍
+经过硬编码密钥加密，但实际只依赖 `identity.bin` 的 `0600` 文件权限保护。此时
+登录页会显示警告；安装并解锁密钥环即可恢复系统级加密。
+
 没有重置按钮。删除 `identity.bin`、清除应用的 Keychain/凭据存储项，或删除整个
 `userData` 目录，都会永久生成新的 PeerID。中心按 `(user, peer)` 保留设备行；
 不需要的记录请在控制台用户详情页吊销。

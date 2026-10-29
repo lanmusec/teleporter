@@ -1,13 +1,11 @@
 import { Alert, Button, Tag } from 'antd'
 import {
-  ApiOutlined,
   CloudServerOutlined,
   DisconnectOutlined,
   LinkOutlined,
   ReloadOutlined,
-  ThunderboltOutlined,
 } from '@ant-design/icons'
-import { CopyValue, PageHeader, StatusPill } from '../components'
+import { CopyValue, StatusPill } from '../components'
 import { bytes, remainingUntil, shortID } from '../format'
 import { useI18n } from '../i18n'
 import type { EngineStatus, HelperState, RouteView } from '../../../src/shared/types'
@@ -31,25 +29,50 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const relayNames = status.relay_names ?? {}
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
-  const captureOn = Boolean(
-    status.capture_state && status.capture_state !== 'disabled' && status.capture_state !== 'restarting',
-  )
   const helperProblem =
     online &&
     helper.phase !== 'ready' &&
     helper.phase !== 'starting' &&
     (!status.capture_state || status.capture_state === 'disabled')
   const networkName = (uid: number) => networks.find((n) => n.uid === uid)?.name || `#${uid}`
+  const relayLabel =
+    status.active_relay_name || (status.active_relay ? shortID(status.active_relay, 24) : '—')
 
   return (
-    <div className="page">
-      <PageHeader
-        eyebrow="Overlay connection"
-        title={online ? t('home.titleOnline') : t('home.titleOffline')}
-        description={online ? t('home.descOnline') : t('home.descOffline')}
-        actions={
-          <>
+    <div className="page page--home">
+      <section className={`conn-hero${online ? ' is-online' : ''}`}>
+        <div className="conn-hero__main">
+          <div className="conn-hero__badges">
             <StatusPill state={status.state} />
+          </div>
+          <h1>{online ? t('home.titleOnline') : t('home.titleOffline')}</h1>
+          <div className="conn-hero__meta">
+            <div className="conn-meta">
+              <span className="kicker">{t('home.virtualIp')}</span>
+              {status.virtual_ip ? (
+                <CopyValue value={status.virtual_ip} label={t('common.copyAddress')} />
+              ) : (
+                <span className="conn-meta__value">—</span>
+              )}
+            </div>
+            <div className="conn-meta">
+              <span className="kicker">{t('home.activeRelay')}</span>
+              <span className="conn-meta__value" title={status.active_relay_name ? status.active_relay : undefined}>
+                {relayLabel}
+              </span>
+            </div>
+            <div className="conn-meta">
+              <span className="kicker">revision</span>
+              <span className="conn-meta__value mono">{status.policy_revision ?? 0}</span>
+            </div>
+            <div className="conn-meta">
+              <span className="kicker">{t('settings.capture')}</span>
+              <span className="conn-meta__value mono">{capture}</span>
+            </div>
+          </div>
+        </div>
+        <div className="conn-hero__side">
+          <div className="conn-hero__actions">
             {online ? (
               <Button icon={<DisconnectOutlined />} onClick={() => void onDisconnect()}>
                 {t('home.disconnect')}
@@ -62,9 +85,9 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
             <Button icon={<ReloadOutlined />} onClick={() => void onRefresh()}>
               {t('home.refreshCredential')}
             </Button>
-          </>
-        }
-      />
+          </div>
+        </div>
+      </section>
 
       {status.last_error && (
         <div className="notice notice--warn">
@@ -82,75 +105,37 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
         />
       )}
 
-      <section className="mode-strip mode-strip--tun">
-        <div className="mode-strip__copy">
-          <div className="eyebrow">{t('home.noDefaultRoute')}</div>
-          <div className="mode-strip__title">
-            <span>{status.virtual_ip || '—'}</span>
-            <span className={`status-pill is-${captureOn ? 'ok' : 'idle'}`}>
-              <span className="status-pill__dot" />
-              {capture}
-            </span>
-          </div>
-          <p>{online ? t('home.descOnline') : t('home.descOffline')}</p>
+      <section className="stat-strip">
+        <div className="stat-cell">
+          <span className="kicker">{t('home.networks')}</span>
+          <span className="stat-cell__value">{networks.length}</span>
+          <span className="stat-cell__sub">{networks.map((n) => n.name || n.id).join(' · ') || '—'}</span>
         </div>
-        <div className="mode-strip__facts">
-          <div className="mode-fact">
-            <span className="kicker">{t('home.virtualIp')}</span>
-            {status.virtual_ip ? (
-              <CopyValue value={status.virtual_ip} label={t('common.copyAddress')} />
-            ) : (
-              <span className="mode-fact__value">—</span>
-            )}
-          </div>
-          <div className="mode-fact">
-            <span className="kicker">{t('home.activeRelay')}</span>
-            <span
-              className="mode-fact__value"
-              title={status.active_relay_name ? status.active_relay : undefined}
-            >
-              {status.active_relay_name || (status.active_relay ? shortID(status.active_relay, 24) : '—')}
-            </span>
-          </div>
-          <div className="mode-fact">
-            <span className="kicker">revision</span>
-            <span className="mode-fact__value mono">{status.policy_revision ?? 0}</span>
-          </div>
+        <div className="stat-cell">
+          <span className="kicker">{t('home.routes')}</span>
+          <span className="stat-cell__value">{routes.length}</span>
+          <span className="stat-cell__sub">
+            {gateways.length} {t('home.gateways')}
+          </span>
+        </div>
+        <div className="stat-cell">
+          <span className="kicker">{t('home.traffic')}</span>
+          <span className="stat-cell__value mono">
+            {bytes(traffic.up)} / {bytes(traffic.down)}
+          </span>
+          <span className="stat-cell__sub">
+            ↑ {bytes(traffic.rateUp)}/s · ↓ {bytes(traffic.rateDown)}/s
+          </span>
+        </div>
+        <div className="stat-cell">
+          <span className="kicker">{t('home.credential')}</span>
+          <span className="stat-cell__value stat-cell__value--sm">
+            <span className={`credential-dot${online ? ' is-ok' : ''}`} />
+            {remainingUntil(status.credential_expires_at, Date.now(), language)}
+          </span>
+          <span className="stat-cell__sub">{t('home.credentialHint')}</span>
         </div>
       </section>
-
-      <div className="metric-grid">
-        <article className="metric-card">
-          <CloudServerOutlined />
-          <div className="metric-card__label">{t('home.networks')}</div>
-          <div className="metric-card__value">{networks.length}</div>
-          <div className="kicker">{networks.map((n) => n.name || n.id).join(' · ') || '—'}</div>
-        </article>
-        <article className="metric-card">
-          <ApiOutlined />
-          <div className="metric-card__label">{t('home.routes')}</div>
-          <div className="metric-card__value">{routes.length}</div>
-          <div className="kicker">{(status.gateways ?? []).length} {t('home.gateways')}</div>
-        </article>
-        <article className="metric-card">
-          <ThunderboltOutlined />
-          <div className="metric-card__label">{t('home.traffic')}</div>
-          <div className="metric-card__value metric-card__value--sm">
-            {bytes(traffic.up)} <span>/</span> {bytes(traffic.down)}
-          </div>
-          <div className="kicker">
-            ↑ {bytes(traffic.rateUp)}/s · ↓ {bytes(traffic.rateDown)}/s
-          </div>
-        </article>
-        <article className="metric-card">
-          <div className={`credential-dot${online ? ' is-ok' : ''}`} />
-          <div className="metric-card__label">{t('home.credential')}</div>
-          <div className="metric-card__value metric-card__value--sm">
-            {remainingUntil(status.credential_expires_at, Date.now(), language)}
-          </div>
-          <div className="kicker">{t('home.credentialHint')}</div>
-        </article>
-      </div>
 
       <section className="panel">
         <div className="panel-head">
@@ -187,7 +172,6 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
                     </div>
                   </div>
                   <div className="gateway-row__egress">
-                    <Tag className="mono">{access}</Tag>
                     <Tag color={grant.access_mode === 'real' ? 'green' : undefined}>{mode}</Tag>
                     {grant.route_state === 'fallback' && (
                       <Tag color="orange" title={grant.reason}>
@@ -219,55 +203,6 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
         )}
       </section>
 
-      <section className="panel">
-        <div className="panel-head">
-          <div>
-            <div className="eyebrow">Relay-only gateways</div>
-            <h2>{t('home.gateways')}</h2>
-          </div>
-        </div>
-        {gateways.length === 0 ? (
-          <div className="empty-state">{t('home.gatewaysEmpty')}</div>
-        ) : (
-          <div className="gateway-list">
-            {gateways.map((g) => (
-              <div className="gateway-row" key={g.peer_id}>
-                <div className="gateway-row__id">
-                  <span className="signal-dot" />
-                  <div>
-                    <div
-                      className={g.display_name ? undefined : 'mono'}
-                      title={g.display_name ? g.peer_id : undefined}
-                    >
-                      {g.display_name || shortID(g.peer_id, 20)}
-                    </div>
-                    <span className="kicker">
-                      {t('home.routeNetwork', { uid: g.network_uid })}
-                      {g.region ? ` · ${g.region}` : ''}
-                    </span>
-                  </div>
-                </div>
-                <div className="gateway-row__egress">
-                  {(g.relay_addrs ?? []).map((relay) => {
-                    const name = relayNames[relay]
-                    return (
-                      <Tag
-                        className={name ? undefined : 'mono'}
-                        key={relay}
-                        title={name ? relay : undefined}
-                      >
-                        {t('home.relayTag', { name: name || shortID(relay, 18) })}
-                      </Tag>
-                    )
-                  })}
-                </div>
-                <span className="kicker">{g.forward_mode || 'nat'}</span>
-              </div>
-            ))}
-          </div>
-        )}
-      </section>
-
       <details className="panel panel--details">
         <summary>
           <div>
@@ -275,19 +210,66 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
             <h2>{t('home.routesTitle')}</h2>
           </div>
           <span className="kicker">
-            {t('home.routes')} · {routes.length}
+            {t('home.gateways')} · {gateways.length} · {t('home.routes')} · {routes.length}
           </span>
         </summary>
-        <p className="kicker panel-details__hint">{t('home.routesHint')}</p>
-        {routes.length === 0 ? (
-          <div className="empty-state">{t('home.routesEmpty')}</div>
-        ) : (
-          <div className="gateway-list">
-            {routes.map((route) => (
-              <RouteRow key={`${route.network_uid}:${route.virtual_prefix}`} route={route} network={networkName(route.network_uid)} t={t} />
-            ))}
-          </div>
-        )}
+        <div className="detail-section">
+          <h3>{t('home.gateways')}</h3>
+          {gateways.length === 0 ? (
+            <div className="empty-state empty-state--compact">{t('home.gatewaysEmpty')}</div>
+          ) : (
+            <div className="gateway-list">
+              {gateways.map((g) => (
+                <div className="gateway-row" key={g.peer_id}>
+                  <div className="gateway-row__id">
+                    <span className="signal-dot" />
+                    <div>
+                      <div
+                        className={g.display_name ? undefined : 'mono'}
+                        title={g.display_name ? g.peer_id : undefined}
+                      >
+                        {g.display_name || shortID(g.peer_id, 20)}
+                      </div>
+                      <span className="kicker">
+                        {t('home.routeNetwork', { uid: g.network_uid })}
+                        {g.region ? ` · ${g.region}` : ''}
+                      </span>
+                    </div>
+                  </div>
+                  <div className="gateway-row__egress">
+                    {(g.relay_addrs ?? []).map((relay) => {
+                      const name = relayNames[relay]
+                      return (
+                        <Tag className={name ? undefined : 'mono'} key={relay} title={name ? relay : undefined}>
+                          {t('home.relayTag', { name: name || shortID(relay, 18) })}
+                        </Tag>
+                      )
+                    })}
+                  </div>
+                  <span className="kicker">{g.forward_mode || 'nat'}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="detail-section">
+          <h3>{t('home.routes')}</h3>
+          <p className="kicker panel-details__hint">{t('home.routesHint')}</p>
+          {routes.length === 0 ? (
+            <div className="empty-state empty-state--compact">{t('home.routesEmpty')}</div>
+          ) : (
+            <div className="gateway-list">
+              {routes.map((route) => (
+                <RouteRow
+                  key={`${route.network_uid}:${route.virtual_prefix}`}
+                  route={route}
+                  network={networkName(route.network_uid)}
+                  t={t}
+                />
+              ))}
+            </div>
+          )}
+        </div>
       </details>
     </div>
   )

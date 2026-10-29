@@ -84,12 +84,6 @@ export default function SettingsPage({
       {err && <Alert type="error" showIcon message={err} />}
 
       <section className="panel">
-        <div className="panel-head">
-          <div>
-            <div className="eyebrow">Preferences</div>
-            <h2>{t('settings.language')}</h2>
-          </div>
-        </div>
         <Form form={form} layout="vertical" requiredMark={false} onFinish={() => void save()}>
           <Form.Item label={t('settings.language')} name="language">
             <Select options={LANGUAGES.map((item) => ({ value: item.value, label: item.label }))} />

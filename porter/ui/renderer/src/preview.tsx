@@ -18,6 +18,7 @@ const state: InitState = {
   platform: 'linux',
   defaultDeviceName: 'workstation',
   encryptionAvailable: true,
+  secureStorageDegraded: false,
   identity: {
     center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWLDeNDaaWFQUVcZPCbGKtvcZcJ55LG6p1xt1AE1DHQqJi',
     deviceName: 'workstation',

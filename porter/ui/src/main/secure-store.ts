@@ -30,46 +30,64 @@ export function hasCredential(identity: StoredIdentity | null): identity is Link
 export class SecureStore {
   constructor(private readonly file: string) {}
 
-  available(): boolean {
+  async available(): Promise<boolean> {
     try {
-      return safeStorage.isEncryptionAvailable()
+      return await safeStorage.isAsyncEncryptionAvailable()
     } catch {
       return false
     }
   }
 
-  load(): StoredIdentity | null {
-    if (!this.available()) return null
+  /**
+   * Linux without a desktop keyring falls back to Chromium's basic_text store,
+   * which uses a hardcoded key and only protects the file via permissions.
+   */
+  isDegraded(): boolean {
+    return this.backend() === 'basic_text'
+  }
+
+  backend(): string {
+    if (process.platform !== 'linux') return 'os'
+    try {
+      return safeStorage.getSelectedStorageBackend()
+    } catch {
+      return 'unknown'
+    }
+  }
+
+  async load(): Promise<StoredIdentity | null> {
+    if (!(await this.available())) return null
     try {
       const encrypted = fs.readFileSync(this.file)
-      const json = safeStorage.decryptString(encrypted)
-      const parsed: unknown = JSON.parse(json)
+      const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(encrypted)
+      const parsed: unknown = JSON.parse(result)
       if (typeof parsed !== 'object' || parsed === null) return null
       const identity = parsed as StoredIdentity
       if (typeof identity.deviceKey !== 'string' || identity.deviceKey === '') return null
+      if (shouldReEncrypt) await this.save(identity).catch(() => undefined)
       return identity
     } catch {
       return null
     }
   }
 
-  save(identity: StoredIdentity): void {
-    if (!this.available()) {
+  async save(identity: StoredIdentity): Promise<void> {
+    if (!(await this.available())) {
       throw new Error('系统安全存储不可用（safeStorage），无法保存设备密钥')
     }
     const dir = path.dirname(this.file)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const encrypted = safeStorage.encryptString(JSON.stringify(identity))
+    const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(identity))
     const tmp = this.file + '.tmp'
     fs.writeFileSync(tmp, encrypted, { mode: 0o600 })
     fs.renameSync(tmp, this.file)
   }
 
-  updateCredential(credential: string): void {
-    const identity = this.load()
+  async updateCredential(credential: string): Promise<void> {
+    const identity = await this.load()
     if (!hasCredential(identity)) return
     identity.credential = credential
-    this.save(identity)
+    await this.save(identity)
   }
 
   /**

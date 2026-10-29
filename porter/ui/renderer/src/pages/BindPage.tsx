@@ -27,6 +27,7 @@ interface Props {
   status: EngineStatus
   settings: AppSettings
   encryptionAvailable: boolean
+  secureStorageDegraded: boolean
   loggedOut: boolean
   defaultDeviceName: string
   onEnroll: (input: EnrollInput) => Promise<void>
@@ -46,6 +47,7 @@ export default function BindPage({
   status,
   settings,
   encryptionAvailable,
+  secureStorageDegraded,
   loggedOut,
   defaultDeviceName,
   onEnroll,
@@ -129,7 +131,7 @@ export default function BindPage({
       <section className="login-frame">
         <aside className="login-brand">
           <div className="login-brand__top">
-            <Brand />
+            <Brand compact />
             <span className="login-brand__badge">secure v1</span>
           </div>
           <div className="login-brand__intro">
@@ -141,29 +143,6 @@ export default function BindPage({
             </h1>
             <p>{t('bind.brandIntro')}</p>
           </div>
-          <ol className="login-steps">
-            <li>
-              <span className="login-steps__no">01</span>
-              <div className="login-steps__body">
-                <strong>{t('bind.step1Title')}</strong>
-                <small>{t('bind.step1Hint')}</small>
-              </div>
-            </li>
-            <li>
-              <span className="login-steps__no">02</span>
-              <div className="login-steps__body">
-                <strong>{t('bind.step2Title')}</strong>
-                <small>{t('bind.step2Hint')}</small>
-              </div>
-            </li>
-            <li>
-              <span className="login-steps__no">03</span>
-              <div className="login-steps__body">
-                <strong>{t('bind.step3Title')}</strong>
-                <small>{t('bind.step3Hint')}</small>
-              </div>
-            </li>
-          </ol>
           <div className="login-brand__meta">
             <span>
               <ApiOutlined /> relay-only
@@ -179,6 +158,9 @@ export default function BindPage({
         </aside>
 
         <section className="login-main">
+          <div className="login-mobile-brand">
+            <Brand compact />
+          </div>
           <header className="login-head">
             <div>
               <div className="eyebrow">Device enrollment</div>
@@ -194,7 +176,6 @@ export default function BindPage({
                 options={LANGUAGES.map((item) => ({ value: item.value, label: item.label }))}
                 onChange={(value) => void changeLanguage(value)}
               />
-              <span className="login-counter">01 / 01</span>
             </div>
           </header>
 
@@ -208,7 +189,17 @@ export default function BindPage({
             />
           )}
 
-          <Form form={form} layout="vertical" requiredMark={false} size="large" className="login-form">
+          {encryptionAvailable && secureStorageDegraded && (
+            <Alert
+              className="login-alert login-alert--degraded"
+              type="warning"
+              showIcon
+              message={t('bind.storageDegradedTitle')}
+              description={t('bind.storageDegradedBody')}
+            />
+          )}
+
+          <Form form={form} layout="vertical" requiredMark={false} className="login-form">
             <Form.Item
               label={t('bind.center')}
               name="center"

@@ -128,6 +128,7 @@ export interface InitState {
   identity: IdentitySummary | null
   logs: LogEntry[]
   encryptionAvailable: boolean
+  secureStorageDegraded: boolean
   helper: HelperState
 }
 

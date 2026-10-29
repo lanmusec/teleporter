@@ -7,9 +7,13 @@ const electronState = vi.hoisted(() => ({ available: true }))
 
 vi.mock('electron', () => ({
   safeStorage: {
-    isEncryptionAvailable: () => electronState.available,
-    encryptString: (value: string) => Buffer.from(value, 'utf8'),
-    decryptString: (value: Buffer) => value.toString('utf8'),
+    isAsyncEncryptionAvailable: async () => electronState.available,
+    encryptStringAsync: async (value: string) => Buffer.from(value, 'utf8'),
+    decryptStringAsync: async (value: Buffer) => ({
+      result: value.toString('utf8'),
+      shouldReEncrypt: false,
+    }),
+    getSelectedStorageBackend: () => 'gnome_libsecret',
   },
 }))
 
@@ -37,14 +41,14 @@ const retained: StoredIdentity = {
 }
 
 describe('SecureStore installation identity', () => {
-  it('loads a retained identity without a login credential', () => {
-    store.save(retained)
+  it('loads a retained identity without a login credential', async () => {
+    await store.save(retained)
 
-    expect(store.load()).toEqual(retained)
-    expect(hasCredential(store.load())).toBe(false)
+    await expect(store.load()).resolves.toEqual(retained)
+    expect(hasCredential(await store.load())).toBe(false)
   })
 
-  it('reports signed in only when the center and credential are present', () => {
+  it('reports signed in only when the center and credential are present', async () => {
     const linked: StoredIdentity = {
       ...retained,
       center: '/ip4/127.0.0.1/udp/4001/quic-v1/p2p/12D3KooWTest',
@@ -52,14 +56,14 @@ describe('SecureStore installation identity', () => {
       centerPublicKey: 'center-public-key',
       deviceId: 9,
     }
-    store.save(linked)
+    await store.save(linked)
 
-    const loaded = store.load()
+    const loaded = await store.load()
     expect(hasCredential(loaded)).toBe(true)
     expect(loaded).toMatchObject({ center: linked.center, credential: 'credential' })
   })
 
-  it('rejects a file without a device key', () => {
+  it('rejects a file without a device key', async () => {
     fs.writeFileSync(
       file,
       Buffer.from(
@@ -71,14 +75,23 @@ describe('SecureStore installation identity', () => {
       ),
     )
 
-    expect(store.load()).toBeNull()
+    await expect(store.load()).resolves.toBeNull()
   })
 
-  it('does not attach a refreshed credential to a signed-out identity', () => {
-    store.save(retained)
+  it('does not attach a refreshed credential to a signed-out identity', async () => {
+    await store.save(retained)
 
-    store.updateCredential('refreshed-credential')
+    await store.updateCredential('refreshed-credential')
 
-    expect(store.load()).toEqual(retained)
+    await expect(store.load()).resolves.toEqual(retained)
+  })
+
+  it('uses async safeStorage availability', async () => {
+    electronState.available = true
+    await expect(store.available()).resolves.toBe(true)
+
+    electronState.available = false
+    await expect(store.load()).resolves.toBeNull()
+    await expect(store.save(retained)).rejects.toThrow('系统安全存储不可用')
   })
 })

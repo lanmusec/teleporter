@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { app, BrowserWindow, clipboard, ipcMain, safeStorage, session } from 'electron'
+import { app, BrowserWindow, clipboard, ipcMain, screen, session } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { EngineManager } from './engine-manager'
 import { FileLog } from './file-log'
@@ -95,11 +95,12 @@ function installCSP(): void {
 }
 
 function createWindow(): void {
+  const { width: areaWidth, height: areaHeight } = screen.getPrimaryDisplay().workAreaSize
   win = new BrowserWindow({
-    width: 1120,
-    height: 760,
-    minWidth: 940,
-    minHeight: 620,
+    width: Math.min(1120, areaWidth),
+    height: Math.min(760, areaHeight),
+    minWidth: Math.min(720, areaWidth),
+    minHeight: Math.min(440, areaHeight),
     show: false,
     backgroundColor: '#F2F6F1',
     title: 'tporter',
@@ -180,7 +181,7 @@ function applyAutoStart(enabled: boolean): void {
   app.setLoginItemSettings({ openAtLogin: enabled })
 }
 
-function buildInitState(): InitState {
+async function buildInitState(): Promise<InitState> {
   settings = settingsStore.load()
   const status = manager?.getStatus() ?? { state: 'stopped', traffic_up: 0, traffic_down: 0 }
   return {
@@ -191,7 +192,8 @@ function buildInitState(): InitState {
     status,
     identity: manager?.identity() ?? null,
     logs: manager?.getLogs() ?? [],
-    encryptionAvailable: safeStorageAvailable(),
+    encryptionAvailable: await secureStore.available(),
+    secureStorageDegraded: secureStore.isDegraded(),
     helper: helper?.getState() ?? { phase: 'unsupported' },
   }
 }
@@ -217,16 +219,8 @@ async function ensureHelper(force: boolean): Promise<HelperState> {
   return state
 }
 
-function safeStorageAvailable(): boolean {
-  try {
-    return safeStorage.isEncryptionAvailable()
-  } catch {
-    return false
-  }
-}
-
 function registerIPC(): void {
-  ipcMain.handle('app:init', (): InitState => buildInitState())
+  ipcMain.handle('app:init', (): Promise<InitState> => buildInitState())
 
   ipcMain.handle('engine:enroll', async (_event, input: unknown) => {
     if (!manager) throw new Error(t('app.loading'))
@@ -310,10 +304,18 @@ function registerIPC(): void {
 async function bootstrap(): Promise<void> {
   installCSP()
   applyAutoStart(settings.autoStart)
+  const storageAvailable = await secureStore.available()
+  const storageBackend = secureStore.backend()
   log(
     'info',
-    `app starting version=${app.getVersion()} packaged=${app.isPackaged} platform=${process.platform} safeStorage=${safeStorageAvailable()}`,
+    `app starting version=${app.getVersion()} packaged=${app.isPackaged} platform=${process.platform} safeStorage=${storageAvailable} backend=${storageBackend}`,
   )
+  if (storageAvailable && secureStore.isDegraded()) {
+    log(
+      'warn',
+      'safeStorage backend basic_text: the device key is protected by file permissions only; install and unlock a desktop keyring for OS-level encryption',
+    )
+  }
 
   helper = new HelperManager({
     userDataDir: userData,
@@ -345,6 +347,7 @@ async function bootstrap(): Promise<void> {
   })
   manager.setHelper(helper.connection())
   manager.onStatus = (status) => tray?.update(status)
+  await manager.init()
 
   registerIPC()
   createWindow()

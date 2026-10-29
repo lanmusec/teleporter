@@ -22,6 +22,13 @@ and application upgrade reuse it, so the PeerID and VIP stay stable. One
 installation has at most one active overlay session; signing in again supersedes
 the previous session.
 
+On Linux, `safeStorage` uses the desktop Secret Service (gnome-keyring) or
+KWallet. In sessions without a keyring (for example SSH or headless boots),
+Electron selects the `basic_text` backend: the file is still encrypted with a
+hardcoded key, so it is protected by `identity.bin`'s `0600` permissions only.
+The sign-in page shows a warning in this state; install and unlock a keyring to
+restore OS-level encryption.
+
 There is no reset button. Deleting `identity.bin`, clearing the application's
 Keychain/credential-store entries, or deleting the whole `userData` directory
 permanently creates a new PeerID. The center keeps one device row per

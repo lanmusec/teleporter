@@ -104,7 +104,12 @@ export class EngineManager {
     this.onStatus = opts.onStatus
     this.onEvent = opts.onEvent
     this.settings = opts.settings.load()
-    this.storedIdentity = opts.secure.load()
+    this.storedIdentity = null
+  }
+
+  /** Loads the installation identity from secure storage after the app is ready. */
+  async init(): Promise<void> {
+    this.storedIdentity = await this.opts.secure.load()
   }
 
   getStatus(): EngineStatus {
@@ -134,7 +139,7 @@ export class EngineManager {
 
   /** True when a login credential is present; a retained key alone is not enough. */
   isSignedIn(): boolean {
-    return hasCredential(this.storedIdentity ?? this.opts.secure.load())
+    return hasCredential(this.storedIdentity)
   }
 
   updateSettings(settings: AppSettings): void {
@@ -167,7 +172,7 @@ export class EngineManager {
     try {
       await this.connectRPC()
       await this.hello()
-      const identity = this.opts.secure.load()
+      const identity = await this.opts.secure.load()
       if (identity) this.storedIdentity = identity
       if (identity && hasCredential(identity)) {
         await this.unlockWithIdentity(identity)
@@ -270,7 +275,7 @@ export class EngineManager {
   private async applyUnlock(identity: LinkedIdentity): Promise<UnlockResponse> {
     const result = await this.requestUnlock(identity)
     try {
-      this.opts.secure.updateCredential(result.credential)
+      await this.opts.secure.updateCredential(result.credential)
     } catch (err) {
       this.addLog('app', 'error', `failed to persist refreshed credential: ${messageOf(err)}`)
     }
@@ -378,7 +383,7 @@ export class EngineManager {
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
     await this.start()
-    const existing = this.opts.secure.load() ?? this.storedIdentity
+    const existing = (await this.opts.secure.load()) ?? this.storedIdentity
     const result = await this.request<EnrollResponse>(
       'enroll',
       {
@@ -400,7 +405,7 @@ export class EngineManager {
       deviceId: result.status.device_id,
       peerId: result.status.peer_id ?? existing?.peerId,
     }
-    this.opts.secure.save(identity)
+    await this.opts.secure.save(identity)
     this.storedIdentity = identity
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
@@ -412,7 +417,7 @@ export class EngineManager {
   }
 
   async unlock(): Promise<EngineStatus> {
-    const identity = this.opts.secure.load()
+    const identity = await this.opts.secure.load()
     if (!hasCredential(identity)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
     }
@@ -425,7 +430,7 @@ export class EngineManager {
       this.helper = helper
       await this.restart()
     }
-    const current = this.opts.secure.load() ?? identity
+    const current = (await this.opts.secure.load()) ?? identity
     if (!hasCredential(current)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
     }
@@ -467,7 +472,7 @@ export class EngineManager {
       this.addAppLog('warn', `engine stop failed during logout: ${messageOf(err)}`)
     }
     this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
-    const existing = this.opts.secure.load() ?? this.storedIdentity
+    const existing = (await this.opts.secure.load()) ?? this.storedIdentity
     if (!existing) {
       this.storedIdentity = null
       this.addAppLog('info', 'no local device identity to retain')
@@ -479,7 +484,7 @@ export class EngineManager {
     }
     if (existing.peerId) retained.peerId = existing.peerId
     try {
-      this.opts.secure.save(retained)
+      await this.opts.secure.save(retained)
       this.storedIdentity = retained
       this.addAppLog('info', 'local device identity retained')
     } catch (err) {
@@ -540,14 +545,12 @@ export class EngineManager {
     if (event.event === 'credential.updated') {
       const credential = (event.data as { credential?: string } | null)?.credential
       if (credential) {
-        try {
-          this.opts.secure.updateCredential(credential)
-          if (hasCredential(this.storedIdentity)) {
-            this.storedIdentity = { ...this.storedIdentity, credential }
-          }
-        } catch (err) {
-          this.addLog('app', 'warn', `failed to persist credential: ${messageOf(err)}`)
+        if (hasCredential(this.storedIdentity)) {
+          this.storedIdentity = { ...this.storedIdentity, credential }
         }
+        void this.opts.secure.updateCredential(credential).catch((err) => {
+          this.addLog('app', 'warn', `failed to persist credential: ${messageOf(err)}`)
+        })
       }
       return
     }

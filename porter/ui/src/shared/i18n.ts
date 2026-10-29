@@ -186,6 +186,9 @@ const zhCN = {
   'deviceName.tooManyBytes': '设备名超过 {bytes} 字节',
   'bind.storageMissingTitle': '系统安全存储不可用',
   'bind.storageMissingBody': '当前系统无法使用 Electron safeStorage，不能保存设备密钥。',
+  'bind.storageDegradedTitle': '系统密钥环不可用',
+  'bind.storageDegradedBody':
+    '当前 Linux 环境没有可用的 Secret Service/KWallet，设备密钥将以 basic_text 方式保存，仅受文件权限保护。安装并解锁 gnome-keyring 或 KWallet 后可恢复系统级加密。',
   'bind.loggedOutTitle': '已退出登录',
   'bind.loggedOutBody': '本机设备身份仍然保留，下次登录会使用同一 PeerID。',
 
@@ -393,6 +396,9 @@ const en: Record<MessageKey, string> = {
   'deviceName.tooManyBytes': 'Device name exceeds {bytes} bytes',
   'bind.storageMissingTitle': 'System secure storage unavailable',
   'bind.storageMissingBody': 'Electron safeStorage is unavailable; the device key cannot be stored.',
+  'bind.storageDegradedTitle': 'System keyring unavailable',
+  'bind.storageDegradedBody':
+    'No Secret Service/KWallet is available in this Linux session. The device key is stored with the basic_text backend and protected by file permissions only. Install and unlock gnome-keyring or KWallet to restore OS-level encryption.',
   'bind.loggedOutTitle': 'Signed out',
   'bind.loggedOutBody':
     'The installation device identity is still retained; the next sign-in uses the same PeerID.',

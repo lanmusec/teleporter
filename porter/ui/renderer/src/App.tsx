@@ -258,6 +258,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
         status={status}
         settings={settings}
         encryptionAvailable={init?.encryptionAvailable ?? false}
+        secureStorageDegraded={init?.secureStorageDegraded ?? false}
         loggedOut={justLoggedOut}
         defaultDeviceName={init?.defaultDeviceName ?? ''}
         onEnroll={enroll}
@@ -268,6 +269,47 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
   } else {
     content = (
       <div className="app-shell">
+        <header className="appbar">
+          <Brand compact />
+          <nav className="appbar__nav" aria-label={t('app.navAria')}>
+            {NAV.map((item) => (
+              <button
+                type="button"
+                key={item.key}
+                className={`appbar__link${page === item.key ? ' is-active' : ''}`}
+                onClick={() => setPage(item.key)}
+                aria-current={page === item.key ? 'page' : undefined}
+                aria-label={t(item.labelKey)}
+                title={t(item.labelKey)}
+              >
+                <span className="appbar__link-icon">{item.icon}</span>
+                <span className="appbar__link-label">{t(item.labelKey)}</span>
+              </button>
+            ))}
+          </nav>
+          <span className="appbar__spacer" />
+          <div className="appbar__status">
+            <StatusPill state={status.state} />
+            <span className="mono appbar__vip">{status.virtual_ip || t('tray.notConnected')}</span>
+          </div>
+          <Popconfirm
+            title={t('account.logoutTitle')}
+            description={t('account.logoutBody')}
+            okText={t('account.logout')}
+            cancelText={t('account.cancel')}
+            placement="bottomRight"
+            onConfirm={() => void logout()}
+          >
+            <Button
+              className="appbar__account"
+              type="text"
+              icon={<LogoutOutlined />}
+              loading={loggingOut}
+              aria-label={t('account.logout')}
+              title={t('account.logout')}
+            />
+          </Popconfirm>
+        </header>
         <aside className="rail">
           <Brand />
           <div className="rail__status">
@@ -284,6 +326,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
                 key={item.key}
                 className={`nav-link${page === item.key ? ' is-active' : ''}`}
                 onClick={() => setPage(item.key)}
+                aria-current={page === item.key ? 'page' : undefined}
               >
                 <span className="nav-link__icon">{item.icon}</span>
                 <span>{t(item.labelKey)}</span>
