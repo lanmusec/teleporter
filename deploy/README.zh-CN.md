@@ -4,9 +4,9 @@
 
 当前主分支已移除代理栈，只保留：
 
-- `tcenter`：注册/设备认证、网络/节点/网关邀请/审计、L3 overlay 控制面（join/sync/heartbeat/ACL）
+- `tcenter`：注册/设备认证、网络/节点/网关邀请/审计、L3 overlay 控制面（join/sync/heartbeat、签名会话授权）
 - `trelay`：Circuit Relay v2，overlay v1 的必选数据面
-- `tgateway`：Linux overlay 网关（TUN + nft 前缀 NAT/ACL，独立安装包）
+- `tgateway`：Linux overlay 网关（TUN + nft 前缀 NAT、用户态会话授权，独立安装包）
 - 控制台：tcenter 管理入口
 
 旧代理客户端/tgateway 已归档（`archive/proxy-stack` / `proxy-stack-05dfd46`）；
@@ -47,20 +47,21 @@ v1 不需要暴露 tcenter 的 8090 管理 HTTP API（由 nginx 同源反代 `/v
 - 网络 owner 管理成员、网关邀请、节点/访问授权（AccessGrant）和网络删除；只读成员仅可查看。
 - 至少保留一个启用管理员；禁止禁用/降级最后一个管理员。
 - 全局审计在控制台“审计”页查看/导出，仅系统管理员可见。
-- 设备页（仅管理员）管理 PC 设备绑定/吊销；吊销会释放 overlay 绑定。
+- 设备由控制台用户详情页管理（仅管理员）；吊销会释放 overlay 绑定。
 
 ### Overlay 访问授权
 
 控制台网络详情的“访问授权”页使用 `GET/PUT /v1/networks/{network}/access-grants`，
 请求与响应字段均为 `access_grants`。每条访问授权（API/领域对象为 `AccessGrant`）
 带一个必填名称，对应一个真实 LAN `/32` 主机；中心按网关映射自动推导唯一虚拟
-`/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户的已加入设备能访问
-该主机，未授权流量默认拒绝。中心在 gateway sync 时把用户展开为当前设备并生成虚拟
-目的 ACL；同时把允许用户可访问资源的名称与虚拟地址下发到客户端首页。旧
+`/32`，并配置 allowed users 以及多组 protocol/ports。只有允许用户且为网络成员的
+活跃会话能访问该主机，未授权流量默认拒绝。中心在 sync/heartbeat 时按网关签发
+按用户的短时 `OverlaySessionAuthorization`，不会把用户展开为虚拟目的 ACL；同时
+把允许用户可访问资源的名称与虚拟地址下发到客户端首页。旧
 `/v1/networks/{network}/targets` 路由返回 404，旧 `{"targets":...}` 请求体返回
-400，不做别名兼容。客户端只会收到本人访问授权范围内的真实地址；未授权地址不会
-下发。原按网络手工编辑 Overlay ACL 的 API/UI 已移除；底层 ACL 编译器和默认拒绝
-不变。
+400，不做别名兼容。客户端只会收到本人访问授权范围内的资源；未授权地址不会下发。
+原按网络手工编辑 Overlay ACL 的 API/UI 已移除；授权在用户态逐包执行，nftables
+只提供粗粒度 fail-closed 门禁。
 
 ### 网关与客户端
 
@@ -149,7 +150,7 @@ TRELAY_ANNOUNCE_ADDR=/ip4/<relay-public-ip>/udp/4002/quic-v1 \
   [`../docs/operations/upgrade.zh-CN.md`](../docs/operations/upgrade.zh-CN.md)。
 - 不要删除历史迁移及审计链；代理表/字段保持 dormant，未来删除需单独备份、
   导出和回滚演练。
-- 旧代理 ACL/egress 不是 overlay ACL/real_prefixes，必须人工按语义重建。
+- 旧代理 ACL/egress 不是 overlay 会话授权/real_prefixes，必须人工按语义重建。
 - AccessGrant 切换是硬切：中心、控制台、gateway、app 与 net-helper 必须一起升级，
   不能混合版本。旧 `/targets`、旧 JSON 键、旧配置键、旧 capability 和旧 helper
   协议都会明确失败。

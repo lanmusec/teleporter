@@ -29,7 +29,7 @@ func pgDSN(t *testing.T) string {
 func resetPostgresStore(t *testing.T, p *Postgres) {
 	t.Helper()
 	if _, err := p.db.ExecContext(context.Background(),
-		`TRUNCATE teleporter_nodes, teleporter_proxy_acl, teleporter_client_devices,
+		`TRUNCATE teleporter_nodes, teleporter_client_devices,
 			teleporter_networks, teleporter_gateway_invites,
 			teleporter_known_peers, teleporter_node_config, teleporter_relay_config,
 			teleporter_users, teleporter_network_members,
@@ -605,6 +605,153 @@ func TestPostgresMigration0022NoRow(t *testing.T) {
 	}
 }
 
+func TestPostgresMigration0024NetworkWideAccessGrants(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("migrate to 0023: %v", err)
+	}
+	const v3State = `{
+		"version": 3,
+		"revision": 42,
+		"gateways": [],
+		"clients": [],
+		"access_grants": [
+			{"id": 1, "network_uid": 100, "name": "a-nas", "real_prefix": "192.168.1.10/32",
+			 "gateway_peer_id": "peer-a", "allowed_user_ids": [2, 3],
+			 "permissions": [{"protocol": "tcp", "ports": "443"}], "enabled": true},
+			{"id": 2, "network_uid": 100, "name": "b-nas", "real_prefix": "192.168.1.11/32",
+			 "allowed_user_ids": [3],
+			 "permissions": [{"protocol": "icmp"}], "enabled": false}
+		],
+		"next_access_grant_id": 3
+	}`
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state, updated_at)
+		VALUES (1, 7, $1::jsonb, '2026-01-02 03:04:05+00')`, v3State)
+	var updatedBefore time.Time
+	if err := db.QueryRowContext(ctx,
+		`SELECT updated_at FROM teleporter_overlay_state WHERE id = 1`).Scan(&updatedBefore); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := goose.UpTo(db, "migrations", 24); err != nil {
+		t.Fatalf("migrate to 0024: %v", err)
+	}
+	version, revision, updatedAt, state := readOverlayState(t, db)
+	if version != "4" {
+		t.Fatalf("version = %q, want 4", version)
+	}
+	if revision != 7 || !updatedAt.Equal(updatedBefore) {
+		t.Fatalf("revision/updated_at = %d/%s, want 7/%s", revision, updatedAt, updatedBefore)
+	}
+	grants, ok := state["access_grants"].([]any)
+	if !ok || len(grants) != 2 {
+		t.Fatalf("access_grants = %#v", state["access_grants"])
+	}
+	for i, wantName := range []string{"a-nas", "b-nas"} {
+		grant := grants[i].(map[string]any)
+		if grant["name"] != wantName {
+			t.Fatalf("access grant %d = %#v, want name %q", i, grant, wantName)
+		}
+		if _, ok := grant["allowed_user_ids"]; ok {
+			t.Fatalf("access grant %d still contains allowed_user_ids: %#v", i, grant)
+		}
+	}
+	if first := grants[0].(map[string]any); first["gateway_peer_id"] != "peer-a" ||
+		first["enabled"] != true {
+		t.Fatalf("access grant metadata changed: %#v", first)
+	}
+	if next, _ := state["next_access_grant_id"].(float64); next != 3 {
+		t.Fatalf("next_access_grant_id = %#v, want 3", state["next_access_grant_id"])
+	}
+}
+
+func TestPostgresMigration0024RejectsUnknownVersion(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("migrate to 0023: %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state)
+		VALUES (1, 7, '{"version":9,"access_grants":[]}'::jsonb)`)
+
+	if err := goose.UpTo(db, "migrations", 24); err == nil || !strings.Contains(err.Error(), "unsupported overlay state version") {
+		t.Fatalf("unknown version migration error = %v", err)
+	}
+	var gooseVersion int64
+	if err := db.QueryRowContext(ctx,
+		`SELECT version_id FROM goose_db_version ORDER BY id DESC LIMIT 1`).Scan(&gooseVersion); err != nil {
+		t.Fatal(err)
+	}
+	if gooseVersion != 23 {
+		t.Fatalf("goose version after failed migration = %d, want 23", gooseVersion)
+	}
+	version, revision, _, state := readOverlayState(t, db)
+	if version != "9" || revision != 7 {
+		t.Fatalf("state changed after failed migration: version=%q revision=%d %+v", version, revision, state)
+	}
+}
+
+func TestPostgresMigration0024RejectsPerUserV4(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 23); err != nil {
+		t.Fatalf("migrate to 0023: %v", err)
+	}
+	mustExec(t, db, `
+		INSERT INTO teleporter_overlay_state (id, revision, state)
+		VALUES (1, 7, '{"version":4,"access_grants":[{"id":1,"network_uid":100,"real_prefix":"192.168.1.10/32","allowed_user_ids":[3],"permissions":[],"enabled":true}]}'::jsonb)`)
+
+	if err := goose.UpTo(db, "migrations", 24); err == nil || !strings.Contains(err.Error(), "version 4 still contains allowed_user_ids") {
+		t.Fatalf("per-user v4 migration error = %v", err)
+	}
+}
+
+func TestPostgresMigration0024NoRow(t *testing.T) {
+	dsn := pgDSN(t)
+	db := setUpTo16(t, createMigrationDB(t, dsn))
+	ctx := context.Background()
+
+	goose.SetBaseFS(migrationsFS)
+	goose.SetLogger(goose.NopLogger())
+	if err := goose.SetDialect("postgres"); err != nil {
+		t.Fatalf("goose dialect: %v", err)
+	}
+	if err := goose.UpTo(db, "migrations", 24); err != nil {
+		t.Fatalf("migrate empty overlay state to 0024: %v", err)
+	}
+	var rows int
+	if err := db.QueryRowContext(ctx,
+		`SELECT count(*) FROM teleporter_overlay_state`).Scan(&rows); err != nil {
+		t.Fatal(err)
+	}
+	if rows != 0 {
+		t.Fatalf("overlay state rows = %d, want 0", rows)
+	}
+}
+
 func TestPostgresNewPostgresMigratesBeforeLoad(t *testing.T) {
 	dsn := createMigrationDB(t, pgDSN(t))
 	db := setUpTo16(t, dsn)
@@ -641,12 +788,15 @@ func TestPostgresNewPostgresMigratesBeforeLoad(t *testing.T) {
 	if err := json.Unmarshal(state, &loaded); err != nil {
 		t.Fatalf("unmarshal migrated state: %v", err)
 	}
-	if loaded["version"] != float64(3) {
-		t.Fatalf("loaded version = %#v, want 3", loaded["version"])
+	if loaded["version"] != float64(4) {
+		t.Fatalf("loaded version = %#v, want 4", loaded["version"])
 	}
 	grants, ok := loaded["access_grants"].([]any)
 	if !ok || len(grants) != 1 || grants[0].(map[string]any)["name"] != "nas" {
 		t.Fatalf("loaded access_grants = %#v", loaded["access_grants"])
+	}
+	if _, ok := grants[0].(map[string]any)["allowed_user_ids"]; ok {
+		t.Fatalf("loaded access grant still contains allowed_user_ids: %#v", grants[0])
 	}
 	if _, ok := loaded["targets"]; ok {
 		t.Fatalf("loaded legacy targets: %+v", loaded)
@@ -1097,7 +1247,7 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		t.Fatalf("egress node=%q default=%q override=%q", egress, defaultEgress.String, overrideEgress)
 	}
 
-	var staleKeys, hasProxy, hasVnets, routesGone, aclGone bool
+	var staleKeys, hasProxy, hasVnets, routesGone, aclGone, proxyACLGone bool
 	if err := db.QueryRowContext(ctx, `
 		SELECT default_config ? 'tun_mtu' OR default_config ? 'mss_clamp'
 		       OR default_config ? 'datapath_enabled' OR default_config ? 'reachable_subnets',
@@ -1105,13 +1255,15 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		       EXISTS (SELECT 1 FROM information_schema.columns
 		               WHERE table_name = 'teleporter_nodes' AND column_name = 'vnets'),
 		       to_regclass('teleporter_routes') IS NULL,
-		       to_regclass('teleporter_acl') IS NULL
-		FROM teleporter_networks WHERE uid = $1`, netUID).Scan(&staleKeys, &hasProxy, &hasVnets, &routesGone, &aclGone); err != nil {
+		       to_regclass('teleporter_acl') IS NULL,
+		       to_regclass('teleporter_proxy_acl') IS NULL
+		FROM teleporter_networks WHERE uid = $1`, netUID).Scan(
+		&staleKeys, &hasProxy, &hasVnets, &routesGone, &aclGone, &proxyACLGone); err != nil {
 		t.Fatalf("query schema: %v", err)
 	}
-	if staleKeys || !hasProxy || hasVnets || !routesGone || !aclGone {
-		t.Fatalf("schema staleKeys=%v proxy=%v vnets=%v routesGone=%v aclGone=%v",
-			staleKeys, hasProxy, hasVnets, routesGone, aclGone)
+	if staleKeys || !hasProxy || hasVnets || !routesGone || !aclGone || !proxyACLGone {
+		t.Fatalf("schema staleKeys=%v proxy=%v vnets=%v routesGone=%v aclGone=%v proxyACLGone=%v",
+			staleKeys, hasProxy, hasVnets, routesGone, aclGone, proxyACLGone)
 	}
 
 	var overrideStale bool
@@ -1124,15 +1276,14 @@ func TestPostgresMigration0018ProxyMode(t *testing.T) {
 		t.Fatal("node config override retained TUN keys")
 	}
 
-	var devices, proxyRules, epoch uint64
+	var devices, epoch uint64
 	if err := db.QueryRowContext(ctx, `
 		SELECT (SELECT count(*) FROM teleporter_client_devices),
-		       (SELECT count(*) FROM teleporter_proxy_acl),
 		       device_revocation_epoch
-		FROM teleporter_meta`).Scan(&devices, &proxyRules, &epoch); err != nil {
+		FROM teleporter_meta`).Scan(&devices, &epoch); err != nil {
 		t.Fatalf("query new tables: %v", err)
 	}
-	if devices != 0 || proxyRules != 0 || epoch != 0 {
-		t.Fatalf("new tables not empty: devices=%d proxy_rules=%d epoch=%d", devices, proxyRules, epoch)
+	if devices != 0 || epoch != 0 {
+		t.Fatalf("new tables not empty: devices=%d epoch=%d", devices, epoch)
 	}
 }

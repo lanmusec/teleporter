@@ -45,6 +45,7 @@ type Options struct {
 type Node struct {
 	Host host.Host
 	Ping *ping.PingService
+	priv crypto.PrivKey
 }
 
 func New(opts Options) (*Node, error) {
@@ -103,7 +104,15 @@ func New(opts Options) (*Node, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create libp2p host: %w", err)
 	}
-	return &Node{Host: h, Ping: ping.NewPingService(h)}, nil
+	return &Node{Host: h, Ping: ping.NewPingService(h), priv: priv}, nil
+}
+
+// PrivateKey returns the node identity key for in-process signing.
+func (n *Node) PrivateKey() crypto.PrivKey {
+	if n == nil {
+		return nil
+	}
+	return n.priv
 }
 
 func (n *Node) Close() error {

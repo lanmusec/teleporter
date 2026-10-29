@@ -4,8 +4,6 @@ import (
 	"net/netip"
 	"strings"
 	"testing"
-
-	"github.com/lanmusec/teleporter/gateway/internal/acl"
 )
 
 func testPrefixes() ([]prefixMapping, []LocalPrefix, []sitePlan) {
@@ -34,13 +32,11 @@ func TestRenderPolicyEndpointModes(t *testing.T) {
 		pairs:       pairs,
 		local:       local,
 		sites:       sites,
-		active:      []netip.Addr{netip.MustParseAddr("100.64.0.10")},
 		allowedDestinations: []netip.Prefix{
 			netip.MustParsePrefix("10.241.0.0/24"),
 			netip.MustParsePrefix("10.241.1.0/24"),
 			netip.MustParsePrefix("192.168.122.10/32"),
 		},
-		aclRules: []acl.Rule{{Line: `add rule ip tpgw acl_dynamic ip saddr 100.64.0.10 counter accept`}},
 	})
 	if err != nil {
 		t.Fatalf("renderPolicy: %v", err)
@@ -55,7 +51,6 @@ func TestRenderPolicyEndpointModes(t *testing.T) {
 		"add element ip tpgw remote_real { 10.5.0.0/24 }",
 		"add element ip tpgw remote_virtual { 10.241.2.0/24 }",
 		"ip saddr @active_src oifname \"lan0\" counter snat to 192.168.122.1",
-		"add rule ip tpgw acl_dynamic ip saddr 100.64.0.10 counter accept",
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("policy script missing %q:\n%s", want, script)
@@ -67,6 +62,9 @@ func TestRenderPolicyEndpointModes(t *testing.T) {
 		"remote_real { 192.168.121.0/24 }",
 		"remote_real { 10.241.2.0/24 }",
 		"remote_virtual { 10.5.0.0/24 }",
+		"flush set ip tpgw active_src",
+		"acl_dynamic",
+		"acl-default",
 	} {
 		if strings.Contains(script, unwanted) {
 			t.Fatalf("policy script must not contain %q:\n%s", unwanted, script)
@@ -94,6 +92,21 @@ func TestRenderPolicyNoSiteModes(t *testing.T) {
 	}
 }
 
+func TestRenderActiveSources(t *testing.T) {
+	script := renderActiveSources("tpgw", []netip.Addr{
+		netip.MustParseAddr("100.64.0.11"),
+		netip.MustParseAddr("::ffff:100.64.0.10"),
+		netip.MustParseAddr("100.64.0.10"),
+	})
+	want := "flush set ip tpgw active_src\nadd element ip tpgw active_src { 100.64.0.10, 100.64.0.11 }\n"
+	if script != want {
+		t.Fatalf("renderActiveSources = %q, want %q", script, want)
+	}
+	if got := renderActiveSources("tpgw", nil); got != "flush set ip tpgw active_src\n" {
+		t.Fatalf("empty renderActiveSources = %q", got)
+	}
+}
+
 func TestRenderBaseEndpointModeRules(t *testing.T) {
 	script := renderBase("tpgw", "tpgw0", "lan0", 1400)
 	for _, want := range []string{
@@ -108,9 +121,17 @@ func TestRenderBaseEndpointModeRules(t *testing.T) {
 		"deny-tun-to-lan",
 		"deny-new-inbound",
 		"tcp option maxseg size set 1360",
+		`iifname "tpgw0" ip saddr @active_src ip daddr != @allowed_dst counter drop comment "deny-unmapped-dst"`,
+		`iifname "tpgw0" ip saddr @active_src accept`,
+		`iifname "tpgw0" ip saddr @remote_real jump site_acl`,
+		`iifname "tpgw0" ip saddr @remote_virtual jump site_acl`,
+		`iifname "tpgw0" counter drop comment "deny-unbound-src"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Fatalf("base script missing %q:\n%s", want, script)
 		}
+	}
+	if strings.Contains(script, "acl_dynamic") || strings.Contains(script, "acl-default") {
+		t.Fatalf("base script still contains the dynamic ACL chain:\n%s", script)
 	}
 }

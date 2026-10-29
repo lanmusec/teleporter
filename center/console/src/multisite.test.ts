@@ -16,7 +16,6 @@ function gateway(overrides: Partial<OverlayGateway> & { peer_id: string }): Over
 
 function accessGrant(overrides: Partial<OverlayAccessGrant> & { name: string; real_prefix: string }): OverlayAccessGrant {
   return {
-    allowed_user_ids: [1],
     permissions: [{ protocol: 'any', ports: 'any' }],
     enabled: true,
     ...overrides,

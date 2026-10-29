@@ -9,7 +9,7 @@
 | `/teleporter/registry/1.0.0` | 网关、中继 → tcenter | `register`、`register_relay`、`list_relays` |
 | `/teleporter/client/1.0.0` | PC 客户端 → tcenter | `Enroll`、`Refresh`、`Discover` |
 | `/teleporter/overlay/1.0.0` | 客户端/网关 → tcenter | `join`、`sync`、`heartbeat`、`report_audit`、`gateway_register`、`gateway_sync` |
-| `/teleporter/overlay-data/1.0.0` | 客户端 ↔ 网关 | 原始 IPv4 包流 |
+| `/teleporter/overlay-data/1.0.0` | 客户端 ↔ 网关 | 会话授权帧 + 带标签的 IPv4 包流 |
 | `/teleporter/site-data/1.0.0` | 网关 ↔ 网关 | 站点 IPv4 包流，仅 `site_mesh` 启用时注册 |
 
 - 注册、客户端和 overlay 控制协议使用 go-msgio varint 分帧，单条消息上限 1 MiB，
@@ -21,7 +21,7 @@
 
 | capability | 发布方 | 含义 |
 | --- | --- | --- |
-| `access-grant-real-v1` | tgateway | 支持真实地址 ACL 与真实 `/32` 访问；中心在全局开关打开时才推荐 real |
+| `access-grant-real-v1` | tgateway | 支持真实地址访问；只有全局开关启用时中心才推荐 real |
 | `site-mesh-v1` | tgateway（`site_mesh.enabled`） | 支持网关间站点互访；未发布的站点被排除 |
 | `site-mesh-virtual-v1` | tgateway（prefix NAT 预检通过） | 支持虚拟前缀站点互访；未发布的虚拟前缀被丢弃 |
 | `access-grant-routes-v1` | tporter-net-helper | 支持动态访问授权路由计划；engine 缺少该能力时拒绝 capture |
@@ -56,7 +56,8 @@
 - 传输：本地 UDS/named pipe，或开发用 stdio；无额外应用层 token，依赖 socket
   目录/权限。
 - 事件：`status.changed`；每秒一次 `traffic`，包含本秒 `up`/`down` 和累计
-  `total_up`/`total_down`；事件队列 256，满时丢弃。
+  `total_up`/`total_down`；`error`，payload 为 `{"code": "...", "message": "..."}`，
+  code 包含 `session_superseded`；事件队列 256，满时丢弃。
 
 ### packet conduit
 
@@ -72,18 +73,20 @@
 
 | 状态 | 版本 | 位置 | 说明 |
 | --- | --- | --- | --- |
-| 中心 overlay state | 3 | PostgreSQL `teleporter_overlay_state` | revision、网关/站点、客户端绑定、ACL、访问授权；派生地址不持久化 |
+| 中心 overlay 状态 | 4 | PostgreSQL `teleporter_overlay_state` | revision、网关/站点、客户端绑定、网络级访问授权；会话和标签只在内存中，不持久化 |
 | 网关 cache | 2 | `state_cache`（默认 `/var/lib/teleporter/tgateway-state.json`） | 注册/同步后的诊断快照；当前生产启动不读取，真正的恢复来自重新注册 + gateway sync |
 | 网关 datapath journal | — | `<state_cache>.datapath` | 记录 TUN/nft 表，用于清理非正常退出留下的自身资源 |
 | helper journal | 3 | `<state-dir>/capture.json` | 接口、VIP、基础路由、访问授权 `/32` 路由、conduit 路径；用于崩溃恢复 |
 | relay | 无 | 无 | 配置每次从中心获取；没有本地持久状态 |
 
-### 中心 state v3
+### 中心 state v4
 
 - Goose `0020` 创建 JSONB 单行表；`0022` 执行 v2→v3 数据迁移：
   `targets`→`access_grants`、`next_target_id`→`next_access_grant_id`、gateway
   `allowed_targets`→`allowed_real_addresses`。
-- 运行时只接受 version 3；旧版本需要先执行迁移，否则中心 fail-closed 退出。
+- `0024` 执行 v3→v4 数据迁移：删除每条访问授权的 `allowed_user_ids`，改为网络级
+  授权。该迁移不可逆；回滚需要升级前备份。
+- 运行时只接受 version 4；旧版本需要先执行迁移，否则中心 fail-closed 退出。
 - 恢复时重新分配虚拟段/VIP、重算冲突组和访问授权视图，并给恢复的站点一个完整租约。
 - 快照在启动、每秒和关闭时写入；启动时先恢复再提供服务。
 
@@ -113,28 +116,46 @@
 - 网络虚拟段按同掩码对齐分配；跨网络重复真实前缀不会冲突。
 - `10.240.255.0/24` 当前只用于排除分配；网关 TUN 是无编号接口，不从中取地址。
 
-## 访问授权与 ACL 生成
+## 访问授权与会话授权
 
-客户端线协议中的访问授权包含：ID、网络 UID、名称、虚拟地址、真实地址、推荐访问
-地址、`access_mode`、网关 PeerID、region、冲突标记、协议端口、不可用原因。
+客户端 wire 协议中的访问授权包含：ID、网络 UID、名称、虚拟地址、真实地址、推荐
+访问地址、`access_mode`、网关 PeerID、region、冲突标记、协议端口和不可用原因。
 
-中心生成 ACL：
+中心按以下规则生成签名会话授权：
 
-- 每条授权总是生成虚拟 `/32` 的 allow 规则。
-- 仅当全局 `access_grant_real_access` 打开且所属网关发布
-  `access-grant-real-v1` 时，额外生成真实 `/32` allow 规则。
-- 允许用户展开为当前已加入该网络的设备；没有在线设备时不生成规则，流量被拒绝。
-- 规则包含设备 ID、协议/端口、`action=allow`、`enabled=true` 和当前 revision。
-- 网关编译时把设备 ID 展开为 VIP `/32`，按优先级降序、同级 deny 优先排序。
-- nftables 默认拒绝：未映射目的、未绑定源、未匹配规则都会被丢弃。
+- 对每个活跃 `(user, peer)` 绑定及其所在网络的每个网关，生成一条
+  `OverlaySessionAuthorization`，包含 `version=1`、16 字节 `session_tag`、
+  用户/设备 ID、VIP、网关 PeerID 和 `issued_at`/`expires_at`。
+- 网关 `allowed_real_addresses` 中可映射的虚拟 `/32` 默认放行（`access_grant_id=0`、
+  `mode=virtual`、`any/any`），但被任一访问授权覆盖的地址除外。
+- 对会话所属网络中 `enabled` 的访问授权（授权是网络级的，不再按用户过滤），加入
+  虚拟 `/32`；网关发布 `access-grant-real-v1` 且全局开关启用时再加入真实 `/32`。
+  每个 permission 生成一条授权，携带授权 ID 和 mode。
+- 按 `(dest_prefix, protocol, ports, access_grant_id, mode)` 去重排序，保证同样输入
+  产生相同字节。
+- 用中心身份私钥对确定性 protobuf 字节签名，域分隔为
+  `teleporter.session-auth.v1\n`；网关用注册响应中的中心公钥验签。
+- 没有 deny 规则；授权之外的目的地址一律丢弃。被禁用授权覆盖的地址即使满足默认
+  放行也不可达。
 
-权限校验：
+校验：
 
 - 真实地址必须是单个 `/32`。
-- 所属网关必须存在并覆盖该地址，或恰好有一个注册站点覆盖它。
-- 至少一个非零允许用户；至少一组权限。
-- 协议为 `any`/`tcp`/`udp`/`icmp`；端口只对 TCP/UDP 有效。
-- 同一 `(gateway, real /32)` 不允许重复。
+- 所属网关必须存在并覆盖该地址，或恰好一个已注册站点覆盖它。
+- 至少一组 permission；协议为 `any`/`tcp`/`udp`/`icmp`，端口只对 TCP/UDP 有效。
+- 不允许重复的 `(gateway, real /32)`。
+
+## Overlay 数据帧与会话标签
+
+- `overlaydata` v1 原地重定义。会话帧在长度前缀后携带 16 字节标签：
+  `version=1 | type=2 (TypeSessionAuth) | tag[16] | 授权 protobuf`；IPv4 帧为
+  `version=1 | type=1 | tag[16] | 原始 IPv4 包`。
+- 客户端数据流第一帧必须是该网关的签名授权；后续帧使用同一标签，网关收到刷新
+  授权时原地更新。
+- `MaxPacket` 不变；会话路径 `MaxBody = 16 + 2 + MaxPacket`，helper 站点路径保持
+  原布局。
+- 中心错误 `CODE_SESSION_SUPERSEDED = 10` 对 engine 是致命错误。同一 PeerID 的新
+  Join 生成新标签，旧客户端必须关闭数据流。
 
 ## 关键上限
 
@@ -144,7 +165,6 @@
 | helper 访问授权路由 | 1024 |
 | helper 基础 overlay 路由 | 256 |
 | 网关远端站点 | 128 |
-| 每网络底层 ACL 规则 | 1024 |
 | 网关 capability | 64 个 × 64 字节 |
 | 中心内存审计事件 | 4096 |
 | IPv4 MTU | 576–9000，默认 1350 |
@@ -175,8 +195,9 @@
 - 所有 libp2p 协议 ID 固定为 `1.0.0`，无版本协商。
 - helper 只接受 `1.2`；engine 控制只接受 `1.1`。
 - engine 使用 helper 时必须具备 `access-grant-routes-v1`。
-- overlay/site data 只接受 version 1、type 1（IPv4），并拒绝分片。
-- 中心只接受 state v3；v1/v2 需要 Goose `0022` 迁移。
+- `overlay/site data` 仅接受 version 1；overlay data 的 type 为 1（IPv4）和
+  2（会话授权），并拒绝分片。
+- 中心只接受 state v4；v1/v2 需要 Goose `0022` 迁移，v3 需要 `0024`。
 - 网关 cache 只写 version 2；当前不参与启动恢复。
 - helper journal v3 拒绝旧键；旧版本只在清理时读取。
 - `forward_mode` 只支持 `nat`。

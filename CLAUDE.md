@@ -14,26 +14,36 @@ system DNS.
   the product; do not add proxy, SOCKS/HTTP, fake-IP, or system-proxy paths.
 - Go 1.26 monorepo. Node.js 24 is used for the console and Electron UI.
 - `AccessGrant` is the only authorization object for targets. Do not reintroduce
-  the old `target` API/domain names.
+  the old `target` API/domain names. Grants are network-wide: every user joined
+  to the network can access an enabled grant; do not add per-grant user lists.
 - Data transport is **relay-only** through `trelay`; do not add direct or
   hole-punched data paths for v1.
 - Production deploys the center (`tcenter` + PostgreSQL + console) and relay
   (`trelay`) on separate hosts with separate offline packages; keep their
   versions identical.
+- Client identity is installation-level and stable: the OS-encrypted
+  `<userData>/identity.bin` key is reused across logout, account switch,
+  credential refresh, and upgrade. There is one active overlay session per
+  PeerID; a newer join supersedes the old session.
+- Gateways verify center-signed per-user `OverlaySessionAuthorization` per packet
+  in user space. nftables is a coarse source/destination gate plus DNAT/SNAT and
+  site mesh, not a per-device ACL.
+- Device management is user-scoped: use `GET/DELETE /v1/users/{user_id}/devices`;
+  do not reintroduce top-level `/v1/devices` routes or a top-level Devices page.
 
 Component responsibilities:
 
 | Path | Component |
 | --- | --- |
-| `center/` | `tcenter`: registry, overlay control, management HTTP API, audit, PostgreSQL store |
+| `center/` | `tcenter`: registry, overlay control, signed session authorization, management HTTP API, audit, PostgreSQL store |
 | `center/console/` | React/Vite/TypeScript/Ant Design console |
 | `relay/` | `trelay`: Circuit Relay v2 data plane |
-| `gateway/` | `tgateway`: Linux TUN + nftables gateway |
-| `porter/engine/` | `tporter-engine`: client overlay engine |
+| `gateway/` | `tgateway`: Linux TUN + nftables gateway with user-space session authorization |
+| `porter/engine/` | `tporter-engine`: client overlay engine with stable installation identity |
 | `porter/nethelper/` | `tporter-net-helper`: privileged TUN/utun/Wintun helper and conduit |
 | `porter/ui/` | Electron main/preload/renderer |
 | `proto/` | libp2p control protocol and capabilities |
-| `shared/` | Shared addressing, framing, ACL, helper protocol, relay selection |
+| `shared/` | Shared addressing, framing, session authorization, helper protocol, relay selection |
 | `deploy/` | compose, systemd, nginx, installers, offline packages |
 | `test/overlay/` | Isolated Linux E2E scripts and evidence |
 | `test/platform/` | macOS smoke tests |
@@ -103,7 +113,12 @@ Put cross-component logic in `shared/`; do not reverse-import role packages.
   overlay state, and journal formats do not carry backward-compatibility aliases.
   Update tests, docs, and all consumers together. Do not add silent downgrade
   paths.
-- **State**: center overlay state is v3 (Goose `0022`). The gateway state cache is
+- **Versions**: release versions come from the repository `VERSION` file and use
+  semver (for example `0.2.0`); `COMMIT` and `DATE` are diagnostic metadata only.
+  Never derive a release version from a commit ID. `make check-version` enforces
+  that `VERSION` is semver and matches `porter/ui/package.json` and
+  `center/console/package.json`.
+- **State**: center overlay state is v4 (Goose `0024`). The gateway state cache is
   a write-only diagnostic snapshot; do not use it as a recovery mechanism.
 - **HTTP API**: update `docs/reference/http-api.md` and `.zh-CN.md` when routes,
   permissions, request/response fields, or error codes change.
@@ -153,6 +168,10 @@ Put cross-component logic in `shared/`; do not reverse-import role packages.
   uninstall for manual removal. The helper control token is still not verified
   in `hello`; Windows relies on the named-pipe DACL and Unix on socket
   permissions/UID. The service does not modify Windows Firewall rules.
+- One active overlay session per PeerID; logging in elsewhere supersedes the
+  previous session. There is no multi-session-per-device mode.
+- Clearing `identity.bin`, the application's credential store, or `userData`
+  permanently changes the PeerID; there is no reset or recovery control.
 
 ## Workflow
 

@@ -6,9 +6,21 @@
 
 - `tporter-engine`：overlay 会话、relay 选择、VIP/路由计划、数据面；
 - `tporter-net-helper`：特权 TUN/utun 和 packet conduit；
-- Electron 外壳：登录/绑定、首页、网络/可访问资源、设备、设置、日志。
+- Electron 外壳：登录/登出、首页、网络/可访问资源、设置、日志。
 
 客户端不安装默认路由、不修改系统 DNS，也不提供 SOCKS/HTTP/系统代理模式。
+
+## 安装身份
+
+首次成功 enroll 时，engine 生成一个 libp2p 私钥，Electron 主进程把它保存在
+`<userData>/identity.bin`，并使用平台 `safeStorage` 加密。enroll 只上传公钥，
+私钥永不离开本机。登出会清除保存的凭据并停止 overlay 会话，但保留私钥；切换
+账号、刷新凭据和应用升级都复用它，因此 PeerID 和 VIP 保持稳定。一个安装同时
+只有一个活跃 overlay 会话；再次登录会顶掉旧会话。
+
+没有重置按钮。删除 `identity.bin`、清除应用的 Keychain/凭据存储项，或删除整个
+`userData` 目录，都会永久生成新的 PeerID。中心按 `(user, peer)` 保留设备行；
+不需要的记录请在控制台用户详情页吊销。
 
 ## 构建安装包
 
@@ -115,7 +127,7 @@ macOS 包含 root helper、TUN/路由和本地设备凭据，直接拖入废纸�
 也可以双击 `porter/uninstall-tporter.command` 或加 `--yes`。脚本会停止 App/engine，
 通知 helper 清理 utun/路由/journal，删除旧 LaunchDaemon、App、用户数据、token 和
 Keychain 项，并检查残留；不会修改其他 VPN、默认路由或系统 DNS，也不会删除中心侧
-设备记录（需在控制台设备页撤销）。
+设备记录（需在控制台用户详情页撤销）。
 
 Windows 上，卸载 NSIS 包会执行服务卸载钩子，并删除
 `%ProgramData%\tporter\net-helper` 与应用。卸载 MSI 会保留 LocalSystem 服务和该
@@ -126,7 +138,8 @@ Windows 上，卸载 NSIS 包会执行服务卸载钩子，并删除
 Remove-Item "$env:ProgramData\tporter\net-helper" -Recurse -Force
 ```
 
-卸载客户端不会删除中心侧设备记录，请在控制台设备页撤销。
+卸载客户端不会删除中心侧设备记录，请在控制台用户详情页撤销。删除 `userData`
+前如需保留同一 PeerID，请备份 `identity.bin`。
 
 ## 查看更多
 

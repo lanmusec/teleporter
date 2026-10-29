@@ -21,7 +21,8 @@ curl -s http://127.0.0.1:9102/metrics | grep -E 'tgateway_(ready|sessions|sync_e
   `tcenter_overlay_access_grants_unmappable`、RPC 错误率。
 - 网关：`ready`、`sync_errors_total`、`drops_total{reason}`、
   `site_drops_total{reason}`、`datapath_apply_errors_total`。
-- 客户端：控制台设备页、客户端状态/事件、`app.log`（macOS 另有 `nethelper.log`）。
+- 客户端：控制台用户详情页、客户端状态/事件、`app.log`（macOS 另有
+  `nethelper.log`）。
 - 中继：进程/端口存活、中心 relay 列表、客户端当前 relay 与切换日志。
 
 ## 页面
@@ -30,7 +31,7 @@ curl -s http://127.0.0.1:9102/metrics | grep -E 'tgateway_(ready|sessions|sync_e
 | --- | --- |
 | [upgrade.zh-CN.md](upgrade.zh-CN.md) | 升级顺序、数据库迁移、回滚、兼容边界 |
 | [troubleshooting.zh-CN.md](troubleshooting.zh-CN.md) | 入网、数据面、真实地址回退、helper、控制台、升级问题 |
-| [security.zh-CN.md](security.zh-CN.md) | 账号/会话、邀请、ACL、凭据、暴露面、审计、备份 |
+| [security.zh-CN.md](security.zh-CN.md) | 账号/会话、邀请、会话授权、凭据、暴露面、审计、备份 |
 
 ## 变更原则
 
@@ -38,7 +39,7 @@ curl -s http://127.0.0.1:9102/metrics | grep -E 'tgateway_(ready|sessions|sync_e
 2. 变更前备份 PostgreSQL、中心/中继/网关身份、证书和配置。
 3. 先小范围验证（一个网络/站点/客户端），再扩大范围。
 4. 任何策略/地址变更后，检查 revision、访问授权状态和网关 `ready`。
-5. 故障时优先保证 fail-closed：不要为了让流量通过而放宽 ACL 或绕过 relay。
+5. 故障时优先保证 fail-closed：不要为了让流量通过而放宽会话授权或绕过 relay。
 
 ## 常用恢复命令
 

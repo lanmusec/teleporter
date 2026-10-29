@@ -1,12 +1,14 @@
 package control
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -22,6 +24,7 @@ import (
 	protocol "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/devicecred"
 	"github.com/lanmusec/teleporter/shared/p2p"
+	"github.com/lanmusec/teleporter/shared/sessionauth"
 )
 
 const (
@@ -40,6 +43,28 @@ type overlayCenter struct {
 	pub     libp2pcrypto.PubKey
 	pubB    []byte
 	revoked atomic.Bool
+	beats   atomic.Int64
+
+	tagMu sync.Mutex
+	tag   [sessionauth.TagSize]byte
+}
+
+func (c *overlayCenter) setTag(tag [sessionauth.TagSize]byte) {
+	c.tagMu.Lock()
+	c.tag = tag
+	c.tagMu.Unlock()
+}
+
+func (c *overlayCenter) sessionTag() [sessionauth.TagSize]byte {
+	c.tagMu.Lock()
+	defer c.tagMu.Unlock()
+	return c.tag
+}
+
+// requireTag mirrors the center: Sync/Heartbeat must carry the join tag.
+func (c *overlayCenter) requireTag(raw []byte) bool {
+	tag := c.sessionTag()
+	return len(raw) == sessionauth.TagSize && bytes.Equal(raw, tag[:])
 }
 
 func startOverlayCenter(t *testing.T, log *slog.Logger) *overlayCenter {
@@ -161,24 +186,44 @@ func (c *overlayCenter) handleOverlay(stream network.Stream) {
 			fail(protocol.OverlayError_CODE_UNAUTHENTICATED, err.Error())
 			break
 		}
+		tag, err := sessionauth.NewTag()
+		if err != nil {
+			fail(protocol.OverlayError_CODE_INTERNAL, err.Error())
+			break
+		}
+		c.setTag(tag)
 		resp.Kind = &protocol.OverlayResponse_Join{Join: &protocol.OverlayJoinResponse{
-			VirtualIp: testVIP, PolicyRevision: 1, RenewIntervalSec: 30, CenterPublicKey: c.pubB,
+			VirtualIp: testVIP, PolicyRevision: 1, RenewIntervalSec: 1, CenterPublicKey: c.pubB,
+			SessionTag: append([]byte(nil), tag[:]...),
 		}}
 	case *protocol.OverlayRequest_Sync:
 		if err := authFor(k.Sync.GetAuth(), devicecred.ActionOverlaySync); err != nil {
 			fail(protocol.OverlayError_CODE_UNAUTHENTICATED, err.Error())
 			break
 		}
+		if !c.requireTag(k.Sync.GetSessionTag()) {
+			fail(protocol.OverlayError_CODE_SESSION_SUPERSEDED, "session replaced")
+			break
+		}
+		tag := c.sessionTag()
 		resp.Kind = &protocol.OverlayResponse_Sync{Sync: &protocol.OverlaySyncResponse{
 			VirtualIp: testVIP, PolicyRevision: 1, CenterPublicKey: c.pubB,
+			SessionTag: append([]byte(nil), tag[:]...),
 		}}
 	case *protocol.OverlayRequest_Heartbeat:
 		if err := authFor(k.Heartbeat.GetAuth(), devicecred.ActionOverlayHeartbeat); err != nil {
 			fail(protocol.OverlayError_CODE_UNAUTHENTICATED, err.Error())
 			break
 		}
+		if !c.requireTag(k.Heartbeat.GetSessionTag()) {
+			fail(protocol.OverlayError_CODE_SESSION_SUPERSEDED, "session replaced")
+			break
+		}
+		c.beats.Add(1)
+		tag := c.sessionTag()
 		resp.Kind = &protocol.OverlayResponse_Heartbeat{Heartbeat: &protocol.OverlayHeartbeatResponse{
-			PolicyRevision: 1, RenewIntervalSec: 30,
+			PolicyRevision: 1, RenewIntervalSec: 1,
+			SessionTag: append([]byte(nil), tag[:]...),
 		}}
 	default:
 		fail(protocol.OverlayError_CODE_INVALID_REQUEST, "unsupported")
@@ -346,6 +391,16 @@ func TestControlOverlayLifecycle(t *testing.T) {
 	}
 	if result.Status.CaptureState != "disabled" {
 		t.Fatalf("capture state = %q", result.Status.CaptureState)
+	}
+
+	// The engine must heartbeat with the join's session tag; the fake center
+	// answers a missing or mismatched tag with CODE_SESSION_SUPERSEDED.
+	heartbeatDeadline := time.Now().Add(5 * time.Second)
+	for center.beats.Load() == 0 && time.Now().Before(heartbeatDeadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if center.beats.Load() == 0 {
+		t.Fatal("engine did not heartbeat with the session tag")
 	}
 
 	if err := cp.writer.WriteRequest(3, "status", nil); err != nil {

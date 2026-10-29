@@ -19,7 +19,7 @@ const (
 // sitePrefixMode is one gateway real prefix together with its derived access
 // mode. Modes and conflict groups are never persisted as truth: they are
 // recomputed from the current site table so a stale snapshot cannot widen
-// routing or ACLs.
+// routing or access grants.
 type sitePrefixMode struct {
 	peer          peer.ID
 	real          netip.Prefix

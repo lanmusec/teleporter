@@ -28,7 +28,6 @@ const (
 	ClientError_CODE_INVALID_CREDENTIALS      ClientError_Code = 1
 	ClientError_CODE_ACCOUNT_LOCKED           ClientError_Code = 2
 	ClientError_CODE_RATE_LIMITED             ClientError_Code = 3
-	ClientError_CODE_DEVICE_CONFLICT          ClientError_Code = 4
 	ClientError_CODE_UNAUTHORIZED             ClientError_Code = 5
 	ClientError_CODE_CREDENTIAL_EXPIRED       ClientError_Code = 6
 	ClientError_CODE_DEVICE_REVOKED           ClientError_Code = 7
@@ -44,7 +43,6 @@ var (
 		1:  "CODE_INVALID_CREDENTIALS",
 		2:  "CODE_ACCOUNT_LOCKED",
 		3:  "CODE_RATE_LIMITED",
-		4:  "CODE_DEVICE_CONFLICT",
 		5:  "CODE_UNAUTHORIZED",
 		6:  "CODE_CREDENTIAL_EXPIRED",
 		7:  "CODE_DEVICE_REVOKED",
@@ -57,7 +55,6 @@ var (
 		"CODE_INVALID_CREDENTIALS":      1,
 		"CODE_ACCOUNT_LOCKED":           2,
 		"CODE_RATE_LIMITED":             3,
-		"CODE_DEVICE_CONFLICT":          4,
 		"CODE_UNAUTHORIZED":             5,
 		"CODE_CREDENTIAL_EXPIRED":       6,
 		"CODE_DEVICE_REVOKED":           7,
@@ -1001,23 +998,22 @@ const file_client_proto_rawDesc = "" +
 	"\x03uid\x18\x01 \x01(\x04R\x03uid\x12\x0e\n" +
 	"\x02id\x18\x02 \x01(\tR\x02id\x12\x12\n" +
 	"\x04name\x18\x03 \x01(\tR\x04name\x12'\n" +
-	"\x0fpolicy_revision\x18\x04 \x01(\x04R\x0epolicyRevision\"\x87\x03\n" +
+	"\x0fpolicy_revision\x18\x04 \x01(\x04R\x0epolicyRevision\"\xf3\x02\n" +
 	"\vClientError\x12:\n" +
 	"\x04code\x18\x01 \x01(\x0e2&.teleporter.client.v1.ClientError.CodeR\x04code\x12\x18\n" +
-	"\amessage\x18\x02 \x01(\tR\amessage\"\xa1\x02\n" +
+	"\amessage\x18\x02 \x01(\tR\amessage\"\x8d\x02\n" +
 	"\x04Code\x12\x14\n" +
 	"\x10CODE_UNSPECIFIED\x10\x00\x12\x1c\n" +
 	"\x18CODE_INVALID_CREDENTIALS\x10\x01\x12\x17\n" +
 	"\x13CODE_ACCOUNT_LOCKED\x10\x02\x12\x15\n" +
-	"\x11CODE_RATE_LIMITED\x10\x03\x12\x18\n" +
-	"\x14CODE_DEVICE_CONFLICT\x10\x04\x12\x15\n" +
+	"\x11CODE_RATE_LIMITED\x10\x03\x12\x15\n" +
 	"\x11CODE_UNAUTHORIZED\x10\x05\x12\x1b\n" +
 	"\x17CODE_CREDENTIAL_EXPIRED\x10\x06\x12\x17\n" +
 	"\x13CODE_DEVICE_REVOKED\x10\a\x12\x18\n" +
 	"\x14CODE_INVALID_REQUEST\x10\b\x12\x11\n" +
 	"\rCODE_INTERNAL\x10\t\x12!\n" +
 	"\x1dCODE_PASSWORD_CHANGE_REQUIRED\x10\n" +
-	"B/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
+	"\"\x04\b\x04\x10\x04B/Z-github.com/lanmusec/teleporter/proto;protocolb\x06proto3"
 
 var (
 	file_client_proto_rawDescOnce sync.Once

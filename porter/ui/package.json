@@ -2,7 +2,7 @@
   "name": "tporter",
   "productName": "tporter",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "tporter overlay PC client (Electron + Go engine)",
   "author": {
     "name": "lanmusec",

@@ -2,9 +2,16 @@
 # Build the tgateway offline package for Linux amd64/arm64.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-VERSION=${VERSION:-$(git describe --tags --match 'v[0-9]*' --always --dirty 2>/dev/null || echo dev)}
+VERSION=${VERSION:-$(cat VERSION 2>/dev/null)}
 COMMIT=${COMMIT:-$(git rev-parse --short HEAD 2>/dev/null || echo none)}
 DATE=${DATE:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}
+
+# Release versions are semantic versions from the repository VERSION file.
+# COMMIT and DATE are diagnostic metadata, never the version itself.
+if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+  echo "VERSION must be a semantic version from the repository VERSION file (for example 0.2.0), got: $VERSION" >&2
+  exit 1
+fi
 LDFLAGS="-s -w -X github.com/lanmusec/teleporter/shared/version.Version=$VERSION -X github.com/lanmusec/teleporter/shared/version.Commit=$COMMIT -X github.com/lanmusec/teleporter/shared/version.Date=$DATE"
 rm -rf dist/tgateway-*; mkdir -p dist
 for arch in amd64 arm64; do

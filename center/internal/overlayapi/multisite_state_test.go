@@ -20,7 +20,7 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 	registerSite(t, controller, network, gwB, "site-b",
 		[]string{protocol.CapabilitySiteMeshV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwC, "site-c", nil, "192.168.2.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
 		testAccessGrant("b-nas", "192.168.1.10/32", gwB.String()),
@@ -120,7 +120,7 @@ func TestMultiSiteSnapshotRestoreRoundTrip(t *testing.T) {
 			t.Fatalf("restored access grant %d = %+v, want %+v", i, after[i], before[i])
 		}
 	}
-	sync, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{})
+	sync, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("client Sync: %v", oerr)
 	}
@@ -176,13 +176,12 @@ func TestRestoreInfersAccessGrantOwner(t *testing.T) {
 			}},
 		}},
 		AccessGrants: []AccessGrantState{{
-			ID:             3,
-			NetworkUID:     100,
-			Name:           "legacy-nas",
-			RealPrefix:     "192.168.1.10/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			ID:          3,
+			NetworkUID:  100,
+			Name:        "legacy-nas",
+			RealPrefix:  "192.168.1.10/32",
+			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:     true,
 		}},
 	}
 	data, err := json.Marshal(&state)
@@ -234,14 +233,13 @@ func TestRestoreKeepsUnavailableAccessGrantWhenOwnerMissing(t *testing.T) {
 			}},
 		}},
 		AccessGrants: []AccessGrantState{{
-			ID:             8,
-			NetworkUID:     100,
-			Name:           "orphan",
-			RealPrefix:     "192.168.1.10/32",
-			GatewayPeerID:  gwB.String(),
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			ID:            8,
+			NetworkUID:    100,
+			Name:          "orphan",
+			RealPrefix:    "192.168.1.10/32",
+			GatewayPeerID: gwB.String(),
+			Permissions:   []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:       true,
 		}},
 	}
 	data, err := json.Marshal(&state)
@@ -267,7 +265,7 @@ func TestRestoreKeepsUnavailableAccessGrantWhenOwnerMissing(t *testing.T) {
 	if oerr != nil {
 		t.Fatalf("GatewaySync A: %v", oerr)
 	}
-	if len(sync.GetAccessGrants()) != 0 || len(sync.GetAcl()) != 0 {
+	if len(sync.GetAccessGrants()) != 0 {
 		t.Fatalf("orphan access grant leaked to site A: %+v", sync)
 	}
 
@@ -299,9 +297,8 @@ func TestRestoreKeepsAmbiguousLegacyAccessGrantUnavailable(t *testing.T) {
 		},
 		AccessGrants: []AccessGrantState{{
 			ID: 1, NetworkUID: 100, Name: "unowned", RealPrefix: "192.168.1.10/32",
-			AllowedUserIDs: []uint64{7},
-			Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-			Enabled:        true,
+			Permissions: []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+			Enabled:     true,
 		}},
 	}
 	data, err := json.Marshal(&state)

@@ -9,7 +9,7 @@
 | `/teleporter/registry/1.0.0` | Gateway, relay → tcenter | `register`, `register_relay`, `list_relays` |
 | `/teleporter/client/1.0.0` | PC client → tcenter | `Enroll`, `Refresh`, `Discover` |
 | `/teleporter/overlay/1.0.0` | Client/gateway → tcenter | `join`, `sync`, `heartbeat`, `report_audit`, `gateway_register`, `gateway_sync` |
-| `/teleporter/overlay-data/1.0.0` | Client ↔ gateway | Raw IPv4 packet stream |
+| `/teleporter/overlay-data/1.0.0` | Client ↔ gateway | Session-auth frame followed by tagged IPv4 packet stream |
 | `/teleporter/site-data/1.0.0` | Gateway ↔ gateway | Site IPv4 packet stream, registered only when `site_mesh` is enabled |
 
 - The registration, client, and overlay control protocols use go-msgio varint framing, with a maximum message size of 1 MiB and one request/response per stream.
@@ -20,7 +20,7 @@
 
 | Capability | Publisher | Meaning |
 | --- | --- | --- |
-| `access-grant-real-v1` | tgateway | Supports real-address ACLs and real `/32` access; the center recommends real only when the global switch is enabled |
+| `access-grant-real-v1` | tgateway | Supports real-address access; the center recommends real only when the global switch is enabled |
 | `site-mesh-v1` | tgateway (`site_mesh.enabled`) | Supports site-to-site access between gateways; sites that do not publish it are excluded |
 | `site-mesh-virtual-v1` | tgateway (prefix NAT preflight passed) | Supports virtual-prefix site mesh; unpublished virtual prefixes are dropped |
 | `access-grant-routes-v1` | tporter-net-helper | Supports dynamic access-grant route plans; the engine refuses capture when this capability is missing |
@@ -46,7 +46,7 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 - Version: `1.1`, `hello` must be the first request.
 - Methods: `hello`, `unlock`, `enroll`, `refresh`, `lock`, `status`, `shutdown`.
 - Transport: local UDS/named pipe, or stdio for development; there is no additional application-layer token, and it relies on the socket directory/permissions.
-- Events: `status.changed`; `traffic` once per second, containing this second's `up`/`down` and cumulative `total_up`/`total_down`; the event queue holds 256 events and drops when full.
+- Events: `status.changed`; `traffic` once per second, containing this second's `up`/`down` and cumulative `total_up`/`total_down`; `error` with payload `{"code": "...", "message": "..."}`, whose codes include `session_superseded`; the event queue holds 256 events and drops when full.
 
 ### packet conduit
 
@@ -60,16 +60,17 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 
 | State | Version | Location | Description |
 | --- | --- | --- | --- |
-| Center overlay state | 3 | PostgreSQL `teleporter_overlay_state` | Revision, gateways/sites, client bindings, ACLs, access grants; derived addresses are not persisted |
+| Center overlay state | 4 | PostgreSQL `teleporter_overlay_state` | Revision, gateways/sites, client bindings, and network-wide access grants; sessions/tags are memory-only |
 | Gateway cache | 2 | `state_cache` (default `/var/lib/teleporter/tgateway-state.json`) | Diagnostic snapshot after registration/sync; production startup currently does not read it, and true recovery comes from re-registration + gateway sync |
 | Gateway datapath journal | — | `<state_cache>.datapath` | Records the TUN/nft table and is used to clean up its own resources left behind by an abnormal exit |
 | helper journal | 3 | `<state-dir>/capture.json` | Interface, VIP, base routes, access-grant `/32` routes, conduit path; used for crash recovery |
 | relay | none | none | Configuration is fetched from the center each time; there is no local persistent state |
 
-### Center state v3
+### Center state v4
 
 - Goose `0020` creates the JSONB single-row table; `0022` performs the v2→v3 data migration: `targets`→`access_grants`, `next_target_id`→`next_access_grant_id`, and gateway `allowed_targets`→`allowed_real_addresses`.
-- Runtime accepts only version 3; older versions require migration first, otherwise the center exits fail-closed.
+- `0024` performs the v3→v4 data migration: it removes each access grant's `allowed_user_ids`, making grants network-wide. This migration is irreversible; rollback requires the pre-upgrade backup.
+- Runtime accepts only version 4; older versions require migration first, otherwise the center exits fail-closed.
 - Recovery reallocates virtual segments/VIPs, recomputes conflict groups and access-grant views, and gives recovered sites a full lease.
 - Snapshots are written at startup, every second, and at shutdown; at startup, recovery completes before serving.
 
@@ -93,26 +94,55 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 - Network virtual segments are allocated aligned by the same mask; repeated real prefixes across networks do not conflict.
 - `10.240.255.0/24` is currently used only to exclude allocations; the gateway TUN is an unnumbered interface and does not take an address from it.
 
-## Access grants and ACL generation
+## Access grants and session authorization
 
-Access grants in the client wire protocol include: ID, network UID, name, virtual address, real address, recommended access address, `access_mode`, gateway PeerID, region, conflict flag, protocol ports, and unavailability reason.
+Access grants in the client wire protocol include: ID, network UID, name, virtual
+address, real address, recommended access address, `access_mode`, gateway PeerID,
+region, conflict flag, protocol ports, and unavailability reason.
 
-The center generates ACLs as follows:
+The center derives signed session authorizations as follows:
 
-- Each grant always generates an allow rule for the virtual `/32`.
-- Only when the global `access_grant_real_access` is enabled and the owning gateway publishes `access-grant-real-v1` is an additional real `/32` allow rule generated.
-- Allowed users are expanded to devices currently joined to the network; when there are no online devices, no rules are generated and traffic is denied.
-- Rules include the device ID, protocol/port, `action=allow`, `enabled=true`, and the current revision.
-- When compiling, the gateway expands device IDs to VIP `/32`s, sorts by descending priority, with deny first at the same priority.
-- nftables defaults to deny: unmapped destinations, unbound sources, and unmatched rules are dropped.
+- For each active `(user, peer)` binding and each gateway in its networks, build
+  one `OverlaySessionAuthorization` with `version=1`, the 16-byte `session_tag`,
+  user/device IDs, virtual IP, gateway PeerID, and `issued_at`/`expires_at`.
+- Always allow virtual `/32`s in the gateway's mapped `allowed_real_addresses`
+  unless an access grant governs that virtual address. Default allow uses
+  `access_grant_id=0`, `mode=virtual`, `any/any`.
+- For enabled grants in the session's network (grants are network-wide and add no
+  per-user filter), add the virtual `/32`; add the real `/32` when the gateway
+  publishes `access-grant-real-v1` and the global switch is enabled. One grant is
+  emitted per permission, carrying the grant ID and mode.
+- Deduplicate and sort grants by `(dest_prefix, protocol, ports,
+  access_grant_id, mode)` so identical inputs produce identical bytes.
+- Sign deterministic protobuf bytes prefixed with
+  `teleporter.session-auth.v1\n` using the center identity key. Gateways verify
+  with the center public key from the registration response.
+- There are no deny rules. Destinations outside the grants are dropped. Disabled
+  grants remain unreachable even if default allow would otherwise cover the
+  address.
 
 Validation:
 
 - The real address must be a single `/32`.
-- The owning gateway must exist and cover the address, or exactly one registered site must cover it.
-- At least one non-zero allowed user; at least one permission set.
-- Protocols are `any`/`tcp`/`udp`/`icmp`; ports are valid only for TCP/UDP.
+- The owning gateway must exist and cover the address, or exactly one registered
+  site must cover it.
+- At least one permission set. Protocols are `any`/`tcp`/`udp`/`icmp`; ports are
+  valid only for TCP/UDP.
 - Duplicate `(gateway, real /32)` pairs are not allowed.
+
+## Overlay data frame and session tag
+
+- `overlaydata` v1 is redefined in place. Session frames carry a 16-byte tag after
+  the length prefix: `version=1 | type=2 (TypeSessionAuth) | tag[16] |
+  authorization protobuf`, and IPv4 frames are
+  `version=1 | type=1 | tag[16] | raw IPv4`.
+- The first frame on a client data stream must be the gateway's signed
+  authorization. Subsequent frames use the same tag; the gateway replaces the
+  authorization in place when it receives a refreshed one.
+- `MaxPacket` is unchanged. `MaxBody` is `16 + 2 + MaxPacket` on the session path;
+  the helper site path keeps its previous layout.
+- Center error `CODE_SESSION_SUPERSEDED = 10` is fatal for the engine. A new Join
+  for the same PeerID issues a new tag and the old client must close its stream.
 
 ## Key limits
 
@@ -122,7 +152,6 @@ Validation:
 | helper access-grant routes | 1024 |
 | helper base overlay routes | 256 |
 | Gateway remote sites | 128 |
-| Underlying ACL rules per network | 1024 |
 | Gateway capabilities | 64 × 64 bytes |
 | Center in-memory audit events | 4096 |
 | IPv4 MTU | 576–9000, default 1350 |
@@ -152,8 +181,8 @@ The lease sweep period is `min(TTL/3, 10s)`, with a minimum of 1 second. Client 
 - All libp2p protocol IDs are fixed at `1.0.0`, with no version negotiation.
 - helper accepts only `1.2`; engine control accepts only `1.1`.
 - The engine must have `access-grant-routes-v1` when using the helper.
-- overlay/site data accepts only version 1, type 1 (IPv4), and rejects fragments.
-- The center accepts only state v3; v1/v2 require the Goose `0022` migration.
+- overlay/site data accepts version 1; overlay data types are 1 (IPv4) and 2 (session auth), and fragments are rejected.
+- The center accepts only state v4; v1/v2 require Goose `0022`, and v3 requires `0024`.
 - The gateway cache writes only version 2; it currently does not participate in startup recovery.
 - helper journal v3 rejects old keys; older versions are read only during cleanup.
 - `forward_mode` supports only `nat`.

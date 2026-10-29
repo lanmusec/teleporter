@@ -5,10 +5,11 @@
 The main branch has removed the proxy stack and retains only:
 
 - `tcenter`: registration/device authentication, networks/nodes/gateway
-  invitations/audit, and the L3 overlay control plane (join/sync/heartbeat/ACL)
+  invitations/audit, and the L3 overlay control plane (join/sync/heartbeat and
+  signed session authorization)
 - `trelay`: Circuit Relay v2, the mandatory data plane for overlay v1
-- `tgateway`: Linux overlay gateway (TUN + nft prefix NAT/ACL, standalone
-  installer package)
+- `tgateway`: Linux overlay gateway (TUN + nft prefix NAT, user-space session
+  authorization, standalone installer package)
 - Console: the tcenter management entry point
 
 The legacy proxy client and tgateway have been archived (`archive/proxy-stack` /
@@ -58,8 +59,8 @@ cannot be used.
   administrator is forbidden.
 - Global audit is viewed/exported on the console's "Audit" page and is visible
   only to system administrators.
-- The Devices page (administrators only) manages PC device binding/revocation;
-  revocation releases the overlay binding.
+- Devices are managed from the user detail page in the console (administrators
+  only); revocation releases the overlay binding.
 
 ### Overlay access grants
 
@@ -69,17 +70,18 @@ field are `access_grants`. Each access grant (the API/domain object is
 `AccessGrant`) has a required name and corresponds to one real LAN `/32` host;
 the center automatically derives a unique virtual `/32` from the gateway
 mapping and configures allowed users plus multiple protocol/port sets. Only
-joined devices belonging to allowed users can access that host; unauthorized
-traffic is denied by default. During gateway sync, the center expands users
-into their current devices and generates virtual destination ACLs; it also
-delivers the names and virtual addresses of resources accessible to allowed
-users to the client home page. The old
+active sessions of allowed users who are network members can access that host;
+unauthorized traffic is denied by default. On sync/heartbeat, the center signs
+one short-lived per-user `OverlaySessionAuthorization` per gateway; it does not
+expand users into virtual destination ACLs. The center also delivers the names
+and virtual addresses of resources accessible to allowed users to the client
+home page. The old
 `/v1/networks/{network}/targets` route returns 404, and the old
 `{"targets":...}` request body returns 400; no alias compatibility is provided.
-Clients receive only the real addresses within their own access grants;
+Clients receive only the resources within their own access grants;
 unauthorized addresses are not delivered. The API/UI for manually editing
-overlay ACLs per network has been removed; the underlying ACL compiler and
-default deny are unchanged.
+overlay ACLs per network has been removed; authorization is enforced per packet
+in user space, and nftables provides only coarse fail-closed gates.
 
 ### Gateways and clients
 
@@ -182,8 +184,8 @@ PeerID in `tcenter_endpoints`.
 - Do not delete historical migrations or the audit chain; proxy tables/fields
   remain dormant; future removal requires separate backup, export, and rollback
   drills.
-- Legacy proxy ACLs/egress are not overlay ACLs/real_prefixes and must be
-  manually rebuilt according to their semantics.
+- Legacy proxy ACLs/egress are not overlay session authorizations or
+  `real_prefixes` and must be manually rebuilt according to their semantics.
 - The AccessGrant switch is a hard cutover: center, console, gateway, app, and
   net-helper must all be upgraded together; versions cannot be mixed. Old
   `/targets`, old JSON keys, old configuration keys, old capabilities, and the

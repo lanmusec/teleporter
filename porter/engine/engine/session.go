@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
+	protobuf "google.golang.org/protobuf/proto"
 
 	"github.com/lanmusec/teleporter/porter/engine/center"
 	"github.com/lanmusec/teleporter/porter/engine/transport"
@@ -21,17 +23,20 @@ import (
 	"github.com/lanmusec/teleporter/shared/helperapi"
 	"github.com/lanmusec/teleporter/shared/overlayclient"
 	"github.com/lanmusec/teleporter/shared/relaysel"
+	"github.com/lanmusec/teleporter/shared/sessionauth"
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
 const (
 	heartbeatCallTimeout = 10 * time.Second
-	syncInterval         = 30 * time.Second
 	refreshCheckInterval = 30 * time.Second
 	refreshLead          = 10 * time.Minute
 	startupTimeout       = 30 * time.Second
 	updateQueueSize      = 8
 )
+
+// syncInterval is a variable so tests can drive the sync loop quickly.
+var syncInterval = 30 * time.Second
 
 // centerSnapshot is the validated client view of the center's join/sync reply.
 type centerSnapshot struct {
@@ -42,6 +47,10 @@ type centerSnapshot struct {
 	relayNames   map[string]string
 	revision     uint64
 	renew        time.Duration
+
+	sessionTag            [sessionauth.TagSize]byte
+	sessionAuthorizations map[peer.ID]*proto.OverlaySessionAuthorization
+	tagEpoch              uint64
 }
 
 func prefixStrings(prefixes []netip.Prefix) []string {
@@ -172,6 +181,11 @@ type session struct {
 	dp           *dataPlane
 	captureState string
 	renew        time.Duration
+	tagEpoch     uint64
+	// rejoinActive covers the window between sending a Join and applying its
+	// new tag. A supersede response to an old-tag request during that window
+	// belongs to the session the Join is replacing.
+	rejoinActive bool
 	// accessGrantResults is the helper's final access decision for current.accessGrants.
 	// It is kept separate from the center snapshot so a local fallback does not
 	// trigger a policy reapply.
@@ -179,6 +193,7 @@ type session struct {
 
 	fatalOnce  sync.Once
 	fatalState string
+	fatalCode  string
 	fatalMsg   string
 
 	loops sync.WaitGroup
@@ -283,6 +298,7 @@ func (e *Engine) watchSession(s *session) {
 	e.activeRelayName = ""
 	e.relayNames = nil
 	state, msg := s.fatalState, s.fatalMsg
+	code := s.fatalCode
 	if state == "" {
 		state = StateError
 		if msg == "" {
@@ -297,7 +313,11 @@ func (e *Engine) watchSession(s *session) {
 	}
 	e.emitEvent("status.changed", e.Status())
 	if msg != "" {
-		e.emitEvent("error", map[string]string{"message": msg})
+		data := map[string]string{"message": msg}
+		if code != "" {
+			data["code"] = code
+		}
+		e.emitEvent("error", data)
 	}
 }
 
@@ -376,6 +396,7 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 			s.orderEndpoints(current)
 			dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, current.vip, current.routes, current.endpoints,
 				activeAccessGrantRoutes(current.accessGrants, bundle.accessGrants),
+				current.sessionTag, current.sessionAuthorizations,
 				&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 			dp.Start()
 			s.stateMu.Lock()
@@ -446,10 +467,125 @@ func (s *session) buildCapture(snap *centerSnapshot) (*captureBuild, error) {
 }
 
 func (s *session) reportFatal(state, msg string) {
+	s.reportFatalCode(state, "", msg)
+}
+
+func (s *session) reportFatalCode(state, code, msg string) {
 	s.fatalOnce.Do(func() {
-		s.fatalState, s.fatalMsg = state, msg
+		s.fatalState, s.fatalCode, s.fatalMsg = state, code, msg
 		s.cancel()
 	})
+}
+
+var errSessionTagChanged = errors.New("engine: center changed the session tag without a new join")
+
+// errStaleSessionSupersede marks a CODE_SESSION_SUPERSEDED response to a
+// request that was sent with a session tag/epoch a local rejoin has since
+// replaced. It belongs to the old session, so it is not fatal.
+var errStaleSessionSupersede = errors.New("engine: center superseded a request from a replaced session tag")
+
+// sessionRequest is the session tag/epoch a Sync or Heartbeat was sent with.
+type sessionRequest struct {
+	tag   [sessionauth.TagSize]byte
+	epoch uint64
+}
+
+// staleSupersede reports whether err is a CODE_SESSION_SUPERSEDED response to
+// req after a rejoin advanced the session or while a rejoin is still in
+// flight. The center rejects a request whose tag no longer matches the current
+// session; when that old request was sent by this engine, the response
+// describes the session the rejoin is replacing and must not stop the new one.
+// The next request carries the current tag. A supersede response for the
+// current tag/epoch once no rejoin is pending keeps its fatal classification.
+func (s *session) staleSupersede(err error, req sessionRequest) bool {
+	if overlayCode(err) != proto.OverlayError_CODE_SESSION_SUPERSEDED {
+		return false
+	}
+	s.stateMu.RLock()
+	replaced := s.current != nil &&
+		(s.rejoinActive || req.epoch < s.tagEpoch || req.tag != s.current.sessionTag)
+	epoch := s.tagEpoch
+	s.stateMu.RUnlock()
+	if !replaced {
+		return false
+	}
+	s.log.Info("ignoring supersede response for a replaced session tag",
+		"request_epoch", req.epoch, "session_epoch", epoch)
+	return true
+}
+
+// parseSessionState validates the center session fields before any of them
+// reach a data stream. The engine does not verify signatures; the gateway does.
+func parseSessionState(tag []byte, raw []*proto.OverlaySessionAuthorization) ([sessionauth.TagSize]byte, map[peer.ID]*proto.OverlaySessionAuthorization, error) {
+	var parsed [sessionauth.TagSize]byte
+	if len(tag) != sessionauth.TagSize {
+		return parsed, nil, fmt.Errorf("engine: center session_tag length %d, want %d", len(tag), sessionauth.TagSize)
+	}
+	copy(parsed[:], tag)
+	authorizations := make(map[peer.ID]*proto.OverlaySessionAuthorization, len(raw))
+	for i, auth := range raw {
+		if auth == nil {
+			return parsed, nil, fmt.Errorf("engine: session authorization %d is nil", i+1)
+		}
+		if auth.GetVersion() != sessionauth.Version {
+			return parsed, nil, fmt.Errorf("engine: session authorization %d version %d", i+1, auth.GetVersion())
+		}
+		if !bytes.Equal(auth.GetSessionTag(), parsed[:]) {
+			return parsed, nil, fmt.Errorf("engine: session authorization %d session_tag does not match the response", i+1)
+		}
+		gateway, err := peer.IDFromBytes(auth.GetGatewayPeerId())
+		if err != nil || gateway.Validate() != nil {
+			return parsed, nil, fmt.Errorf("engine: session authorization %d invalid gateway_peer_id", i+1)
+		}
+		if _, exists := authorizations[gateway]; exists {
+			return parsed, nil, fmt.Errorf("engine: duplicate session authorization for gateway %s", gateway)
+		}
+		authorizations[gateway] = auth
+	}
+	return parsed, authorizations, nil
+}
+
+func applySessionState(snap *centerSnapshot, tag []byte, raw []*proto.OverlaySessionAuthorization) error {
+	parsed, authorizations, err := parseSessionState(tag, raw)
+	if err != nil {
+		return err
+	}
+	snap.sessionTag = parsed
+	snap.sessionAuthorizations = authorizations
+	return nil
+}
+
+func staleSnapshot(prev, next *centerSnapshot) bool {
+	return prev != nil && next != nil && next.tagEpoch < prev.tagEpoch
+}
+
+// refreshSessionAuthorizations applies a heartbeat's renewed authorizations to
+// the current tag and every open stream. A different tag is only legal through
+// Join, so it is a protocol failure rather than an implicit rejoin.
+func (s *session) refreshSessionAuthorizations(tag []byte, raw []*proto.OverlaySessionAuthorization) error {
+	parsed, authorizations, err := parseSessionState(tag, raw)
+	if err != nil {
+		return err
+	}
+	s.stateMu.Lock()
+	current := s.current
+	if current == nil {
+		s.stateMu.Unlock()
+		return errors.New("engine: heartbeat arrived without an active snapshot")
+	}
+	if current.sessionTag != parsed {
+		s.stateMu.Unlock()
+		return errSessionTagChanged
+	}
+	next := *current
+	next.sessionAuthorizations = authorizations
+	s.current = &next
+	dp := s.dp
+	s.stateMu.Unlock()
+	if dp != nil {
+		dp.UpdateSessionAuthorizations(parsed, authorizations)
+	}
+	return nil
 }
 
 func (s *session) apply(snap *centerSnapshot) error {
@@ -457,9 +593,13 @@ func (s *session) apply(snap *centerSnapshot) error {
 	prev, oldDP, prevResults := s.current, s.dp, s.accessGrantResults
 	s.stateMu.RUnlock()
 
+	if staleSnapshot(prev, snap) {
+		return nil
+	}
 	if prev != nil && snapshotEqual(prev, snap) {
 		return nil
 	}
+	authChanged := !sameSessionAuthorizations(prev, snap)
 	captureChanged := oldDP == nil || !sameCaptureTopology(prev, snap)
 	dataChanged := !sameDataTopology(prev, snap)
 	accessGrantChanged := !sameAccessGrants(prev, snap)
@@ -472,6 +612,7 @@ func (s *session) apply(snap *centerSnapshot) error {
 		s.orderEndpoints(snap)
 		dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, snap.vip, snap.routes, snap.endpoints,
 			activeAccessGrantRoutes(snap.accessGrants, bundle.accessGrants),
+			snap.sessionTag, snap.sessionAuthorizations,
 			&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
 		dp.Start()
 		s.stateMu.Lock()
@@ -495,9 +636,13 @@ func (s *session) apply(snap *centerSnapshot) error {
 		}
 		if dataChanged || accessGrantChanged {
 			s.orderEndpoints(snap)
-			oldDP.Update(snap.routes, snap.endpoints, activeAccessGrantRoutes(snap.accessGrants, results))
+			oldDP.Update(snap.routes, snap.endpoints,
+				activeAccessGrantRoutes(snap.accessGrants, results),
+				snap.sessionTag, snap.sessionAuthorizations)
 			s.log.Info("overlay data plane updated", "routes", len(snap.routes),
 				"gateways", len(snap.endpoints), "access_grants", len(snap.accessGrants))
+		} else if authChanged {
+			oldDP.UpdateSessionAuthorizations(snap.sessionTag, snap.sessionAuthorizations)
 		}
 		s.stateMu.Lock()
 		s.current = snap
@@ -615,6 +760,14 @@ func heartbeatInterval(seconds uint32) time.Duration {
 }
 
 func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
+	s.stateMu.Lock()
+	s.rejoinActive = true
+	s.stateMu.Unlock()
+	defer func() {
+		s.stateMu.Lock()
+		s.rejoinActive = false
+		s.stateMu.Unlock()
+	}()
 	auth, err := s.e.auth(devicecred.ActionOverlayJoin)
 	if err != nil {
 		return nil, err
@@ -633,22 +786,38 @@ func (s *session) join(ctx context.Context) (*centerSnapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := applySessionState(snap, resp.GetSessionTag(), resp.GetSessionAuthorizations()); err != nil {
+		return nil, err
+	}
 	snap.relayNames = relayNamesFromProto(resp.GetRelays())
+	s.stateMu.Lock()
+	s.tagEpoch++
+	snap.tagEpoch = s.tagEpoch
+	s.stateMu.Unlock()
 	return snap, nil
 }
 
 func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSnapshot, error) {
 	cur := s.snapshot()
 	rev := uint64(0)
+	req := sessionRequest{}
+	var sessionTag []byte
 	if cur != nil {
 		rev = cur.revision
+		req = sessionRequest{tag: cur.sessionTag, epoch: cur.tagEpoch}
+		sessionTag = append([]byte(nil), cur.sessionTag[:]...)
 	}
 	auth, err := s.e.auth(devicecred.ActionOverlaySync)
 	if err != nil {
 		return nil, err
 	}
-	resp, err := s.overlay.Sync(ctx, &proto.OverlaySyncRequest{Auth: auth, SinceRevision: rev})
+	resp, err := s.overlay.Sync(ctx, &proto.OverlaySyncRequest{
+		Auth: auth, SinceRevision: rev, SessionTag: sessionTag,
+	})
 	if err != nil {
+		if s.staleSupersede(err, req) {
+			return nil, errStaleSessionSupersede
+		}
 		return nil, fmt.Errorf("overlay sync: %w", err)
 	}
 	if err := s.e.verifyCenterCredential(resp.GetCenterPublicKey()); err != nil {
@@ -659,6 +828,10 @@ func (s *session) fetchSync(ctx context.Context, renew time.Duration) (*centerSn
 	if err != nil {
 		return nil, err
 	}
+	if err := applySessionState(snap, resp.GetSessionTag(), resp.GetSessionAuthorizations()); err != nil {
+		return nil, err
+	}
+	snap.tagEpoch = req.epoch
 	snap.relayNames = relayNamesFromProto(resp.GetRelays())
 	return snap, nil
 }
@@ -683,10 +856,14 @@ func (s *session) heartbeatLoop() {
 		}
 		cur := s.snapshot()
 		revision := uint64(0)
+		req := sessionRequest{}
 		var gwID []byte
+		var sessionTag []byte
 		relay := ""
 		if cur != nil {
 			revision = cur.revision
+			req = sessionRequest{tag: cur.sessionTag, epoch: cur.tagEpoch}
+			sessionTag = append([]byte(nil), cur.sessionTag[:]...)
 			if id, r := cur.primaryGateway(); id != "" {
 				gwID = []byte(id)
 				relay = r
@@ -700,16 +877,23 @@ func (s *session) heartbeatLoop() {
 		ctx, cancel := context.WithTimeout(s.ctx, heartbeatCallTimeout)
 		resp, err := s.overlay.Heartbeat(ctx, &proto.OverlayHeartbeatRequest{
 			Auth: auth, PolicyRevision: revision, GatewayPeerId: gwID, Relay: relay,
+			SessionTag: sessionTag,
 		})
 		cancel()
 		if err != nil {
+			if s.staleSupersede(err, req) {
+				continue
+			}
 			code := overlayCode(err)
 			switch code {
+			case proto.OverlayError_CODE_SESSION_SUPERSEDED:
+				s.reportFatalCode(StateUnauthorized, "session_superseded", overlayMessage(err))
+				return
 			case proto.OverlayError_CODE_LEASE_EXPIRED:
 				s.log.Warn("overlay lease expired; re-joining")
 				if rerr := s.rejoin(); rerr != nil {
 					if fatal, state, msg := classifyFatal(rerr); fatal {
-						s.reportFatal(state, msg)
+						s.reportFatalCode(state, fatalErrorCode(rerr), msg)
 						return
 					}
 					s.log.Warn("overlay re-join failed", "err", rerr)
@@ -735,6 +919,10 @@ func (s *session) heartbeatLoop() {
 			continue
 		}
 		hb := resp
+		if err := s.refreshSessionAuthorizations(hb.GetSessionTag(), hb.GetSessionAuthorizations()); err != nil {
+			s.reportFatal(StateError, err.Error())
+			return
+		}
 		if renew := hb.GetRenewIntervalSec(); renew > 0 {
 			interval = heartbeatInterval(renew)
 		}
@@ -745,8 +933,11 @@ func (s *session) heartbeatLoop() {
 		if hb.GetPolicyRevision() > revision {
 			snap, serr := s.fetchSync(s.ctx, s.renewInterval())
 			if serr != nil {
+				if errors.Is(serr, errStaleSessionSupersede) {
+					continue
+				}
 				if fatal, state, msg := classifyFatal(serr); fatal {
-					s.reportFatal(state, msg)
+					s.reportFatalCode(state, fatalErrorCode(serr), msg)
 					return
 				}
 				s.log.Warn("overlay sync after revision change failed", "err", serr)
@@ -782,8 +973,11 @@ func (s *session) syncLoop() {
 		case <-t.C:
 			snap, err := s.fetchSync(s.ctx, s.renewInterval())
 			if err != nil {
+				if errors.Is(err, errStaleSessionSupersede) {
+					continue
+				}
 				if fatal, state, msg := classifyFatal(err); fatal {
-					s.reportFatal(state, msg)
+					s.reportFatalCode(state, fatalErrorCode(err), msg)
 					return
 				}
 				s.log.Warn("periodic overlay sync failed", "err", err)
@@ -809,7 +1003,7 @@ func (s *session) refreshLoop() {
 			}
 			if err := s.e.refreshCredential(s.ctx); err != nil {
 				if fatal, state, msg := classifyFatal(err); fatal {
-					s.reportFatal(state, msg)
+					s.reportFatalCode(state, fatalErrorCode(err), msg)
 					return
 				}
 				s.log.Warn("device credential refresh failed", "err", err)
@@ -830,13 +1024,21 @@ func classifyFatal(err error) (fatal bool, state, message string) {
 	code := overlayCode(err)
 	switch code {
 	case proto.OverlayError_CODE_UNAUTHENTICATED, proto.OverlayError_CODE_DEVICE_REVOKED,
-		proto.OverlayError_CODE_NETWORK_FORBIDDEN, proto.OverlayError_CODE_CREDENTIAL_EXPIRED:
+		proto.OverlayError_CODE_NETWORK_FORBIDDEN, proto.OverlayError_CODE_CREDENTIAL_EXPIRED,
+		proto.OverlayError_CODE_SESSION_SUPERSEDED:
 		return true, StateUnauthorized, overlayMessage(err)
 	case proto.OverlayError_CODE_INVALID_REQUEST, proto.OverlayError_CODE_PROTOCOL_MISMATCH,
 		proto.OverlayError_CODE_NO_CAPACITY:
 		return true, StateError, overlayMessage(err)
 	}
 	return false, "", ""
+}
+
+func fatalErrorCode(err error) string {
+	if overlayCode(err) == proto.OverlayError_CODE_SESSION_SUPERSEDED {
+		return "session_superseded"
+	}
+	return ""
 }
 
 func overlayCode(err error) proto.OverlayError_Code {
@@ -1167,7 +1369,22 @@ func sameDataTopology(a, b *centerSnapshot) bool {
 }
 
 func snapshotEqual(a, b *centerSnapshot) bool {
-	return sameDataTopology(a, b) && sameAccessGrants(a, b) && a.revision == b.revision && a.renew == b.renew
+	return sameDataTopology(a, b) && sameAccessGrants(a, b) && sameSessionAuthorizations(a, b) &&
+		a.revision == b.revision && a.renew == b.renew
+}
+
+func sameSessionAuthorizations(a, b *centerSnapshot) bool {
+	if a == nil || b == nil || a.sessionTag != b.sessionTag ||
+		len(a.sessionAuthorizations) != len(b.sessionAuthorizations) {
+		return false
+	}
+	for gateway, left := range a.sessionAuthorizations {
+		right := b.sessionAuthorizations[gateway]
+		if right == nil || !protobuf.Equal(left, right) {
+			return false
+		}
+	}
+	return true
 }
 
 func sameAccessGrants(a, b *centerSnapshot) bool {

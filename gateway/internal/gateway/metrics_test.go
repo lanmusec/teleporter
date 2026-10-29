@@ -7,53 +7,21 @@ import (
 	"github.com/lanmusec/teleporter/gateway/internal/datapath"
 )
 
-func TestObserveAccessGrantACLHitsDeltasAndResets(t *testing.T) {
+func TestGatewayDropsACLMetrics(t *testing.T) {
 	m := newGatewayMetrics()
-	m.observeAccessGrantACLHits([]datapath.AccessGrantACLHit{
-		{Mode: datapath.SiteModeReal, Action: "allow", Packets: 10},
-		{Mode: datapath.SiteModeVirtual, Action: "deny", Packets: 4},
-		{Mode: "bogus", Action: "allow", Packets: 99},
-		{Mode: datapath.SiteModeReal, Action: "bogus", Packets: 99},
-	})
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeReal, "action": "allow"}); got != 10 {
-		t.Fatalf("real allow after first read = %v, want 10", got)
+	families, err := m.registry.Gather()
+	if err != nil {
+		t.Fatalf("gather metrics: %v", err)
 	}
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeVirtual, "action": "deny"}); got != 4 {
-		t.Fatalf("virtual deny after first read = %v, want 4", got)
+	removed := map[string]bool{
+		"tgateway_acl_rules":                                  true,
+		"tgateway_access_grant_acl_hits_total":                true,
+		"tgateway_access_grant_acl_counter_read_errors_total": true,
 	}
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeVirtual, "action": "allow"}); got != 0 {
-		t.Fatalf("unseen class = %v, want 0", got)
-	}
-
-	// Unchanged absolute counters add no delta.
-	m.observeAccessGrantACLHits([]datapath.AccessGrantACLHit{
-		{Mode: datapath.SiteModeReal, Action: "allow", Packets: 10},
-		{Mode: datapath.SiteModeVirtual, Action: "deny", Packets: 4},
-	})
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeReal, "action": "allow"}); got != 10 {
-		t.Fatalf("real allow after unchanged read = %v, want 10", got)
-	}
-
-	// Growth adds the difference; a decrease is a chain rebuild and adds the
-	// new absolute value.
-	m.observeAccessGrantACLHits([]datapath.AccessGrantACLHit{
-		{Mode: datapath.SiteModeReal, Action: "allow", Packets: 15},
-		{Mode: datapath.SiteModeVirtual, Action: "deny", Packets: 2},
-	})
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeReal, "action": "allow"}); got != 15 {
-		t.Fatalf("real allow after growth = %v, want 15", got)
-	}
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeVirtual, "action": "deny"}); got != 6 {
-		t.Fatalf("virtual deny after reset = %v, want 6", got)
-	}
-
-	// A class absent from a read restarts from zero.
-	m.observeAccessGrantACLHits(nil)
-	m.observeAccessGrantACLHits([]datapath.AccessGrantACLHit{
-		{Mode: datapath.SiteModeVirtual, Action: "deny", Packets: 3},
-	})
-	if got := metricValue(t, m, "tgateway_access_grant_acl_hits_total", map[string]string{"mode": datapath.SiteModeVirtual, "action": "deny"}); got != 9 {
-		t.Fatalf("virtual deny after gap = %v, want 9", got)
+	for _, family := range families {
+		if removed[family.GetName()] {
+			t.Fatalf("metric %s must be removed", family.GetName())
+		}
 	}
 }
 

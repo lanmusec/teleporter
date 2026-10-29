@@ -75,13 +75,13 @@ only the gateway PoC, and the center PoC must be built separately with `go build
 
 | Script | Contents |
 | --- | --- |
-| `center-e2e.sh` | PoC center: join/ACL/lease/revocation |
+| `center-e2e.sh` | PoC center: join/lease/revocation |
 | `center-rehydrate-e2e.sh` | PoC file snapshot restart/rehydrate |
 | `netns-e2e.sh` | Static netns regression |
 | `two-region-e2e.sh` | Two-region overlapping LAN |
 | `member-removal-e2e.sh` | Member/user/device reclamation |
 | `real-center-e2e.sh` | Real tcenter + PostgreSQL + optional trelay: access grants, lease/rejoin, restart, revocation, relay switchover |
-| `gateway-e2e.sh` | Production tgateway + real center + 2×trelay + 2 engine/helper clients: TCP/UDP/ICMP, ACL, default deny, relay switchover, lease, gateway/engine/helper restart, and cleanup |
+| `gateway-e2e.sh` | Production `tgateway` + real tcenter + 2×trelay + 2 primary production engine clients + a duplicate-session client + 3 privileged net-helpers: TCP/UDP/ICMP, signed per-user session authorization, stable PeerID across logout/account switch, superseded-session handling, default deny, relay failover, lease rejoin, gateway/engine/helper restart, helper exit cleanup |
 | `multi-site-e2e.sh` | Multi-site: 3×tgateway + 3×LAN, real/virtual access, site-to-site communication, restart, lease, helper crash recovery, and cleanup |
 | `same-address-e2e.sh` | Two sites share a real prefix and the same `/32`; all use virtual addresses |
 | `multi-site-conflict-e2e.sh` | Three-site conflict topology, virtual/virtual and real/virtual communication, prefix NAT, revocation, and cleanup |

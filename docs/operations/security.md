@@ -8,9 +8,9 @@
 | --- | --- |
 | User ↔ Console | Local accounts + session cookie; write operations validate Origin; login rate limiting/lockout |
 | Gateway ↔ Center | Single-use network invitation for initial onboarding, then authentication by known PeerID; node lease |
-| Client ↔ Center | Device credentials + user authentication; leases and revocation |
-| Client ↔ Gateway | Source VIP ↔ PeerID binding validation to prevent source address spoofing |
-| User/device ↔ Destination | AccessGrant + default-deny ACL; gateway is the final enforcement point |
+| Client ↔ Center | Stable installation PeerID + short-lived device credential; one active session per PeerID; leases and revocation |
+| Client ↔ Gateway | Signed per-user session authorization + 16-byte session tag + source VIP ↔ PeerID binding |
+| User/device ↔ Destination | AccessGrant and network membership compiled into the signed session authorization; gateway user-space enforcement is final |
 | Gateway ↔ Gateway | Same-network sites only; `site_mesh` disabled by default; all traffic traverses the relay |
 | relay | Forwards only encrypted libp2p streams; cannot decrypt business traffic |
 
@@ -44,21 +44,58 @@
 - An onboarded gateway re-registers using `known_peers` after a restart; stale invitations left in the configuration are ignored.
 - After a node is revoked, its PeerID requires a new invitation to rejoin the network.
 
-## Access grants and ACLs
+## Access grants and session authorization
 
-- Default deny; only explicitly granted and `enabled` destinations are reachable.
-- Grants are defined by the real `/32`, and the center derives the virtual `/32`; a grant can expand to the user's current devices.
-- The gateway enforces both session-level destination admission and nftables ACLs; clients do not receive unauthorized destinations.
-- Real-address access can be disabled globally with `overlay.access_grant_real_access: false`.
-- For conflicting groups that share the same real `/32`, all members use virtual addresses; when the helper encounters
-  a local route conflict, it falls back to virtual addresses and does not overwrite local VPN/container/host routes.
-- Audit logs record access grant replacements (`overlay_access_grants.put`) and administrative operations; gateway metrics
-  record ACL hits but do not record business payloads.
+- Default deny; every user joined to the network can reach its enabled grants.
+  Membership is checked when the client joins; there is no per-grant user list.
+- Grants are defined by the real `/32`, and the center derives the virtual `/32`.
+  The same grant applies to every network member.
+- For every active `(user, peer)` session, the center signs one short-lived
+  authorization per gateway. The gateway verifies the signature and checks each
+  packet's destination, protocol, and port in user space.
+- Only one session per PeerID is active; a newer Join supersedes the old session.
+  The old client exits with `session_superseded` and does not auto-rejoin.
+- Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`. After a center
+  outage longer than the TTL, the gateway stops forwarding.
+- Revoking a device deletes the session and signed authorizations; the gateway
+  closes the stream on the next sync. Removing a network member only drops that
+  network's grants: if the device is still bound to another network, the center
+  session and binding survive, and the removed network's gateway closes the
+  stream on the next sync. Other gateways stop within one TTL.
+- Real-address access can be disabled globally with
+  `overlay.access_grant_real_access: false`.
+- For conflicting groups that share the same real `/32`, all members use virtual
+  addresses; when the helper encounters a local route conflict, it falls back to
+  virtual addresses and does not overwrite local VPN/container/host routes.
+- Audit logs record access grant replacements (`overlay_access_grants.put`) and
+  administrative operations; gateway metrics record session authorization results
+  and drop reasons but do not record business payloads.
+
+### Residual risk
+
+- The installation identity key can be copied; another machine can impersonate
+  the PeerID, but only one session per PeerID can be active at a time.
+- Without status synchronization, a stale authorization can survive for up to one
+  TTL (default 90 seconds, maximum 300 seconds).
+- Clearing `identity.bin`, the credential store, or `userData` permanently loses
+  the PeerID; there is no recovery control.
+- Revoking a `(user, peer)` row is permanent. Restoring access requires deleting
+  the row or using a new installation identity; do not treat revoke as a
+  temporary disable.
+- If sign-out cannot rewrite `identity.bin` (for example a disk or permission
+  error), the app keeps the old file so the PeerID is not lost and reports the
+  error; a later restart may still restore the old credential. Retry sign-out
+  after fixing the storage error.
 
 ## Devices and credentials
 
-- Client device credentials are stored in Electron `userData`; devices can be revoked by an administrator from the devices page.
-- Revoking a device revokes its credentials and makes a best-effort attempt to release overlay bindings; disabling a user immediately revokes sessions and releases bindings.
+- Each installation stores its libp2p identity key in OS-encrypted
+  `<userData>/identity.bin`; the private key never leaves the machine. The center
+  keeps one device row per `(user, peer)` and one active session per PeerID.
+- Administrators list and revoke devices from the user's detail page. Revoking a
+  device deletes its session and releases overlay bindings; disabling a user or
+  removing network membership immediately revokes authorization and releases
+  bindings.
 - The `identity_key` files for tcenter/trelay/tgateway are created automatically with mode 0600; do not copy or share them.
 - The helper token file must contain at least 16 bytes. On Unix its mode must be 0600 and the socket directory must be
   owned by the authorized UID; on Windows the service installer applies an explicit DACL, and the control boundary is

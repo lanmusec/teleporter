@@ -35,7 +35,7 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	b := registerGateway(t, controller, 100, gatewayB, "192.168.31.0/24")
 	c := registerGateway(t, controller, 101, gatewayC, "192.168.31.0/24")
-	identity := Identity{DeviceID: 42, PeerID: clientPeer, Networks: []uint64{100, 101}}
+	identity := Identity{DeviceID: 42, UserID: 1, PeerID: clientPeer, Networks: []uint64{100, 101}}
 	join, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
@@ -44,6 +44,7 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	if _, oerr := controller.Heartbeat(identity, &protocol.OverlayHeartbeatRequest{
 		GatewayPeerId: []byte(gatewayB),
 		Relay:         "relay-b",
+		SessionTag:    join.GetSessionTag(),
 	}); oerr != nil {
 		t.Fatalf("Heartbeat: %v", oerr)
 	}
@@ -80,13 +81,18 @@ func TestControllerSnapshotRestore(t *testing.T) {
 	if len(syncB.Prefixes) != 1 || syncB.Prefixes[0].GetVirtualPrefix() != b.Prefixes[0].GetVirtualPrefix() {
 		t.Fatalf("restored prefixes = %+v, want %s", syncB.Prefixes, b.Prefixes[0].GetVirtualPrefix())
 	}
-	if len(syncB.Acl) != 0 {
-		t.Fatalf("unexpected ACL after restore: %+v", syncB.Acl)
+
+	// Sessions are memory-only: Restore keeps the binding but drops the session,
+	// and the next Sync with the same authenticated identity adopts one.
+	syncAfterRestore, oerr := restored.Sync(identity, &protocol.OverlaySyncRequest{
+		SessionTag: join.GetSessionTag(),
+	})
+	if oerr != nil || syncAfterRestore.GetVirtualIp() != vip {
+		t.Fatalf("Sync after restore = %+v, %v; want VIP %s", syncAfterRestore, oerr, vip)
 	}
 
-	// A re-join keeps the restored stable VIP and only updates the peer.
-	rejoin, oerr := restored.Join(Identity{DeviceID: 42, PeerID: clientPeer2, Networks: []uint64{100, 101}},
-		&protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
+	// A re-join with the same stable PeerID keeps the restored stable VIP.
+	rejoin, oerr := restored.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{100, 101}})
 	if oerr != nil {
 		t.Fatalf("rejoin: %v", oerr)
 	}
@@ -94,8 +100,8 @@ func TestControllerSnapshotRestore(t *testing.T) {
 		t.Fatalf("rejoin VIP = %s, want %s", rejoin.VirtualIp, vip)
 	}
 
-	// The restored client address is reserved for other devices.
-	other, oerr := restored.Join(Identity{DeviceID: 43, PeerID: snapshotPeerID(t), Networks: []uint64{100}},
+	// The restored client address is reserved for other peers.
+	other, oerr := restored.Join(Identity{DeviceID: 43, UserID: 1, PeerID: clientPeer2, Networks: []uint64{100}},
 		&protocol.OverlayJoinRequest{Networks: []uint64{100}})
 	if oerr != nil {
 		t.Fatalf("new client join: %v", oerr)
@@ -119,6 +125,8 @@ func TestControllerSnapshotRestore(t *testing.T) {
 
 func TestControllerRestoreInvalidState(t *testing.T) {
 	validPeer := snapshotPeerID(t)
+	clientPeerA := snapshotPeerID(t)
+	clientPeerB := snapshotPeerID(t)
 	validGateway := func(network uint64) GatewayState {
 		return GatewayState{
 			NetworkUID:     network,
@@ -131,10 +139,10 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 			}},
 		}
 	}
-	validClient := func(deviceID uint64, vip string) ClientState {
+	validClient := func(deviceID uint64, clientPeer peer.ID, vip string) ClientState {
 		return ClientState{
 			DeviceID:  deviceID,
-			PeerID:    validPeer.String(),
+			PeerID:    clientPeer.String(),
 			VirtualIP: vip,
 			Networks:  []uint64{100},
 		}
@@ -156,17 +164,17 @@ func TestControllerRestoreInvalidState(t *testing.T) {
 			AllowedRealAddresses: []string{"192.168.32.1"},
 		}}}},
 		{"duplicate VIP", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
-			validClient(42, "10.240.0.1"), validClient(43, "10.240.0.1"),
+			validClient(42, clientPeerA, "10.240.0.1"), validClient(43, clientPeerB, "10.240.0.1"),
+		}}},
+		{"duplicate client peer id", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
+			validClient(42, clientPeerA, "10.240.0.1"), validClient(43, clientPeerA, "10.240.0.2"),
 		}}},
 		{"VIP outside pool", State{Version: stateVersion, Gateways: []GatewayState{validGateway(100)}, Clients: []ClientState{
-			validClient(42, "192.0.2.1"),
+			validClient(42, clientPeerA, "192.0.2.1"),
 		}}},
 		{"invalid last gateway", State{Version: stateVersion, Clients: []ClientState{{
 			DeviceID: 42, PeerID: validPeer.String(), VirtualIP: "10.240.0.1",
 			LastGateway: "not-a-peer",
-		}}}},
-		{"invalid ACL", State{Version: stateVersion, ACL: []ACLState{{
-			NetworkUID: 100, DestPrefix: "", Action: "allow", Enabled: true,
 		}}}},
 	}
 	for _, tc := range cases {
@@ -197,16 +205,21 @@ func TestControllerRestoreRejectsLegacySnapshot(t *testing.T) {
 		data string
 		want string
 	}{
-		{"version 1", `{"version":1}`, "migration 0022"},
-		{"version 2", `{"version":2,"targets":[]}`, "migration 0022"},
-		{"missing version", `{"revision":1}`, "migration 0022"},
-		{"v3 legacy top-level targets", `{"version":3,"targets":[]}`, `unknown field "targets"`},
-		{"v3 legacy next target id", `{"version":3,"next_target_id":2}`, `unknown field "next_target_id"`},
-		{"v3 legacy gateway allowlist",
-			`{"version":3,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
+		{"version 1", `{"version":1}`, "unsupported version 1 (need 4)"},
+		{"version 2", `{"version":2,"targets":[]}`, "unsupported version 2 (need 4)"},
+		{"version 3", `{"version":3,"access_grants":[]}`, "unsupported version 3 (need 4)"},
+		{"missing version", `{"revision":1}`, "unsupported version 0 (need 4)"},
+		{"v4 legacy top-level targets", `{"version":4,"targets":[]}`, `unknown field "targets"`},
+		{"v4 legacy next target id", `{"version":4,"next_target_id":2}`, `unknown field "next_target_id"`},
+		{"v4 legacy gateway allowlist",
+			`{"version":4,"gateways":[{"network_uid":1,"peer_id":"x","prefixes":[],"allowed_targets":[]}]}`,
 			`unknown field "allowed_targets"`},
-		{"v3 unknown field", `{"version":3,"extra":true}`, `unknown field "extra"`},
-		{"trailing data", `{"version":3} {}`, "trailing data"},
+		{"v4 legacy ACL state", `{"version":4,"acl":[]}`, `unknown field "acl"`},
+		{"v4 per-user access grant",
+			`{"version":4,"access_grants":[{"network_uid":1,"real_prefix":"192.168.31.90/32","permissions":[],"enabled":true,"allowed_user_ids":[7]}]}`,
+			`unknown field "allowed_user_ids"`},
+		{"v4 unknown field", `{"version":4,"extra":true}`, `unknown field "extra"`},
+		{"trailing data", `{"version":4} {}`, "trailing data"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

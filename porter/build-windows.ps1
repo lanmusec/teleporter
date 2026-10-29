@@ -6,7 +6,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1 -Arch arm64
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\porter\build-windows.ps1 -NsisOnly
 #
-# Version comes from porter/ui/package.json; update it before a release.
+# Version comes from the repository VERSION file and must match
+# porter/ui/package.json; COMMIT/DATE are diagnostic metadata only.
 # Signing: set CSC_LINK / CSC_KEY_PASSWORD and electron-builder will sign the
 #          app and the staged engine/net-helper executables.
 # Existing binaries: set TPORTER_ENGINE_BIN / TPORTER_NETHELPER_BIN to skip the
@@ -37,9 +38,19 @@ foreach ($cmd in @('go', 'node', 'npm')) {
     }
 }
 
+$versionPath = Join-Path $Root 'VERSION'
+if (-not (Test-Path $versionPath)) { throw "Missing $versionPath" }
+$AppVersion = (Get-Content $versionPath -Raw).Trim()
+if ($AppVersion -notmatch '^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$') {
+    throw "VERSION must be a semantic version (for example 0.2.0), got: $AppVersion"
+}
+
 $pkgPath = Join-Path $Root 'porter\ui\package.json'
 if (-not (Test-Path $pkgPath)) { throw "Missing $pkgPath" }
-$AppVersion = (Get-Content $pkgPath -Raw | ConvertFrom-Json).version
+$PkgVersion = (Get-Content $pkgPath -Raw | ConvertFrom-Json).version
+if ($PkgVersion -ne $AppVersion) {
+    throw "VERSION ($AppVersion) does not match porter/ui/package.json ($PkgVersion)"
+}
 
 $Commit = 'none'
 try {

@@ -25,7 +25,6 @@ import {
 } from '../multisite'
 import type {
   Network,
-  NetworkMember,
   NetworkOverlay,
   OverlayGateway,
   OverlayAccessGrant,
@@ -51,7 +50,6 @@ interface AccessGrantFields {
   name: string
   gateway_peer_id?: string
   real_ip: string
-  allowed_user_ids: number[]
   permissions: PermissionFields[]
   enabled: boolean
 }
@@ -59,11 +57,6 @@ interface AccessGrantFields {
 interface AccessGrantRow {
   grant: OverlayAccessGrant
   index: number
-}
-
-interface SubjectOption {
-  user_id: number
-  username: string
 }
 
 function normalizeHostInput(value?: string): string | null {
@@ -92,7 +85,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
   const [form] = Form.useForm<AccessGrantFields>()
   const networkID = network?.id ?? ''
   const [accessGrants, setAccessGrants] = useState<OverlayAccessGrant[]>([])
-  const [members, setMembers] = useState<NetworkMember[]>([])
   const [sites, setSites] = useState<OverlayGateway[]>([])
   const [siteFilter, setSiteFilter] = useState<string>()
   const [revision, setRevision] = useState(0)
@@ -110,12 +102,8 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
     }
     setLoading(true)
     try {
-      const [tr, mr] = await Promise.all([
-        api<AccessGrantsResponse>(`/v1/networks/${enc(networkID)}/access-grants`),
-        api<{ members: NetworkMember[] }>(`/v1/networks/${enc(networkID)}/members`),
-      ])
+      const tr = await api<AccessGrantsResponse>(`/v1/networks/${enc(networkID)}/access-grants`)
       setAccessGrants(tr.access_grants ?? [])
-      setMembers(mr.members ?? [])
       setRevision(tr.revision ?? 0)
       setDirty(false)
       setErr('')
@@ -142,20 +130,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
     setSiteFilter(undefined)
   }, [networkID])
 
-  const subjects = useMemo<SubjectOption[]>(() => {
-    const byID = new Map<number, string>()
-    if (network?.owner_user_id) {
-      byID.set(network.owner_user_id, network.owner_username || `#${network.owner_user_id}`)
-    }
-    for (const member of members) {
-      byID.set(member.user_id, member.username)
-    }
-    return [...byID.entries()]
-      .map(([user_id, username]) => ({ user_id, username }))
-      .sort((a, b) => a.user_id - b.user_id)
-  }, [members, network?.owner_user_id, network?.owner_username])
-
-  const names = useMemo(() => new Map(subjects.map((s) => [s.user_id, s.username])), [subjects])
   const siteChoices = useMemo(() => siteOptions(sites), [sites])
   const visibleAccessGrants = useMemo(
     () => filterAccessGrantsBySite(accessGrants, siteFilter),
@@ -183,7 +157,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
       name: '',
       gateway_peer_id: defaultAccessGrantOwner(sites),
       real_ip: '',
-      allowed_user_ids: [],
       permissions: [{ protocol: 'any', ports: 'any' }],
       enabled: true,
     })
@@ -197,7 +170,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
       name: grant.name ?? '',
       gateway_peer_id: defaultAccessGrantOwner(sites, grant.gateway_peer_id),
       real_ip: grant.real_prefix.replace(/\/32$/, ''),
-      allowed_user_ids: [...grant.allowed_user_ids],
       permissions:
         grant.permissions.length > 0
           ? grant.permissions.map((p) => ({
@@ -227,10 +199,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
       message.error(t('accessGrants.siteRequired'))
       return
     }
-    if (!value.allowed_user_ids?.length) {
-      message.error(t('accessGrants.userRequired'))
-      return
-    }
     if (!value.permissions?.length) {
       message.error(t('accessGrants.permissionRequired'))
       return
@@ -250,7 +218,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
       name,
       gateway_peer_id: gatewayPeerID,
       real_prefix: realPrefix,
-      allowed_user_ids: [...value.allowed_user_ids].sort((a, b) => a - b),
       permissions,
       enabled: value.enabled ?? true,
     }
@@ -279,7 +246,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
             name: grant.name,
             gateway_peer_id: grant.gateway_peer_id,
             real_prefix: grant.real_prefix,
-            allowed_user_ids: grant.allowed_user_ids,
             permissions: grant.permissions,
             enabled: grant.enabled,
           })),
@@ -457,17 +423,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
             },
           },
           {
-            title: t('accessGrants.columns.users'),
-            key: 'users',
-            render: (_, row) => (
-              <Space size={[4, 4]} wrap>
-                {(row.grant.allowed_user_ids ?? []).map((id) => (
-                  <Tag key={id}>{names.get(id) ?? `#${id}`}</Tag>
-                ))}
-              </Space>
-            ),
-          },
-          {
             title: t('accessGrants.columns.permissions'),
             key: 'permissions',
             render: (_, row) => (
@@ -575,22 +530,6 @@ export default function NetworkAccessGrants({ network, writable }: Props) {
             ]}
           >
             <Input placeholder="192.168.31.90" className="mono" />
-          </Form.Item>
-          <Form.Item
-            label={t('accessGrants.allowedUsers')}
-            name="allowed_user_ids"
-            extra={t('accessGrants.allowedUsersExtra')}
-            rules={[{ required: true, message: t('accessGrants.userRequired') }]}
-          >
-            <Select
-              mode="multiple"
-              optionFilterProp="label"
-              placeholder={t('accessGrants.allowedUsersPlaceholder')}
-              options={subjects.map((subject) => ({
-                value: subject.user_id,
-                label: `${subject.username} (#${subject.user_id})`,
-              }))}
-            />
           </Form.Item>
           <Form.List
             name="permissions"

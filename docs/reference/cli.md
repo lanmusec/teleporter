@@ -15,7 +15,7 @@ The repository builds the following executables. Unless otherwise noted, all ser
 | `overlay-gateway-poc` | `make overlay-poc` | Linux overlay PoC, not a production component |
 | `overlay-center-poc` | `go build -o bin/overlay-center-poc ./center/cmd/overlay-center-poc` | Permissive PoC control plane for isolated tests; not production |
 
-`--version` outputs `VERSION (commit COMMIT, built DATE)`; `tcenter`, `trelay`, and `tgateway` use Cobra's `--version` and have no `version` subcommand.
+`--version` outputs `VERSION (commit COMMIT, built DATE)`; `tcenter`, `trelay`, and `tgateway` use Cobra's `--version` and have no `version` subcommand. `VERSION` is the semantic release version from the repository `VERSION` file, never a commit ID; `COMMIT` and `DATE` are diagnostic metadata.
 
 ## tcenter
 
@@ -141,4 +141,4 @@ overlay-center-poc \
   --networks 100,101
 ```
 
-Common arguments: `--listen`, `--identity-key`, `--state-file`, `--networks`, `--device-id`, `--renew`, `--lease-ttl`, `--sweep-interval`, `--acl-file`, `--overlay-state`. It uses permissive test authentication and must not be exposed to production networks.
+Common arguments: `--listen`, `--identity-key`, `--state-file`, `--networks`, `--device-id`, `--renew`, `--lease-ttl`, `--sweep-interval`, `--overlay-state`. It uses permissive test authentication and must not be exposed to production networks.

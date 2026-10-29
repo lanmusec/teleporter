@@ -148,7 +148,7 @@ collect_debug() {
     ip netns exec "$ns" ip -4 route show >&2 2>&1
     echo "-- gw$n nft --" >&2
     ip netns exec "$ns" nft -nn list table ip tpgw 2>/dev/null |
-      grep -E 'prefix|acl-default|allow-site-lan|deny-|site-' >&2
+      grep -E 'prefix|active_src|allow-site-lan|deny-|site-' >&2
   done
   for idx in 0 1 2; do
     n=$((idx + 1))
@@ -1172,9 +1172,9 @@ fetch_overlay() {
 install_targets() {
   local phase=$1 peer3=${GW_PEER[2]:-} code
   log "installing targets ($phase)"
-  ACCESS_GRANTS_BODY=$(python3 - "$phase" "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
+  ACCESS_GRANTS_BODY=$(python3 - "$phase" "${GW_PEER[0]}" "${GW_PEER[1]}" "$peer3" <<'PY'
 import json, sys
-phase, admin, peers = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+phase, peers = sys.argv[1], sys.argv[2:]
 sites = [(1, peers[0], "192.168.121"), (2, peers[1], "192.168.122")]
 if phase == "conflict":
     sites.append((3, peers[2], "192.168.121"))
@@ -1185,7 +1185,6 @@ for site, peer, base in sites:
             "name": f"site{site}-host{host}",
             "real_prefix": f"{base}.{host}/32",
             "gateway_peer_id": peer,
-            "allowed_user_ids": [admin],
             "permissions": [
                 {"protocol": "icmp"},
                 {"protocol": "tcp", "ports": "8080"},
@@ -1347,6 +1346,14 @@ metric_absent() {
   n=$((idx + 1))
   refresh_metrics "$idx" || return 1
   ! python3 "$TMP/metric_value.py" "$TMP/gw$n.metrics" "$2" "${3:-}" >/dev/null 2>&1
+}
+
+gateway_drop_count() {
+  local idx=$1 value
+  refresh_metrics "$idx" || return 1
+  value=$(python3 "$TMP/metric_value.py" "$TMP/gw$((idx + 1)).metrics" \
+    tgateway_drops_total 'reason=destination_denied' 2>/dev/null) || value=0
+  printf '%s\n' "${value:-0}"
 }
 
 ping_ok() { ip netns exec "$1" ping -c 1 -W 2 -I "$2" "$3" >/dev/null 2>&1; }
@@ -1653,15 +1660,16 @@ test_tporter_conflict() {
 
   for idx in 0 2; do
     addr=$(python3 "$TMP/ready_target.py" "$READY" "${GW_PEER[$idx]}" "${LAN_BASES[$idx]}.2" access_address)
-    before=$(nft_counter_packets "$idx" acl-default)
-    [ -n "$before" ] || fail "gateway$((idx+1)) acl-default counter unavailable"
+    before=$(gateway_drop_count "$idx") ||
+      fail "gateway$((idx+1)) metrics endpoint unavailable"
     if ! retry_cmd "client TCP deny site$((idx+1)) :22" 15 lan_deny "$CLI_NS" "$vip" "$addr" 22; then
       fail "denied TCP/22 unexpectedly succeeded on site$((idx+1))"
     fi
     sleep 1
-    after=$(nft_counter_packets "$idx" acl-default)
-    [ -n "$after" ] || fail "gateway$((idx+1)) acl-default counter unavailable after probe"
-    [ "$after" -gt "$before" ] || fail "gateway$((idx+1)) acl-default counter did not increase ($before -> $after)"
+    after=$(gateway_drop_count "$idx") ||
+      fail "gateway$((idx+1)) metrics endpoint unavailable after probe"
+    [ "$after" -gt "$before" ] ||
+      fail "gateway$((idx+1)) destination_denied did not increase ($before -> $after)"
     if python3 "$TMP/check_peer.py" "$TMP/lan$((idx+1))-peer.log" tcp "${LAN_GWS[$idx]}" "${LAN_BASES[$idx]}.2" 22 1 >/dev/null 2>&1; then
       fail "site$((idx+1)) target accepted TCP/22 from the client"
     fi

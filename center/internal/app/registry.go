@@ -47,7 +47,7 @@ type OverlayConfig struct {
 	// GatewayLeaseTTL 是 gateway 站点无注册/同步后的回收时间；sweeper 每个
 	// min(TTL/3, 10s) 运行一次。默认 90s。
 	GatewayLeaseTTL config.Duration `yaml:"gateway_lease_ttl"`
-	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址并下发真实地址 ACL。
+	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址。
 	// 默认 true；设为 false 时所有访问授权强制回到虚拟地址路径。
 	AccessGrantRealAccess bool `yaml:"access_grant_real_access"`
 }
@@ -306,6 +306,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		Pools:                 overlayPools,
 		RenewInterval:         cfg.Overlay.RenewInterval.D(),
 		CenterPublicKey:       clientSrv.CenterPublicKey(),
+		Signer:                node.PrivateKey(),
 		AccessGrantRealAccess: &cfg.Overlay.AccessGrantRealAccess,
 	})
 	if err != nil {
@@ -389,6 +390,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		OverlayStatus:       overlayController,
 		OverlayGatewayTTL:   cfg.Overlay.GatewayLeaseTTL.D(),
 		OverlayRevoker:      overlayController,
+		OverlaySessions:     overlayController,
 		OverlayAccessGrants: overlayController,
 		OverlayMembership:   overlayController,
 		OverlayInspector:    overlayController,
@@ -570,6 +572,10 @@ func runOverlayLeaseSweeper(ctx context.Context, log *slog.Logger, controller *o
 				metrics.expired("client", len(expired))
 				log.Info("overlay client leases expired",
 					"devices", expired, "revision", controller.Revision())
+			}
+			expiredSessions := controller.ExpireSessions(now)
+			if len(expiredSessions) > 0 {
+				log.Info("expired overlay sessions", "count", len(expiredSessions))
 			}
 		}
 	}

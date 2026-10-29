@@ -31,7 +31,7 @@ func registerSite(t *testing.T, controller *Controller, network uint64, gateway 
 	return resp
 }
 
-func joinTestClient(t *testing.T, controller *Controller, network, userID uint64) Identity {
+func joinTestClient(t *testing.T, controller *Controller, network, userID uint64) (Identity, []byte) {
 	t.Helper()
 	identity := Identity{
 		DeviceID: 42,
@@ -39,10 +39,11 @@ func joinTestClient(t *testing.T, controller *Controller, network, userID uint64
 		PeerID:   snapshotPeerID(t),
 		Networks: []uint64{network},
 	}
-	if _, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{network}}); oerr != nil {
+	resp, oerr := controller.Join(identity, &protocol.OverlayJoinRequest{Networks: []uint64{network}})
+	if oerr != nil {
 		t.Fatalf("Join: %v", oerr)
 	}
-	return identity
+	return identity, resp.GetSessionTag()
 }
 
 func siteForPeer(t *testing.T, sites []*protocol.OverlaySite, want peer.ID) *protocol.OverlaySite {
@@ -69,12 +70,11 @@ func sitePrefixFor(t *testing.T, site *protocol.OverlaySite, real string) *proto
 
 func testAccessGrant(name, real, owner string) AccessGrantSpec {
 	return AccessGrantSpec{
-		Name:           name,
-		RealPrefix:     real,
-		GatewayPeerID:  owner,
-		AllowedUserIDs: []uint64{7},
-		Permissions:    []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
-		Enabled:        true,
+		Name:          name,
+		RealPrefix:    real,
+		GatewayPeerID: owner,
+		Permissions:   []AccessGrantPermission{{Protocol: "tcp", Ports: "443"}},
+		Enabled:       true,
 	}
 }
 
@@ -109,8 +109,8 @@ func TestMultiGatewayRoutesAndSiteTable(t *testing.T) {
 		t.Fatalf("sites reused a virtual segment: a=%+v b=%+v c=%+v", a.Prefixes, b.Prefixes, c.Prefixes)
 	}
 
-	identity := joinTestClient(t, controller, network, 7)
-	join, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	identity, tag := joinTestClient(t, controller, network, 7)
+	join, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -306,7 +306,7 @@ func TestRemoveGatewayKeepsOtherSites(t *testing.T) {
 	registerSite(t, controller, network, gwA, "a", nil, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "b", nil, "192.168.2.0/24")
 	registerSite(t, controller, network, gwC, "c", nil, "192.168.3.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 
 	if !controller.RemoveGateway(network, gwB.String()) {
 		t.Fatal("RemoveGateway B = false")
@@ -333,7 +333,7 @@ func TestRemoveGatewayKeepsOtherSites(t *testing.T) {
 			t.Fatal("removed site still present")
 		}
 	}
-	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	sync, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -352,7 +352,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 	gwB := snapshotPeerID(t)
 	registerSite(t, controller, network, gwA, "site-a", nil, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "site-b", nil, "192.168.1.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 
 	views, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
@@ -393,23 +393,17 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 		t.Fatalf("sync A access-grant virtual = %s, want %s",
 			syncA.GetAccessGrants()[0].GetVirtualAddress(), views[0].VirtualPrefix)
 	}
-	if len(syncA.GetAcl()) != 1 || syncA.GetAcl()[0].GetDestPrefix() != views[0].VirtualPrefix {
-		t.Fatalf("sync A ACL = %+v", syncA.GetAcl())
-	}
 	syncB, oerr := controller.GatewaySync(gwB, &protocol.OverlayGatewaySyncRequest{
 		PeerId: []byte(gwB), NetworkUid: network,
 	})
 	if oerr != nil {
 		t.Fatalf("GatewaySync B: %v", oerr)
 	}
-	if len(syncB.GetAcl()) != 1 || syncB.GetAcl()[0].GetDestPrefix() != views[1].VirtualPrefix {
-		t.Fatalf("sync B ACL = %+v", syncB.GetAcl())
-	}
 	if len(syncB.GetAccessGrants()) != 1 || syncB.GetAccessGrants()[0].GetVirtualAddress() != hostOf(t, views[1].VirtualPrefix) {
 		t.Fatalf("sync B targets = %+v", syncB.GetAccessGrants())
 	}
 
-	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync client: %v", oerr)
 	}
@@ -470,7 +464,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 	if current[0].Conflict {
 		t.Fatalf("single available access grant still marked conflict: %+v", current[0])
 	}
-	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync after removal: %v", oerr)
 	}
@@ -487,7 +481,7 @@ func TestMultiGatewayAccessGrantOwnershipAndConflict(t *testing.T) {
 	}
 }
 
-func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
+func TestAccessGrantRealAccessViews(t *testing.T) {
 	controller := newTestController(t, "10.240.0.0/16")
 	network := uint64(100)
 	gwA := snapshotPeerID(t)
@@ -496,7 +490,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		[]string{protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
 	registerSite(t, controller, network, gwB, "site-b",
 		[]string{protocol.CapabilityAccessGrantRealV1}, "192.168.1.0/24")
-	identity := joinTestClient(t, controller, network, 7)
+	identity, tag := joinTestClient(t, controller, network, 7)
 	if _, _, err := controller.ReplaceNetworkAccessGrants(network, []AccessGrantSpec{
 		testAccessGrant("a-nas", "192.168.1.10/32", gwA.String()),
 		testAccessGrant("b-nas", "192.168.1.10/32", gwB.String()),
@@ -506,7 +500,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		t.Fatalf("ReplaceNetworkAccessGrants: %v", err)
 	}
 
-	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr := controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync: %v", oerr)
 	}
@@ -529,43 +523,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		}
 	}
 
-	aclForSite := func(gw peer.ID) map[string]bool {
-		sync, oerr := controller.GatewaySync(gw, &protocol.OverlayGatewaySyncRequest{
-			PeerId: []byte(gw), NetworkUid: network,
-		})
-		if oerr != nil {
-			t.Fatalf("GatewaySync(%s): %v", gw, oerr)
-		}
-		dests := make(map[string]bool)
-		for _, rule := range sync.GetAcl() {
-			dests[rule.GetDestPrefix()] = true
-		}
-		return dests
-	}
-	aDests := aclForSite(gwA)
-	bDests := aclForSite(gwB)
-	for _, want := range []string{
-		"192.168.1.10/32", "192.168.1.20/32",
-	} {
-		if !aDests[want] {
-			t.Fatalf("site A ACL missing %s: %v", want, aDests)
-		}
-	}
-	for _, want := range []string{
-		"192.168.1.10/32", "192.168.1.30/32",
-	} {
-		if !bDests[want] {
-			t.Fatalf("site B ACL missing %s: %v", want, bDests)
-		}
-	}
-	if aDests["192.168.1.30/32"] || bDests["192.168.1.20/32"] {
-		t.Fatalf("ACL leaked an access grant owned by another site: %v / %v", aDests, bDests)
-	}
-	if len(aDests) != 4 || len(bDests) != 4 {
-		t.Fatalf("ACL destination counts = %d/%d, want 4/4: %v / %v", len(aDests), len(bDests), aDests, bDests)
-	}
-
-	// The emergency switch forces both recommendations and ACLs to virtual.
+	// The emergency switch forces both recommendations to virtual.
 	controller.accessGrantReal = false
 	views, _ := controller.ListNetworkAccessGrants(network)
 	for _, view := range views {
@@ -574,7 +532,7 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 			t.Fatalf("access-grant view with real access disabled = %+v", view)
 		}
 	}
-	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{})
+	client, oerr = controller.Sync(identity, &protocol.OverlaySyncRequest{SessionTag: tag})
 	if oerr != nil {
 		t.Fatalf("Sync with real access disabled: %v", oerr)
 	}
@@ -582,11 +540,6 @@ func TestAccessGrantRealAccessViewsAndACL(t *testing.T) {
 		if target.GetAccessMode() != siteModeVirtual ||
 			target.GetAccessAddress() != target.GetVirtualAddress() {
 			t.Fatalf("client access grant with real access disabled = %+v", target)
-		}
-	}
-	for _, dests := range []map[string]bool{aclForSite(gwA), aclForSite(gwB)} {
-		if len(dests) != 2 {
-			t.Fatalf("virtual-only ACL = %v", dests)
 		}
 	}
 }
@@ -647,16 +600,5 @@ func TestLegacyCapabilityDoesNotEnableRealAccess(t *testing.T) {
 	}
 	if len(views[0].RecommendedAddress) == 0 || views[0].RecommendedAddress == "192.168.1.20" {
 		t.Fatalf("legacy capability recommended real address %q", views[0].RecommendedAddress)
-	}
-	sync, oerr := controller.GatewaySync(gateway, &protocol.OverlayGatewaySyncRequest{
-		PeerId: []byte(gateway), NetworkUid: network,
-	})
-	if oerr != nil {
-		t.Fatalf("GatewaySync: %v", oerr)
-	}
-	for _, rule := range sync.GetAcl() {
-		if rule.GetDestPrefix() == "192.168.1.20" {
-			t.Fatalf("legacy capability received a real destination ACL: %+v", rule)
-		}
 	}
 }

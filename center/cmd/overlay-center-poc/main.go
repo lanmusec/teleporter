@@ -47,7 +47,6 @@ func main() {
 		renew        = flag.Duration("renew", 30*time.Second, "renew interval returned to clients")
 		leaseTTL     = flag.Duration("lease-ttl", 0, "client lease TTL; 0 disables the sweeper (PoC/E2E use a few seconds)")
 		sweep        = flag.Duration("sweep-interval", time.Second, "lease sweeper interval")
-		aclFile      = flag.String("acl-file", "", "JSON array of administrator ACL rules (PoC)")
 		overlayState = flag.String("overlay-state", "", "overlay controller snapshot file for restart rehydration (PoC)")
 	)
 	flag.Parse()
@@ -58,13 +57,6 @@ func main() {
 	testNetworks, err := parseNetworks(*networks)
 	if err != nil {
 		fatal(fmt.Errorf("networks: %w", err))
-	}
-	adminACL, err := loadACLFile(*aclFile)
-	if err != nil {
-		fatal(err)
-	}
-	if len(adminACL) > 0 {
-		logger.Info("loaded administrator ACL", "rules", len(adminACL), "file", *aclFile)
 	}
 	if *deviceID == 0 {
 		fatal(fmt.Errorf("device-id must be positive"))
@@ -105,7 +97,7 @@ func main() {
 	controller, err := overlayapi.New(overlayapi.Options{
 		Pools:         pools,
 		RenewInterval: *renew,
-		ACL:           adminACL,
+		Signer:        node.PrivateKey(),
 	})
 	if err != nil {
 		fatal(fmt.Errorf("controller: %w", err))
@@ -269,48 +261,6 @@ func runRevokeSignal(ctx context.Context, logger *slog.Logger, controller *overl
 			}
 		}
 	}
-}
-
-type aclRuleFile struct {
-	NetworkUID uint64   `json:"network_uid"`
-	DeviceIDs  []uint64 `json:"device_ids"`
-	SrcPrefix  string   `json:"src_prefix"`
-	DestPrefix string   `json:"dest_prefix"`
-	Protocol   string   `json:"protocol"`
-	Ports      string   `json:"ports"`
-	Action     string   `json:"action"`
-	Enabled    bool     `json:"enabled"`
-}
-
-func loadACLFile(path string) ([]*protocol.OverlayAclRule, error) {
-	if path == "" {
-		return nil, nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("acl-file: %w", err)
-	}
-	var entries []aclRuleFile
-	if err := json.Unmarshal(data, &entries); err != nil {
-		return nil, fmt.Errorf("acl-file: %w", err)
-	}
-	rules := make([]*protocol.OverlayAclRule, 0, len(entries))
-	for i, entry := range entries {
-		if entry.DestPrefix == "" {
-			return nil, fmt.Errorf("acl-file rule %d: dest_prefix is required", i+1)
-		}
-		rules = append(rules, &protocol.OverlayAclRule{
-			NetworkUid: entry.NetworkUID,
-			DeviceIds:  entry.DeviceIDs,
-			SrcPrefix:  entry.SrcPrefix,
-			DestPrefix: entry.DestPrefix,
-			Protocol:   entry.Protocol,
-			Ports:      entry.Ports,
-			Action:     entry.Action,
-			Enabled:    entry.Enabled,
-		})
-	}
-	return rules, nil
 }
 
 func parseNetworks(value string) ([]uint64, error) {

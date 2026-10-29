@@ -1,9 +1,11 @@
+// These tests pin the current wire contract. They are regression guards for
+// this version, not a backward-compatibility promise: center, relay, gateway
+// and every client are deployed together.
 package protocol
 
 import (
 	"testing"
 
-	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
@@ -17,6 +19,39 @@ func requireFieldNumber(t *testing.T, message proto.Message, name protoreflect.N
 	if got := int32(field.Number()); got != want {
 		t.Fatalf("%T.%s field number = %d, want %d", message, name, got, want)
 	}
+}
+
+func TestOverlaySessionContractFieldNumbers(t *testing.T) {
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "version", 1)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "session_tag", 2)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "user_id", 3)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "device_id", 4)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "peer_id", 5)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "gateway_peer_id", 6)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "virtual_ip", 7)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "policy_revision", 8)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "issued_at", 9)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "expires_at", 10)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "grants", 11)
+	requireFieldNumber(t, &OverlaySessionAuthorization{}, "signature", 12)
+
+	requireFieldNumber(t, &OverlaySessionGrant{}, "access_grant_id", 1)
+	requireFieldNumber(t, &OverlaySessionGrant{}, "network_uid", 2)
+	requireFieldNumber(t, &OverlaySessionGrant{}, "dest_prefix", 3)
+	requireFieldNumber(t, &OverlaySessionGrant{}, "protocol", 4)
+	requireFieldNumber(t, &OverlaySessionGrant{}, "ports", 5)
+	requireFieldNumber(t, &OverlaySessionGrant{}, "mode", 6)
+
+	requireFieldNumber(t, &OverlayJoinResponse{}, "session_tag", 11)
+	requireFieldNumber(t, &OverlayJoinResponse{}, "session_authorizations", 12)
+	requireFieldNumber(t, &OverlaySyncRequest{}, "session_tag", 3)
+	requireFieldNumber(t, &OverlaySyncResponse{}, "session_tag", 10)
+	requireFieldNumber(t, &OverlaySyncResponse{}, "session_authorizations", 11)
+	requireFieldNumber(t, &OverlayHeartbeatRequest{}, "session_tag", 5)
+	requireFieldNumber(t, &OverlayHeartbeatResponse{}, "session_tag", 3)
+	requireFieldNumber(t, &OverlayHeartbeatResponse{}, "session_authorizations", 4)
+	requireFieldNumber(t, &OverlayGatewayRegisterResponse{}, "center_public_key", 5)
+	requireFieldNumber(t, &OverlayClientBinding{}, "user_id", 6)
 }
 
 // TestOverlayContractFieldNumbers pins the wire numbers that old gateways and
@@ -107,77 +142,6 @@ func TestOverlayLegacyNamesRemoved(t *testing.T) {
 	}
 }
 
-func appendStringField(b []byte, field protowire.Number, value string) []byte {
-	b = protowire.AppendTag(b, field, protowire.BytesType)
-	return protowire.AppendString(b, value)
-}
-
-// TestOldGatewayRegisterWireDecodes builds bytes exactly as a pre-multi-site
-// gateway sends them and verifies the new center still sees all old fields and
-// an empty capability list.
-func TestOldGatewayRegisterWireDecodes(t *testing.T) {
-	var wire []byte
-	wire = appendStringField(wire, 1, "old-gateway-peer")
-	wire = protowire.AppendTag(wire, 2, protowire.VarintType)
-	wire = protowire.AppendVarint(wire, 100)
-	wire = appendStringField(wire, 3, "legacy-site")
-	wire = appendStringField(wire, 4, "/ip4/127.0.0.1/udp/4001/quic-v1")
-	wire = appendStringField(wire, 5, "/ip4/127.0.0.1/udp/4002/quic-v1")
-	wire = appendStringField(wire, 6, "192.168.1.0/24")
-	wire = protowire.AppendTag(wire, 7, protowire.VarintType)
-	wire = protowire.AppendVarint(wire, 1)
-	wire = appendStringField(wire, 8, "nat")
-	wire = appendStringField(wire, 9, "192.168.1.10")
-
-	var request OverlayGatewayRegisterRequest
-	if err := proto.Unmarshal(wire, &request); err != nil {
-		t.Fatalf("unmarshal old request: %v", err)
-	}
-	if string(request.GetPeerId()) != "old-gateway-peer" || request.GetNetworkUid() != 100 ||
-		request.GetRegion() != "legacy-site" || len(request.GetRelayAddrs()) != 1 ||
-		len(request.GetRealPrefixes()) != 1 || !request.GetOverlayEnabled() ||
-		request.GetForwardMode() != "nat" || len(request.GetAllowedRealAddresses()) != 1 {
-		t.Fatalf("old fields lost: %+v", &request)
-	}
-	if len(request.GetCapabilities()) != 0 {
-		t.Fatalf("old request invented capabilities: %v", request.GetCapabilities())
-	}
-
-	// A new gateway adds field 10; the rest of the message stays wire-compatible.
-	request.Capabilities = []string{CapabilitySiteMeshV1, CapabilityAccessGrantRealV1}
-	data, err := proto.Marshal(&request)
-	if err != nil {
-		t.Fatalf("marshal new request: %v", err)
-	}
-	var capabilities []string
-	for len(data) > 0 {
-		number, typ, n := protowire.ConsumeTag(data)
-		if n < 0 {
-			t.Fatalf("consume tag: %d", n)
-		}
-		data = data[n:]
-		if number == 10 && typ == protowire.BytesType {
-			value, m := protowire.ConsumeString(data)
-			if m < 0 {
-				t.Fatalf("consume capabilities: %d", m)
-			}
-			capabilities = append(capabilities, value)
-			data = data[m:]
-			continue
-		}
-		m := protowire.ConsumeFieldValue(number, typ, data)
-		if m < 0 {
-			t.Fatalf("consume field %d: %d", number, m)
-		}
-		data = data[m:]
-	}
-	if len(capabilities) != 2 ||
-		capabilities[0] != CapabilitySiteMeshV1 ||
-		capabilities[1] != CapabilityAccessGrantRealV1 {
-		t.Fatalf("capabilities on wire = %v", capabilities)
-	}
-}
-
 // TestNewSyncResponseRoundTrip covers the site and owner-scoped access grant
 // fields added for multi-site while retaining the old response fields.
 func TestNewSyncResponseRoundTrip(t *testing.T) {
@@ -226,5 +190,30 @@ func TestNewSyncResponseRoundTrip(t *testing.T) {
 func TestSiteDataContract(t *testing.T) {
 	if SiteDataID != "/teleporter/site-data/1.0.0" {
 		t.Fatalf("SiteDataID = %q", SiteDataID)
+	}
+}
+
+func TestOverlayACLContractRemoved(t *testing.T) {
+	file := (&OverlayJoinResponse{}).ProtoReflect().Descriptor().ParentFile()
+	if file.Messages().ByName("OverlayAclRule") != nil {
+		t.Fatal("OverlayAclRule still exists")
+	}
+	for _, message := range []proto.Message{
+		&OverlayJoinResponse{},
+		&OverlaySyncResponse{},
+		&OverlayGatewaySyncResponse{},
+	} {
+		if field := message.ProtoReflect().Descriptor().Fields().ByName("acl"); field != nil {
+			t.Fatalf("%T.acl still exists as field %d", message, field.Number())
+		}
+	}
+}
+
+func TestClientDeviceConflictCodeRemoved(t *testing.T) {
+	if name, ok := ClientError_Code_name[4]; ok {
+		t.Fatalf("client code 4 is still %q", name)
+	}
+	if _, ok := ClientError_Code_value["CODE_DEVICE_CONFLICT"]; ok {
+		t.Fatal("CODE_DEVICE_CONFLICT still exists")
 	}
 }

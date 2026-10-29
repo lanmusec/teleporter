@@ -1,191 +1,351 @@
 package gateway
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/netip"
-	"strings"
+	"sort"
 	"sync"
+	"time"
 
+	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/overlaydata"
 	"github.com/lanmusec/teleporter/shared/p2p"
+	"github.com/lanmusec/teleporter/shared/sessionauth"
 )
 
-const sessionQueue = 256
+const (
+	sessionQueue     = 256
+	firstAuthTimeout = 10 * time.Second
+)
+
+type bindingState struct {
+	vip      netip.Addr
+	userID   uint64
+	deviceID uint64
+	networks []uint64
+}
+
+type sessionStream interface {
+	io.Reader
+	io.Writer
+	Close() error
+	Reset() error
+	SetReadDeadline(time.Time) error
+	RemotePeer() peer.ID
+	IsRelayed() bool
+}
+
+type networkSessionStream struct{ network.Stream }
+
+func (s networkSessionStream) RemotePeer() peer.ID { return s.Stream.Conn().RemotePeer() }
+func (s networkSessionStream) IsRelayed() bool     { return p2p.IsRelayed(s.Stream.Conn()) }
 
 type clientSession struct {
 	mgr    *sessionManager
 	peerID peer.ID
-	stream network.Stream
+	stream sessionStream
 	queue  chan []byte
 	done   chan struct{}
 	once   sync.Once
+
+	// auth fields are guarded by mgr.mu.
+	auth      *sessionauth.Verified
+	tag       [sessionauth.TagSize]byte
+	expiresAt time.Time
+	timer     *time.Timer
 }
 
 type sessionManager struct {
-	log      *slog.Logger
-	metrics  *gatewayMetrics
-	writeTUN func([]byte) error
+	log       *slog.Logger
+	metrics   *gatewayMetrics
+	writeTUN  func([]byte) error
+	localPeer peer.ID
 
-	mu       sync.RWMutex
-	byPeer   map[peer.ID]*clientSession
-	byVIP    map[netip.Addr]*clientSession
-	bindings map[peer.ID]netip.Addr
-	prefixes []netip.Prefix
-	// accessGrantReals are the enabled real access grant /32s owned by this gateway.
-	// They are admitted without DNAT; nftables still enforces the access grant ACL.
-	accessGrantReals map[netip.Addr]struct{}
-	closed           bool
+	mu        sync.RWMutex
+	centerPub libp2pcrypto.PubKey
+	byPeer    map[peer.ID]*clientSession
+	byVIP     map[netip.Addr]*clientSession
+	bindings  map[peer.ID]bindingState
+	revision  uint64
+	closed    bool
+
+	activeMu        sync.RWMutex
+	onActiveSources func([]netip.Addr)
 }
 
-func newSessionManager(log *slog.Logger, metrics *gatewayMetrics, writeTUN func([]byte) error) *sessionManager {
+func newSessionManager(log *slog.Logger, metrics *gatewayMetrics, writeTUN func([]byte) error,
+	localPeer peer.ID, centerPub libp2pcrypto.PubKey) *sessionManager {
 	return &sessionManager{
-		log:              log,
-		metrics:          metrics,
-		writeTUN:         writeTUN,
-		byPeer:           make(map[peer.ID]*clientSession),
-		byVIP:            make(map[netip.Addr]*clientSession),
-		bindings:         make(map[peer.ID]netip.Addr),
-		accessGrantReals: make(map[netip.Addr]struct{}),
+		log: log, metrics: metrics, writeTUN: writeTUN, localPeer: localPeer,
+		centerPub: centerPub,
+		byPeer:    make(map[peer.ID]*clientSession),
+		byVIP:     make(map[netip.Addr]*clientSession),
+		bindings:  make(map[peer.ID]bindingState),
 	}
 }
 
-// SetState updates the allowed destination prefixes, enabled real access grants and
-// the peer -> VIP bindings from the latest center snapshot. Sessions for peers
-// that are no longer bound are closed immediately.
-func (m *sessionManager) SetState(prefixes []netip.Prefix, clients []*proto.OverlayClientBinding, accessGrants []*proto.OverlayGatewayAccessGrant) {
-	bindings := make(map[peer.ID]netip.Addr, len(clients))
-	for _, c := range clients {
-		if c == nil || len(c.GetPeerId()) == 0 || c.GetVirtualIp() == "" {
+func (m *sessionManager) SetCenterPublicKey(pub libp2pcrypto.PubKey) {
+	m.mu.Lock()
+	m.centerPub = pub
+	m.mu.Unlock()
+}
+
+func (m *sessionManager) SetActiveSourcesHook(fn func([]netip.Addr)) {
+	m.activeMu.Lock()
+	m.onActiveSources = fn
+	m.activeMu.Unlock()
+}
+
+// SetState applies a center snapshot. Identity/network closure is revision
+// aware so an older sync response cannot kill a session authorized by a newer
+// join.
+func (m *sessionManager) SetState(revision uint64, clients []*proto.OverlayClientBinding) {
+	bindings := make(map[peer.ID]bindingState, len(clients))
+	for _, client := range clients {
+		if client == nil || len(client.GetPeerId()) == 0 {
 			continue
 		}
-		addr, err := netip.ParseAddr(c.GetVirtualIp())
-		if err != nil || !addr.Is4() {
+		vip, err := netip.ParseAddr(client.GetVirtualIp())
+		if err != nil || !vip.Is4() {
 			continue
 		}
-		bindings[peer.ID(c.GetPeerId())] = addr.Unmap()
-	}
-	accessGrantReals := make(map[netip.Addr]struct{}, len(accessGrants))
-	for _, accessGrant := range accessGrants {
-		if accessGrant == nil || !accessGrant.GetEnabled() {
-			continue
+		pid := peer.ID(client.GetPeerId())
+		bindings[pid] = bindingState{
+			vip:      vip.Unmap(),
+			userID:   client.GetUserId(),
+			deviceID: client.GetDeviceId(),
+			networks: append([]uint64(nil), client.GetNetworks()...),
 		}
-		addr, err := netip.ParseAddr(strings.TrimSpace(accessGrant.GetRealAddress()))
-		if err != nil || !addr.Is4() {
-			continue
-		}
-		accessGrantReals[addr.Unmap()] = struct{}{}
 	}
 
 	var stale []*clientSession
 	m.mu.Lock()
-	m.prefixes = append([]netip.Prefix(nil), prefixes...)
-	m.accessGrantReals = accessGrantReals
+	m.revision = revision
 	m.bindings = bindings
-	for pid, s := range m.byPeer {
-		vip, ok := bindings[pid]
+	for pid, session := range m.byPeer {
+		binding, ok := bindings[pid]
 		if !ok {
-			stale = append(stale, s)
+			stale = append(stale, session)
 			continue
 		}
-		m.vipSetLocked(s, vip)
-	}
-	m.mu.Unlock()
-	for _, s := range stale {
-		s.close("binding removed")
-	}
-}
-
-func (m *sessionManager) vipSetLocked(s *clientSession, vip netip.Addr) {
-	for addr, existing := range m.byVIP {
-		if existing == s && addr != vip {
-			delete(m.byVIP, addr)
+		if session.auth != nil && binding.vip != session.auth.VirtualIP {
+			stale = append(stale, session)
+			continue
 		}
-	}
-	if vip.IsValid() {
-		m.byVIP[vip] = s
-	}
-}
-
-func (m *sessionManager) binding(pid peer.ID) (netip.Addr, bool) {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	s := m.byPeer[pid]
-	if s == nil {
-		return netip.Addr{}, false
-	}
-	for addr, existing := range m.byVIP {
-		if existing == s {
-			return addr, true
+		if session.auth == nil || revision < session.auth.PolicyRevision {
+			continue
 		}
-	}
-	return netip.Addr{}, false
-}
-
-func (m *sessionManager) destinationAllowed(dst netip.Addr) bool {
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	for _, p := range m.prefixes {
-		if p.Contains(dst) {
-			return true
+		if binding.userID != session.auth.UserID || binding.deviceID != session.auth.DeviceID {
+			stale = append(stale, session)
+			continue
 		}
-	}
-	_, ok := m.accessGrantReals[dst]
-	return ok
-}
-
-// Open registers a new relayed data stream. An existing stream for the same
-// peer is replaced.
-func (m *sessionManager) Open(stream network.Stream) {
-	if !p2p.IsRelayed(stream.Conn()) {
-		m.metrics.drop("stream_not_relayed")
-		m.log.Warn("rejecting non-relayed overlay data stream", "peer", stream.Conn().RemotePeer().String())
-		stream.Reset()
-		return
-	}
-	pid := stream.Conn().RemotePeer()
-	s := &clientSession{
-		mgr:    m,
-		peerID: pid,
-		stream: stream,
-		queue:  make(chan []byte, sessionQueue),
-		done:   make(chan struct{}),
-	}
-
-	m.mu.Lock()
-	if m.closed {
-		m.mu.Unlock()
-		stream.Reset()
-		return
-	}
-	old := m.byPeer[pid]
-	carried := m.bindings[pid]
-	if !carried.IsValid() && old != nil {
-		for vip, existing := range m.byVIP {
-			if existing == old {
-				carried = vip
+		for _, grant := range session.auth.Grants {
+			if !containsNetwork(binding.networks, grant.NetworkUID) {
+				stale = append(stale, session)
 				break
 			}
 		}
 	}
-	m.byPeer[pid] = s
-	if carried.IsValid() {
-		m.vipSetLocked(s, carried)
-	}
 	m.mu.Unlock()
-	if old != nil {
-		old.close("replaced by a new stream")
+
+	for _, session := range stale {
+		session.close("binding or authorization changed")
+	}
+	m.publishActiveSources()
+}
+
+func containsNetwork(networks []uint64, network uint64) bool {
+	for _, value := range networks {
+		if value == network {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *sessionManager) binding(pid peer.ID) (bindingState, bool) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	binding, ok := m.bindings[pid]
+	return binding, ok
+}
+
+func (m *sessionManager) Open(stream network.Stream) {
+	m.open(networkSessionStream{Stream: stream})
+}
+
+func (m *sessionManager) open(stream sessionStream) {
+	if !stream.IsRelayed() {
+		m.metrics.drop("stream_not_relayed")
+		m.log.Warn("rejecting non-relayed overlay data stream", "peer", stream.RemotePeer().String())
+		_ = stream.Reset()
+		return
+	}
+	pid := stream.RemotePeer()
+	_ = stream.SetReadDeadline(time.Now().Add(firstAuthTimeout))
+	typ, tag, body, err := overlaydata.ReadSessionFrame(stream)
+	if err != nil || typ != overlaydata.TypeSessionAuth {
+		m.metrics.drop("session_auth_missing")
+		m.metrics.sessionAuthResult("invalid")
+		_ = stream.Reset()
+		return
+	}
+	auth, err := m.verifyAuth(pid, body)
+	if err != nil {
+		m.metrics.drop("session_auth_invalid")
+		m.metrics.sessionAuthResult("invalid")
+		_ = stream.Reset()
+		return
+	}
+	if tag != auth.Tag {
+		m.metrics.drop("session_tag_mismatch")
+		m.metrics.sessionAuthResult("invalid")
+		_ = stream.Reset()
+		return
+	}
+	if reason := m.bindingAllows(pid, auth); reason != "" {
+		m.metrics.drop(reason)
+		m.metrics.sessionAuthResult("invalid")
+		_ = stream.Reset()
+		return
+	}
+	_ = stream.SetReadDeadline(time.Time{})
+
+	session := &clientSession{
+		mgr: m, peerID: pid, stream: stream,
+		queue: make(chan []byte, sessionQueue), done: make(chan struct{}),
+		auth: auth, tag: auth.Tag, expiresAt: auth.ExpiresAt,
 	}
 
+	var replaced []*clientSession
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		_ = stream.Reset()
+		return
+	}
+	if old := m.byPeer[pid]; old != nil {
+		replaced = append(replaced, old)
+	}
+	if old := m.byVIP[auth.VirtualIP]; old != nil && old != session {
+		replaced = append(replaced, old)
+	}
+	m.byPeer[pid] = session
+	m.byVIP[auth.VirtualIP] = session
+	m.armExpiryLocked(session)
+	m.mu.Unlock()
+
+	for _, old := range replaced {
+		if old != nil {
+			old.close("replaced by a new authorization")
+		}
+	}
+	m.metrics.sessionAuthResult("ok")
 	m.metrics.sessions.Inc()
-	m.log.Info("overlay client stream opened", "peer", pid.String())
-	go s.writeLoop()
-	go s.readLoop()
+	m.log.Info("overlay client session authorized",
+		"peer", pid.String(), "user_id", auth.UserID, "device_id", auth.DeviceID,
+		"vip", auth.VirtualIP.String(), "revision", auth.PolicyRevision)
+	m.publishActiveSources()
+	go session.writeLoop()
+	go session.readLoop()
+}
+
+func (m *sessionManager) verifyAuth(pid peer.ID, body []byte) (*sessionauth.Verified, error) {
+	m.mu.RLock()
+	pub, local := m.centerPub, m.localPeer
+	m.mu.RUnlock()
+	if pub == nil {
+		return nil, errors.New("center public key is not available")
+	}
+	auth, err := sessionauth.Decode(body)
+	if err != nil {
+		return nil, err
+	}
+	return sessionauth.Verify(pub, auth, time.Now(), pid, local)
+}
+
+// bindingAllows returns a drop reason when the signed authorization cannot be
+// used with the current center binding.
+func (m *sessionManager) bindingAllows(pid peer.ID, auth *sessionauth.Verified) string {
+	m.mu.RLock()
+	binding, ok := m.bindings[pid]
+	revision := m.revision
+	m.mu.RUnlock()
+	if !ok {
+		return "unbound_peer"
+	}
+	if revision < auth.PolicyRevision {
+		return ""
+	}
+	if binding.vip != auth.VirtualIP {
+		return "session_vip_mismatch"
+	}
+	if binding.userID != auth.UserID || binding.deviceID != auth.DeviceID {
+		return "session_auth_invalid"
+	}
+	for _, grant := range auth.Grants {
+		if !containsNetwork(binding.networks, grant.NetworkUID) {
+			return "session_auth_invalid"
+		}
+	}
+	return ""
+}
+
+func (m *sessionManager) armExpiryLocked(session *clientSession) {
+	if session.timer != nil {
+		session.timer.Stop()
+	}
+	delay := time.Until(session.expiresAt)
+	if delay <= 0 {
+		delay = time.Millisecond
+	}
+	session.timer = time.AfterFunc(delay, func() { m.expire(session) })
+}
+
+func (m *sessionManager) expire(session *clientSession) {
+	m.mu.Lock()
+	current := m.byPeer[session.peerID] == session
+	expired := current && !time.Now().Before(session.expiresAt)
+	if current && !expired {
+		m.armExpiryLocked(session)
+	}
+	m.mu.Unlock()
+	if expired {
+		m.metrics.sessionAuthResult("expired")
+		session.close("authorization expired")
+	}
+}
+
+func (m *sessionManager) refreshAuth(session *clientSession, body []byte) string {
+	auth, err := m.verifyAuth(session.peerID, body)
+	if err != nil {
+		return "session_auth_invalid"
+	}
+	if auth.Tag != session.tag {
+		return "session_tag_mismatch"
+	}
+	if reason := m.bindingAllows(session.peerID, auth); reason != "" {
+		return reason
+	}
+	m.mu.Lock()
+	if m.byPeer[session.peerID] != session {
+		m.mu.Unlock()
+		return "unbound_peer"
+	}
+	session.auth = auth
+	session.expiresAt = auth.ExpiresAt
+	m.armExpiryLocked(session)
+	m.mu.Unlock()
+	m.metrics.sessionAuthResult("ok")
+	return ""
 }
 
 func (s *clientSession) close(reason string) {
@@ -195,12 +355,17 @@ func (s *clientSession) close(reason string) {
 		s.mgr.remove(s)
 		s.mgr.metrics.sessions.Dec()
 		s.mgr.log.Info("overlay client stream closed", "peer", s.peerID.String(), "reason", reason)
+		s.mgr.publishActiveSources()
 	})
 }
 
 func (m *sessionManager) remove(s *clientSession) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if s.timer != nil {
+		s.timer.Stop()
+		s.timer = nil
+	}
 	if m.byPeer[s.peerID] == s {
 		delete(m.byPeer, s.peerID)
 	}
@@ -214,36 +379,78 @@ func (m *sessionManager) remove(s *clientSession) {
 func (s *clientSession) readLoop() {
 	defer s.close("read loop ended")
 	for {
-		packet, err := overlaydata.ReadFrame(s.stream)
+		typ, tag, body, err := overlaydata.ReadSessionFrame(s.stream)
 		if err != nil {
 			return
 		}
-		s.mgr.metrics.packetsIn.Inc()
-		s.mgr.metrics.bytesIn.Add(float64(len(packet)))
-
-		vip, ok := s.mgr.binding(s.peerID)
-		if !ok {
-			s.mgr.metrics.drop("unbound_peer")
-			continue
-		}
-		src, dst, err := packetEndpoints(packet)
-		if err != nil {
+		switch typ {
+		case overlaydata.TypeSessionAuth:
+			if reason := s.mgr.refreshAuth(s, body); reason != "" {
+				s.mgr.metrics.drop(reason)
+				return
+			}
+		case overlaydata.TypeIPv4:
+			if !s.mgr.handlePacket(s, tag, body) {
+				return
+			}
+		default:
 			s.mgr.metrics.drop("malformed_packet")
-			continue
-		}
-		if src != vip {
-			s.mgr.metrics.drop("source_spoof")
-			continue
-		}
-		if !s.mgr.destinationAllowed(dst) {
-			s.mgr.metrics.drop("destination_not_mapped")
-			continue
-		}
-		if err := s.mgr.writeTUN(packet); err != nil {
-			s.mgr.log.Warn("write TUN failed", "peer", s.peerID.String(), "err", err)
 			return
 		}
 	}
+}
+
+// handlePacket returns false when the session must be closed.
+func (m *sessionManager) handlePacket(s *clientSession, tag [sessionauth.TagSize]byte, packet []byte) bool {
+	src, dst, err := packetEndpoints(packet)
+	if err != nil {
+		m.metrics.drop("malformed_packet")
+		return true
+	}
+	ipProtocol, dstPort, err := packetProtocolPort(packet)
+	if err != nil {
+		m.metrics.drop("malformed_packet")
+		return true
+	}
+
+	m.mu.RLock()
+	current := m.byPeer[s.peerID] == s
+	auth := s.auth
+	sessionTag := s.tag
+	expired := !time.Now().Before(s.expiresAt)
+	m.mu.RUnlock()
+	if !current || auth == nil {
+		m.metrics.drop("unbound_peer")
+		return true
+	}
+	if tag != sessionTag {
+		m.metrics.drop("session_tag_mismatch")
+		return true
+	}
+	if expired {
+		m.metrics.drop("session_auth_expired")
+		s.close("authorization expired")
+		return false
+	}
+	if src != auth.VirtualIP {
+		m.metrics.drop("source_spoof")
+		return true
+	}
+	grantID, mode, allowed := auth.Allows(dst, ipProtocol, dstPort)
+	if !allowed {
+		m.metrics.drop("destination_denied")
+		return true
+	}
+	m.metrics.packetsIn.Inc()
+	m.metrics.bytesIn.Add(float64(len(packet)))
+	if grantID > 0 {
+		m.metrics.accessGrantHit(mode)
+	}
+	if err := m.writeTUN(packet); err != nil {
+		m.log.Warn("write TUN failed", "peer", s.peerID.String(), "err", err)
+		return false
+	}
+	return true
 }
 
 func (s *clientSession) writeLoop() {
@@ -252,13 +459,37 @@ func (s *clientSession) writeLoop() {
 		case <-s.done:
 			return
 		case packet := <-s.queue:
-			if err := overlaydata.WriteFrame(s.stream, packet); err != nil {
+			if err := overlaydata.WriteSessionFrame(s.stream, overlaydata.TypeIPv4, s.tag, packet); err != nil {
 				s.close("stream write failed")
 				return
 			}
 			s.mgr.metrics.packetsOut.Inc()
 			s.mgr.metrics.bytesOut.Add(float64(len(packet)))
 		}
+	}
+}
+
+func (m *sessionManager) activeSourcesLocked() []netip.Addr {
+	now := time.Now()
+	out := make([]netip.Addr, 0, len(m.byPeer))
+	for _, session := range m.byPeer {
+		if session.auth != nil && now.Before(session.expiresAt) {
+			out = append(out, session.auth.VirtualIP)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Compare(out[j]) < 0 })
+	return out
+}
+
+func (m *sessionManager) publishActiveSources() {
+	m.mu.RLock()
+	active := m.activeSourcesLocked()
+	m.mu.RUnlock()
+	m.activeMu.RLock()
+	hook := m.onActiveSources
+	m.activeMu.RUnlock()
+	if hook != nil {
+		hook(active)
 	}
 }
 
@@ -316,9 +547,28 @@ func packetEndpoints(packet []byte) (netip.Addr, netip.Addr, error) {
 	return src, dst, nil
 }
 
+// packetProtocolPort returns the IPv4 protocol and the destination port for
+// TCP/UDP. ICMP and other protocols return port 0.
+func packetProtocolPort(packet []byte) (byte, uint16, error) {
+	if err := overlaydata.ValidateIPv4(packet); err != nil {
+		return 0, 0, err
+	}
+	ihl := int(packet[0]&0x0f) * 4
+	ipProtocol := packet[9]
+	switch ipProtocol {
+	case 6, 17:
+		if len(packet) < ihl+4 {
+			return 0, 0, errors.New("truncated transport header")
+		}
+		return ipProtocol, binary.BigEndian.Uint16(packet[ihl+2 : ihl+4]), nil
+	default:
+		return ipProtocol, 0, nil
+	}
+}
+
 func (m *sessionManager) String() string {
 	m.mu.RLock()
-	n, prefixes, accessGrants := len(m.byPeer), len(m.prefixes), len(m.accessGrantReals)
+	n, bindings := len(m.byPeer), len(m.bindings)
 	m.mu.RUnlock()
-	return fmt.Sprintf("sessions=%d prefixes=%d real_access_grants=%d", n, prefixes, accessGrants)
+	return fmt.Sprintf("sessions=%d bindings=%d", n, bindings)
 }

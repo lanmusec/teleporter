@@ -167,11 +167,11 @@ func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID ui
 }
 
 // criticalAuditActions 的关键动作前缀/精确集合（outbox 必达）：用户/网络/
-// 成员/网关邀请/密码/ACL 等生命周期写操作。登录/读取/导出保持 best-effort
+// 成员/网关邀请/密码 等生命周期写操作。登录/读取/导出保持 best-effort
 // 直接追链（不承诺完整性）。
 var criticalAuditPrefixes = []string{
 	"gateway_invite.",
-	"password.", "acl.",
+	"password.",
 	"network.create", "network.delete", "network.config",
 }
 

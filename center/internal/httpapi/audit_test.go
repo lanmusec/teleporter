@@ -331,7 +331,6 @@ func TestCriticalAuditClassification(t *testing.T) {
 		"user.create", "user.disable", "user.enable", "user.role",
 		"user.reset_password", "admin.reset_password", "admin.ensure_admin",
 		"node.revoke", "relay.config",
-		"acl.put", "acl.delete", "acl.trust",
 		"gateway_invite.create", "gateway_invite.revoke", "gateway_invite.redeem",
 		"password.change", "password.reset",
 	}

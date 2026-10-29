@@ -199,12 +199,12 @@ func registerUserRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker
 		}
 		overlayReleased := 0
 		if req.Disabled && revoker != nil {
-			devices, err := s.ListClientDevices(r.Context())
+			devices, err := s.ListClientDevicesByUser(r.Context(), id)
 			if err != nil {
 				log.Warn("list devices for overlay release", "user_id", id, "err", err)
 			} else {
 				for _, device := range devices {
-					if device.UserID == id && revoker.ReleaseDevice(device.ID) {
+					if revoker.ReleaseDevice(device.ID) {
 						overlayReleased++
 					}
 				}

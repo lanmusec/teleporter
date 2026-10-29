@@ -13,7 +13,7 @@
 | `porter/engine/` | 客户端 overlay engine |
 | `porter/nethelper/` | 特权 TUN/utun helper 与 packet conduit |
 | `porter/ui/` | Electron 主进程/preload/renderer |
-| `shared/` | 地址、帧、ACL、helper 协议、relay 选择等共享包 |
+| `shared/` | 地址、帧、会话授权、helper 协议、relay 选择等共享包 |
 | `proto/` | libp2p 控制协议与 capability |
 | `deploy/` | compose、nginx、systemd、网关/中心/中继安装包 |
 | `test/overlay/` | 隔离 E2E 脚本、无头客户端与证据 |
@@ -47,11 +47,12 @@ make web            # 控制台 dist
 make center-pkg    # 中心离线包
 make relay-pkg     # 中继离线包
 make packages      # 同时构建中心和中继包
+make check-version # 校验 VERSION 与各包版本一致
 make gw-pkg         # 网关离线包
 make clean
 ```
 
-版本通过 ldflags 注入 `shared/version`：`VERSION`、`COMMIT`、`DATE`。
+发布版本号来自仓库根目录的 `VERSION` 文件（语义化版本，例如 `0.2.0`），通过 ldflags 注入 `shared/version`。`COMMIT` 和 `DATE` 只是诊断元数据，不作为版本号。`make check-version` 校验 `VERSION` 为语义化版本，并与 `porter/ui/package.json`、`center/console/package.json` 保持一致。
 
 ## 本地开发
 

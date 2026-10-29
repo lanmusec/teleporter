@@ -7,7 +7,7 @@ import (
 
 func TestStatsSitesConflictsAccessGrantsAndExpiry(t *testing.T) {
 	clock := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
-	controller := newTestControllerWithClock(t, "10.240.0.0/16", nil, func() time.Time { return clock })
+	controller := newTestControllerWithClock(t, "10.240.0.0/16", func() time.Time { return clock })
 	network := uint64(100)
 	gwA := snapshotPeerID(t)
 	gwB := snapshotPeerID(t)

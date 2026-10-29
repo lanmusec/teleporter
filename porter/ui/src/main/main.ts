@@ -206,7 +206,7 @@ async function ensureHelper(force: boolean): Promise<HelperState> {
   broadcastHelper(state)
   if (state.phase === 'ready' && manager) {
     manager.setHelper(helper.connection())
-    if (manager.hasIdentity()) {
+    if (manager.isSignedIn()) {
       try {
         await manager.restart()
       } catch (err) {
@@ -364,15 +364,16 @@ async function bootstrap(): Promise<void> {
     log('error', `engine start failed: ${String(err)}`)
   }
 
+  const signedIn = manager.isSignedIn()
   log(
     'info',
-    `engine bootstrap state=${manager.getStatus().state} identity=${manager.hasIdentity()} helper=${helper.getState().phase}`,
+    `engine bootstrap state=${manager.getStatus().state} identity=${manager.hasIdentity()} signedIn=${signedIn} helper=${helper.getState().phase}`,
   )
-  if (manager.hasIdentity() && helper.getState().phase !== 'ready') {
+  if (signedIn && helper.getState().phase !== 'ready') {
     log('info', 'starting net-helper after identity load')
     void ensureHelper(false).catch((err) => log('warn', `net-helper startup failed: ${String(err)}`))
-  } else if (!manager.hasIdentity()) {
-    log('info', 'net-helper auto-start skipped: no device identity')
+  } else if (!signedIn) {
+    log('info', 'net-helper auto-start skipped: no signed-in identity')
   }
 
   app.on('second-instance', () => showWindow())

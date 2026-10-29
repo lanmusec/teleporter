@@ -52,26 +52,26 @@ Note: if `overlay.online_clients` appears in the endpoint, it represents the sna
 
 ### Basic metrics
 
-| Metric | Meaning |
-| --- | --- |
-| `tgateway_ready` | 1 after registration, sync, and data-plane application are complete |
-| `tgateway_sync_total` / `tgateway_sync_errors_total` | Number of syncs/number of failures |
-| `tgateway_sessions` | Active client overlay streams |
-| `tgateway_policy_revision` | Applied policy revision |
-| `tgateway_relays` | Number of published relay reservations |
-| `tgateway_acl_rules` | Number of compiled dynamic ACL rules |
-| `tgateway_real_access_grants` | Number of grant `/32`s with real access enabled |
-| `tgateway_packets_in_total` / `tgateway_packets_out_total` | Packet counts on the client path |
-| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | Byte counts on the client path |
+| Metric | Labels | Meaning |
+| --- | --- | --- |
+| `tgateway_ready` | — | 1 after registration, sync, and data-plane application are complete |
+| `tgateway_sync_total` / `tgateway_sync_errors_total` | — | Number of syncs/number of failures |
+| `tgateway_sessions` | — | Active client overlay streams |
+| `tgateway_policy_revision` | — | Applied policy revision |
+| `tgateway_relays` | — | Number of published relay reservations |
+| `tgateway_session_auth_total` | `result` (`ok`/`invalid`/`expired`) | Session authorization validation results |
+| `tgateway_access_grant_hits_total` | `mode` (`virtual`/`real`) | Packets admitted by a signed access grant |
+| `tgateway_real_access_grants` | — | Number of grant `/32`s with real access enabled |
+| `tgateway_packets_in_total` / `tgateway_packets_out_total` | — | Packet counts on the client path |
+| `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | — | Byte counts on the client path |
 
 ### Drops and errors
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `destination_not_mapped`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
+| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `session_auth_missing`, `session_auth_invalid`, `session_tag_mismatch`, `session_auth_expired`, `session_vip_mismatch`, `destination_denied`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
 | `tgateway_site_drops_total` | `reason` | Site-path drops; includes non-relayed, unknown site, oversized/fragmented, mode mismatch, source spoofing, destination not local, queue full, and others |
 | `tgateway_datapath_apply_errors_total` | `stage` | Data-plane application failures; `validation`/`nft`/`route`/`other` |
-| `tgateway_access_grant_acl_counter_read_errors_total` | — | Failure to read nftables ACL counters |
 
 ### Site mesh
 
@@ -88,14 +88,15 @@ Note: if `overlay.online_clients` appears in the endpoint, it represents the sna
 | `tgateway_site_virtual_packets_{in,out}_total` | — | Packets transformed through virtual endpoints |
 | `tgateway_site_prefixes` | `side`, `mode` | Number of local/remote real/virtual prefixes |
 
-### ACL and sync
+### Session authorization and sync
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_access_grant_acl_hits_total` | `mode`, `action` | Real/virtual grant ACL hits; derived from nftables counter deltas |
+| `tgateway_session_auth_total` | `result` | `ok`/`invalid`/`expired` authorization checks |
 | `tgateway_sync_apply_seconds` | — | Time from receiving a snapshot to completing data-plane application |
 
-ACL counters reset to zero when chains are rebuilt; metrics are handled as deltas and do not treat a reset to zero as a real decrease.
+There are no nftables ACL counter metrics; authorization is enforced in user
+space and nftables counters are diagnostic only.
 
 ### Health endpoints
 
@@ -133,7 +134,10 @@ The helper's `status` additionally provides uplink/downlink bytes/packets and ac
 1. `/readyz` is not ready: check registration, sync, relay reservation, and data-plane application errors.
 2. `tgateway_sync_errors_total` is increasing: check center reachability, authentication, revision, and logs.
 3. `tgateway_drops_total{reason="source_spoof"}`: the client source VIP does not match its PeerID binding.
-4. `destination_not_mapped`: the access grant/ACL does not cover the destination, or the client used an unauthorized address.
-5. `tgateway_datapath_apply_errors_total{stage="nft"}`: nftables rule or kernel capability issue.
-6. `tcenter_overlay_access_grants_unmappable` is increasing: the owning site is offline, the address is outside the site prefix, or there is a mapping conflict.
-7. Relay-related failures: check the center relay list, reservation count, and the client's current relay.
+4. `tgateway_drops_total{reason="destination_denied"}`: the destination/protocol/
+   port is outside the signed authorization, or the user lost membership.
+5. `tgateway_session_auth_total{result="invalid"}`: signature, tag, peer, gateway,
+   or time-window mismatch; check center/gateway clocks (60-second skew).
+6. `tgateway_datapath_apply_errors_total{stage="nft"}`: nftables rule or kernel capability issue.
+7. `tcenter_overlay_access_grants_unmappable` is increasing: the owning site is offline, the address is outside the site prefix, or there is a mapping conflict.
+8. Relay-related failures: check the center relay list, reservation count, and the client's current relay.

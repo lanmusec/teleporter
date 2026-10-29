@@ -23,9 +23,10 @@ the LAN behind the gateway through relay-only data streams.
 - Invitation limits are 20 pending redemptions per network and 10 creations per
   user per minute
 
-v1 gateways use **prefix-level DNAT/SNAT + center overlay ACLs**: real targets do
-not need to be enumerated one by one; ACLs default-deny, so you must add an
-access grant (AccessGrant) for the corresponding network in the console.
+v1 gateways use **prefix-level DNAT/SNAT + center-signed per-user session
+authorization**: real targets do not need to be enumerated one by one;
+authorization defaults to deny, so you must add an access grant (AccessGrant)
+for the corresponding network in the console.
 
 ## Installation
 
@@ -158,11 +159,10 @@ line routes.
 
 Other observations:
 
-- `tgateway_access_grant_acl_hits_total{mode,action}`: number of packets that
-  hit access-grant real/virtual `/32` ACL rules, derived from nftables counter
-  deltas; when ACL chain rebuilds cause counters to reset to zero, this is
-  treated as a reset. Read failures are counted in
-  `tgateway_access_grant_acl_counter_read_errors_total`.
+- `tgateway_session_auth_total{result}`: session authorization checks
+  (`ok`/`invalid`/`expired`).
+- `tgateway_access_grant_hits_total{mode}`: packets admitted by a signed access
+  grant (`virtual`/`real`).
 - `tgateway_datapath_apply_errors_total{stage}`: application failures
   categorized by `validation`, `nft`, and `route`; on route failure, the gateway
   stays not ready and retries.

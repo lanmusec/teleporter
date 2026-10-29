@@ -17,7 +17,8 @@
 | `overlay-center-poc` | `go build -o bin/overlay-center-poc ./center/cmd/overlay-center-poc` | 宽松认证的 PoC 控制面，仅用于隔离测试，不是生产组件 |
 
 `--version` 输出 `VERSION (commit COMMIT, built DATE)`；`tcenter`、`trelay`、
-`tgateway` 使用 Cobra 的 `--version`，没有 `version` 子命令。
+`tgateway` 使用 Cobra 的 `--version`，没有 `version` 子命令。`VERSION` 是仓库
+`VERSION` 文件中的语义化发布版本号，不是 commit id；`COMMIT` 和 `DATE` 仅作诊断元数据。
 
 ## tcenter
 
@@ -160,5 +161,5 @@ overlay-center-poc \
 ```
 
 常用参数：`--listen`、`--identity-key`、`--state-file`、`--networks`、
-`--device-id`、`--renew`、`--lease-ttl`、`--sweep-interval`、`--acl-file`、
-`--overlay-state`。它使用宽松的测试认证，不得暴露到生产网络。
+`--device-id`、`--renew`、`--lease-ttl`、`--sweep-interval`、`--overlay-state`。
+它使用宽松的测试认证，不得暴露到生产网络。

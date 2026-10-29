@@ -12,9 +12,13 @@ Main reasons:
 
 - The libp2p protocol ID is fixed at `1.0.0`, with no version negotiation;
 - The helper control protocol accepts only `1.2`, and engine control accepts only `1.1`;
-- The center overlay state accepts only v3;
+- The center overlay state accepts only v4;
 - Configuration uses strict YAML, and old keys cause startup failure;
 - helper journal v3 is incompatible with the old `target_routes`.
+- The client→gateway Overlay data frame v1 is redefined in place (session tag and
+  auth frame); there is no v2 or dual parser;
+- `CODE_DEVICE_CONFLICT` is removed and `CODE_SESSION_SUPERSEDED` is new;
+- there is no migration for the old `identity.bin` format or for ACL state.
 
 ## Before upgrading
 
@@ -26,7 +30,8 @@ Main reasons:
    - each gateway's `identity_key`, `state_cache`, `<state_cache>.datapath`, configuration, and
      systemd/sysctl units;
    - each relay package's `data/trelay/`, generated `trelay.yaml`, compose/config, and identity;
-   - client device identity/settings (if bindings need to be preserved).
+   - client `identity.bin` and settings (the key is required to preserve the same
+     PeerID; it is never sent to the center).
 3. Record the current versions, PeerIDs, counts of networks/gateways/access grants, and audit chain status.
 4. Prepare the old binaries and old configuration needed for rollback.
 
@@ -34,9 +39,9 @@ Main reasons:
 
 1. **tcenter + PostgreSQL**
    - Deploy the new binary/image;
-   - Goose runs migrations automatically on startup (including `0022_overlay_access_grants`);
+   - Goose runs migrations automatically on startup (including `0022_overlay_access_grants` and `0024_overlay_network_access_grants`);
    - Confirm that `/v1/healthz`, `/v1/networks`, the access grant count, and the audit chain are normal;
-   - If migration fails or state is not v3, the center exits fail-closed; do not skip the backup and retry.
+   - If migration fails or state is not v4, the center exits fail-closed; do not skip the backup and retry.
 2. **Console**
    - Deploy `center/console/dist` at the same version as tcenter;
    - The UI displays a banner when versions do not match.
@@ -57,9 +62,18 @@ Main reasons:
 
 ## Migrations and configuration changes
 
-- overlay state: v2 → v3 (Goose `0022`), `targets` → `access_grants`,
-  `next_target_id` → `next_access_grant_id`, gateway `allowed_targets` →
-  `allowed_real_addresses`.
+- overlay state: v4 (Goose `0024`). Access grants are network-wide and no longer
+  store `allowed_user_ids`; `0024` drops the field. The migration is irreversible,
+  so roll back by restoring the pre-upgrade backup, not by running Goose Down.
+  The base device migration `0018_proxy_mode.sql` now defines `(user_id, peer_id)`;
+  existing development/test databases must be rebuilt. Old overlay snapshots
+  containing ACL fields fail strict decoding; there is no converter.
+- Sessions and 16-byte session tags are memory-only and are not persisted across
+  a center restart; clients reclaim them with the old tag on heartbeat, and
+  re-join if the binding was lost.
+- Old device credentials and old `identity.bin` formats are not migrated. A
+  client without a saved device key enrolls as a new identity. Credential
+  refresh keeps the saved key and therefore the same PeerID.
 - Gateway cache: version 2; current startup does not read it, so simply retain it for diagnostics during upgrades.
 - helper journal: version 3; old v1/v2 are only for cleanup and cannot be used as a recovery source for the new helper.
 - Configuration keys: `overlay.target_real_access` → `overlay.access_grant_real_access`;
@@ -72,13 +86,15 @@ Main reasons:
 Rollback likewise requires stopping all new components:
 
 1. Stop the new center, console, gateways, relays, and clients.
-2. Restore the pre-upgrade PostgreSQL backup; or, after confirming the backup is complete, manually run Goose Down to
-   before `0022` (state returns to v2).
+2. Restore the pre-upgrade PostgreSQL backup. Do not rely on Goose Down from
+   `0024`: v4 discards per-grant user lists and the down migration fails
+   intentionally.
 3. Restore the pre-upgrade center/relay configuration, center/relay/gateway
    identities, and gateway cache/journal.
 4. Start the old binaries, old console, and old relay package.
 5. Old helpers cannot read the v3 journal; you must clean up the new helper's resources or restore the pre-upgrade backup.
-6. Verify registration, VIP, relay, ACL, audit, and client access.
+6. Verify registration, VIP, relay, session authorization, audit, and client
+   access.
 
 Do not roll back only some components; an old center, gateway, or client is incompatible with the new protocol.
 

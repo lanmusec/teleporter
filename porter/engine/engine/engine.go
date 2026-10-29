@@ -585,6 +585,9 @@ func (e *Engine) auth(action devicecred.Action) (*proto.DeviceAuth, error) {
 }
 
 func mapCenterError(err error) (string, string) {
+	if overlayCode(err) == proto.OverlayError_CODE_SESSION_SUPERSEDED {
+		return "session_superseded", "该设备已在其他位置登录，会话已被替换"
+	}
 	var ce *center.Error
 	if errors.As(err, &ce) {
 		switch ce.Code {
@@ -594,8 +597,6 @@ func mapCenterError(err error) (string, string) {
 			return "account_locked", "尝试次数过多，请稍后重试"
 		case "CODE_RATE_LIMITED":
 			return "rate_limited", "请求过于频繁，请稍后重试"
-		case "CODE_DEVICE_CONFLICT":
-			return "device_conflict", "设备已绑定到其他账号"
 		case "CODE_CREDENTIAL_EXPIRED":
 			return "credential_expired", "设备凭据已过期，请重新绑定"
 		case "CODE_DEVICE_REVOKED":

@@ -82,11 +82,31 @@ use the value assigned by the center.
 
 - Check the relay: whether trelay registered successfully, whether the gateway has a relay reservation, and whether the client obtained candidate relays.
 - Data flows between the client and gateway must use `/p2p-circuit`; direct connections are rejected by connection gating.
-- Check the access grant: whether the destination is `enabled`, whether the user is in the allowlist, and whether the protocol/port matches.
-- The gateway ACL defaults to deny; confirm that the devices associated with the grant have been synced to the gateway.
+- Check the access grant: whether the destination is `enabled`, whether the
+  device's user is a joined member of the network, and whether the protocol/port
+  matches.
+- The gateway verifies a signed per-user authorization; check
+  `tgateway_session_auth_total{result="invalid"}` and
+  `tgateway_drops_total{reason=...}`. The nftables tables are only coarse gates.
 - Check the MTU: the default is 1350, and IPv4 fragmentation is not supported; large packets rely on DF/PMTUD.
 - Multi-site communication also requires `site_mesh.enabled: true`, the peer site to be online, and LAN hosts to have a
   return route (either the default gateway points to the local gateway, or the router has a static route).
+
+## Session superseded, expired authorization, or clock skew
+
+- **The app shows that the session was replaced**: the same PeerID joined again
+  (for example another app instance, or the same account on a second instance).
+  Last join wins; the old client stops and does not auto-rejoin. Close the other
+  instance and log in again.
+- **Traffic stops after roughly one to five minutes**: the authorization expired
+  after the center became unreachable, or renewals are failing. Check center
+  health, `overlay.renew_interval`, and gateway
+  `tgateway_session_auth_total{result="expired"}`.
+- **Authorization signature or time-window errors**: the client, gateway, and
+  center clocks must be within 60 seconds; enable NTP. `issued_at` more than 60
+  seconds in the future or an `expires_at` in the past is rejected.
+- **`session_superseded`**: not retryable; the user must log in again to obtain a
+  new session tag.
 
 ## Real addresses fall back to virtual addresses
 

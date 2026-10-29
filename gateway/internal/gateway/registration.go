@@ -7,7 +7,7 @@ import (
 	"sort"
 	"time"
 
-	protobuf "google.golang.org/protobuf/proto"
+	"github.com/libp2p/go-libp2p/core/crypto"
 
 	proto "github.com/lanmusec/teleporter/proto"
 	"github.com/lanmusec/teleporter/shared/p2p"
@@ -107,12 +107,30 @@ func (g *Gateway) registerOverlay(ctx context.Context, relays []string) ([]*prot
 	if len(reals) == 0 || len(virtuals) == 0 {
 		return nil, errors.New("center returned empty overlay prefix mappings")
 	}
+	centerKey := resp.GetCenterPublicKey()
+	if len(centerKey) == 0 {
+		return nil, errors.New("center returned no session authorization public key")
+	}
+	centerPub, err := crypto.UnmarshalPublicKey(centerKey)
+	if err != nil || centerPub.Type() != crypto.Ed25519 {
+		return nil, errors.New("center session authorization key is not Ed25519")
+	}
 	g.mu.Lock()
+	g.centerPub = centerPub
 	g.mappings = cloneMappings(mappings)
 	g.mu.Unlock()
+	if g.sessions != nil {
+		g.sessions.SetCenterPublicKey(centerPub)
+	}
 	g.saveState()
 	g.log.Info("overlay gateway registered", "network_uid", uid, "relays", len(relays), "prefixes", len(mappings))
 	return mappings, nil
+}
+
+func (g *Gateway) centerPublicKey() crypto.PubKey {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return g.centerPub
 }
 
 func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
@@ -122,9 +140,11 @@ func (g *Gateway) onRelayChange(ctx context.Context, relays []string) error {
 	if err != nil {
 		return err
 	}
-	// A relay change bumps the center revision. Pull the fresh client/access grant/ACL
-	// snapshot immediately instead of waiting for the long-poll to expire.
-	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentACL(), g.currentSites())
+	// registerOverlay refreshes the mappings and session authorization key but
+	// does not fetch client/access grant state. Re-apply the snapshot cached by
+	// the last sync so the datapath policy follows the new relay path; fresh
+	// center state still arrives with the next GatewaySync.
+	return g.applySnapshot(ctx, mappings, g.currentClients(), g.currentAccessGrants(), g.currentSites(), g.policyRevision())
 }
 
 func (g *Gateway) capabilities() []string {
@@ -138,7 +158,7 @@ func (g *Gateway) capabilities() []string {
 	return caps
 }
 
-// currentClients/currentAccessGrants/currentACL/currentSites are populated by
+// currentClients/currentAccessGrants/currentSites are populated by
 // syncOnce; they let relay changes reapply the last known policy without a
 // center round trip.
 func (g *Gateway) currentClients() []*proto.OverlayClientBinding {
@@ -171,18 +191,6 @@ func (g *Gateway) currentAccessGrants() []*proto.OverlayGatewayAccessGrant {
 	return out
 }
 
-func (g *Gateway) currentACL() []*proto.OverlayAclRule {
-	g.mu.RLock()
-	defer g.mu.RUnlock()
-	out := make([]*proto.OverlayAclRule, 0, len(g.lastACL))
-	for _, r := range g.lastACL {
-		if r != nil {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
 func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error {
 	g.syncMu.Lock()
 	defer g.syncMu.Unlock()
@@ -201,7 +209,7 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 		return err
 	}
 	applyStart := time.Now()
-	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAccessGrants(), resp.GetAcl(), resp.GetSites())
+	applyErr := g.applySnapshot(ctx, resp.GetPrefixes(), resp.GetClients(), resp.GetAccessGrants(), resp.GetSites(), resp.GetPolicyRevision())
 	g.metrics.syncApplyDuration.Observe(time.Since(applyStart).Seconds())
 	if applyErr != nil {
 		g.metrics.syncErrors.Inc()
@@ -211,7 +219,6 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 	g.revision = resp.GetPolicyRevision()
 	g.lastClients = cloneBindings(resp.GetClients())
 	g.lastAccessGrants = cloneAccessGrants(resp.GetAccessGrants())
-	g.lastACL = cloneACL(resp.GetAcl())
 	g.lastSync = time.Now().UTC()
 	g.mu.Unlock()
 	g.metrics.syncTotal.Inc()
@@ -224,7 +231,6 @@ func (g *Gateway) syncOnce(ctx context.Context, since uint64, wait uint32) error
 		"revision", resp.GetPolicyRevision(),
 		"clients", len(resp.GetClients()),
 		"access_grants", len(resp.GetAccessGrants()),
-		"acl", len(resp.GetAcl()),
 		"sites", len(resp.GetSites()),
 		"sessions", g.sessions.Count())
 	return nil
@@ -318,6 +324,7 @@ func cloneBindings(in []*proto.OverlayClientBinding) []*proto.OverlayClientBindi
 			Networks:     append([]uint64(nil), c.GetNetworks()...),
 			VirtualIp:    c.GetVirtualIp(),
 			LastSeenUnix: c.GetLastSeenUnix(),
+			UserId:       c.GetUserId(),
 		})
 	}
 	return out
@@ -335,17 +342,6 @@ func cloneAccessGrants(in []*proto.OverlayGatewayAccessGrant) []*proto.OverlayGa
 			VirtualAddress: t.GetVirtualAddress(),
 			Enabled:        t.GetEnabled(),
 		})
-	}
-	return out
-}
-
-func cloneACL(in []*proto.OverlayAclRule) []*proto.OverlayAclRule {
-	out := make([]*proto.OverlayAclRule, 0, len(in))
-	for _, r := range in {
-		if r == nil {
-			continue
-		}
-		out = append(out, protobuf.Clone(r).(*proto.OverlayAclRule))
 	}
 	return out
 }

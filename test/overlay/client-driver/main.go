@@ -73,10 +73,15 @@ func main() {
 		timeout      = flag.Duration("timeout", 0, "exit after this duration (0 = until signal)")
 		readyTimeout = flag.Duration("ready-timeout", 45*time.Second, "wait for an active relay stream")
 		logLevel     = flag.String("log-level", "debug", "debug|info|warn|error")
+		logout       = flag.Bool("logout", false, "clear the saved credential and exit; keep the device key")
 	)
 	flag.Parse()
-	if *center == "" || *readyPath == "" {
-		fmt.Fprintln(os.Stderr, "tporter-client-driver: -center and -ready are required")
+	if *center == "" {
+		fmt.Fprintln(os.Stderr, "tporter-client-driver: -center is required")
+		os.Exit(2)
+	}
+	if !*logout && *readyPath == "" {
+		fmt.Fprintln(os.Stderr, "tporter-client-driver: -ready is required")
 		os.Exit(2)
 	}
 	if *password == "" {
@@ -100,6 +105,26 @@ func main() {
 	d := &driver{path: *statePath, readyPath: *readyPath, log: logger}
 	if err := d.load(*center); err != nil && !errors.Is(err, os.ErrNotExist) {
 		logger.Warn("ignoring saved client state", "err", err)
+	}
+
+	if *logout {
+		if *statePath == "" {
+			logger.Error("-logout requires -state")
+			os.Exit(2)
+		}
+		if err := d.load(*center); err != nil {
+			logger.Error("load saved client identity", "err", err)
+			os.Exit(1)
+		}
+		d.mu.Lock()
+		d.state.Credential = ""
+		d.mu.Unlock()
+		if err := d.save(); err != nil {
+			logger.Error("save logged-out client state", "err", err)
+			os.Exit(1)
+		}
+		logger.Info("overlay client logged out", "peer_key_retained", d.state.DeviceKey != "")
+		return
 	}
 
 	settings := engine.Settings{EnableCapture: *helperSocket == "", TunName: *tun, MTU: *mtu}
@@ -166,9 +191,15 @@ func main() {
 			eng.Shutdown()
 			os.Exit(1)
 		}
+		deviceKey, err := d.savedDeviceKey()
+		if err != nil {
+			logger.Error("load saved device key", "err", err)
+			eng.Shutdown()
+			os.Exit(1)
+		}
 		res, err := eng.Enroll(runCtx, engine.EnrollParams{
 			Center: *center, Username: *user, Password: *password,
-			DeviceName: *deviceName, Platform: runtime.GOOS,
+			DeviceName: *deviceName, Platform: runtime.GOOS, DeviceKey: deviceKey,
 		})
 		if err != nil {
 			logger.Error("enroll failed", "err", err)
@@ -322,6 +353,20 @@ func (d *driver) keyAndCredential() (libp2pcrypto.PrivKey, *protocol.DeviceCrede
 		return nil, nil, err
 	}
 	return priv, cred, nil
+}
+
+func (d *driver) savedDeviceKey() (libp2pcrypto.PrivKey, error) {
+	d.mu.Lock()
+	raw := d.state.DeviceKey
+	d.mu.Unlock()
+	if raw == "" {
+		return nil, nil
+	}
+	keyB, err := base64.StdEncoding.DecodeString(raw)
+	if err != nil {
+		return nil, err
+	}
+	return device.Unmarshal(keyB)
 }
 
 func (d *driver) handleEvent(event string, data any) {

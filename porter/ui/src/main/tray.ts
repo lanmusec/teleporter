@@ -85,7 +85,7 @@ export class TrayController {
         { label: this.text('tray.openWindow'), click: () => this.showWindow() },
         {
           label: online ? this.text('tray.disconnect') : this.text('tray.connect'),
-          enabled: online || this.manager.identity() !== null,
+          enabled: online || this.manager.isSignedIn(),
           click: () => {
             void (online ? this.manager.lock() : this.manager.unlock()).catch(() => undefined)
           },

@@ -17,8 +17,8 @@
 # 依赖：Go 1.26+、Node.js（建议 24+）、npm；Linux 打 rpm 还需要 rpmbuild
 #       （Debian/Ubuntu: sudo apt-get install rpm；Fedora/RHEL: sudo dnf install rpm-build）。
 #
-# 版本：使用 porter/ui/package.json 的 version，保证 engine、renderer 与安装包
-# 版本一致；发布前请先更新该 version。
+# 版本：发布版本号来自仓库根目录的 VERSION（语义化版本），且必须与
+# porter/ui/package.json 的 version 一致；COMMIT/DATE 仅作为诊断元数据。
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -69,8 +69,14 @@ case "$OS" in
     ;;
 esac
 
+[ -f VERSION ] || die "找不到 VERSION"
 [ -f porter/ui/package.json ] || die "找不到 porter/ui/package.json"
-APP_VERSION=$(node -p "require('./porter/ui/package.json').version")
+APP_VERSION=$(tr -d '[:space:]' < VERSION)
+if ! printf '%s\n' "$APP_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+  die "VERSION 必须是语义化版本（例如 0.2.0），当前为：$APP_VERSION"
+fi
+PKG_VERSION=$(node -p "require('./porter/ui/package.json').version")
+[ "$PKG_VERSION" = "$APP_VERSION" ] || die "VERSION ($APP_VERSION) 与 porter/ui/package.json ($PKG_VERSION) 不一致"
 COMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 MODULE=github.com/lanmusec/teleporter

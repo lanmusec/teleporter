@@ -105,10 +105,11 @@ export interface AppSettings {
 }
 
 export interface IdentitySummary {
-  center: string
+  center?: string
   deviceName: string
   deviceId?: number
   peerId?: string
+  loggedIn: boolean
 }
 
 export interface LogEntry {

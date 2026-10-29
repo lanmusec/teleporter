@@ -5,7 +5,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { EngineRPC, EngineRPCError } from './engine-rpc'
 import type { HelperConnection } from './helper/helper-manager'
-import type { SecureStore, StoredIdentity } from './secure-store'
+import {
+  hasCredential,
+  type LinkedIdentity,
+  type SecureStore,
+  type StoredIdentity,
+} from './secure-store'
 import type { SettingsStore } from './settings'
 import { translate } from '../shared/i18n'
 import type {
@@ -53,7 +58,7 @@ const NON_RETRYABLE_UNLOCK_CODES = new Set([
   'device_revoked',
   'invalid_credentials',
   'account_locked',
-  'device_conflict',
+  'session_superseded',
   'password_change_required',
   'invalid_center',
   'invalid_params',
@@ -118,12 +123,18 @@ export class EngineManager {
       deviceName: id.deviceName,
       deviceId: id.deviceId,
       peerId: id.peerId,
+      loggedIn: hasCredential(id),
     }
   }
 
   /** True once a device identity has been loaded or enrolled in this process. */
   hasIdentity(): boolean {
     return this.storedIdentity !== null
+  }
+
+  /** True when a login credential is present; a retained key alone is not enough. */
+  isSignedIn(): boolean {
+    return hasCredential(this.storedIdentity ?? this.opts.secure.load())
   }
 
   updateSettings(settings: AppSettings): void {
@@ -158,7 +169,7 @@ export class EngineManager {
       await this.hello()
       const identity = this.opts.secure.load()
       if (identity) this.storedIdentity = identity
-      if (identity) {
+      if (identity && hasCredential(identity)) {
         await this.unlockWithIdentity(identity)
       } else {
         this.setStatus((await this.request<EngineStatus>('status')) ?? this.status)
@@ -246,7 +257,7 @@ export class EngineManager {
     })
   }
 
-  private async unlockWithIdentity(identity: StoredIdentity): Promise<void> {
+  private async unlockWithIdentity(identity: LinkedIdentity): Promise<void> {
     this.storedIdentity = identity
     this.autoUnlockAttempts = 0
     try {
@@ -256,7 +267,7 @@ export class EngineManager {
     }
   }
 
-  private async applyUnlock(identity: StoredIdentity): Promise<UnlockResponse> {
+  private async applyUnlock(identity: LinkedIdentity): Promise<UnlockResponse> {
     const result = await this.requestUnlock(identity)
     try {
       this.opts.secure.updateCredential(result.credential)
@@ -279,7 +290,7 @@ export class EngineManager {
     return result
   }
 
-  private requestUnlock(identity: StoredIdentity): Promise<UnlockResponse> {
+  private requestUnlock(identity: LinkedIdentity): Promise<UnlockResponse> {
     if (this.unlockInFlight) return this.unlockInFlight
     const pending = this.request<UnlockResponse>(
       'unlock',
@@ -294,27 +305,41 @@ export class EngineManager {
 
   private handleUnlockFailure(err: unknown, notify = true): void {
     const code = err instanceof EngineRPCError ? err.code : ''
-    const unauthorized = ['credential_expired', 'device_revoked', 'unauthorized', 'not_bound'].includes(
-      code,
-    )
-    const retryable = unlockRetryable(err) && !this.stopping && this.storedIdentity !== null
+    const unauthorized = [
+      'credential_expired',
+      'device_revoked',
+      'unauthorized',
+      'not_bound',
+      'session_superseded',
+    ].includes(code)
+    const retryable =
+      unlockRetryable(err) && !this.stopping && hasCredential(this.storedIdentity)
+    const message = this.unlockErrorMessage(err)
     this.setStatus({
       ...this.status,
       state: unauthorized ? 'unauthorized' : 'error',
-      last_error: messageOf(err),
+      last_error: message,
     })
     this.addLog(
       'app',
       retryable ? 'warn' : 'error',
-      `unlock failed${code ? ` (${code})` : ''}: ${messageOf(err)}`,
+      `unlock failed${code ? ` (${code})` : ''}: ${message}`,
     )
-    if (notify) this.onEvent?.({ event: 'error', data: { code, message: messageOf(err) } })
+    if (notify) this.onEvent?.({ event: 'error', data: { code, message } })
     if (retryable) this.scheduleAutoUnlock()
     else this.clearAutoUnlockTimer()
   }
 
+  private unlockErrorMessage(err: unknown): string {
+    const code = err instanceof EngineRPCError ? err.code : ''
+    if (code === 'session_superseded') {
+      return translate(this.settings.language, 'app.sessionSuperseded')
+    }
+    return messageOf(err)
+  }
+
   private scheduleAutoUnlock(): void {
-    if (this.stopping || !this.storedIdentity || this.autoUnlockTimer) return
+    if (this.stopping || !hasCredential(this.storedIdentity) || this.autoUnlockTimer) return
     this.autoUnlockAttempts = Math.min(10, this.autoUnlockAttempts + 1)
     const delay = autoUnlockDelayMs(this.autoUnlockAttempts)
     this.addLog(
@@ -333,7 +358,7 @@ export class EngineManager {
   private async retryAutoUnlock(): Promise<void> {
     if (this.stopping) return
     const identity = this.storedIdentity
-    if (!identity || !this.rpc?.connected) return
+    if (!hasCredential(identity) || !this.rpc?.connected) return
     const attempts = this.autoUnlockAttempts
     try {
       await this.applyUnlock(identity)
@@ -353,6 +378,7 @@ export class EngineManager {
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
     await this.start()
+    const existing = this.opts.secure.load() ?? this.storedIdentity
     const result = await this.request<EnrollResponse>(
       'enroll',
       {
@@ -361,6 +387,7 @@ export class EngineManager {
         password: input.password,
         device_name: input.deviceName,
         platform: platformName(),
+        ...(existing?.deviceKey ? { device_key: existing.deviceKey } : {}),
       },
       60000,
     )
@@ -371,7 +398,7 @@ export class EngineManager {
       credential: result.credential,
       centerPublicKey: result.center_public_key,
       deviceId: result.status.device_id,
-      peerId: result.status.peer_id,
+      peerId: result.status.peer_id ?? existing?.peerId,
     }
     this.opts.secure.save(identity)
     this.storedIdentity = identity
@@ -386,7 +413,9 @@ export class EngineManager {
 
   async unlock(): Promise<EngineStatus> {
     const identity = this.opts.secure.load()
-    if (!identity) throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
+    if (!hasCredential(identity)) {
+      throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
+    }
     this.storedIdentity = identity
     await this.start()
     const helper = this.opts.getHelper()
@@ -397,6 +426,9 @@ export class EngineManager {
       await this.restart()
     }
     const current = this.opts.secure.load() ?? identity
+    if (!hasCredential(current)) {
+      throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
+    }
     this.storedIdentity = current
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
@@ -434,10 +466,32 @@ export class EngineManager {
     } catch (err) {
       this.addAppLog('warn', `engine stop failed during logout: ${messageOf(err)}`)
     }
-    this.opts.secure.clear()
-    this.storedIdentity = null
     this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
-    this.addAppLog('info', 'local device identity cleared')
+    const existing = this.opts.secure.load() ?? this.storedIdentity
+    if (!existing) {
+      this.storedIdentity = null
+      this.addAppLog('info', 'no local device identity to retain')
+      return
+    }
+    const retained: StoredIdentity = {
+      deviceKey: existing.deviceKey,
+      deviceName: existing.deviceName,
+    }
+    if (existing.peerId) retained.peerId = existing.peerId
+    try {
+      this.opts.secure.save(retained)
+      this.storedIdentity = retained
+      this.addAppLog('info', 'local device identity retained')
+    } catch (err) {
+      // Never delete the installation key on a failed rewrite: losing it would
+      // permanently change the PeerID. Keep the old file, stay signed out in
+      // this process, and surface the error.
+      this.storedIdentity = retained
+      this.addAppLog(
+        'error',
+        `failed to retain local device identity: ${messageOf(err)}; the existing identity file was kept`,
+      )
+    }
   }
 
   async stop(): Promise<void> {
@@ -488,7 +542,7 @@ export class EngineManager {
       if (credential) {
         try {
           this.opts.secure.updateCredential(credential)
-          if (this.storedIdentity) {
+          if (hasCredential(this.storedIdentity)) {
             this.storedIdentity = { ...this.storedIdentity, credential }
           }
         } catch (err) {
@@ -509,9 +563,13 @@ export class EngineManager {
       return
     }
     if (event.event === 'error') {
-      const message = (event.data as { message?: string } | null)?.message ?? 'engine error'
+      const data = event.data as { code?: string; message?: string } | null
+      const message =
+        data?.code === 'session_superseded'
+          ? translate(this.settings.language, 'app.sessionSuperseded')
+          : (data?.message ?? 'engine error')
       this.setStatus({ ...this.status, last_error: message })
-      this.onEvent?.(event)
+      this.onEvent?.({ event: 'error', data: { ...(data ?? {}), message } })
       return
     }
     this.onEvent?.(event)

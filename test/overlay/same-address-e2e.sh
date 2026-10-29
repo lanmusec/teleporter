@@ -849,18 +849,16 @@ sys.exit(0 if len(d.get("gateways") or []) == 2 else 1)'
 install_targets() {
   log "creating two targets with the same real /32 but different owners"
   local body code idx
-  body=$(python3 - "$ADMIN_USER_ID" "${GW_PEER[0]}" "${GW_PEER[1]}" "$REAL_TARGET" <<'PY'
+  body=$(python3 - "${GW_PEER[0]}" "${GW_PEER[1]}" "$REAL_TARGET" <<'PY'
 import json, sys
-admin = int(sys.argv[1])
-peers = sys.argv[2:4]
-real = sys.argv[4]
+peers = sys.argv[1:3]
+real = sys.argv[3]
 targets = []
 for i, peer in enumerate(peers, start=1):
     targets.append({
         "name": f"site{i}-same-address",
         "real_prefix": f"{real}/32",
         "gateway_peer_id": peer,
-        "allowed_user_ids": [admin],
         "permissions": [
             {"protocol": "icmp"},
             {"protocol": "tcp", "ports": "8080"},
@@ -981,13 +979,20 @@ verify_gateway_nft() {
     gw=${GW_NS[$idx]}
     out=$(ip netns exec "$gw" nft list table ip tpgw) || fail "gateway$n nft list failed"
     printf '%s\n' "$out" | grep -q 'dnat ip prefix' || fail "gateway$n missing virtual DNAT map"
-    printf '%s\n' "$out" | grep -q 'acl-default' || fail "gateway$n missing acl-default counter"
+    printf '%s\n' "$out" | grep -q 'active_src' || fail "gateway$n missing active_src"
+    printf '%s\n' "$out" | grep -q 'deny-unmapped-dst' ||
+      fail "gateway$n missing deny-unmapped-dst"
+    printf '%s\n' "$out" | grep -q 'deny-unbound-src' ||
+      fail "gateway$n missing deny-unbound-src"
+    if printf '%s\n' "$out" | grep -qE 'acl[-_]d(ynamic|efault)'; then
+      fail "gateway$n nft still contains legacy ACL chains"
+    fi
     ip netns exec "$gw" nft get element ip tpgw local_real "{ $REAL_PREFIX }" >/dev/null 2>&1 ||
       fail "gateway$n local_real lacks $REAL_PREFIX"
     if ip netns exec "$gw" ip -4 route show dev tpgw0 | grep -qF '192.168.121.0/24 '; then
       fail "gateway$n routed the local real prefix into its TUN"
     fi
-    pass "gateway$n nft DNAT/ACL and local-real routing verified"
+    pass "gateway$n nft DNAT/session-source gate and local-real routing verified"
   done
 }
 
@@ -1002,10 +1007,13 @@ lan_tcp() { ip netns exec "$1" python3 "$TMP/lancheck.py" tcp --src "$2" --dst "
 lan_udp() { ip netns exec "$1" python3 "$TMP/lancheck.py" udp --src "$2" --dst "$3" --port "$4" --size "${5:-256}"; }
 lan_deny() { ip netns exec "$1" python3 "$TMP/lancheck.py" tcp --deny --src "$2" --dst "$3" --port "$4" --connect-timeout 2; }
 
-nft_counter_packets() {
-  local idx=$1 comment=$2
-  ip netns exec "${GW_NS[$idx]}" nft list table ip tpgw 2>/dev/null |
-    awk -v c="comment \"$comment\"" 'index($0, c) { for (i = 1; i <= NF; i++) if ($i == "packets") { print $(i+1); exit } }'
+gateway_metric() {
+  local idx=$1 metric=$2 body value
+  body=$(ip netns exec "${GW_NS[$idx]}" \
+    curl -fsS "http://127.0.0.1:9102/metrics" 2>/dev/null) || return 1
+  value=$(printf '%s\n' "$body" |
+    awk -v key="$metric" '$1 == key {print $2; exit}')
+  printf '%s\n' "${value:-0}"
 }
 
 test_conflicting_access() {
@@ -1026,15 +1034,17 @@ test_conflicting_access() {
     python3 "$TMP/check_peer.py" "$TMP/lan$n-peer.log" udp "${LAN_GWS[$idx]}" "$REAL_TARGET" 9090 1 ||
       fail "site$n did not observe the client UDP after DNAT/SNAT"
 
-    before=$(nft_counter_packets "$idx" acl-default)
+    before=$(gateway_metric "$idx" 'tgateway_drops_total{reason="destination_denied"}') ||
+      fail "gateway$n destination_denied metric unavailable"
     if ! retry_cmd "client TCP deny virtual site$n $virtual:22" 15 lan_deny "$CLI_NS" "$vip" "$virtual" 22; then
       fail "denied TCP port 22 unexpectedly succeeded on site$n"
     fi
     sleep 1
-    after=$(nft_counter_packets "$idx" acl-default)
-    [ -n "$before" ] && [ -n "$after" ] || fail "gateway$n acl-default counter unavailable"
-    [ "$after" -gt "$before" ] || fail "gateway$n acl-default counter did not increase ($before -> $after)"
-    pass "gateway$n default-deny dropped TCP/22 (acl-default $before -> $after)"
+    after=$(gateway_metric "$idx" 'tgateway_drops_total{reason="destination_denied"}') ||
+      fail "gateway$n destination_denied metric unavailable after probe"
+    [ "$after" -gt "$before" ] ||
+      fail "gateway$n destination_denied did not increase ($before -> $after)"
+    pass "gateway$n default-deny dropped TCP/22 (destination_denied $before -> $after)"
     if python3 "$TMP/check_peer.py" "$TMP/lan$n-peer.log" tcp "${LAN_GWS[$idx]}" "$REAL_TARGET" 22 1 >/dev/null 2>&1; then
       fail "site$n target accepted TCP/22 from the client"
     fi

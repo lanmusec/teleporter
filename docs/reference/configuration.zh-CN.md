@@ -61,7 +61,7 @@ tcenter:
 | `overlay.renew_interval` | `30s` | 客户端/网关续期间隔 |
 | `overlay.lease_ttl` | `90s` | 客户端 overlay 绑定租约；必须 ≥ renew_interval |
 | `overlay.gateway_lease_ttl` | `90s` | 网关站点租约；必须 ≥ renew_interval |
-| `overlay.access_grant_real_access` | `true` | 允许推荐真实地址并下发真实 ACL；关闭后全部走虚拟地址 |
+| `overlay.access_grant_real_access` | `true` | 允许推荐真实地址并签发真实 `/32` 授权；关闭后全部使用虚拟地址 |
 | `admin_user` | `admin` | 首次启动创建的管理员用户名 |
 | `admin_password` | 空 | 明文密码（≤72 字节），仅开发使用；与 hash 二选一 |
 | `admin_password_hash` | 空 | bcrypt 哈希，优先于明文 |
@@ -86,6 +86,10 @@ tcenter:
 - 两个租约都必须 ≥ `renew_interval`，避免刚续期就过期。
 - 如果 `overlay.pool` 为空，overlay 校验会跳过，运行时使用默认值；生产配置应显式
   写出地址池。
+
+会话授权 TTL 由 `overlay.renew_interval` 推导为
+`clamp(3 × renew_interval, 60s, 300s)`，没有独立配置键。客户端每半个续期间隔刷新，
+授权过期后网关 fail-closed。
 
 ## trelay
 
@@ -186,7 +190,7 @@ tgateway:
 | `relay.health_interval` | `20s` | 中继健康检查间隔 |
 | `sync.wait` | `5s` | 长轮询等待，配置范围 0–15 秒；中心服务端超时 15 秒，实际可用约 13 秒 |
 | `sync.retry_interval` | `1s` | 同步失败重试间隔 |
-| `policy.max_stale` | `0s` | v1 保留字段；当前不主动过期已应用的 ACL |
+| `policy.max_stale` | `0s` | v1 保留字段；当前无效果 |
 | `site_mesh.enabled` | `false` | 启用同网络网关间的 LAN 互访 |
 | `site_mesh.connect_timeout` | `10s` | 站点流连接超时 |
 | `site_mesh.min_backoff` / `max_backoff` | `1s` / `30s` | 重连退避 |

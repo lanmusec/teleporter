@@ -44,11 +44,27 @@ function retryManager(): {
   return { manager, updateCredential }
 }
 
+describe('EngineManager.identity', () => {
+  it('reports sign-in state from the stored credential', () => {
+    const { manager } = retryManager()
+
+    expect(manager.isSignedIn()).toBe(true)
+    expect(manager.identity()).toMatchObject({
+      center: identity.center,
+      deviceName: identity.deviceName,
+      loggedIn: true,
+    })
+  })
+})
+
 describe('EngineManager.logout', () => {
-  it('stops the engine before clearing the local identity', async () => {
+  it('keeps the installation key and removes the login state', async () => {
+    const save = vi.fn()
     const clear = vi.fn()
     const secure = {
-      load: vi.fn(() => null),
+      load: vi.fn(() => identity),
+      save,
+      updateCredential: vi.fn(),
       clear,
     } as unknown as SecureStore
     const settings = {
@@ -68,10 +84,15 @@ describe('EngineManager.logout', () => {
     await manager.logout()
 
     expect(stop).toHaveBeenCalledTimes(1)
-    expect(clear).toHaveBeenCalledTimes(1)
-    expect(stop.mock.invocationCallOrder[0]).toBeLessThan(clear.mock.invocationCallOrder[0])
+    expect(save).toHaveBeenCalledWith({ deviceKey: 'device-key', deviceName: 'test-device' })
+    expect(clear).not.toHaveBeenCalled()
+    expect(stop.mock.invocationCallOrder[0]).toBeLessThan(save.mock.invocationCallOrder[0])
     expect(manager.getStatus()).toEqual({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
-    expect(manager.getLogs().map((entry) => entry.message)).toContain('local device identity cleared')
+    expect(manager.isSignedIn()).toBe(false)
+    expect(manager.identity()).toMatchObject({ deviceName: 'test-device', loggedIn: false })
+    expect(manager.getLogs().map((entry) => entry.message)).toContain(
+      'local device identity retained',
+    )
   })
 })
 
@@ -93,6 +114,7 @@ describe('automatic unlock retry', () => {
     expect(unlockRetryable(new EngineRPCError('unauthorized', 'revoked'))).toBe(false)
     expect(unlockRetryable(new EngineRPCError('credential_expired', 'expired'))).toBe(false)
     expect(unlockRetryable(new EngineRPCError('engine_not_running', 'gone'))).toBe(false)
+    expect(unlockRetryable(new EngineRPCError('session_superseded', 'superseded'))).toBe(false)
   })
 
   it('recovers from a transient startup failure', async () => {
@@ -138,5 +160,110 @@ describe('automatic unlock retry', () => {
     expect(manager.getStatus().state).toBe('unauthorized')
     await vi.advanceTimersByTimeAsync(autoUnlockDelayMs(5))
     expect(requestUnlock).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats a superseded session as a terminal authorization failure', async () => {
+    vi.useFakeTimers()
+    const { manager } = retryManager()
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockRejectedValue(new EngineRPCError('session_superseded', 'replaced'))
+
+    await (manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> })
+      .unlockWithIdentity(identity)
+
+    expect(manager.getStatus()).toMatchObject({
+      state: 'unauthorized',
+      last_error: '该设备已在其他位置登录，会话已被替换',
+    })
+    await vi.advanceTimersByTimeAsync(autoUnlockDelayMs(5))
+    expect(requestUnlock).toHaveBeenCalledTimes(1)
+  })
+
+  it('localizes a runtime superseded-session error', () => {
+    const { manager } = retryManager()
+    ;(
+      manager as unknown as {
+        handleEngineEvent: (event: { event: string; data: unknown }) => void
+      }
+    ).handleEngineEvent({
+      event: 'error',
+      data: { code: 'session_superseded', message: 'replaced' },
+    })
+
+    expect(manager.getStatus().last_error).toBe('该设备已在其他位置登录，会话已被替换')
+  })
+})
+
+describe('EngineManager.enroll', () => {
+  it('reuses the retained installation key', async () => {
+    const retained: StoredIdentity = {
+      deviceKey: 'device-key',
+      peerId: 'old-peer',
+      deviceName: 'test-device',
+    }
+    const save = vi.fn()
+    const secure = {
+      load: vi.fn(() => retained),
+      save,
+      updateCredential: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as SecureStore
+    const settings = {
+      load: () => ({ ...DEFAULT_SETTINGS }),
+      save: vi.fn(),
+    } as unknown as SettingsStore
+    const manager = new EngineManager({
+      userDataDir: '/tmp',
+      appVersion: 'test',
+      enginePath: '/nonexistent',
+      settings,
+      secure,
+      getHelper: () => null,
+    })
+    vi.spyOn(manager, 'start').mockResolvedValue(undefined)
+    const request = vi
+      .spyOn(
+        manager as unknown as {
+          request: (method: string, params?: unknown, timeout?: number) => Promise<unknown>
+        },
+        'request',
+      )
+      .mockResolvedValue({
+        status: {
+          state: 'online',
+          device_id: 9,
+          user_id: 3,
+          peer_id: 'peer-1',
+          traffic_up: 0,
+          traffic_down: 0,
+        },
+        device_key: 'device-key',
+        credential: 'credential-2',
+        center_public_key: 'center-key',
+      })
+
+    await manager.enroll({
+      center: 'center-b',
+      username: 'alice',
+      password: 'secret',
+      deviceName: 'office',
+    })
+
+    expect(request).toHaveBeenCalledWith(
+      'enroll',
+      expect.objectContaining({ center: 'center-b', device_key: 'device-key' }),
+      60000,
+    )
+    expect(save).toHaveBeenCalledWith({
+      center: 'center-b',
+      deviceName: 'office',
+      deviceKey: 'device-key',
+      credential: 'credential-2',
+      centerPublicKey: 'center-key',
+      deviceId: 9,
+      peerId: 'peer-1',
+    })
+    expect(manager.isSignedIn()).toBe(true)
   })
 })
