@@ -6,6 +6,7 @@ const api: TeleporterAPI = {
   enroll: (input: EnrollInput) => ipcRenderer.invoke('engine:enroll', input),
   unlock: () => ipcRenderer.invoke('engine:unlock'),
   lock: () => ipcRenderer.invoke('engine:lock'),
+  cancel: () => ipcRenderer.invoke('engine:cancel'),
   refresh: () => ipcRenderer.invoke('engine:refresh'),
   logout: () => ipcRenderer.invoke('app:logout'),
   getLogs: () => ipcRenderer.invoke('app:get-logs'),

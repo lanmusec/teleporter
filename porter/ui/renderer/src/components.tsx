@@ -65,10 +65,21 @@ const stateKeys: Record<EngineState, MessageKey> = {
   stopped: 'state.stopped',
 }
 
-export function StatusPill({ state }: { state: EngineState }) {
+export type StatusTone = 'ok' | 'busy' | 'bad' | 'idle'
+
+export function StatusPill({
+  state,
+  label,
+  tone: toneOverride,
+}: {
+  state: EngineState
+  label?: string
+  tone?: StatusTone
+}) {
   const { t } = useI18n()
-  const tone =
-    state === 'online'
+  const tone: StatusTone = toneOverride
+    ? toneOverride
+    : state === 'online'
       ? 'ok'
       : state === 'connecting' || state === 'enrolling'
         ? 'busy'
@@ -78,7 +89,7 @@ export function StatusPill({ state }: { state: EngineState }) {
   return (
     <span className={`status-pill is-${tone}`}>
       <span className="status-pill__dot" />
-      {stateKeys[state] ? t(stateKeys[state]) : state}
+      {label ?? (stateKeys[state] ? t(stateKeys[state]) : state)}
     </span>
   )
 }

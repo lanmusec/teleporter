@@ -1,25 +1,45 @@
+import { useEffect, useState } from 'react'
 import { Alert, Button, Tag } from 'antd'
 import {
   CloudServerOutlined,
   DisconnectOutlined,
+  FileTextOutlined,
   LinkOutlined,
   ReloadOutlined,
 } from '@ant-design/icons'
 import { CopyValue, StatusPill } from '../components'
-import { bytes, remainingUntil, shortID } from '../format'
+import { bytes, remainingUntil, shortID, timeOf } from '../format'
 import { useI18n } from '../i18n'
-import type { EngineStatus, HelperState, RouteView } from '../../../src/shared/types'
+import type {
+  EngineStatus,
+  HelperState,
+  ReconnectState,
+  RouteView,
+} from '../../../src/shared/types'
 
 interface Props {
   status: EngineStatus
+  reconnect: ReconnectState
   helper: HelperState
   traffic: { up: number; down: number; rateUp: number; rateDown: number }
   onConnect: () => Promise<void>
   onDisconnect: () => Promise<void>
+  onCancel: () => Promise<void>
   onRefresh: () => Promise<void>
+  onViewLogs: () => void
 }
 
-export default function HomePage({ status, helper, traffic, onConnect, onDisconnect, onRefresh }: Props) {
+export default function HomePage({
+  status,
+  reconnect,
+  helper,
+  traffic,
+  onConnect,
+  onDisconnect,
+  onCancel,
+  onRefresh,
+  onViewLogs,
+}: Props) {
   const { t, language } = useI18n()
   const online = status.state === 'online'
   const networks = status.networks ?? []
@@ -29,6 +49,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const relayNames = status.relay_names ?? {}
   const busy = status.state === 'connecting' || status.state === 'enrolling'
   const capture = captureLabel(status.capture_state, t)
+  const reconnectActive = reconnect.phase !== 'idle'
   const helperProblem =
     online &&
     helper.phase !== 'ready' &&
@@ -38,58 +59,95 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
   const relayLabel =
     status.active_relay_name || (status.active_relay ? shortID(status.active_relay, 24) : '—')
 
+  const [now, setNow] = useState(() => Date.now())
+  const [cancelling, setCancelling] = useState(false)
+  useEffect(() => {
+    if (reconnect.phase !== 'retrying' || !reconnect.nextRetryAt) return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [reconnect.phase, reconnect.nextRetryAt])
+  const retrySeconds = reconnect.nextRetryAt
+    ? Math.max(0, Math.ceil((reconnect.nextRetryAt - now) / 1000))
+    : 0
+  const cancel = async () => {
+    setCancelling(true)
+    try {
+      await onCancel()
+    } finally {
+      setCancelling(false)
+    }
+  }
+
   return (
     <div className="page page--home">
-      <section className={`conn-hero${online ? ' is-online' : ''}`}>
-        <div className="conn-hero__main">
-          <div className="conn-hero__badges">
-            <StatusPill state={status.state} />
+      {reconnectActive ? (
+        <ReconnectHero
+          status={status}
+          reconnect={reconnect}
+          capture={capture}
+          relayLabel={relayLabel}
+          seconds={retrySeconds}
+          cancelling={cancelling}
+          onCancel={cancel}
+          onConnect={onConnect}
+          onViewLogs={onViewLogs}
+        />
+      ) : (
+        <section className={`conn-hero${online ? ' is-online' : ''}`}>
+          <div className="conn-hero__main">
+            <div className="conn-hero__badges">
+              <StatusPill state={status.state} />
+            </div>
+            <h1>{online ? t('home.titleOnline') : t('home.titleOffline')}</h1>
+            <div className="conn-hero__meta">
+              <div className="conn-meta">
+                <span className="kicker">{t('home.virtualIp')}</span>
+                {status.virtual_ip ? (
+                  <CopyValue value={status.virtual_ip} label={t('common.copyAddress')} />
+                ) : (
+                  <span className="conn-meta__value">—</span>
+                )}
+              </div>
+              <div className="conn-meta">
+                <span className="kicker">{t('home.activeRelay')}</span>
+                <span
+                  className="conn-meta__value"
+                  title={status.active_relay_name ? status.active_relay : undefined}
+                >
+                  {relayLabel}
+                </span>
+              </div>
+              <div className="conn-meta">
+                <span className="kicker">revision</span>
+                <span className="conn-meta__value mono">{status.policy_revision ?? 0}</span>
+              </div>
+              <div className="conn-meta">
+                <span className="kicker">{t('settings.capture')}</span>
+                <span className="conn-meta__value mono">{capture}</span>
+              </div>
+            </div>
           </div>
-          <h1>{online ? t('home.titleOnline') : t('home.titleOffline')}</h1>
-          <div className="conn-hero__meta">
-            <div className="conn-meta">
-              <span className="kicker">{t('home.virtualIp')}</span>
-              {status.virtual_ip ? (
-                <CopyValue value={status.virtual_ip} label={t('common.copyAddress')} />
+          <div className="conn-hero__side">
+            <div className="conn-hero__actions">
+              {online ? (
+                <Button icon={<DisconnectOutlined />} onClick={() => void onDisconnect()}>
+                  {t('home.disconnect')}
+                </Button>
               ) : (
-                <span className="conn-meta__value">—</span>
+                <Button type="primary" loading={busy} icon={<LinkOutlined />} onClick={() => void onConnect()}>
+                  {t('home.connect')}
+                </Button>
               )}
-            </div>
-            <div className="conn-meta">
-              <span className="kicker">{t('home.activeRelay')}</span>
-              <span className="conn-meta__value" title={status.active_relay_name ? status.active_relay : undefined}>
-                {relayLabel}
-              </span>
-            </div>
-            <div className="conn-meta">
-              <span className="kicker">revision</span>
-              <span className="conn-meta__value mono">{status.policy_revision ?? 0}</span>
-            </div>
-            <div className="conn-meta">
-              <span className="kicker">{t('settings.capture')}</span>
-              <span className="conn-meta__value mono">{capture}</span>
+              <Button icon={<ReloadOutlined />} onClick={() => void onRefresh()}>
+                {t('home.refreshCredential')}
+              </Button>
             </div>
           </div>
-        </div>
-        <div className="conn-hero__side">
-          <div className="conn-hero__actions">
-            {online ? (
-              <Button icon={<DisconnectOutlined />} onClick={() => void onDisconnect()}>
-                {t('home.disconnect')}
-              </Button>
-            ) : (
-              <Button type="primary" loading={busy} icon={<LinkOutlined />} onClick={() => void onConnect()}>
-                {t('home.connect')}
-              </Button>
-            )}
-            <Button icon={<ReloadOutlined />} onClick={() => void onRefresh()}>
-              {t('home.refreshCredential')}
-            </Button>
-          </div>
-        </div>
-      </section>
+        </section>
+      )}
 
-      {status.last_error && (
+      {status.last_error && !reconnectActive && (
         <div className="notice notice--warn">
           <span>{t('home.lastError')}</span>
           <p>{status.last_error}</p>
@@ -143,6 +201,7 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
             <div className="eyebrow">Accessible resources</div>
             <h2>{t('home.accessibleResourcesTitle')}</h2>
           </div>
+          {!online && <span className="kicker">{t('home.resourcesOffline')}</span>}
         </div>
         {accessGrants.length === 0 ? (
           <div className="empty-state">{t('home.accessibleResourcesEmpty')}</div>
@@ -272,6 +331,156 @@ export default function HomePage({ status, helper, traffic, onConnect, onDisconn
         </div>
       </details>
     </div>
+  )
+}
+
+function ReconnectHero({
+  status,
+  reconnect,
+  capture,
+  relayLabel,
+  seconds,
+  cancelling,
+  onCancel,
+  onConnect,
+  onViewLogs,
+}: {
+  status: EngineStatus
+  reconnect: ReconnectState
+  capture: string
+  relayLabel: string
+  seconds: number
+  cancelling: boolean
+  onCancel: () => Promise<void>
+  onConnect: () => Promise<void>
+  onViewLogs: () => void
+}) {
+  const { t, language } = useI18n()
+  const failed = reconnect.phase === 'failed'
+  const waiting = reconnect.phase === 'retrying'
+  const inFlight = reconnect.phase === 'connecting' && reconnect.attempt > 0
+  const tone = failed ? 'bad' : 'busy'
+  const statusLabel = failed
+    ? t('home.failedStatus')
+    : waiting
+      ? t('home.retryStatus')
+      : inFlight
+        ? t('home.retryStatus')
+        : t('state.connecting')
+  const title = failed
+    ? t('home.failedTitle')
+    : waiting
+      ? t('home.retryTitle')
+      : inFlight
+        ? t('home.retryInFlightTitle')
+        : t('home.connectingTitle')
+  const lastConnection = status.virtual_ip
+    ? t('home.retryLast', { vip: status.virtual_ip, relay: relayLabel })
+    : ''
+  const progressText = inFlight
+    ? t('home.retryInFlight', { attempt: reconnect.attempt })
+    : t('home.connectingStage')
+
+  return (
+    <section
+      className={`conn-hero is-${failed ? 'failed' : waiting ? 'retrying' : 'connecting'}`}
+    >
+      <div className="conn-hero__main">
+        <div className="conn-hero__badges">
+          <StatusPill state={status.state} label={statusLabel} tone={tone} />
+          <span className="conn-capture">
+            <i />
+            {capture}
+          </span>
+        </div>
+        <h1>
+          {title}
+          {!failed && !waiting ? <span className="conn-spinner" aria-hidden="true" /> : null}
+        </h1>
+
+        {failed ? (
+          <div className="conn-failure">
+            <span className="conn-failure__icon">!</span>
+            <div className="conn-failure__text">
+              <strong>
+                {reconnect.attempt > 0
+                  ? t('home.failedSummary', { attempt: reconnect.attempt })
+                  : t('home.failedSummaryNoRetry')}
+              </strong>
+              <span title={reconnect.reason}>
+                {reconnect.reason || t('error.unknown')}
+                {reconnect.failedAt ? ` · ${t('home.failedTime', { time: timeOf(reconnect.failedAt, language) })}` : ''}
+              </span>
+            </div>
+          </div>
+        ) : waiting ? (
+          <div className="conn-retry">
+            <span className="conn-retry__countdown">
+              <b>{seconds}</b>
+              <small>s</small>
+            </span>
+            <div className="conn-retry__text">
+              <strong>
+                {t('home.retryAttempt', { attempt: reconnect.attempt })} ·{' '}
+                {t('home.retryCountdown', { seconds })}
+              </strong>
+              {reconnect.reason && <span title={reconnect.reason}>{reconnect.reason}</span>}
+            </div>
+            <button type="button" className="conn-retry__link" onClick={() => void onConnect()}>
+              {t('home.retryNow')}
+            </button>
+          </div>
+        ) : (
+          <div className="conn-progress">
+            <span className="conn-progress__track" />
+            <span>{progressText}</span>
+          </div>
+        )}
+
+        {inFlight && reconnect.reason && (
+          <div className="conn-last">{t('home.retryReason', { reason: reconnect.reason })}</div>
+        )}
+        {!failed && !waiting && !inFlight && (
+          <div className="conn-hero__meta">
+            <div className="conn-meta">
+              <span className="kicker">{t('home.virtualIp')}</span>
+              <span className="conn-meta__value">{status.virtual_ip || t('home.vipPending')}</span>
+            </div>
+            <div className="conn-meta">
+              <span className="kicker">{t('home.activeRelay')}</span>
+              <span className="conn-meta__value">
+                {relayLabel !== '—' ? relayLabel : t('home.relayPending')}
+              </span>
+            </div>
+            <div className="conn-meta">
+              <span className="kicker">revision</span>
+              <span className="conn-meta__value mono">{status.policy_revision ?? '—'}</span>
+            </div>
+          </div>
+        )}
+        {lastConnection && <div className="conn-last">{lastConnection}</div>}
+      </div>
+      <div className="conn-hero__side">
+        <div className="conn-hero__actions">
+          {failed ? (
+            <>
+              <Button type="primary" icon={<LinkOutlined />} onClick={() => void onConnect()}>
+                {t('home.failedReconnect')}
+              </Button>
+              <Button icon={<FileTextOutlined />} onClick={onViewLogs}>
+                {t('home.failedViewLogs')}
+              </Button>
+            </>
+          ) : (
+            <Button loading={cancelling} onClick={() => void onCancel()}>
+              {reconnect.phase === 'connecting' && reconnect.attempt === 0
+                ? t('home.connectingCancel')
+                : t('home.retryStop')}
+            </Button>
+          )}
+        </div>
+      </div>
+    </section>
   )
 }
 

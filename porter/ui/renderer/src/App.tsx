@@ -13,6 +13,7 @@ import { I18nProvider, useI18n } from './i18n'
 import { antdLocales, theme } from './theme'
 import { DEFAULT_SETTINGS } from '../../src/shared/defaults'
 import { createTranslator, normalizeLanguage, type MessageKey } from '../../src/shared/i18n'
+import { MAX_AUTO_RECONNECT_ATTEMPTS } from '../../src/shared/types'
 import type {
   AppSettings,
   EngineEvent,
@@ -22,6 +23,7 @@ import type {
   IdentitySummary,
   InitState,
   LogEntry,
+  ReconnectState,
 } from '../../src/shared/types'
 import BindPage from './pages/BindPage'
 import HomePage from './pages/HomePage'
@@ -42,6 +44,11 @@ const NAV: { key: PageKey; labelKey: MessageKey; icon: React.ReactNode }[] = [
 
 const emptyStatus: EngineStatus = { state: 'locked', traffic_up: 0, traffic_down: 0 }
 const emptyHelper: HelperState = { phase: 'not_installed' }
+const emptyReconnect: ReconnectState = {
+  phase: 'idle',
+  attempt: 0,
+  maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+}
 
 function RailAccount({
   identity,
@@ -91,6 +98,7 @@ function captureLabel(
 export default function App({ initialPage = 'home' }: { initialPage?: PageKey } = {}) {
   const [init, setInit] = useState<InitState | null>(null)
   const [status, setStatus] = useState<EngineStatus>(emptyStatus)
+  const [reconnect, setReconnect] = useState<ReconnectState>(emptyReconnect)
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS)
   const [identity, setIdentity] = useState<IdentitySummary | null>(null)
   const [logs, setLogs] = useState<LogEntry[]>([])
@@ -116,6 +124,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
   const applyInit = useCallback((state: InitState) => {
     setInit(state)
     setStatus(state.status)
+    setReconnect(state.reconnect)
     setSettings(state.settings)
     setIdentity(state.identity)
     setLogs(state.logs)
@@ -161,6 +170,11 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
         if (next?.phase) setHelper(next)
         return
       }
+      if (event.event === 'reconnect.changed') {
+        const next = event.data as ReconnectState
+        if (next?.phase) setReconnect(next)
+        return
+      }
       if (event.event === 'traffic') {
         const data = event.data as { up?: number; down?: number; total_up?: number; total_down?: number }
         setTraffic({
@@ -178,7 +192,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
       }
       if (event.event === 'error') {
         const data = event.data as { message?: string }
-        if (data?.message) message.error(data.message)
+        if (data?.message) message.error({ content: data.message, key: 'engine-error' })
       }
     })
     return () => {
@@ -195,12 +209,25 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
   }
 
   const unlock = async () => {
-    await window.teleporter.unlock()
+    try {
+      await window.teleporter.unlock()
+    } catch {
+      // The failure is reported through engine error/status events.
+    }
     await refreshInit()
   }
 
   const lock = async () => {
     await window.teleporter.lock()
+    await refreshInit()
+  }
+
+  const cancel = async () => {
+    try {
+      await window.teleporter.cancel()
+    } catch {
+      message.error({ content: t('error.unknown'), key: 'engine-error' })
+    }
     await refreshInit()
   }
 
@@ -241,6 +268,25 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
   const reloadLogs = async () => {
     setLogs(await window.teleporter.getLogs())
   }
+
+  const connectionPill =
+    reconnect.phase === 'failed'
+      ? { label: t('home.failedStatus'), tone: 'bad' as const }
+      : reconnect.phase === 'retrying'
+        ? { label: t('home.retryStatus'), tone: 'busy' as const }
+        : reconnect.phase === 'connecting'
+          ? {
+              label: reconnect.attempt > 0 ? t('home.retryStatus') : t('state.connecting'),
+              tone: 'busy' as const,
+            }
+          : undefined
+  const vipText =
+    reconnect.phase === 'failed'
+      ? t('home.vipOffline')
+      : reconnect.phase === 'connecting' && !status.virtual_ip
+        ? t('home.vipPending')
+        : status.virtual_ip || t('tray.notConnected')
+  const appbarVip = reconnect.phase === 'failed' ? '' : vipText
 
   let content: ReactNode
   if (loading) {
@@ -289,8 +335,8 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
           </nav>
           <span className="appbar__spacer" />
           <div className="appbar__status">
-            <StatusPill state={status.state} />
-            <span className="mono appbar__vip">{status.virtual_ip || t('tray.notConnected')}</span>
+            <StatusPill state={status.state} label={connectionPill?.label} tone={connectionPill?.tone} />
+            {appbarVip && <span className="mono appbar__vip">{appbarVip}</span>}
           </div>
           <Popconfirm
             title={t('account.logoutTitle')}
@@ -313,8 +359,8 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
         <aside className="rail">
           <Brand />
           <div className="rail__status">
-            <StatusPill state={status.state} />
-            <div className="mono rail__proxy">{status.virtual_ip || t('tray.notConnected')}</div>
+            <StatusPill state={status.state} label={connectionPill?.label} tone={connectionPill?.tone} />
+            <div className="mono rail__proxy">{vipText}</div>
             {status.state === 'online' && (
               <span className="kicker">{captureLabel(status.capture_state, t)}</span>
             )}
@@ -345,11 +391,14 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
           {page === 'home' && (
             <HomePage
               status={status}
+              reconnect={reconnect}
               helper={helper}
               traffic={traffic}
               onConnect={unlock}
               onDisconnect={lock}
+              onCancel={cancel}
               onRefresh={refresh}
+              onViewLogs={() => setPage('logs')}
             />
           )}
           {page === 'networks' && <NetworksPage status={status} />}

@@ -19,6 +19,7 @@ const state: InitState = {
   defaultDeviceName: 'workstation',
   encryptionAvailable: true,
   secureStorageDegraded: false,
+  reconnect: { phase: 'idle', attempt: 0, maxAttempts: 5 },
   identity: {
     center: '/ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWLDeNDaaWFQUVcZPCbGKtvcZcJ55LG6p1xt1AE1DHQqJi',
     deviceName: 'workstation',
@@ -92,6 +93,7 @@ const api: TeleporterAPI = {
   enroll: async (_input: EnrollInput) => state.status,
   unlock: async () => state.status,
   lock: async () => ({ ...state.status, state: 'locked' }),
+  cancel: async () => ({ ...state.status, state: 'locked' }),
   refresh: async () => state.status,
   logout: async () => ({
     ...state,

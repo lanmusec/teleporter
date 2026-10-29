@@ -34,6 +34,16 @@ Keychain/credential-store entries, or deleting the whole `userData` directory
 permanently creates a new PeerID. The center keeps one device row per
 `(user, peer)`; revoke unwanted rows from the user's detail page in the console.
 
+## Reconnect behavior
+
+When an established session drops, the client retries automatically up to five
+times with 2/4/8/16/30 second backoff. After the fifth failure it stops and shows
+a failure card with a localized reason; raw protocol/RPC errors are written to
+the client logs. Authentication failures (expired or revoked credentials,
+superseded sessions) do not retry and require signing in again. The connecting
+and retrying cards offer cancel/disconnect; the failure card offers reconnect
+and a link to the logs, and reconnecting starts a fresh retry cycle.
+
 ## Build Installation Packages
 
 ### Linux / macOS

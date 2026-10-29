@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '../i18n'
 import HomePage from './HomePage'
-import type { EngineStatus, HelperState } from '../../../src/shared/types'
+import type { EngineStatus, HelperState, ReconnectState } from '../../../src/shared/types'
 
 const status: EngineStatus = {
   state: 'online',
@@ -66,17 +66,28 @@ const status: EngineStatus = {
   traffic_down: 2048,
 }
 
-function renderHome(helper: HelperState = { phase: 'ready' }, override: Partial<EngineStatus> = {}) {
+const idleReconnect: ReconnectState = { phase: 'idle', attempt: 0, maxAttempts: 5 }
+
+afterEach(cleanup)
+
+function renderHome(
+  helper: HelperState = { phase: 'ready' },
+  override: Partial<EngineStatus> = {},
+  reconnect: ReconnectState = idleReconnect,
+) {
   const noop = vi.fn(async () => undefined)
   render(
     <I18nProvider language="en">
       <HomePage
         status={{ ...status, ...override }}
+        reconnect={reconnect}
         helper={helper}
         traffic={{ up: 1024, down: 2048, rateUp: 0, rateDown: 0 }}
         onConnect={noop}
         onDisconnect={noop}
+        onCancel={noop}
         onRefresh={noop}
+        onViewLogs={vi.fn()}
       />
     </I18nProvider>,
   )
@@ -130,5 +141,46 @@ describe('HomePage overlay view', () => {
     renderHome({ phase: 'error', message: 'authorization cancelled' }, { capture_state: 'disabled' })
     expect(screen.getByText('Local capture unavailable')).toBeTruthy()
     expect(screen.getByText('authorization cancelled')).toBeTruthy()
+  })
+
+  it('shows the connecting state with a cancel action', () => {
+    renderHome({ phase: 'ready' }, { state: 'connecting' }, {
+      phase: 'connecting',
+      attempt: 0,
+      maxAttempts: 5,
+    })
+    expect(screen.getByText('Connecting to the overlay')).toBeTruthy()
+    expect(screen.getByText('Cancel connection')).toBeTruthy()
+    expect(screen.queryByText('Overlay connected')).toBeNull()
+  })
+
+  it('shows the retry countdown and immediate retry action', () => {
+    renderHome({ phase: 'ready' }, { state: 'error' }, {
+      phase: 'retrying',
+      attempt: 2,
+      maxAttempts: 5,
+      nextRetryAt: Date.now() + 8000,
+      reason: 'Cannot reach the center or relay.',
+    })
+    expect(screen.getByText('Connection lost, retrying')).toBeTruthy()
+    expect(screen.getByText(/Retry 2/)).toBeTruthy()
+    expect(screen.getByText('Retry now')).toBeTruthy()
+    expect(screen.getByText('Disconnect')).toBeTruthy()
+    expect(screen.getByText('Cannot reach the center or relay.')).toBeTruthy()
+  })
+
+  it('shows the exhausted retry failure with a reason and recovery actions', () => {
+    renderHome({ phase: 'ready' }, { state: 'error' }, {
+      phase: 'failed',
+      attempt: 5,
+      maxAttempts: 5,
+      reason: 'Cannot reach the center or relay.',
+      failedAt: Date.now(),
+    })
+    expect(screen.getByText('Cannot connect to the overlay')).toBeTruthy()
+    expect(screen.getByText('Automatic retries exhausted after 5 attempts')).toBeTruthy()
+    expect(screen.getByText('Reconnect')).toBeTruthy()
+    expect(screen.getByText('View logs')).toBeTruthy()
+    expect(screen.getAllByText(/Cannot reach the center or relay\./).length).toBeGreaterThan(0)
   })
 })

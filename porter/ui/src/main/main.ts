@@ -11,6 +11,7 @@ import { SettingsStore } from './settings'
 import { TrayController } from './tray'
 import { deviceNameFromHostname } from '../shared/device-name'
 import { normalizeLanguage, translate, type MessageKey, type MessageParams } from '../shared/i18n'
+import { MAX_AUTO_RECONNECT_ATTEMPTS } from '../shared/types'
 import type {
   AppSettings,
   EngineEvent,
@@ -190,6 +191,11 @@ async function buildInitState(): Promise<InitState> {
     defaultDeviceName: deviceNameFromHostname(os.hostname()),
     settings,
     status,
+    reconnect: manager?.getReconnect() ?? {
+      phase: 'idle',
+      attempt: 0,
+      maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+    },
     identity: manager?.identity() ?? null,
     logs: manager?.getLogs() ?? [],
     encryptionAvailable: await secureStore.available(),
@@ -257,6 +263,11 @@ function registerIPC(): void {
   ipcMain.handle('engine:refresh', async () => {
     if (!manager) throw new Error(t('app.loading'))
     return manager.refresh()
+  })
+
+  ipcMain.handle('engine:cancel', async () => {
+    if (!manager) throw new Error(t('app.loading'))
+    return manager.cancel()
   })
 
   ipcMain.handle('app:logout', async (): Promise<InitState> => {

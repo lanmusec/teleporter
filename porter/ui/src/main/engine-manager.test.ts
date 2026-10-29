@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../shared/defaults'
+import { translate } from '../shared/i18n'
 import { autoUnlockDelayMs, EngineManager, unlockRetryable } from './engine-manager'
 import { EngineRPCError } from './engine-rpc'
 import type { SecureStore, StoredIdentity } from './secure-store'
 import type { SettingsStore } from './settings'
-import type { EngineStatus } from '../shared/types'
+import { MAX_AUTO_RECONNECT_ATTEMPTS } from '../shared/types'
+import type { EngineEvent, EngineStatus, LogEntry } from '../shared/types'
 
 const identity: StoredIdentity = {
   center: '/ip4/127.0.0.1/udp/4001/quic-v1/p2p/12D3KooWTest',
@@ -54,6 +56,23 @@ describe('EngineManager.identity', () => {
       center: identity.center,
       deviceName: identity.deviceName,
       loggedIn: true,
+    })
+  })
+})
+
+describe('EngineManager.logs', () => {
+  it('streams app-level logs to the renderer', () => {
+    const { manager } = retryManager()
+    const events: EngineEvent[] = []
+    manager.onEvent = (event) => events.push(event)
+
+    manager.addAppLog('warn', 'connection failed: probe')
+
+    const entry = events.find((event) => event.event === 'log')?.data as LogEntry | undefined
+    expect(entry).toMatchObject({
+      source: 'app',
+      level: 'warn',
+      message: 'connection failed: probe',
     })
   })
 })
@@ -129,7 +148,11 @@ describe('automatic unlock retry', () => {
     await (manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> })
       .unlockWithIdentity(identity)
     expect(manager.getStatus().state).toBe('error')
-    expect(manager.getStatus().last_error).toContain('stream negotiation timed out')
+    expect(manager.getStatus().last_error).toBe(translate(DEFAULT_SETTINGS.language, 'error.network'))
+    expect(manager.getReconnect()).toMatchObject({ phase: 'retrying', attempt: 1 })
+    expect(manager.getLogs().some((entry) => entry.message.includes('stream negotiation timed out'))).toBe(
+      true,
+    )
     expect(requestUnlock).toHaveBeenCalledTimes(1)
     expect(
       manager.getLogs().some((entry) => entry.message.startsWith('unlock failed (center_unreachable)')),
@@ -143,10 +166,164 @@ describe('automatic unlock retry', () => {
 
     expect(requestUnlock).toHaveBeenCalledTimes(2)
     expect(manager.getStatus().state).toBe('online')
+    expect(manager.getReconnect().phase).toBe('idle')
     expect(updateCredential).toHaveBeenCalledWith('refreshed-credential')
     expect(
       manager.getLogs().some((entry) => entry.message.includes('automatic reconnect succeeded')),
     ).toBe(true)
+  })
+
+  it('reports one localized reason instead of the raw unlock error', async () => {
+    vi.useFakeTimers()
+    const { manager } = retryManager()
+    const errors: EngineEvent[] = []
+    manager.onEvent = (event) => {
+      if (event.event === 'error') errors.push(event)
+    }
+    const raw = 'stream negotiation timed out'
+    const err = new EngineRPCError('center_unreachable', raw)
+    let rejectUnlock!: (error: unknown) => void
+    const pending = new Promise<never>((_, reject) => {
+      rejectUnlock = reject
+    })
+    vi.spyOn(
+      manager as unknown as { requestUnlock: () => Promise<unknown> },
+      'requestUnlock',
+    ).mockReturnValue(pending)
+    // The real requestUnlock sets this before the engine error event arrives.
+    ;(manager as unknown as { unlockInFlight: Promise<unknown> }).unlockInFlight = pending
+
+    const run = (
+      manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> }
+    ).unlockWithIdentity(identity)
+    ;(
+      manager as unknown as {
+        handleEngineEvent: (event: { event: string; data: unknown }) => void
+      }
+    ).handleEngineEvent({ event: 'error', data: { message: raw } })
+    rejectUnlock(err)
+    await run
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.network')
+    expect(errors).toHaveLength(1)
+    expect(errors[0].data).toMatchObject({ code: 'center_unreachable', message: reason })
+    expect(JSON.stringify(errors)).not.toContain(raw)
+    expect(manager.getStatus().last_error).toBe(reason)
+    expect(manager.getLogs().some((entry) => entry.message.includes(raw))).toBe(true)
+  })
+
+  it('maps helper failures to an actionable reason', () => {
+    const { manager } = retryManager()
+    const raw =
+      'engine: dial net-helper: dial unix /tmp/tporter-nethelper-1000/control.sock: connect: connection refused'
+    ;(
+      manager as unknown as {
+        handleEngineEvent: (event: { event: string; data: unknown }) => void
+      }
+    ).handleEngineEvent({
+      event: 'error',
+      data: { code: 'session_failed', message: raw },
+    })
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.helperUnavailable')
+    expect(manager.getStatus().last_error).toBe(reason)
+    expect(manager.getReconnect()).toMatchObject({ phase: 'failed', reason })
+    expect(JSON.stringify(manager.getReconnect())).not.toContain('net-helper')
+    expect(manager.getLogs().some((entry) => entry.message.includes('net-helper'))).toBe(true)
+  })
+
+  it('maps runtime engine errors to a reason and logs the raw detail', () => {
+    const { manager } = retryManager()
+    const errors: EngineEvent[] = []
+    manager.onEvent = (event) => {
+      if (event.event === 'error') errors.push(event)
+    }
+    const raw = 'rpc: device revoked (serial 9f3)'
+    const events = manager as unknown as {
+      handleEngineEvent: (event: { event: string; data: unknown }) => void
+    }
+
+    events.handleEngineEvent({ event: 'status.changed', data: { state: 'unauthorized', last_error: raw } })
+    expect(manager.getStatus().last_error).not.toContain('serial 9f3')
+    events.handleEngineEvent({
+      event: 'error',
+      data: { code: 'device_revoked', message: raw },
+    })
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.deviceRevoked')
+    expect(manager.getStatus().last_error).toBe(reason)
+    expect(errors).toHaveLength(1)
+    expect(errors[0].data).toMatchObject({ code: 'device_revoked', message: reason })
+    expect(JSON.stringify(errors)).not.toContain('serial 9f3')
+    expect(manager.getLogs().some((entry) => entry.message.includes('serial 9f3'))).toBe(true)
+  })
+
+  it('enters the retry cycle for a transient runtime error', async () => {
+    vi.useFakeTimers()
+    const { manager } = retryManager()
+    await manager.init()
+
+    ;(
+      manager as unknown as {
+        handleEngineEvent: (event: { event: string; data: unknown }) => void
+      }
+    ).handleEngineEvent({
+      event: 'error',
+      data: { message: 'overlay session ended unexpectedly' },
+    })
+
+    expect(manager.getReconnect()).toMatchObject({ phase: 'retrying', attempt: 1 })
+    expect(manager.getReconnect().nextRetryAt).toBeDefined()
+  })
+
+  it('stops after the automatic retry budget', async () => {
+    vi.useFakeTimers()
+    const { manager } = retryManager()
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockRejectedValue(new EngineRPCError('center_unreachable', 'timeout'))
+
+    await (
+      manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> }
+    ).unlockWithIdentity(identity)
+    expect(manager.getReconnect()).toMatchObject({ phase: 'retrying', attempt: 1 })
+
+    for (let i = 0; i < MAX_AUTO_RECONNECT_ATTEMPTS; i++) {
+      await vi.advanceTimersByTimeAsync(30_000)
+    }
+
+    expect(requestUnlock).toHaveBeenCalledTimes(1 + MAX_AUTO_RECONNECT_ATTEMPTS)
+    expect(manager.getReconnect()).toMatchObject({
+      phase: 'failed',
+      attempt: MAX_AUTO_RECONNECT_ATTEMPTS,
+      reason: translate(DEFAULT_SETTINGS.language, 'error.network'),
+    })
+    expect(manager.getReconnect().nextRetryAt).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(requestUnlock).toHaveBeenCalledTimes(1 + MAX_AUTO_RECONNECT_ATTEMPTS)
+    expect(manager.getReconnect().phase).toBe('failed')
+  })
+
+  it('cancels a pending retry and stops future attempts', async () => {
+    vi.useFakeTimers()
+    const { manager } = retryManager()
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockRejectedValue(new EngineRPCError('center_unreachable', 'timeout'))
+    vi.spyOn(manager, 'stop').mockResolvedValue(undefined)
+
+    await (
+      manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> }
+    ).unlockWithIdentity(identity)
+    expect(manager.getReconnect().phase).toBe('retrying')
+
+    await manager.cancel()
+
+    expect(manager.getReconnect().phase).toBe('idle')
+    expect(manager.getStatus().state).toBe('locked')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(requestUnlock).toHaveBeenCalledTimes(1)
   })
 
   it('does not retry authorization failures', async () => {

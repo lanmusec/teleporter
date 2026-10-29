@@ -119,12 +119,29 @@ export interface LogEntry {
   message: string
 }
 
+export const MAX_AUTO_RECONNECT_ATTEMPTS = 5
+
+export type ReconnectPhase = 'idle' | 'connecting' | 'retrying' | 'failed'
+
+export interface ReconnectState {
+  phase: ReconnectPhase
+  /** Number of automatic retries already scheduled or attempted. */
+  attempt: number
+  maxAttempts: number
+  /** Epoch milliseconds of the next scheduled automatic retry. */
+  nextRetryAt?: number
+  /** Localized user-facing failure reason. */
+  reason?: string
+  failedAt?: number
+}
+
 export interface InitState {
   version: string
   platform: string
   defaultDeviceName: string
   settings: AppSettings
   status: EngineStatus
+  reconnect: ReconnectState
   identity: IdentitySummary | null
   logs: LogEntry[]
   encryptionAvailable: boolean
@@ -149,6 +166,7 @@ export interface TeleporterAPI {
   enroll(input: EnrollInput): Promise<EngineStatus>
   unlock(): Promise<EngineStatus>
   lock(): Promise<EngineStatus>
+  cancel(): Promise<EngineStatus>
   refresh(): Promise<EngineStatus>
   logout(): Promise<InitState>
   getLogs(): Promise<LogEntry[]>

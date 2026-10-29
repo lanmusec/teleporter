@@ -12,14 +12,16 @@ import {
   type StoredIdentity,
 } from './secure-store'
 import type { SettingsStore } from './settings'
-import { translate } from '../shared/i18n'
-import type {
-  AppSettings,
-  EngineEvent,
-  EngineStatus,
-  EnrollInput,
-  IdentitySummary,
-  LogEntry,
+import { translate, type MessageKey } from '../shared/i18n'
+import {
+  MAX_AUTO_RECONNECT_ATTEMPTS,
+  type AppSettings,
+  type EngineEvent,
+  type EngineStatus,
+  type EnrollInput,
+  type IdentitySummary,
+  type LogEntry,
+  type ReconnectState,
 } from '../shared/types'
 
 interface Options {
@@ -67,6 +69,29 @@ const NON_RETRYABLE_UNLOCK_CODES = new Set([
   'engine_closed',
 ])
 
+/** User-facing explanations; raw engine/RPC details stay in the logs. */
+const FAILURE_REASON_KEYS: Record<string, MessageKey> = {
+  center_unreachable: 'error.network',
+  invalid_center: 'error.invalidCenter',
+  credential_expired: 'error.credential',
+  not_bound: 'error.credential',
+  device_revoked: 'error.deviceRevoked',
+  unauthorized: 'error.unauthorized',
+  session_superseded: 'app.sessionSuperseded',
+  invalid_credentials: 'error.invalidCredentials',
+  account_locked: 'error.accountLocked',
+  rate_limited: 'error.rateLimited',
+  password_change_required: 'error.passwordChange',
+  session_failed: 'error.sessionFailed',
+  center_error: 'error.server',
+  version_mismatch: 'error.versionMismatch',
+  invalid_params: 'error.invalidRequest',
+  invalid_request: 'error.invalidRequest',
+  engine_not_running: 'error.engineUnavailable',
+  engine_closed: 'error.engineUnavailable',
+  not_unlocked: 'error.engineUnavailable',
+}
+
 /** Delay before the next automatic unlock attempt (2s, 4s, ... capped at 30s). */
 export function autoUnlockDelayMs(attempt: number): number {
   const step = Math.max(1, Math.min(10, Math.floor(attempt)))
@@ -96,6 +121,14 @@ export class EngineManager {
   private autoUnlockTimer: NodeJS.Timeout | null = null
   private autoUnlockAttempts = 0
   private unlockInFlight: Promise<UnlockResponse> | null = null
+  private lastNotifiedError = ''
+  private lastFailureReason = ''
+  private cancelRequested = false
+  private reconnect: ReconnectState = {
+    phase: 'idle',
+    attempt: 0,
+    maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+  }
 
   onStatus?: (status: EngineStatus) => void
   onEvent?: (event: EngineEvent) => void
@@ -114,6 +147,10 @@ export class EngineManager {
 
   getStatus(): EngineStatus {
     return this.status
+  }
+
+  getReconnect(): ReconnectState {
+    return { ...this.reconnect }
   }
 
   getLogs(): LogEntry[] {
@@ -177,12 +214,29 @@ export class EngineManager {
       if (identity && hasCredential(identity)) {
         await this.unlockWithIdentity(identity)
       } else {
-        this.setStatus((await this.request<EngineStatus>('status')) ?? this.status)
+        const status = await this.request<EngineStatus>('status')
+        if (status) {
+          this.resetReconnect()
+          this.setStatus(this.engineStatus(status))
+        }
       }
       this.restartAttempts = 0
     } catch (err) {
+      if (this.cancelRequested) {
+        this.setStatus({ state: 'locked', traffic_up: 0, traffic_down: 0 })
+        throw err
+      }
       this.addLog('app', 'error', `engine start failed: ${messageOf(err)}`)
-      this.setStatus({ ...this.status, state: 'error', last_error: messageOf(err) })
+      const reason = this.failureReason(err)
+      this.lastFailureReason = reason
+      this.setStatus({ ...this.status, state: 'error', last_error: reason })
+      this.setReconnect({
+        phase: 'failed',
+        attempt: this.autoUnlockAttempts,
+        nextRetryAt: undefined,
+        reason,
+        failedAt: Date.now(),
+      })
       throw err
     }
   }
@@ -207,8 +261,10 @@ export class EngineManager {
       this.rpc?.close()
       this.rpc = null
       if (this.stopping) return
-      const reason = `engine exited (${signal ?? code ?? 'unknown'})`
-      this.addLog('app', 'warn', reason)
+      const raw = `engine exited (${signal ?? code ?? 'unknown'})`
+      this.addLog('app', 'warn', raw)
+      const reason = translate(this.settings.language, 'error.engineUnavailable')
+      this.lastFailureReason = reason
       this.setStatus({ ...this.status, state: 'error', last_error: reason })
       this.scheduleRestart()
     })
@@ -265,6 +321,13 @@ export class EngineManager {
   private async unlockWithIdentity(identity: LinkedIdentity): Promise<void> {
     this.storedIdentity = identity
     this.autoUnlockAttempts = 0
+    this.setReconnect({
+      phase: 'connecting',
+      attempt: 0,
+      nextRetryAt: undefined,
+      reason: undefined,
+      failedAt: undefined,
+    })
     try {
       await this.applyUnlock(identity)
     } catch (err) {
@@ -273,6 +336,7 @@ export class EngineManager {
   }
 
   private async applyUnlock(identity: LinkedIdentity): Promise<UnlockResponse> {
+    if (this.cancelRequested) throw new EngineRPCError('cancelled', 'connection attempt cancelled')
     const result = await this.requestUnlock(identity)
     try {
       await this.opts.secure.updateCredential(result.credential)
@@ -291,6 +355,8 @@ export class EngineManager {
     }
     this.autoUnlockAttempts = 0
     this.clearAutoUnlockTimer()
+    this.lastNotifiedError = ''
+    this.resetReconnect()
     this.setStatus(result.status)
     return result
   }
@@ -309,6 +375,7 @@ export class EngineManager {
   }
 
   private handleUnlockFailure(err: unknown, notify = true): void {
+    if (this.cancelRequested) return
     const code = err instanceof EngineRPCError ? err.code : ''
     const unauthorized = [
       'credential_expired',
@@ -319,38 +386,92 @@ export class EngineManager {
     ].includes(code)
     const retryable =
       unlockRetryable(err) && !this.stopping && hasCredential(this.storedIdentity)
-    const message = this.unlockErrorMessage(err)
+    const reason = this.failureReason(err)
+    this.lastFailureReason = reason
     this.setStatus({
       ...this.status,
       state: unauthorized ? 'unauthorized' : 'error',
-      last_error: message,
+      last_error: reason,
     })
     this.addLog(
       'app',
       retryable ? 'warn' : 'error',
-      `unlock failed${code ? ` (${code})` : ''}: ${message}`,
+      `unlock failed${code ? ` (${code})` : ''}: ${messageOf(err)}`,
     )
-    if (notify) this.onEvent?.({ event: 'error', data: { code, message } })
-    if (retryable) this.scheduleAutoUnlock()
-    else this.clearAutoUnlockTimer()
-  }
-
-  private unlockErrorMessage(err: unknown): string {
-    const code = err instanceof EngineRPCError ? err.code : ''
-    if (code === 'session_superseded') {
-      return translate(this.settings.language, 'app.sessionSuperseded')
+    if (notify) this.notifyError(code, reason)
+    if (retryable) {
+      this.scheduleAutoUnlock(reason)
+    } else {
+      this.clearAutoUnlockTimer()
+      this.setReconnect({
+        phase: 'failed',
+        attempt: this.autoUnlockAttempts,
+        nextRetryAt: undefined,
+        reason,
+        failedAt: Date.now(),
+      })
     }
-    return messageOf(err)
   }
 
-  private scheduleAutoUnlock(): void {
-    if (this.stopping || !hasCredential(this.storedIdentity) || this.autoUnlockTimer) return
-    this.autoUnlockAttempts = Math.min(10, this.autoUnlockAttempts + 1)
+  /**
+   * The engine emits an `error` event alongside the failed RPC response, and
+   * automatic reconnect retries repeat it. Keep one toast per distinct message
+   * until the connection succeeds or the user starts a new manual attempt.
+   */
+  private notifyError(code: string, message: string): void {
+    if (message && message === this.lastNotifiedError) return
+    this.lastNotifiedError = message
+    this.onEvent?.({ event: 'error', data: { code, message } })
+  }
+
+  private failureReason(err: unknown): string {
+    if (err instanceof EngineRPCError) return this.failureReasonForCode(err.code, err.message)
+    return translate(this.settings.language, 'error.engineUnavailable')
+  }
+
+  private failureReasonForCode(code: string, raw = ''): string {
+    if (code === 'session_failed' && /net-helper|helper/i.test(raw)) {
+      return translate(this.settings.language, 'error.helperUnavailable')
+    }
+    return translate(this.settings.language, FAILURE_REASON_KEYS[code] ?? 'error.unknown')
+  }
+
+  /** Engine statuses may carry raw protocol errors; keep them out of the UI. */
+  private engineStatus(status: EngineStatus): EngineStatus {
+    if (!status.last_error) return status
+    return {
+      ...status,
+      last_error: this.lastFailureReason || this.failureReasonForCode(''),
+    }
+  }
+
+  private scheduleAutoUnlock(reason: string): void {
+    if (this.stopping || this.cancelRequested) return
+    if (!hasCredential(this.storedIdentity) || this.autoUnlockTimer) return
+    if (this.autoUnlockAttempts >= MAX_AUTO_RECONNECT_ATTEMPTS) {
+      this.setReconnect({
+        phase: 'failed',
+        attempt: this.autoUnlockAttempts,
+        nextRetryAt: undefined,
+        reason,
+        failedAt: Date.now(),
+      })
+      this.addLog('app', 'warn', `automatic reconnect limit reached (${MAX_AUTO_RECONNECT_ATTEMPTS})`)
+      return
+    }
+    this.autoUnlockAttempts += 1
     const delay = autoUnlockDelayMs(this.autoUnlockAttempts)
+    this.setReconnect({
+      phase: 'retrying',
+      attempt: this.autoUnlockAttempts,
+      nextRetryAt: Date.now() + delay,
+      reason,
+      failedAt: undefined,
+    })
     this.addLog(
       'app',
       'info',
-      `automatic reconnect scheduled in ${Math.round(delay / 1000)}s (attempt ${this.autoUnlockAttempts})`,
+      `automatic reconnect scheduled in ${Math.round(delay / 1000)}s (attempt ${this.autoUnlockAttempts}/${MAX_AUTO_RECONNECT_ATTEMPTS})`,
     )
     const timer = setTimeout(() => {
       this.autoUnlockTimer = null
@@ -361,10 +482,30 @@ export class EngineManager {
   }
 
   private async retryAutoUnlock(): Promise<void> {
-    if (this.stopping) return
+    if (this.stopping || this.cancelRequested) return
     const identity = this.storedIdentity
-    if (!hasCredential(identity) || !this.rpc?.connected) return
+    if (!hasCredential(identity)) return
+    if (!this.rpc?.connected) {
+      const reason = translate(this.settings.language, 'error.engineUnavailable')
+      this.lastFailureReason = reason
+      this.setStatus({ ...this.status, state: 'error', last_error: reason })
+      this.setReconnect({
+        phase: 'failed',
+        attempt: this.autoUnlockAttempts,
+        nextRetryAt: undefined,
+        reason,
+        failedAt: Date.now(),
+      })
+      return
+    }
     const attempts = this.autoUnlockAttempts
+    this.setReconnect({
+      phase: 'connecting',
+      attempt: attempts,
+      nextRetryAt: undefined,
+      reason: this.reconnect.reason,
+      failedAt: undefined,
+    })
     try {
       await this.applyUnlock(identity)
       this.addLog('app', 'info', `automatic reconnect succeeded after ${attempts} attempt(s)`)
@@ -380,8 +521,11 @@ export class EngineManager {
   }
 
   async enroll(input: EnrollInput): Promise<EngineStatus> {
+    this.cancelRequested = false
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
+    this.lastNotifiedError = ''
+    this.resetReconnect()
     await this.start()
     const existing = (await this.opts.secure.load()) ?? this.storedIdentity
     const result = await this.request<EnrollResponse>(
@@ -412,17 +556,39 @@ export class EngineManager {
     const current = this.opts.settings.load()
     this.settings = { ...current, center: input.center, deviceName: input.deviceName }
     this.opts.settings.save(this.settings)
+    this.resetReconnect()
     this.setStatus(result.status)
     return this.status
   }
 
+  private unlockAlreadySettled(): boolean {
+    return (
+      this.cancelRequested ||
+      this.status.state === 'online' ||
+      this.reconnect.phase === 'retrying' ||
+      this.reconnect.phase === 'failed'
+    )
+  }
+
   async unlock(): Promise<EngineStatus> {
+    this.cancelRequested = false
+    this.lastNotifiedError = ''
     const identity = await this.opts.secure.load()
     if (!hasCredential(identity)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
     }
     this.storedIdentity = identity
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
+    this.setReconnect({
+      phase: 'connecting',
+      attempt: 0,
+      nextRetryAt: undefined,
+      reason: undefined,
+      failedAt: undefined,
+    })
     await this.start()
+    if (this.unlockAlreadySettled()) return this.status
     const helper = this.opts.getHelper()
     if (this.helper?.endpoint !== helper?.endpoint) {
       // The helper became available (or changed) after the engine started; a
@@ -430,6 +596,7 @@ export class EngineManager {
       this.helper = helper
       await this.restart()
     }
+    if (this.unlockAlreadySettled()) return this.status
     const current = (await this.opts.secure.load()) ?? identity
     if (!hasCredential(current)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
@@ -437,6 +604,13 @@ export class EngineManager {
     this.storedIdentity = current
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
+    this.setReconnect({
+      phase: 'connecting',
+      attempt: 0,
+      nextRetryAt: undefined,
+      reason: undefined,
+      failedAt: undefined,
+    })
     try {
       const result = await this.applyUnlock(current)
       return result.status
@@ -449,12 +623,29 @@ export class EngineManager {
   async lock(): Promise<EngineStatus> {
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
+    this.resetReconnect()
     if (!this.rpc?.connected) {
       this.setStatus({ ...this.status, state: 'locked' })
       return this.status
     }
     const status = await this.request<EngineStatus>('lock')
     this.setStatus(status)
+    return this.status
+  }
+
+  async cancel(): Promise<EngineStatus> {
+    this.cancelRequested = true
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
+    this.lastNotifiedError = ''
+    this.resetReconnect()
+    this.addAppLog('info', 'connection attempt cancelled')
+    try {
+      await this.stop()
+    } catch (err) {
+      this.addAppLog('warn', `connection cancel failed: ${messageOf(err)}`)
+    }
+    this.setStatus({ state: 'locked', traffic_up: 0, traffic_down: 0 })
     return this.status
   }
 
@@ -466,6 +657,8 @@ export class EngineManager {
 
   async logout(): Promise<void> {
     this.addAppLog('info', 'signing out; stopping engine')
+    this.cancelRequested = false
+    this.resetReconnect()
     try {
       await this.stop()
     } catch (err) {
@@ -528,6 +721,7 @@ export class EngineManager {
       this.child = null
     }
     this.setStatus({ state: 'stopped', traffic_up: 0, traffic_down: 0 })
+    this.resetReconnect()
   }
 
   async restart(): Promise<void> {
@@ -556,7 +750,13 @@ export class EngineManager {
     }
     if (event.event === 'status.changed' || event.event === 'device.changed') {
       const status = event.data as EngineStatus
-      if (status?.state) this.setStatus(status)
+      if (status?.state) {
+        const clean = this.engineStatus(status)
+        this.setStatus(clean)
+        if (clean.state === 'online' || clean.state === 'locked' || clean.state === 'stopped') {
+          this.resetReconnect()
+        }
+      }
       return
     }
     if (event.event === 'log') {
@@ -567,18 +767,68 @@ export class EngineManager {
     }
     if (event.event === 'error') {
       const data = event.data as { code?: string; message?: string } | null
-      const message =
-        data?.code === 'session_superseded'
-          ? translate(this.settings.language, 'app.sessionSuperseded')
-          : (data?.message ?? 'engine error')
-      this.setStatus({ ...this.status, last_error: message })
-      this.onEvent?.({ event: 'error', data: { ...(data ?? {}), message } })
+      const code = data?.code ?? ''
+      const raw = data?.message ?? 'engine error'
+      this.addLog('app', 'warn', `engine error${code ? ` (${code})` : ''}: ${raw}`)
+      if (this.cancelRequested) return
+      // The pending unlock RPC reports the authoritative reason; do not surface
+      // the raw engine copy as a separate notification.
+      if (this.unlockInFlight) return
+      const reason = this.failureReasonForCode(code, raw)
+      this.lastFailureReason = reason
+      this.setStatus({ ...this.status, last_error: reason })
+      if (this.reconnect.phase !== 'retrying') {
+        const retryable =
+          hasCredential(this.storedIdentity) && !NON_RETRYABLE_UNLOCK_CODES.has(code)
+        if (retryable) {
+          this.scheduleAutoUnlock(reason)
+        } else {
+          this.setReconnect({
+            phase: 'failed',
+            attempt: this.autoUnlockAttempts,
+            nextRetryAt: undefined,
+            reason,
+            failedAt: Date.now(),
+          })
+        }
+      }
+      this.notifyError(code, reason)
       return
     }
     this.onEvent?.(event)
   }
 
+  private setReconnect(next: Partial<ReconnectState>): void {
+    const value: ReconnectState = { ...this.reconnect, ...next }
+    const current = this.reconnect
+    if (
+      value.phase === current.phase &&
+      value.attempt === current.attempt &&
+      value.nextRetryAt === current.nextRetryAt &&
+      value.reason === current.reason &&
+      value.failedAt === current.failedAt
+    ) {
+      return
+    }
+    this.reconnect = value
+    this.onEvent?.({ event: 'reconnect.changed', data: this.getReconnect() })
+  }
+
+  private resetReconnect(): void {
+    this.clearAutoUnlockTimer()
+    this.autoUnlockAttempts = 0
+    this.setReconnect({
+      phase: 'idle',
+      attempt: 0,
+      maxAttempts: MAX_AUTO_RECONNECT_ATTEMPTS,
+      nextRetryAt: undefined,
+      reason: undefined,
+      failedAt: undefined,
+    })
+  }
+
   private setStatus(status: EngineStatus): void {
+    if (!status.last_error) this.lastFailureReason = ''
     this.status = status
     this.onStatus?.(status)
     this.onEvent?.({ event: 'status.changed', data: status })
@@ -601,10 +851,11 @@ export class EngineManager {
   }
 
   private addLog(source: 'engine' | 'app', level: string, message: string): void {
-    this.recordLog({ at: Date.now(), source, level, message })
+    const written = this.recordLog({ at: Date.now(), source, level, message })
+    if (written) this.onEvent?.({ event: 'log', data: written })
   }
 
-  private recordLog(entry: LogEntry): void {
+  private recordLog(entry: LogEntry): LogEntry | null {
     this.logs.push({
       at: entry.at || Date.now(),
       source: entry.source === 'app' ? 'app' : 'engine',
@@ -614,6 +865,7 @@ export class EngineManager {
     if (this.logs.length > MAX_LOGS) this.logs.splice(0, this.logs.length - MAX_LOGS)
     const written = this.logs[this.logs.length - 1]
     if (written) this.opts.onLog?.(written)
+    return written ?? null
   }
 
   private makeEndpoint(): string {
