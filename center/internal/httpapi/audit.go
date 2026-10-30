@@ -15,13 +15,14 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// T4-D 导出上限：单次导出最多 100000 行、每批 500 行（流式，内存有界）。
-// auditExportMaxRows 为变量以便测试覆盖上限边界（生产不修改）。
+// T4-D export limits: at most 100000 rows per export, 500 rows per batch
+// (streaming, bounded memory). auditExportMaxRows is a variable so tests can
+// exercise the limit boundary (never modified in production).
 const auditExportBatch = 500
 
 var auditExportMaxRows = 100000
 
-// registerAuditRoutes 注册全局审计查询/导出（仅系统管理员）。
+// registerAuditRoutes registers global audit query/export (system administrators only).
 func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 	s := a.store
 	mux.HandleFunc("GET /v1/audit", func(w http.ResponseWriter, r *http.Request) {
@@ -65,7 +66,7 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 			out = append(out, viewAuditEvent(ev))
 		}
 		body := map[string]any{"events": out}
-		// 满页时提示下一页游标（前端以最后一条 id 作为 before_id）。
+		// On a full page, hint the next-page cursor (the frontend uses the last id as before_id).
 		if len(events) > 0 && len(events) == clampViewLimit(limit) {
 			body["next_before_id"] = events[len(events)-1].ID
 		}
@@ -73,7 +74,7 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 	})
 
 	// GET /v1/audit/export?format=jsonl|csv&from&to
-	// 流式输出全局链字段；导出本身记审计（非关键，best-effort 直接追链）。
+	// Streams the global chain fields; the export itself is audited (non-critical, best-effort direct chaining).
 	mux.HandleFunc("GET /v1/audit/export", func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := requireAdmin(w, r); !ok {
 			return
@@ -91,7 +92,7 @@ func registerAuditRoutes(mux *http.ServeMux, a *authState, log *slog.Logger) {
 	})
 }
 
-// clampViewLimit 与 store 的分页上限保持一致，仅用于判断是否还有下一页。
+// clampViewLimit matches the store's pagination caps and is only used to tell whether another page exists.
 func clampViewLimit(limit int) int {
 	if limit <= 0 {
 		return 100
@@ -119,7 +120,7 @@ type auditEventView struct {
 	Hash        []byte         `json:"hash,omitempty"`
 }
 
-// viewAuditEvent 统一全局审计响应形状。
+// viewAuditEvent unifies the global audit response shape.
 func viewAuditEvent(ev store.AuditEvent) auditEventView {
 	roles := ev.Roles
 	if roles == nil {
@@ -134,7 +135,7 @@ func viewAuditEvent(ev store.AuditEvent) auditEventView {
 	}
 }
 
-// audit 追加一条全局审计（操作者取当前会话；失败仅记日志，不阻断业务）。
+// audit appends one global audit record (actor from the current session; failures only log and do not block business).
 func (a *authState) audit(r *http.Request, action, target string, detail map[string]any) {
 	ev := store.AuditEvent{
 		Method: r.Method,
@@ -153,7 +154,7 @@ func (a *authState) audit(r *http.Request, action, target string, detail map[str
 	a.appendAudit(r.Context(), ev)
 }
 
-// auditAccount 追加一条账户级审计（登录/改密等未进入业务路由的操作）。
+// auditAccount appends an account-level audit record (login/password change and other operations outside business routes).
 func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID uint64, username, action, target string, detail map[string]any) {
 	a.appendAudit(ctx, store.AuditEvent{
 		ActorUserID: userID,
@@ -166,9 +167,10 @@ func (a *authState) auditAccount(ctx context.Context, r *http.Request, userID ui
 	})
 }
 
-// criticalAuditActions 的关键动作前缀/精确集合（outbox 必达）：用户/网络/
-// 成员/网关邀请/密码 等生命周期写操作。登录/读取/导出保持 best-effort
-// 直接追链（不承诺完整性）。
+// criticalAuditActions is the prefix/exact set of critical actions (outbox,
+// guaranteed delivery): lifecycle writes such as users/networks/members/gateway
+// invites/passwords. Logins/reads/exports stay best-effort direct chaining
+// (without completeness guarantees).
 var criticalAuditPrefixes = []string{
 	"gateway_invite.",
 	"password.",
@@ -191,10 +193,12 @@ func criticalAuditAction(action string) bool {
 	return false
 }
 
-// appendAudit 追加审计：关键操作先写 outbox（持久重试），随后尽力立即分发
-// 以便 UI/测试即时可见；分发失败时事件保留 pending，由后台分发器重试。
-// 非关键操作 best-effort 直接追链。使用 WithoutCancel：客户端断开不应丢掉
-// 已发生的业务审计。
+// appendAudit appends audit: critical operations first write the outbox
+// (persistent retries), then try immediate dispatch so the UI/tests see them
+// right away; if dispatch fails the event stays pending for the background
+// distributor to retry. Non-critical operations use best-effort direct chaining.
+// Uses WithoutCancel: a client disconnect must not drop audit records for
+// operations that already happened.
 func (a *authState) appendAudit(ctx context.Context, ev store.AuditEvent) {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
@@ -222,7 +226,7 @@ func (a *authState) appendAudit(ctx context.Context, ev store.AuditEvent) {
 	}
 }
 
-// appendAuditDirect 直接追链（非关键事件/导出自身审计）。
+// appendAuditDirect chains directly (non-critical events/auditing of exports themselves).
 func (a *authState) appendAuditDirect(ctx context.Context, ev store.AuditEvent) {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
@@ -237,7 +241,7 @@ func (a *authState) appendAuditDirect(ctx context.Context, ev store.AuditEvent) 
 	}
 }
 
-// auditNonCritical 直接追链（例如导出自身审计）。
+// auditNonCritical chains directly (e.g. auditing an export itself).
 func (a *authState) auditNonCritical(r *http.Request, action, target string, detail map[string]any) {
 	ev := store.AuditEvent{
 		Method: r.Method,
@@ -256,7 +260,7 @@ func (a *authState) auditNonCritical(r *http.Request, action, target string, det
 	a.appendAuditDirect(r.Context(), ev)
 }
 
-// —— T4-D 导出 ——
+// —— T4-D export ——
 
 type auditExportParams struct {
 	format string
@@ -264,7 +268,7 @@ type auditExportParams struct {
 	to     time.Time
 }
 
-// parseAuditExportParams 解析 format/from/to（RFC3339 或 YYYY-MM-DD）。
+// parseAuditExportParams parses format/from/to (RFC3339 or YYYY-MM-DD).
 func parseAuditExportParams(w http.ResponseWriter, r *http.Request) (auditExportParams, bool) {
 	q := r.URL.Query()
 	p := auditExportParams{format: strings.ToLower(strings.TrimSpace(q.Get("format")))}
@@ -284,7 +288,7 @@ func parseAuditExportParams(w http.ResponseWriter, r *http.Request) (auditExport
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid to (RFC3339 or YYYY-MM-DD)"})
 		return auditExportParams{}, false
 	}
-	// 仅日期作为 to 时包含当天：按 24h 补齐。
+	// A date-only to includes the whole day: extend by 24h.
 	if raw := strings.TrimSpace(q.Get("to")); len(raw) == 10 && !p.to.IsZero() {
 		p.to = p.to.Add(24*time.Hour - time.Nanosecond)
 	}
@@ -313,16 +317,19 @@ func formatOptionalTime(t time.Time) string {
 	return t.UTC().Format(time.RFC3339)
 }
 
-// streamAuditExport 按 id 升序分批流式输出（每批 500，最多 auditExportMaxRows
-// 行）。先以 count(limit+1) 探测是否超限，超限时在写响应体前设置
-// X-Audit-Truncated: true（前端可直接读取响应头）；流式循环每批多取 1 行，
-// 确保恰好 maxRows 行不会被误判截断；结束时仍通过 HTTP Trailer
-// X-Teleporter-Export-Truncated: true 标记。
+// streamAuditExport streams output in ascending id order in batches (500 per
+// batch, at most auditExportMaxRows rows). It first probes with count(limit+1)
+// for overflow and, if over, sets X-Audit-Truncated: true before writing the
+// response body (the frontend can read the header directly). The streaming loop
+// reads one extra row per batch so exactly maxRows rows are not misjudged as
+// truncated; at the end it still marks truncation via the HTTP Trailer
+// X-Teleporter-Export-Truncated: true.
 func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger, s store.Store,
 	f store.AuditRangeFilter, p auditExportParams, filenamePrefix string) {
 	maxRows := auditExportMaxRows
-	// 预探测（最多扫描 maxRows+1 行）：只有真正存在额外行才提前声明截断，
-	// 恰好 maxRows 行必须完整导出且不标记截断。
+	// Pre-probe (scans at most maxRows+1 rows): only declare truncation upfront
+	// when extra rows really exist; exactly maxRows rows must export fully and
+	// must not be marked truncated.
 	if n, err := s.CountAuditRange(r.Context(), f, maxRows); err != nil {
 		log.Warn("audit export count", "err", err)
 	} else if n > maxRows {
@@ -359,8 +366,9 @@ func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 	}
 
 	for emitted < maxRows {
-		// 每批多取 1 行作为前瞻：len>take 表示后面还有行。剩余额度不足一批时
-		// take 收缩，避免多写超过上限。
+		// Read one extra row per batch as lookahead: len>take means more rows
+		// follow. When the remaining quota is less than a batch, take shrinks to
+		// avoid writing past the cap.
 		take := auditExportBatch
 		if rem := maxRows - emitted; rem < take {
 			take = rem
@@ -409,15 +417,16 @@ func streamAuditExport(w http.ResponseWriter, r *http.Request, log *slog.Logger,
 		}
 	}
 	if truncated {
-		// Trailer 需在首次 Flush 前声明（已在上面设置），处理端可检测截断。
+		// The Trailer must be declared before the first Flush (already set above); the handler side can detect truncation.
 		w.Header().Set("X-Teleporter-Export-Truncated", "true")
 		log.Warn("audit export truncated", "rows", emitted)
 	}
 }
 
-// auditCSVNeutralize 防 CSV 公式注入：以 = + - @、制表符或回车开头的字符串
-// 单元格前置单引号（OWASP CSV injection 缓解）。仅处理文本字段，数字列由
-// 本服务格式化，不受影响。
+// auditCSVNeutralize prevents CSV formula injection: string cells starting with
+// = + - @, tab, or carriage return are prefixed with a single quote (OWASP CSV
+// injection mitigation). Only text fields are handled; numeric columns are
+// formatted by this service and are unaffected.
 func auditCSVNeutralize(s string) string {
 	if s == "" {
 		return s
@@ -429,9 +438,9 @@ func auditCSVNeutralize(s string) string {
 	return s
 }
 
-// writeAuditCSVRow 输出一行 CSV（hash 以 hex 表示，detail/roles 为 JSON）。
-// 所有字符串单元格经 auditCSVNeutralize 处理，避免 actor/target/detail 等
-// 被电子表格解释为公式。
+// writeAuditCSVRow writes one CSV row (hash as hex, detail/roles as JSON). All
+// string cells pass through auditCSVNeutralize so actor/target/detail etc. are
+// not interpreted as formulas by spreadsheet software.
 func writeAuditCSVRow(cw *csv.Writer, ev store.AuditEvent) error {
 	roles, err := json.Marshal(ev.Roles)
 	if err != nil {

@@ -13,8 +13,9 @@ import (
 	"time"
 )
 
-// compactJSON 用于比较 overlay 快照：Postgres JSONB 会规范化为带空格的文本，
-// 内存实现保留原始字节；两者语义一致即可。
+// compactJSON is used to compare overlay snapshots: Postgres JSONB normalizes to
+// text with spaces while the in-memory implementation keeps the raw bytes; only
+// semantic equality matters.
 func compactJSON(t *testing.T, raw []byte) string {
 	t.Helper()
 	var buf bytes.Buffer
@@ -24,7 +25,7 @@ func compactJSON(t *testing.T, raw []byte) string {
 	return buf.String()
 }
 
-// mustCreateUser 创建用户并返回 ID（角色为空时 store 默认 user）。
+// mustCreateUser creates a user and returns the ID (an empty role defaults to user in the store).
 func mustCreateUser(t *testing.T, s Store, username, role string) uint64 {
 	t.Helper()
 	id, err := s.CreateUser(context.Background(), User{Username: username, Role: role, PasswordHash: "hash-" + username})
@@ -34,7 +35,7 @@ func mustCreateUser(t *testing.T, s Store, username, role string) uint64 {
 	return id
 }
 
-// mustCreateNetwork 创建网络并返回持久化后的记录。
+// mustCreateNetwork creates a network and returns the persisted record.
 func mustCreateNetwork(t *testing.T, s Store, id string, owner uint64) Network {
 	t.Helper()
 	ctx := context.Background()
@@ -48,7 +49,7 @@ func mustCreateNetwork(t *testing.T, s Store, id string, owner uint64) Network {
 	return n
 }
 
-// testStoreBehavior 是所有 Store 实现共用的一致性测试。
+// testStoreBehavior is the conformance test shared by all Store implementations.
 func testStoreBehavior(t *testing.T, s Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -76,7 +77,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("updated overlay state = %d %s %v", revision, loaded, err)
 	}
 
-	// —— 用户 ——
+	// —— Users ——
 	adminID := mustCreateUser(t, s, "admin", UserRoleAdmin)
 	aliceID := mustCreateUser(t, s, "alice", "")
 	bobID := mustCreateUser(t, s, "bob", UserRoleUser)
@@ -171,12 +172,12 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err := s.SetUserDisabled(ctx, 9999, true); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("SetUserDisabled(absent) err = %v, want ErrNotFound", err)
 	}
-	// 当前启用 admin：alice；carol 禁用后不计入。
+	// Currently enabled admin: alice; carol is not counted after being disabled.
 	if n, _ := s.CountEnabledAdmins(ctx); n != 1 {
 		t.Fatalf("enabled admins = %d, want 1 (alice)", n)
 	}
 
-	// —— 网络与全局 slug ——
+	// —— Networks and global slug ——
 	if err := s.CreateNetwork(ctx, Network{ID: "net-x"}); !errors.Is(err, ErrInvalidArgument) {
 		t.Fatalf("CreateNetwork(no owner) err = %v, want ErrInvalidArgument", err)
 	}
@@ -203,7 +204,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("GetNetworkByUID(absent) err = %v, want ErrNotFound", err)
 	}
 
-	// 任何用户可建网并成为 owner。
+	// Any user can create a network and become its owner.
 	netB := mustCreateNetwork(t, s, "net-b", bobID)
 	if netB.OwnerUserID != bobID || netB.UID == netA.UID {
 		t.Fatalf("net-b = %+v", netB)
@@ -218,7 +219,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("ListNetworks = %+v, %v", nets, err)
 	}
 
-	// —— 只读成员：仅能添加已存在且启用的用户 ——
+	// —— Read-only members: only existing, enabled users can be added ——
 	if err := s.AddNetworkMember(ctx, netA.UID, bobID, aliceID); err != nil {
 		t.Fatalf("AddNetworkMember: %v", err)
 	}
@@ -260,12 +261,12 @@ func testStoreBehavior(t *testing.T, s Store) {
 	if err := s.RemoveNetworkMember(ctx, 9999, bobID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("RemoveNetworkMember(absent network) err = %v, want ErrNotFound", err)
 	}
-	// 重新加入供可见性验证。
+	// Re-add for visibility verification.
 	if err := s.AddNetworkMember(ctx, netA.UID, bobID, aliceID); err != nil {
 		t.Fatalf("AddNetworkMember(re-add): %v", err)
 	}
 
-	// —— 节点 ——
+	// —— Nodes ——
 	n := Node{
 		PeerID:     "peerA",
 		NetworkUID: netA.UID,
@@ -355,7 +356,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("re-register after expire: rev=%d err=%v, want %d", rev7, err, rev5+1)
 	}
 
-	// —— 中继 ——
+	// —— Relays ——
 	relayA := Relay{PeerID: "relayA", Addrs: []string{"/ip4/203.0.113.9/udp/4001/quic-v1"}, Region: "test", MaxReservations: 10, LastSeen: now}
 	relayB := Relay{PeerID: "relayB", Addrs: []string{"/ip4/203.0.113.10/udp/4001/quic-v1"}, Region: "test", MaxReservations: 20, LastSeen: later}
 	if err := s.PutRelay(ctx, relayA); err != nil {
@@ -386,7 +387,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("ExpireRelays(all) = %v, %v", expiredRelays, err)
 	}
 
-	// —— 客户端设备 ——
+	// —— Client devices ——
 	d1, err := s.CreateClientDevice(ctx, ClientDevice{UserID: aliceID, PeerID: "device-a", Name: "laptop", Platform: "linux"})
 	if err != nil || d1.ID == 0 || d1.Status != ClientDeviceActive {
 		t.Fatalf("CreateClientDevice = %+v, %v", d1, err)
@@ -437,7 +438,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("ListClientDevices = %+v, %v", devices, err)
 	}
 
-	// —— 网关邀请与 known_peers ——
+	// —— Gateway invites and known_peers ——
 	hashA := sha256.Sum256([]byte("tp-enr-aaa"))
 	invA := GatewayInvite{ID: "inv-1", NetworkUID: netA.UID, CreatedBy: aliceID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}
 	if err := s.CreateGatewayInvite(ctx, invA, hashA[:]); err != nil {
@@ -470,7 +471,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("RedeemGatewayInvite(replay) err = %v, want ErrNotFound", err)
 	}
 
-	// 已绑定同网络的 PeerID 兑换新邀请：不消费邀请。
+	// A PeerID already bound to the same network redeems a new invite: the invite is not consumed.
 	hashSame := sha256.Sum256([]byte("tp-enr-same-peer"))
 	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-same", NetworkUID: netA.UID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}, hashSame[:]); err != nil {
 		t.Fatal(err)
@@ -486,7 +487,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteGatewayInvite(same) = %v", err)
 	}
 
-	// 已绑定其他网络的 PeerID：不消费邀请，也不能静默改绑。
+	// PeerID already bound to another network: the invite is not consumed, and a silent rebind is not allowed.
 	hashB := sha256.Sum256([]byte("tp-enr-bbb"))
 	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-b", NetworkUID: netB.UID, ExpiresAt: now.Add(time.Hour), CreatedAt: now}, hashB[:]); err != nil {
 		t.Fatal(err)
@@ -501,7 +502,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteGatewayInvite(wrong network) err = %v, want ErrNotFound", err)
 	}
 
-	// 过期邀请：兑换返回 expired 且保留记录供清理/撤销。
+	// Expired invite: redemption returns expired and keeps the record for cleanup/revocation.
 	hashExpired := sha256.Sum256([]byte("tp-enr-expired"))
 	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-expired", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Minute), CreatedAt: now.Add(-2 * time.Minute)}, hashExpired[:]); err != nil {
 		t.Fatal(err)
@@ -513,7 +514,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteGatewayInvite(expired) = %v", err)
 	}
 
-	// 清理任务删除过期邀请。
+	// The cleanup task deletes expired invites.
 	hashClean := sha256.Sum256([]byte("tp-enr-clean"))
 	if err := s.CreateGatewayInvite(ctx, GatewayInvite{ID: "inv-clean", NetworkUID: netA.UID, ExpiresAt: now.Add(-time.Second), CreatedAt: now.Add(-time.Hour)}, hashClean[:]); err != nil {
 		t.Fatal(err)
@@ -551,7 +552,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteKnownPeer(again) err = %v, want ErrNotFound", err)
 	}
 
-	// DeleteNode（吊销）：删除节点与路由并递增 revision。
+	// DeleteNode (revoke): deletes the node and routes and bumps revision.
 	revBeforeDelNode, _ := s.Revision(ctx)
 	if err := s.DeleteNode(ctx, "peerA"); err != nil {
 		t.Fatalf("DeleteNode: %v", err)
@@ -577,7 +578,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("GetRelayConfig = %+v, %v", rc, err)
 	}
 
-	// —— 删除网络级联：节点/邀请/known_peers/成员随网络删除 ——
+	// —— Network deletion cascade: nodes/invites/known_peers/members are deleted with the network ——
 	netGC := mustCreateNetwork(t, s, "net-gc", aliceID)
 	if err := s.AddNetworkMember(ctx, netGC.UID, bobID, aliceID); err != nil {
 		t.Fatalf("AddNetworkMember(gc): %v", err)
@@ -618,7 +619,7 @@ func testStoreBehavior(t *testing.T, s Store) {
 		t.Fatalf("DeleteNetwork(again) err = %v, want ErrNotFound", err)
 	}
 
-	// 审计：共享实现上至少能追加并校验单链。
+	// Audit: the shared implementation can at least append and verify a single chain.
 	if err := s.AppendAudit(ctx, AuditEvent{Actor: "tester", Roles: []string{"admin"}, Action: "test"}); err != nil {
 		t.Fatalf("AppendAudit: %v", err)
 	}
@@ -627,8 +628,8 @@ func testStoreBehavior(t *testing.T, s Store) {
 	}
 }
 
-// testLastAdminConcurrent 验证并发禁用/降级不会移除所有启用的 admin。
-// 调用方须提供只含测试用户的干净 Store（当前启用 admin 恰好两个）。
+// testLastAdminConcurrent verifies concurrent disable/demote never removes all enabled admins.
+// The caller must provide a clean Store containing only test users (exactly two enabled admins at the start).
 func testLastAdminConcurrent(t *testing.T, s Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -641,7 +642,7 @@ func testLastAdminConcurrent(t *testing.T, s Store) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 8; i++ {
-		// 每轮从"恰好两个启用 admin"开始。
+		// Each round starts from "exactly two enabled admins".
 		if err := s.SetUserDisabled(ctx, a, false); err != nil {
 			t.Fatal(err)
 		}
@@ -680,7 +681,7 @@ func testLastAdminConcurrent(t *testing.T, s Store) {
 		}
 	}
 
-	// 并发禁用 vs 降级：同样只允许一个成功。
+	// Concurrent disable vs demote: likewise only one may succeed.
 	if err := s.SetUserDisabled(ctx, a, false); err != nil {
 		t.Fatal(err)
 	}
@@ -759,7 +760,7 @@ func TestGatewayInviteRedeemAtomic(t *testing.T) {
 	}
 }
 
-// testStoreDisplayNames 覆盖中心托管名称的作用域、唯一性以及注册/兑换保留语义。
+// testStoreDisplayNames covers scoping and uniqueness of center-managed names, plus registration/redemption preservation semantics.
 func testStoreDisplayNames(t *testing.T, s Store) {
 	t.Helper()
 	ctx := context.Background()
@@ -768,7 +769,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 	netA := mustCreateNetwork(t, s, "display-net-a", ownerID)
 	netB := mustCreateNetwork(t, s, "display-net-b", ownerID)
 
-	// —— 中继：名称全局唯一，注册续期不得覆盖中心名称 ——
+	// —— Relays: names are globally unique; registration renewal must not overwrite center names ——
 	relayA := Relay{
 		PeerID: "display-relay-a", Addrs: []string{"/ip4/203.0.113.21/udp/4001/quic-v1"},
 		Region: "tokyo", MaxReservations: 10, LastSeen: now,
@@ -831,7 +832,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 		t.Fatalf("relay names after rename = %+v", relayNames)
 	}
 
-	// —— 邀请名称：同一网络忽略大小写唯一，跨网络可同名 ——
+	// —— Invite names: case-insensitively unique within a network, repeatable across networks ——
 	hashInviteA := sha256.Sum256([]byte("display-invite-a"))
 	invA := GatewayInvite{
 		ID: "display-invite-a", NetworkUID: netA.UID, DisplayName: "Gateway One",
@@ -859,7 +860,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 		t.Fatalf("ListGatewayInvites(netA) = %+v, %v", invites, err)
 	}
 
-	// 兑换邀请时把名称绑定到 known peer。
+	// Redemption binds the name to the known peer.
 	redemption, err := s.RedeemGatewayInvite(ctx, hashInviteA[:], "display-peer-a", now)
 	if err != nil || redemption.Invite.DisplayName != "Gateway One" {
 		t.Fatalf("RedeemGatewayInvite(netA) = %+v, %v", redemption, err)
@@ -872,7 +873,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 		t.Fatalf("RedeemGatewayInvite(netB): %v", err)
 	}
 
-	// —— 网关名称：同一网络忽略大小写唯一，跨网络可同名 ——
+	// —— Gateway names: case-insensitively unique within a network, repeatable across networks ——
 	if err := s.SetGatewayDisplayName(ctx, netB.UID, "display-peer-b", "tokyo gateway"); err != nil {
 		t.Fatalf("SetGatewayDisplayName(netB): %v", err)
 	}
@@ -899,7 +900,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-c", "Osaka Gateway"); err != nil {
 		t.Fatalf("SetGatewayDisplayName(peerC): %v", err)
 	}
-	// 注册续期传入空名称时保留中心名称。
+	// A registration renewal with an empty name preserves the center-managed name.
 	if err := s.PutKnownPeer(ctx, KnownPeer{
 		PeerID: "display-peer-c", NetworkUID: netA.UID, FirstEnrolledAt: now.Add(time.Hour),
 	}); err != nil {
@@ -910,7 +911,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 		t.Fatalf("known peer C after renew = %+v, %v", peerC, err)
 	}
 
-	// 兑换时与已有网关重名：失败且保留邀请；释放名称后可兑换。
+	// Redeeming with a name that collides with an existing gateway: fails and keeps the invite; after the name is released, redemption succeeds.
 	hashConflict := sha256.Sum256([]byte("display-invite-conflict"))
 	if err := s.CreateGatewayInvite(ctx, GatewayInvite{
 		ID: "display-invite-conflict", NetworkUID: netA.UID, DisplayName: "Shared Gateway",
@@ -950,7 +951,7 @@ func testStoreDisplayNames(t *testing.T, s Store) {
 		t.Fatalf("known peer E = %+v, %v", peerE, err)
 	}
 
-	// 清空名称后回退为未命名。
+	// Clearing the name reverts it to unnamed.
 	if err := s.SetGatewayDisplayName(ctx, netA.UID, "display-peer-a", ""); err != nil {
 		t.Fatalf("SetGatewayDisplayName(clear peerA): %v", err)
 	}

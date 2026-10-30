@@ -52,8 +52,9 @@ func TestPostgresStore(t *testing.T) {
 	testStoreBehavior(t, p)
 }
 
-// TestPostgresProxyEraNodesCompatible 保证 overlay-only store 能直接连接代理
-// 时代的 schema：旧列保留但不参与读写，旧行可读、可续期、可被通用 Node 覆盖。
+// TestPostgresProxyEraNodesCompatible ensures the overlay-only store can connect
+// directly to the proxy-era schema: legacy columns are kept but not used for
+// reads/writes, and legacy rows can be read, renewed, and overwritten by a plain Node.
 func TestPostgresProxyEraNodesCompatible(t *testing.T) {
 	ctx := context.Background()
 	p, err := NewPostgres(ctx, pgDSN(t))
@@ -149,7 +150,7 @@ func TestPostgresProxyEraNodesCompatible(t *testing.T) {
 	}
 }
 
-// TestPostgresGatewayInviteRedeemAtomic 并发兑换同一邀请只允许一个 PeerID 成功。
+// TestPostgresGatewayInviteRedeemAtomic verifies concurrent redemption of the same invite lets only one PeerID succeed.
 func TestPostgresGatewayInviteRedeemAtomic(t *testing.T) {
 	ctx := context.Background()
 	p, err := NewPostgres(ctx, pgDSN(t))
@@ -298,7 +299,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		t.Fatalf("migrate to 0023: %v", err)
 	}
 
-	// 存量行获得空的未命名状态。
+	// Existing rows get the empty, unnamed state.
 	for table, want := range map[string]int{
 		"teleporter_relays": 2, "teleporter_gateway_invites": 2, "teleporter_known_peers": 2,
 	} {
@@ -312,7 +313,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		}
 	}
 
-	// 中继名称全局唯一（忽略大小写）；空名称不占用。
+	// Relay names are globally unique (case-insensitive); empty names do not occupy one.
 	mustExec(t, db, `UPDATE teleporter_relays SET display_name = 'Edge' WHERE peer_id = 'display-relay-a'`)
 	if err := mustExecErr(t, db, `
 		INSERT INTO teleporter_relays (peer_id, addrs, region, max_reservations, last_seen, display_name)
@@ -324,7 +325,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		VALUES ('display-relay-d', '[]'::jsonb, '', 1, now(), ''),
 		       ('display-relay-e', '[]'::jsonb, '', 1, now(), '')`)
 
-	// 网关名称在各自网络内唯一（忽略大小写），跨网络可同名。
+	// Gateway names are unique within each network (case-insensitive) and may repeat across networks.
 	mustExec(t, db, `UPDATE teleporter_gateway_invites SET display_name = 'Gate' WHERE id = 'display-inv-a1'`)
 	if err := mustExecErr(t, db, `
 		INSERT INTO teleporter_gateway_invites (id, secret_hash, network_uid, created_by, expires_at, display_name)
@@ -344,7 +345,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		INSERT INTO teleporter_known_peers (peer_id, network_uid, first_enrolled_at, display_name)
 		VALUES ('display-known-b2', $1, now(), 'Site')`, netB)
 
-	// 重复执行 Up 是 no-op。
+	// Running Up again is a no-op.
 	if err := goose.UpTo(db, "migrations", 23); err != nil {
 		t.Fatalf("repeat migrate to 0023: %v", err)
 	}
@@ -357,7 +358,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		t.Fatalf("repeat migration changed relay name = %q", relayName)
 	}
 
-	// Down 移除名称列与索引，但保留其他列/行数据。
+	// Down removes the name columns and indexes but keeps other column/row data.
 	if err := goose.DownTo(db, "migrations", 22); err != nil {
 		t.Fatalf("rollback to 0022: %v", err)
 	}
@@ -398,7 +399,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 		t.Fatalf("relays after down = %d, want 4", relayCount)
 	}
 
-	// 再次 Up 成功，名称从空未命名状态重新开始。
+	// Up succeeds again and names restart from the empty, unnamed state.
 	if err := goose.UpTo(db, "migrations", 23); err != nil {
 		t.Fatalf("re-migrate to 0023: %v", err)
 	}
@@ -411,7 +412,7 @@ func TestPostgresMigration0023DisplayNames(t *testing.T) {
 	}
 }
 
-// mustExecErr 执行预期失败的 SQL，返回其错误。
+// mustExecErr executes SQL expected to fail and returns its error.
 func mustExecErr(t *testing.T, db *sql.DB, q string, args ...any) error {
 	t.Helper()
 	_, err := db.ExecContext(context.Background(), q, args...)
@@ -854,8 +855,8 @@ func TestPostgresLastAdminConcurrent(t *testing.T) {
 	testLastAdminConcurrent(t, p)
 }
 
-// createMigrationDB 在临时 PG 实例中创建一个独立数据库（不触碰运行栈数据库），
-// 返回其 DSN；测试结束 DROP DATABASE。
+// createMigrationDB creates a separate database in the temporary PG instance
+// (without touching the runtime database) and returns its DSN; DROP DATABASE on test end.
 func createMigrationDB(t *testing.T, baseDSN string) string {
 	t.Helper()
 	u, err := url.Parse(baseDSN)
@@ -879,7 +880,7 @@ func createMigrationDB(t *testing.T, baseDSN string) string {
 	return u.String()
 }
 
-// setUpTo16 在测试数据库上回放 0001..0016。
+// setUpTo16 replays migrations 0001..0016 on the test database.
 func setUpTo16(t *testing.T, dsn string) *sql.DB {
 	t.Helper()
 	db, err := sql.Open("pgx", dsn)
@@ -939,7 +940,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 	db := setUpTo16(t, createMigrationDB(t, dsn))
 	ctx := context.Background()
 
-	// —— 0016 存量数据：团队/成员/网络（跨团队 slug 冲突）/节点/令牌/审计 ——
+	// —— 0016 existing data: teams/members/networks (cross-team slug conflict)/nodes/tokens/audit ——
 	ownerID := mustQueryID(t, db,
 		`INSERT INTO teleporter_users (username, password_hash) VALUES ('owner-default', 'h') RETURNING id`)
 	memberID := mustQueryID(t, db,
@@ -987,7 +988,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatalf("migrate 0017: %v", err)
 	}
 
-	// slug 冲突：uid 最小者保留，另一者改为 left(slug,23)-uid。
+	// Slug conflict: the smallest uid keeps its slug, the other becomes left(slug,23)-uid.
 	type netRow struct {
 		UID   uint64
 		ID    string
@@ -1025,7 +1026,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		}
 	}
 
-	// 原团队 owner -> admin；非 owner -> user。
+	// Former team owners -> admin; non-owners -> user.
 	roleOf := func(id uint64) string {
 		var role string
 		if err := db.QueryRowContext(ctx, `SELECT role FROM teleporter_users WHERE id=$1`, id).Scan(&role); err != nil {
@@ -1040,7 +1041,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatalf("members should remain user")
 	}
 
-	// 原非 owner 成员 -> 只读网络成员（owner 除外）。
+	// Former non-owner members -> read-only network members (owners excluded).
 	type memberRow struct {
 		NetworkUID uint64
 		UserID     uint64
@@ -1069,7 +1070,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		}
 	}
 
-	// 保留数据：节点/令牌。
+	// Retained data: nodes/tokens.
 	var nodeCount, tokenCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM teleporter_nodes WHERE peer_id='peer-mig'`).Scan(&nodeCount); err != nil {
 		t.Fatal(err)
@@ -1081,7 +1082,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatalf("retained node/token = %d/%d", nodeCount, tokenCount)
 	}
 
-	// 审计重置：空表、单一全局链（无 scope/team_id，hash_version 默认 2）。
+	// Audit reset: empty tables, a single global chain (no scope/team_id, hash_version defaults to 2).
 	var auditCount, headCount int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM teleporter_audit`).Scan(&auditCount); err != nil {
 		t.Fatal(err)
@@ -1114,7 +1115,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatalf("hash_version default = %q, want 2", auditDefault)
 	}
 
-	// 旧表删除。
+	// Obsolete tables are dropped.
 	for _, table := range []string{
 		"teleporter_teams", "teleporter_team_members", "teleporter_team_invites",
 		"teleporter_api_tokens", "teleporter_platform_admins", "teleporter_user_tokens",
@@ -1129,7 +1130,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		}
 	}
 
-	// 用户列清理 + role 列。
+	// User columns cleaned up + role column.
 	var obsoleteCols int
 	if err := db.QueryRowContext(ctx, `
 		SELECT count(*) FROM information_schema.columns
@@ -1150,7 +1151,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatal("teleporter_users.role missing")
 	}
 
-	// networks 团队/placement 列删除，slug 全局唯一。
+	// networks team/placement columns dropped; slug is globally unique.
 	for _, col := range []string{"team_id", "vnet_placement", "placement_locked"} {
 		var n int
 		if err := db.QueryRowContext(ctx, `
@@ -1167,7 +1168,7 @@ func TestPostgresMigration0017DataMapping(t *testing.T) {
 		t.Fatal("global unique network slug not enforced")
 	}
 
-	// relay_config.source 删除。
+	// relay_config.source is dropped.
 	var sourceCols int
 	if err := db.QueryRowContext(ctx, `
 		SELECT count(*) FROM information_schema.columns
@@ -1183,7 +1184,7 @@ func TestPostgresMigration0017NetworksWithoutUsers(t *testing.T) {
 	dsn := pgDSN(t)
 	db := setUpTo16(t, createMigrationDB(t, dsn))
 
-	// 有网络但完全无用户：迁移必须显式失败并提示恢复备份。
+	// Networks exist but there are no users at all: the migration must fail explicitly and suggest restoring a backup.
 	teamID := mustQueryID(t, db,
 		`INSERT INTO teleporter_teams (slug, name, kind) VALUES ('default', '默认团队', 'org') RETURNING id`)
 	mustExec(t, db, `INSERT INTO teleporter_networks (id, name, team_id) VALUES ('orphan', 'Orphan', $1)`, teamID)

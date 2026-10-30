@@ -31,7 +31,7 @@ interface ConfigFields {
 export default function Relays() {
   const { t } = useTranslation()
   const { user } = useAuth()
-  // 中继列表对所有登录用户可见；配置仅系统管理员可改。
+  // The relay list is visible to every signed-in user; only system administrators can change the config.
   const canConfig = isSystemAdmin(user)
   const [relays, setRelays] = useState<Relay[]>([])
   const [err, setErr] = useState('')
@@ -153,7 +153,7 @@ export default function Relays() {
               width: 180,
               render: (v: string | undefined, relay: Relay) => {
                 if (v) return <span>{v}</span>
-                // 未命名时用「区域 · 短 PeerID」作为可读回退。
+                // Fall back to "region · short PeerID" as a readable label when unnamed.
                 const peer = shortId(relay.peer_id, 12)
                 const label = relay.region ? `${relay.region} · ${peer}` : peer
                 return <span className="kicker mono">{label}</span>

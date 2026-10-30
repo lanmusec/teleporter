@@ -81,7 +81,7 @@ export default function BindPage({
       password: '',
       deviceName: suggested,
     })
-    // 只随身份/中心地址/默认设备名重置；切换语言不应清空已输入的用户名和密码。
+    // Reset only when the identity, center address, or default device name changes; switching language must not clear entered credentials.
   }, [form, identity, settings.center, suggested])
 
   const toggleCustomName = () => {

@@ -96,7 +96,7 @@ export default function Overview() {
 
   const online = nodes.filter((n) => isOnline(n.last_seen)).length
   const onlineRelays = relays.filter((r) => isOnline(r.last_seen)).length
-  // overlay 网关/客户端统一使用 enroll 端点 + /p2p/<peer-id> 作为中心接入点。
+  // Overlay gateways and clients uniformly use the enroll endpoint + /p2p/<peer-id> as the center access point.
   const peerID = health?.peer_id ?? ''
   const accessAddrs = peerID
     ? (health?.enroll_endpoints ?? []).map((ep) => `${ep.replace(/\/+$/, '')}/p2p/${peerID}`)

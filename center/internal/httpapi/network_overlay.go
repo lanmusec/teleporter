@@ -85,7 +85,7 @@ type overlayClientState struct {
 }
 
 func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector OverlayInspector, log *slog.Logger) {
-	// 在线客户端带用户名/设备名，仅 owner/admin 可见；只读成员不返回快照。
+	// Online clients carry usernames/device names and are visible only to owner/admin; read-only members do not get the snapshot.
 	mux.HandleFunc("GET /v1/networks/{network}/overlay", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkWrite(w, r)
 		if !ok {
@@ -123,8 +123,9 @@ func registerNetworkOverlayRoute(mux *http.ServeMux, a *authState, inspector Ove
 	})
 }
 
-// enrichClientIdentities 把 overlay 快照里的 device_id 关联到已绑定设备与用户。
-// 尽力而为：查询失败时保留原始 device_id，不影响地址映射主视图。
+// enrichClientIdentities associates device_id in the overlay snapshot with bound
+// devices and users. Best-effort: on lookup failure the raw device_id is kept
+// and the main address-mapping view is unaffected.
 func enrichClientIdentities(ctx context.Context, st store.Store, view *networkOverlayView, log *slog.Logger) {
 	if len(view.Clients) == 0 {
 		return

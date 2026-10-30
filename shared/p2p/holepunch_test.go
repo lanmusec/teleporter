@@ -148,8 +148,9 @@ func TestHolePunchOverRelayUpgradesToDirect(t *testing.T) {
 	}
 }
 
-// denyDirectGater 只允许经中继（p2p-circuit）的入站连接，模拟严格 NAT / 防火墙：
-// 打洞的直连入站会被拒绝，但中继连接不受影响。
+// denyDirectGater allows only inbound connections via relay (p2p-circuit),
+// simulating strict NAT / a firewall: hole-punched direct inbound connections
+// are rejected, while relay connections are unaffected.
 type denyDirectGater struct{}
 
 func (denyDirectGater) InterceptPeerDial(peer.ID) bool               { return true }
@@ -171,7 +172,8 @@ func TestHolePunchFailureKeepsRelayPath(t *testing.T) {
 
 	relay, _ := newRelayNode(t)
 
-	// 双方拒绝直连入站：打洞必然失败，验证中继路径保持
+	// Both sides reject direct inbound connections, so hole punching must fail;
+	// verify the relay path survives
 	gater := denyDirectGater{}
 	b := newGatedPunchNode(t, gater)
 	attachPunch(t, b, nil)
@@ -188,7 +190,7 @@ func TestHolePunchFailureKeepsRelayPath(t *testing.T) {
 		t.Fatalf("ping over relay: %v", pres.Error)
 	}
 
-	// 给打洞尝试留出失败窗口，期间不得出现直连
+	// Give hole-punch attempts time to fail; no direct connection may appear meanwhile
 	time.Sleep(6 * time.Second)
 	if c := directConn(a.Host, b.Host.ID()); c != nil {
 		t.Fatalf("unexpected direct connection: %s", c.RemoteMultiaddr())

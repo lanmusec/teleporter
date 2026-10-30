@@ -10,7 +10,7 @@ electronLanguages:
 directories:
   output: ../dist
   buildResources: assets
-# 渲染层依赖已由 Vite 打包进 dist/renderer；这里只打主进程产物和运行期托盘图标。
+# Renderer dependencies are bundled into dist/renderer by Vite; list only main-process artifacts and runtime tray icons here.
 files:
   - dist-electron/**/*
   - dist/renderer/**/*
@@ -43,8 +43,8 @@ win:
     - msi
   icon: assets/icon.ico
   executableName: tporter
-  # extraResources 中的 .exe（engine/net-helper）随应用签名；
-  # wintun.dll 保持 WireGuard LLC 的官方签名，不重签。
+  # .exe files in extraResources (engine/net-helper) are signed with the app;
+  # wintun.dll keeps WireGuard LLC's official signature and is not re-signed.
   signExts:
     - .exe
     - "!.dll"
@@ -64,8 +64,8 @@ mac:
   icon: assets/icon.icns
   hardenedRuntime: true
   gatekeeperAssess: false
-  # extraResources 中的可执行文件必须随 app 一起用 Developer ID 签名；
-  # 发布时还必须完成调用方签名与 notarization 校验。
+  # Executables in extraResources must be signed with the app using a Developer ID;
+  # releases must also pass caller signing and notarization checks.
   binaries:
     - Contents/Resources/engine/tporter-engine
     - Contents/Resources/net-helper/tporter-net-helper

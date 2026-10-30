@@ -14,8 +14,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// RedisConfig 是共享状态 Redis 连接配置。TLS=true 时使用系统根证书校验
-// 服务端（ServerName 由地址主机名推导）；Redis 必须部署在内网/受信网络。
+// RedisConfig is the shared-state Redis connection configuration. When TLS=true
+// the system root certificates verify the server (ServerName is derived from the
+// address hostname); Redis must be deployed on an internal/trusted network.
 type RedisConfig struct {
 	Addr     string `yaml:"addr"`
 	Password string `yaml:"password"`
@@ -34,8 +35,9 @@ const (
 	redisLimiterPrefix = redisPrefix + "auth:"
 )
 
-// NewRedisClient 创建并验证 Redis 连接（启动期 PING，超时 3s）。失败返回
-// 错误：调用方必须拒绝启动/构造认证（fail-closed）。
+// NewRedisClient creates and verifies a Redis connection (startup PING with a 3s
+// timeout). On failure it returns an error: callers must refuse to start or
+// construct auth (fail-closed).
 func NewRedisClient(ctx context.Context, cfg RedisConfig) (*redis.Client, error) {
 	if cfg.Addr == "" {
 		return nil, errors.New("redis.addr: required")
@@ -61,14 +63,15 @@ func NewRedisClient(ctx context.Context, cfg RedisConfig) (*redis.Client, error)
 	return client, nil
 }
 
-// tokenKeyHash 返回 sha256(token) 的十六进制摘要（会话键不保存原始 Cookie
-// 令牌）。
+// tokenKeyHash returns the hex digest of sha256(token) (session keys never store
+// the raw cookie token).
 func tokenKeyHash(token string) string {
 	sum := sha256.Sum256([]byte(token))
 	return hex.EncodeToString(sum[:])
 }
 
-// keyHash 对任意认证键做摘要（限流键包含 IP/用户名哈希等，避免直接暴露）。
+// keyHash digests any authentication key (limiter keys contain IP/username
+// hashes, etc., avoiding direct exposure).
 func keyHash(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return hex.EncodeToString(sum[:])
@@ -82,8 +85,8 @@ func revokedKey(uid uint64) string {
 	return fmt.Sprintf("%srevoked:%d", sessionPrefix, uid)
 }
 
-// redisSessionValue 是 Redis 中的会话值（时间用 Unix 毫秒，便于 Lua 比较/
-// 索引 score 一致）。
+// redisSessionValue is the session value stored in Redis (times in Unix
+// milliseconds so Lua comparisons and index scores agree).
 type redisSessionValue struct {
 	UserID    uint64 `json:"uid"`
 	Username  string `json:"u"`
@@ -115,31 +118,35 @@ func (v redisSessionValue) session() Session {
 	}
 }
 
-// RedisSessionStore 是多实例共享会话实现。
+// RedisSessionStore is a multi-instance shared session implementation.
 //
-// 键结构：
-//   - tp:sess:<sha256(token)>         会话 JSON（PX=绝对 TTL）
+// Key structure:
+//   - tp:sess:<sha256(token)>         session JSON (PX=absolute TTL)
 //   - tp:sess:user:<uid>              ZSET member=sha256(token), score=created_at
-//   - tp:sess:revoked:<uid>           最近一次全量撤销时间（UnixNano 文本，
-//     PX=绝对 TTL+1h）；Create 在 Lua 内比较 authAt，拒绝撤销竞态
+//   - tp:sess:revoked:<uid>           timestamp of the most recent full revocation
+//     (UnixNano text, PX=absolute TTL+1h); Create compares authAt inside Lua to
+//     reject revocation races
 //
-// 索引键 TTL 只延长不缩短：写入索引时仅当新 TTL 大于现有 PTTL（或索引
-// 无 TTL）才 PEXPIRE，避免短寿命会话轮换把长寿命会话的索引提前过期。
+// Index key TTLs only extend, never shorten: when writing an index, PEXPIRE is
+// applied only if the new TTL is greater than the current PTTL (or the index has
+// no TTL), so short-lived session rotation cannot expire the index of a
+// long-lived session early.
 //
-// 单用户 5 会话上限由 Create 的 Lua 脚本原子执行：ZADD 后若超限，按
-// created_at/member 顺序淘汰最旧成员并删除其会话键与索引（不淘汰本次
-// 新建会话）。
+// The 5-sessions-per-user cap is enforced atomically by Create's Lua script:
+// after ZADD, if over the cap, the oldest members by created_at/member order are
+// evicted and their session keys and indexes deleted (never the session just
+// created).
 type RedisSessionStore struct {
 	client *redis.Client
 	owns   bool
 }
 
-// NewRedisSessionStore 使用调用方提供的客户端（生命周期由调用方管理）。
+// NewRedisSessionStore uses a caller-provided client (lifecycle managed by the caller).
 func NewRedisSessionStore(client *redis.Client) *RedisSessionStore {
 	return &RedisSessionStore{client: client}
 }
 
-// NewRedisSessionStoreFromConfig 创建独立客户端（Close 时关闭）。
+// NewRedisSessionStoreFromConfig creates a standalone client (closed on Close).
 func NewRedisSessionStoreFromConfig(ctx context.Context, cfg RedisConfig) (*RedisSessionStore, error) {
 	client, err := NewRedisClient(ctx, cfg)
 	if err != nil {
@@ -183,7 +190,7 @@ func (r *RedisSessionStore) Get(ctx context.Context, token string, now time.Time
 	}
 	var v redisSessionValue
 	if err := json.Unmarshal(raw, &v); err != nil {
-		// 损坏值：删除并从索引清理，视为不存在。
+		// Corrupt value: delete and clean up the index, treating it as absent.
 		_ = r.delIndexed(ctx, h, 0)
 		return Session{}, false, nil
 	}
@@ -211,9 +218,10 @@ func (r *RedisSessionStore) Delete(ctx context.Context, token string) error {
 }
 
 func (r *RedisSessionStore) DeleteByUser(ctx context.Context, userID uint64, exceptToken string) error {
-	// 先落撤销时间戳再枚举删除：与 Create 的 Lua 检查形成顺序保证——
-	// 撤销后启动的登录（authAt 更早）被拒绝；撤销前已写入的会话在随后的
-	// 枚举中删除。
+	// Write the revocation timestamp before enumerating and deleting: this orders
+	// against Create's Lua check — logins started after the revocation (with an
+	// earlier authAt) are rejected; sessions written before it are removed by the
+	// subsequent enumeration.
 	if err := r.revokeUsers(ctx, userID); err != nil {
 		return err
 	}
@@ -234,7 +242,7 @@ func (r *RedisSessionStore) DeleteByUser(ctx context.Context, userID uint64, exc
 			return lerr
 		}
 		if !ok {
-			// 过期键的自然淘汰留下索引成员：顺手清理。
+			// Natural expiry of the key left the index member behind: clean it up.
 			if err := r.client.ZRem(ctx, userIndex(userID), h).Err(); err != nil {
 				return err
 			}
@@ -247,8 +255,9 @@ func (r *RedisSessionStore) DeleteByUser(ctx context.Context, userID uint64, exc
 	return nil
 }
 
-// revokeUsers 记录用户的撤销时间戳（UnixNano，TTL=绝对 TTL+1h）。较新的
-// 时间戳覆盖旧值并重置 TTL；调用方必须在本用户的会话枚举之前执行。
+// revokeUsers records the user's revocation timestamp (UnixNano, TTL=absolute
+// TTL+1h). A newer timestamp overwrites the old value and resets the TTL; the
+// caller must run this before enumerating the user's sessions.
 func (r *RedisSessionStore) revokeUsers(ctx context.Context, userID uint64) error {
 	return r.client.Set(ctx, revokedKey(userID), time.Now().UnixNano(), revocationTTL).Err()
 }
@@ -260,7 +269,8 @@ func (r *RedisSessionStore) Close(ctx context.Context) error {
 	return nil
 }
 
-// Client 暴露底层客户端（同一连接复用于限流/锁；不转移所有权）。
+// Client exposes the underlying client (the same connection is reused for
+// rate limiting/locks; ownership is not transferred).
 func (r *RedisSessionStore) Client() *redis.Client { return r.client }
 
 func (r *RedisSessionStore) loadHash(ctx context.Context, h string) (redisSessionValue, bool, error) {
@@ -285,14 +295,16 @@ func (r *RedisSessionStore) delIndexed(ctx context.Context, h string, uid uint64
 }
 
 var createSessionScript = redis.NewScript(`
--- 撤销竞态：Create 携带的 authAt（凭据验证开始，UnixNano）不晚于最近一次
--- 全量撤销时拒绝签发；脚本原子执行，且在任何写入之前返回，不会留下键/索引。
+-- Revocation race: reject issuance when the authAt carried by Create (credential
+-- verification start, UnixNano) is not later than the latest full revocation; the
+-- script runs atomically and returns before any write, leaving no keys or indexes.
 local rv = redis.call('GET', KEYS[3])
 if rv and tonumber(rv) >= tonumber(ARGV[8]) then
   return 0
 end
--- 索引 TTL 只延长不缩短：短寿命会话（如临近过期的会话轮换）不得把
--- 长寿命会话的 user 索引提前过期，否则 DeleteByUser 会漏删。
+-- Index TTL is only extended, never shortened: a short-lived session (for example,
+-- one rotated close to expiry) must not expire a long-lived session's user index
+-- early, or DeleteByUser would miss deletions.
 local function extendIndexTTL(key, ttl)
   local p = redis.call('PTTL', key)
   if p < 0 or p < ttl then
@@ -308,8 +320,9 @@ if max > 0 then
   if n > max then
     local need = n - max
     local evicted = redis.call('ZRANGE', KEYS[2], 0, need - 1)
-    -- 同毫秒创建时 ZSET 按 member 字典序，可能把刚写入的新会话排在最前；
-    -- 多取一个并用 member 过滤，保证永不淘汰当前 Create 的会话。
+    -- Sessions created in the same millisecond are ordered by member in the ZSET,
+    -- so the newly written session may sort first; fetch one extra and filter by
+    -- member to guarantee the session from the current Create is never evicted.
     local containsNew = false
     for _, h in ipairs(evicted) do
       if h == ARGV[1] then containsNew = true end
@@ -383,14 +396,14 @@ redis.call('PEXPIRE', KEYS[1], ARGV[2])
 return 1
 `)
 
-// RedisLimiter 是共享限流/登录失败实现。键为
-// tp:auth:rl:<sha256(key)>（固定窗口计数）与
-// tp:auth:fail:<sha256(key)>（hash: count/last，TTL=15m）。
+// RedisLimiter is the shared rate-limiting/login-failure implementation. Keys are
+// tp:auth:rl:<sha256(key)> (fixed-window counter) and
+// tp:auth:fail:<sha256(key)> (hash: count/last, TTL=15m).
 type RedisLimiter struct {
 	client *redis.Client
 }
 
-// NewRedisLimiter 共享已有客户端。
+// NewRedisLimiter shares an existing client.
 func NewRedisLimiter(client *redis.Client) *RedisLimiter { return &RedisLimiter{client: client} }
 
 func (r *RedisLimiter) Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error) {
@@ -478,7 +491,7 @@ func toInt64(v any) (int64, bool) {
 	}
 }
 
-// RedisLock 是 SET NX PX 的跨实例互斥锁（用于后台任务互斥）。
+// RedisLock is a SET NX PX cross-instance mutex (for background task mutexes).
 type RedisLock struct {
 	client *redis.Client
 	key    string
@@ -486,7 +499,7 @@ type RedisLock struct {
 	ttl    time.Duration
 }
 
-// NewRedisLock 创建锁；key 会加 tp:lock: 前缀。
+// NewRedisLock creates a lock; key gets the tp:lock: prefix.
 func NewRedisLock(client *redis.Client, name string, ttl time.Duration) (*RedisLock, error) {
 	b := make([]byte, 16)
 	if _, err := rand.Read(b); err != nil {
@@ -500,7 +513,7 @@ func NewRedisLock(client *redis.Client, name string, ttl time.Duration) (*RedisL
 	}, nil
 }
 
-// TryLock 尝试获取锁（SET NX PX）。
+// TryLock attempts to acquire the lock (SET NX PX).
 func (l *RedisLock) TryLock(ctx context.Context) (bool, error) {
 	return l.client.SetNX(ctx, l.key, l.token, l.ttl).Result()
 }
@@ -512,7 +525,7 @@ end
 return 0
 `)
 
-// Unlock 仅释放自己持有的锁（比较 token 后删除）。
+// Unlock releases only a lock this instance holds (compares the token, then deletes).
 func (l *RedisLock) Unlock(ctx context.Context) error {
 	return unlockScript.Run(ctx, l.client, []string{l.key}, l.token).Err()
 }

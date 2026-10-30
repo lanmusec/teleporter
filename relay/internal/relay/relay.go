@@ -18,8 +18,9 @@ import (
 	"github.com/lanmusec/teleporter/shared/regclient"
 )
 
-// LimitsConfig 是本地资源类参数；region 与配额（MaxReservations、电路限额）
-// 由中心配置下发（NodeConfig），不再本地配置、不再自报。
+// LimitsConfig holds local resource parameters; region and quotas
+// (MaxReservations, circuit limits) are pushed by the center (NodeConfig) and
+// are no longer configured locally or self-reported.
 type LimitsConfig struct {
 	MaxCircuits    int             `yaml:"max_circuits"`
 	ReservationTTL config.Duration `yaml:"reservation_ttl"`
@@ -32,8 +33,9 @@ type Config struct {
 	PrivateNetworkKey string          `yaml:"private_network_key"`
 	TcenterEndpoints  []string        `yaml:"tcenter_endpoints"`
 	RegisterInterval  config.Duration `yaml:"register_interval"`
-	// AnnounceAddrs 是显式对外通告地址（NAT/云 EIP 场景填写公网地址）。
-	// 设置后原样上报；留空则上报监听地址中的非 loopback 地址。
+	// AnnounceAddrs holds explicit external advertisement addresses (set the
+	// public address behind NAT or a cloud EIP). When set, they are reported
+	// as-is; when empty, non-loopback listen addresses are reported.
 	AnnounceAddrs []string     `yaml:"announce_addrs"`
 	Limits        LimitsConfig `yaml:"limits"`
 	Log           config.Log   `yaml:"log"`
@@ -98,8 +100,10 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// advertisedAddrs 返回对外通告地址：显式 announce_addrs 优先；否则从监听地址
-// 中剔除 loopback/unspecified。无可用地址时报错，避免向中心上报不可达地址。
+// advertisedAddrs returns the external advertisement addresses: explicit
+// announce_addrs take precedence; otherwise loopback/unspecified addresses are
+// filtered out of the listen addresses. It errors when no usable address
+// exists, avoiding reporting unreachable addresses to the center.
 func advertisedAddrs(cfg *Config, hostAddrs []ma.Multiaddr) ([]string, error) {
 	if len(cfg.AnnounceAddrs) > 0 {
 		return append([]string(nil), cfg.AnnounceAddrs...), nil
@@ -149,8 +153,10 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		return err
 	}
 
-	// 中继配置中心权威且不可自举：先向 tcenter 登记（仅上报地址）拿到配置，
-	// 再按配置构造 relay 服务。中心不可达则启动失败（不静默走本地值）。
+	// Relay configuration is center-authoritative and cannot bootstrap locally:
+	// first register with tcenter (reporting addresses only) to obtain the
+	// config, then build the relay service from it. If the center is
+	// unreachable, startup fails rather than silently using local values.
 	client, err := regclient.New(node.Host, cfg.TcenterEndpoints, log)
 	if err != nil {
 		return err
@@ -182,7 +188,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	return nil
 }
 
-// firstRegister 阻塞直至首次登记成功或 ctx 结束。
+// firstRegister blocks until the first registration succeeds or ctx is done.
 func firstRegister(ctx context.Context, client *regclient.Client, cfg *Config, node *p2p.Node, log *slog.Logger) (*protocol.NodeConfig, error) {
 	backoff := time.Second
 	for ctx.Err() == nil {
@@ -203,10 +209,13 @@ func firstRegister(ctx context.Context, client *regclient.Client, cfg *Config, n
 	return nil, ctx.Err()
 }
 
-// newRelayService 按中心配置（配额/电路限额）+ 本地资源参数构造 relay 服务。
-// 直接构造（不经 libp2p.EnableRelayService 的"公网可达"门控：是否对外服务由
-// 部署决定，NAT 后的测试/内网环境也需要能跑）。WithResources 是整体替换，须
-// 从 DefaultResources 出发覆盖（未设置字段取 0 会拒绝一切预留）。
+// newRelayService builds the relay service from the center config
+// (quotas/circuit limits) plus local resource parameters. It constructs the
+// service directly, bypassing the "publicly reachable" gate in
+// libp2p.EnableRelayService: whether to serve externally is a deployment
+// decision, and tests/intranet environments behind NAT must be able to run.
+// WithResources replaces the whole resource set, so start from DefaultResources
+// and override (fields left at 0 reject all reservations).
 func newRelayService(h host.Host, rc *protocol.NodeConfig, lim LimitsConfig) (*relayv2.Relay, error) {
 	if rc.MaxReservations == 0 {
 		return nil, errors.New("center relay config invalid: max_reservations is 0")
@@ -224,11 +233,12 @@ func newRelayService(h host.Host, rc *protocol.NodeConfig, lim LimitsConfig) (*r
 	return relayv2.New(h, relayv2.WithResources(res))
 }
 
-// circuitLimit 把中心配置转换为 libp2p 的单电路限额；0/0 表示不限制。
-// 注意 libp2p 用 Limit == nil 表示不限制：若传入非 nil 的 RelayLimit，
-// 即使字段为 0 也会立即设置 deadline 并把可转发数据量限制为 0，因此
-// 不能在此处用 0 值结构体表达"不限制"。时长与流量也无法单独关闭，
-// 所以非 0/0 时必须两项同时为正。
+// circuitLimit converts the center config into a libp2p per-circuit limit;
+// 0/0 means unlimited. Note that libp2p treats Limit == nil as unlimited: a
+// non-nil RelayLimit immediately sets a deadline and restricts forwarded data
+// to 0 even when its fields are 0, so a zero-value struct cannot express
+// "unlimited" here. Duration and data also cannot be disabled individually, so
+// non-0/0 values must have both fields positive.
 func circuitLimit(durationSec uint32, dataBytes uint64) (*relayv2.RelayLimit, error) {
 	if durationSec == 0 && dataBytes == 0 {
 		return nil, nil
@@ -245,9 +255,11 @@ func circuitLimit(durationSec uint32, dataBytes uint64) (*relayv2.RelayLimit, er
 	}, nil
 }
 
-// registerLoop 周期向注册中心登记（登记即续期；失败退避重试），
-// 并响应中心配置变更：region 由中心存储即时生效（登记值），
-// 配额（预留/电路限额）作用于 relay 服务构造参数 → 变更提示重启。
+// registerLoop periodically registers with the registry (registration renews;
+// failures retry with backoff) and responds to center config changes: region is
+// applied immediately from center storage (registration value), while quotas
+// (reservations/circuit limits) are relay service constructor parameters, so
+// changes prompt a restart.
 func registerLoop(ctx context.Context, client *regclient.Client, cfg *Config, node *p2p.Node, first *protocol.NodeConfig, log *slog.Logger) {
 	current := first
 	backoff := time.Second

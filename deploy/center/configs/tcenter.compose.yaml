@@ -1,40 +1,40 @@
 tcenter:
-  # 该 libp2p 端口同时服务网关注册与 PC 客户端 Enroll/Refresh/Discover，
-  # 需要让网关与客户端可达（公网部署请放行 UDP 4001）。
+  # This libp2p port serves gateway registration and PC client Enroll/Refresh/Discover;
+  # gateways and clients must be able to reach it (allow UDP 4001 for public deployments).
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
   identity_key: /var/lib/teleporter/tcenter.key
   http_listen: 0.0.0.0:8090
   metrics_listen: 0.0.0.0:9101
   lease_ttl: 60s
-  # —— L3 overlay 地址池（P0 中心态在内存，重启后重新分配）——
+  # -- L3 overlay address pools (P0 center state is in memory; reallocated on restart) --
   overlay:
     pool: 10.240.0.0/12
     client_pool: 10.240.0.0/16
     network_pool: 10.241.0.0/16
     reserved: [10.240.255.0/24]
     renew_interval: 30s
-    # 客户端 overlay 绑定无心跳后的回收时间；lease_ttl >= renew_interval
+    # Reclaim time for client overlay bindings without heartbeats; lease_ttl >= renew_interval
     lease_ttl: 90s
-    # gateway 站点无注册/同步后的回收时间；过期会释放虚拟前缀并保留
-    # 访问授权配置（标记不可用）。gateway_lease_ttl >= renew_interval
+    # Reclaim time for gateway sites without registration/sync; expiry releases the virtual prefix and keeps
+    # the access grant config (marked unavailable). gateway_lease_ttl >= renew_interval
     gateway_lease_ttl: 90s
-    # 允许中心推荐访问授权的真实地址并签发真实 `/32` 授权。默认 true；
-    # 设为 false 时所有访问授权强制回到虚拟地址路径。
+    # Allow the center to recommend real addresses for access grants and issue real `/32` grants. Default true;
+    # when false, all access grants fall back to the virtual address path.
     access_grant_real_access: true
-  # 网关/PC 客户端接入公网端点（控制台"安装命令"据此拼接；留空则显示占位提示）
+  # Public endpoint for gateway/PC client access (the console "install command" uses it; empty shows a placeholder)
   # enroll_endpoints: [/ip4/203.0.113.20/udp/4001/quic-v1]
   store:
     dsn: postgres://teleporter:teleporter@postgres:5432/teleporter?sslmode=disable
-  # —— 私有部署认证 ——
-  # 首启必须提供管理员密码来源；之后由管理员在控制台创建其他用户。
+  # -- Private deployment auth --
+  # The first start must provide an admin password source; afterwards the admin creates other users in the console.
   admin_user: admin
   # admin_password_hash: "$2a$10$..."   # htpasswd -bnBC 10 "" 'pass' | tr -d ':\n'
-  # admin_cookie_secure: true           # 置于 TLS 之后时开启
-  # —— 共享会话/限流（多实例 HA）——
-  # 默认 memory（单实例）。多 tcenter 实例必须改为 redis，且所有实例使用同一
-  # Redis 与同一 PostgreSQL；无需会话粘滞。Redis 不可用时认证 fail-closed
-  # （503 storage_unavailable），不回退内存。Redis 仅存运行态键，禁止公网暴露。
+  # admin_cookie_secure: true           # enable when behind TLS
+  # -- Shared sessions/rate limiting (multi-instance HA) --
+  # Default memory (single instance). Multiple tcenter instances must use redis, with all instances sharing the same
+  # Redis and the same PostgreSQL; no session affinity needed. When Redis is unavailable, auth fails closed
+  # (503 storage_unavailable) with no in-memory fallback. Redis stores only runtime keys; never expose it publicly.
   # session_backend: redis
   # redis:
   #   addr: redis:6379

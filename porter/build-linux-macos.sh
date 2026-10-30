@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
-# 单独构建 tporter overlay PC 客户端（Go engine + 特权 net-helper + Electron），
-# 不依赖 Makefile。Linux → AppImage + deb + rpm；macOS → dmg + zip；产物输出
-# 到 porter/dist/。
+# Build the tporter overlay PC client (Go engine + privileged net-helper + Electron)
+# standalone, without the Makefile. Linux -> AppImage + deb + rpm; macOS -> dmg + zip;
+# output goes to porter/dist/.
 #
-# 用法：
+# Usage:
 #   ./porter/build-linux-macos.sh [--skip-tests] [--no-install] [--no-rpm]
 #
-# 环境变量：
-#   TPORTER_ENGINE_BIN     可选：使用已有的 engine 二进制（跳过 Go 编译）
-#   TPORTER_NETHELPER_BIN  可选：使用已有的 net-helper 二进制（跳过 Go 编译）
+# Environment variables:
+#   TPORTER_ENGINE_BIN     Optional: reuse an existing engine binary (skip Go build)
+#   TPORTER_NETHELPER_BIN  Optional: reuse an existing net-helper binary (skip Go build)
 #   CSC_LINK / CSC_KEY_PASSWORD / APPLE_ID / APPLE_APP_SPECIFIC_PASSWORD
-#                          macOS 签名/公证（发布时设置；未设置则输出未签名包）
+#                          macOS signing/notarization (set for releases; unsigned if unset)
 #   ELECTRON_MIRROR / ELECTRON_BUILDER_BINARIES_MIRROR
-#                          网络受限时可指向镜像（脚本会透传）
+#                          Mirror endpoints for restricted networks (passed through)
 #
-# 依赖：Go 1.26+、Node.js（建议 24+）、npm；Linux 打 rpm 还需要 rpmbuild
-#       （Debian/Ubuntu: sudo apt-get install rpm；Fedora/RHEL: sudo dnf install rpm-build）。
+# Requirements: Go 1.26+, Node.js (24+ recommended), npm; rpm target also needs rpmbuild
+#       (Debian/Ubuntu: sudo apt-get install rpm; Fedora/RHEL: sudo dnf install rpm-build).
 #
-# 版本：发布版本号来自仓库根目录的 VERSION（语义化版本），且必须与
-# porter/ui/package.json 的 version 一致；COMMIT/DATE 仅作为诊断元数据。
+# Version: the release version comes from VERSION at the repo root (semver) and must
+# match porter/ui/package.json; COMMIT/DATE are diagnostic metadata only.
 set -euo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)

@@ -69,7 +69,7 @@ function saveLanguage(language: Language): void {
       localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
     }
   } catch {
-    // 隐私模式等存储不可用场景：仅本次会话生效。
+    // Storage unavailable (e.g. private mode): applies to this session only.
   }
 }
 
@@ -111,7 +111,7 @@ i18n.on('languageChanged', (language) => {
   applyVisualLanguage(normalized)
 })
 
-// initAsync:false 时 languageChanged 在监听器注册前已触发，首屏副作用需显式应用。
+// With initAsync:false, languageChanged fires before the listener is registered, so first-paint side effects must be applied explicitly.
 applyVisualLanguage(initialLanguage)
 
 const dynamicT = i18n.t.bind(i18n) as (
@@ -119,7 +119,7 @@ const dynamicT = i18n.t.bind(i18n) as (
   options?: Record<string, string | number>,
 ) => string
 
-// 供非组件模块与错误码映射使用（key 由运行时错误码决定）。
+// For non-component modules and error-code mapping (the key depends on the runtime error code).
 export function translate(key: string, options?: Record<string, string | number>): string {
   return dynamicT(key, options)
 }

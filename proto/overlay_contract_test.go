@@ -92,7 +92,8 @@ func TestOverlayContractFieldNumbers(t *testing.T) {
 	requireFieldNumber(t, &OverlayAccessGrantPermission{}, "protocol", 1)
 	requireFieldNumber(t, &OverlayAccessGrantPermission{}, "ports", 2)
 
-	// OverlayAuditEvent.target 是通用审计对象，不属于访问授权命名，保持原编号。
+	// OverlayAuditEvent.target is a generic audit object, not access-grant
+	// naming, so it keeps its original number.
 	requireFieldNumber(t, &OverlayAuditEvent{}, "target", 5)
 }
 

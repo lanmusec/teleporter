@@ -284,7 +284,7 @@ func TestRefreshRevokedDevice(t *testing.T) {
 func TestRefreshRejectsWrongAction(t *testing.T) {
 	e := newEnv(t)
 	cred := e.enroll(t).Credential
-	// 用 discover 签名冒充 refresh。
+	// Disguise a discover signature as refresh.
 	resp := e.server.dispatch(context.Background(), e.deviceID, &protocol.ClientRequest{
 		Kind: &protocol.ClientRequest_Refresh{Refresh: &protocol.RefreshRequest{
 			Auth: e.auth(t, cred, devicecred.ActionDiscover),

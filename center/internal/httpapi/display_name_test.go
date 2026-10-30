@@ -174,7 +174,7 @@ func TestRelayDisplayNameAPI(t *testing.T) {
 		})
 	}
 
-	// 清空后名称可被其他中继复用。
+	// After clearing, the name can be reused by another relay.
 	if code, body := rename(env.client, "relay-a", `{"display_name":"   "}`); code != http.StatusOK || body["display_name"] != "" {
 		t.Fatalf("clear relay name = %d %v", code, body)
 	}
@@ -240,7 +240,7 @@ func TestGatewayDisplayNameAPI(t *testing.T) {
 		body["error"] != "display_name_conflict" {
 		t.Fatalf("duplicate invite name = %d %v", code, body)
 	}
-	// 相同名称可存在于另一个网络。
+	// The same name may exist in another network.
 	if code, body := createInvite(bobClient, "display-gw-b", `{"display_name":"office gateway"}`); code != http.StatusCreated {
 		t.Fatalf("cross-network invite name = %d %v", code, body)
 	}

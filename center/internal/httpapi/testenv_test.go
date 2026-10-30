@@ -33,7 +33,7 @@ func hashTestPassword(t *testing.T, pw string) string {
 	return string(h)
 }
 
-// mustCreateUser 创建用户（默认启用、无强制改密）。role 为空时使用 user。
+// mustCreateUser creates a user (enabled by default, no forced password change). An empty role means user.
 func mustCreateUser(t *testing.T, st store.Store, username, role string) store.User {
 	t.Helper()
 	if role == "" {
@@ -54,7 +54,7 @@ func mustCreateUser(t *testing.T, st store.Store, username, role string) store.U
 	return u
 }
 
-// mustCreateUserFull 允许指定密码与 must_change_password。
+// mustCreateUserFull allows specifying the password and must_change_password.
 func mustCreateUserFull(t *testing.T, st store.Store, username, role, password string, mustChange bool) store.User {
 	t.Helper()
 	id, err := st.CreateUser(context.Background(), store.User{
@@ -73,7 +73,7 @@ func mustCreateUserFull(t *testing.T, st store.Store, username, role, password s
 	return u
 }
 
-// seedAdminStore 返回一个 Mem store + 全局管理员账号。
+// seedAdminStore returns a Mem store plus a global administrator account.
 func seedAdminStore(t *testing.T) (*store.Mem, store.User) {
 	t.Helper()
 	st := store.NewMem()
@@ -102,7 +102,7 @@ func newHTTPTestServer(t *testing.T, h http.Handler) *httptest.Server {
 	return srv
 }
 
-// loginAs 执行 /v1/auth/local/login 并返回带 Cookie 的客户端。
+// loginAs performs /v1/auth/local/login and returns a client carrying the Cookie.
 func loginAs(t *testing.T, srv *httptest.Server, username, password string) (*http.Client, map[string]any) {
 	t.Helper()
 	jar, _ := cookiejar.New(nil)
@@ -115,7 +115,7 @@ func loginAs(t *testing.T, srv *httptest.Server, username, password string) (*ht
 	return client, body
 }
 
-// authedEnv 是大多数业务端点测试的起点：管理员 + 已登录客户端。
+// authedEnv is the starting point for most business endpoint tests: an administrator + a logged-in client.
 type authedEnv struct {
 	st     *store.Mem
 	user   store.User
@@ -167,7 +167,7 @@ func reqWithCookie(token string) *http.Request {
 	return r
 }
 
-// doJSON 发起 JSON 请求并模拟同源浏览器（Origin 头）。
+// doJSON issues a JSON request and simulates a same-origin browser (Origin header).
 func doJSON(t *testing.T, client *http.Client, method, url, body string) (int, map[string]any) {
 	t.Helper()
 	req := newJSONRequest(t, method, url, body)
@@ -175,7 +175,7 @@ func doJSON(t *testing.T, client *http.Client, method, url, body string) (int, m
 	return doReq(t, client, req)
 }
 
-// doJSONNoOrigin 发起不带 Origin/Referer 的写请求（CSRF 负向测试）。
+// doJSONNoOrigin issues a write request without Origin/Referer (negative CSRF test).
 func doJSONNoOrigin(t *testing.T, client *http.Client, method, url, body string) (int, map[string]any) {
 	t.Helper()
 	return doReq(t, client, newJSONRequest(t, method, url, body))
@@ -212,7 +212,7 @@ func doReq(t *testing.T, client *http.Client, req *http.Request) (int, map[strin
 	return resp.StatusCode, m
 }
 
-// createNetworkFor 直接在 store 中建网（绕过 HTTP），返回网络记录。
+// createNetworkFor creates a network directly in the store (bypassing HTTP) and returns the record.
 func createNetworkFor(t *testing.T, st store.Store, ownerID uint64, id string) store.Network {
 	t.Helper()
 	ctx := context.Background()
@@ -226,7 +226,7 @@ func createNetworkFor(t *testing.T, st store.Store, ownerID uint64, id string) s
 	return n
 }
 
-// addNetworkMemberFor 直接在 store 中添加只读成员。
+// addNetworkMemberFor adds a read-only member directly in the store.
 func addNetworkMemberFor(t *testing.T, st store.Store, netUID, userID, addedBy uint64) {
 	t.Helper()
 	if err := st.AddNetworkMember(context.Background(), netUID, userID, addedBy); err != nil {

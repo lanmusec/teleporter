@@ -8,16 +8,19 @@ import (
 	"time"
 )
 
-// 单租户审计哈希链的共享规范化与校验逻辑。
+// Shared canonicalization and verification logic for the single-tenant audit
+// hash chain.
 //
-// canonicalization v2：按固定字段顺序编码事件（时间 UTC、微秒精度；detail
-// 使用存储层给出的稳定 JSON 文本）。hash = sha256(prev_hash || canonical)。
-// 版本号参与 canonical（"v":2）。单租户部署只有一条全局链；0017 迁移重建
-// 审计表后审计历史从 v2 重新开始（旧链不保留，先备份数据库）。
+// canonicalization v2: events are encoded in a fixed field order (time in UTC
+// with microsecond precision; detail uses the stable JSON text provided by the
+// storage layer). hash = sha256(prev_hash || canonical). The version number is
+// part of the canonical form ("v":2). A single-tenant deployment has only one
+// global chain; after migration 0017 rebuilds the audit table, audit history
+// restarts at v2 (the old chain is not retained; back up the database first).
 
 const auditHashVersion = 2
 
-// auditCanonicalV2 是链化事件的规范编码（不含 ID/hash 自身，避免插入后自引用）。
+// auditCanonicalV2 is the canonical encoding of a chained event (excludes ID/hash itself to avoid self-reference after insertion).
 type auditCanonicalV2 struct {
 	Version     int             `json:"v"`
 	Seq         int64           `json:"seq"`
@@ -32,19 +35,19 @@ type auditCanonicalV2 struct {
 	IP          string          `json:"ip"`
 }
 
-// auditHead 是链头快照（校验用）。
+// auditHead is a chain-head snapshot (for verification).
 type auditHead struct {
 	LastHash    []byte
 	LastSeq     int64
 	HashVersion int
 }
 
-// normalizeAuditEvent 归一化时间/角色。
+// normalizeAuditEvent normalizes time/roles.
 func normalizeAuditEvent(ev AuditEvent) AuditEvent {
 	if ev.At.IsZero() {
 		ev.At = time.Now().UTC()
 	}
-	// PostgreSQL timestamptz 精度为微秒；统一截断，保证追加与校验使用同一时刻。
+	// PostgreSQL timestamptz has microsecond precision; truncate uniformly so append and verify use the same instant.
 	ev.At = ev.At.UTC().Truncate(time.Microsecond)
 	if ev.Roles == nil {
 		ev.Roles = []string{}
@@ -52,7 +55,7 @@ func normalizeAuditEvent(ev AuditEvent) AuditEvent {
 	return ev
 }
 
-// auditDetailJSON 返回写入明细列的 JSON（空明细写 {}）。
+// auditDetailJSON returns the JSON written to the detail column (empty detail is written as {}).
 func auditDetailJSON(detail map[string]any) ([]byte, error) {
 	if len(detail) == 0 {
 		return []byte("{}"), nil
@@ -60,9 +63,11 @@ func auditDetailJSON(detail map[string]any) ([]byte, error) {
 	return json.Marshal(detail)
 }
 
-// canonicalAuditBytes 按 v2 生成规范字节。detailRaw 必须是存储层稳定表示：
-// PostgreSQL 使用 jsonb 文本（追加前由数据库规范化，校验时直接读取列文本），
-// 内存实现使用 encoding/json 输出。
+// canonicalAuditBytes produces the v2 canonical bytes. detailRaw must be the
+// storage layer's stable representation: PostgreSQL uses the jsonb text
+// (normalized by the database before append and read directly from the column
+// during verification), while the in-memory implementation uses encoding/json
+// output.
 func canonicalAuditBytes(ev AuditEvent, detailRaw []byte) ([]byte, error) {
 	detail := bytes.TrimSpace(detailRaw)
 	if len(detail) == 0 || bytes.Equal(detail, []byte("null")) || bytes.Equal(detail, []byte("{}")) {
@@ -87,7 +92,7 @@ func canonicalAuditBytes(ev AuditEvent, detailRaw []byte) ([]byte, error) {
 	return json.Marshal(&payload)
 }
 
-// auditChainHash 计算 sha256(prev || canonical)。
+// auditChainHash computes sha256(prev || canonical).
 func auditChainHash(prev, canonical []byte) []byte {
 	h := sha256.New()
 	h.Write(prev)
@@ -95,9 +100,9 @@ func auditChainHash(prev, canonical []byte) []byte {
 	return h.Sum(nil)
 }
 
-// auditVerifier 顺序重算全局链并收集断点。
+// auditVerifier recomputes the global chain in order and collects break points.
 type auditVerifier struct {
-	expected  int64 // 下一条期望的 chain_seq
+	expected  int64 // the next expected chain_seq
 	prevHash  []byte
 	lastHash  []byte
 	lastSeq   int64
@@ -116,7 +121,7 @@ func (v *auditVerifier) addBreak(ev AuditEvent, kind, detail string) {
 	})
 }
 
-// add 校验一条链化行（调用方须按 chain_seq 升序传入）。
+// add verifies one chained row (the caller must pass rows in ascending chain_seq order).
 func (v *auditVerifier) add(ev AuditEvent, detailRaw []byte) {
 	if ev.HashVersion != auditHashVersion {
 		v.addBreak(ev, AuditBreakHashVersion,
@@ -139,13 +144,14 @@ func (v *auditVerifier) add(ev AuditEvent, detailRaw []byte) {
 	} else if !bytes.Equal(ev.Hash, auditChainHash(v.prevHash, canonical)) {
 		v.addBreak(ev, AuditBreakHash, "hash does not match canonical event")
 	}
-	// 以存储的 hash 继续向后串联：单行篡改应只定位到该行，避免级联误报。
+	// Continue chaining with the stored hash: a single-row tamper should localize
+	// to that row, avoiding cascading false reports.
 	v.prevHash = ev.Hash
 	v.expected = ev.ChainSeq + 1
 	v.lastHash, v.lastSeq, v.lastRowID, v.seen = ev.Hash, ev.ChainSeq, ev.ID, true
 }
 
-// finish 对比链头与最后一条链化行，检测链尾删除/链头篡改。
+// finish compares the chain head with the last chained row, detecting tail deletion/head tampering.
 func (v *auditVerifier) finish(head *auditHead) []AuditBreak {
 	switch {
 	case head == nil && v.seen:
@@ -167,7 +173,7 @@ func (v *auditVerifier) finish(head *auditHead) []AuditBreak {
 	return v.breaks
 }
 
-// normalizeHash 把 nil 与空字节视作同一"首条无前驱"值。
+// normalizeHash treats nil and empty bytes as the same "first row has no predecessor" value.
 func normalizeHash(h []byte) []byte {
 	if len(h) == 0 {
 		return nil
@@ -175,21 +181,23 @@ func normalizeHash(h []byte) []byte {
 	return h
 }
 
-// auditRowsDetailRaw 为内存实现生成与存储明细一致的规范文本。
+// auditRowsDetailRaw produces canonical text consistent with the stored detail for the in-memory implementation.
 func auditRowsDetailRaw(ev AuditEvent) ([]byte, error) {
 	return auditDetailJSON(ev.Detail)
 }
 
-// decodeAuditEventJSON 解码 outbox payload，数字保留为 json.Number，避免大整数
-// 经 float64 往返丢失精度（canonical 由存储层重新规范化）。
+// decodeAuditEventJSON decodes an outbox payload, keeping numbers as
+// json.Number to avoid precision loss for large integers through float64
+// round-trips (canonicalization is redone by the storage layer).
 func decodeAuditEventJSON(raw []byte, ev *AuditEvent) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	return dec.Decode(ev)
 }
 
-// cloneAuditDetail 深拷贝明细（JSON 往返，数字保留为 json.Number），
-// 防止调用方在 Append 后修改 map 破坏 append-only 语义。
+// cloneAuditDetail deep-copies the detail (JSON round-trip, keeping numbers as
+// json.Number) so callers cannot mutate the map after Append and break
+// append-only semantics.
 func cloneAuditDetail(detail map[string]any) (map[string]any, error) {
 	if len(detail) == 0 {
 		return nil, nil

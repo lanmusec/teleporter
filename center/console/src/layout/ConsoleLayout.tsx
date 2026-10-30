@@ -87,7 +87,7 @@ export default function ConsoleLayout() {
   }, [])
 
   useEffect(() => {
-    // must_change_password：首次进入控制台强制弹出改密（后端仍然强制）。
+    // must_change_password: force the password-change dialog on first entry to the console (the backend enforces it too).
     if (user?.must_change_password && !forcedPwdRef.current) {
       forcedPwdRef.current = true
       setPwdOpen(true)

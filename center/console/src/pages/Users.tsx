@@ -58,7 +58,7 @@ function userErrorMessage(err: unknown): string {
   const code = apiErrorCode(err)
   const mapped = USER_ERROR_KEYS[code]
   if (mapped) return translate(mapped)
-  // 后端 last-admin 相关 code 命名可能略有差异，按语义兜底。
+  // Backend code names for last-admin cases may vary slightly; fall back to semantic matching.
   if (code.includes('last') && code.includes('admin')) {
     return translate('users.errors.lastAdmin')
   }

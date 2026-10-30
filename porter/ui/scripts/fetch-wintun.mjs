@@ -1,5 +1,7 @@
-// 下载官方 Wintun 预编译 DLL，校验固定版本与 SHA256 后放入 resources/net-helper。
-// 不修改、不重签 DLL；wintun.dll 的 Authenticode 签名由 WireGuard LLC 提供。
+// Download the official prebuilt Wintun DLL, verify the pinned version and SHA256,
+// then place it under resources/net-helper.
+// Do not modify or re-sign the DLL; the Authenticode signature of wintun.dll is
+// provided by WireGuard LLC.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'

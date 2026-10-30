@@ -1,10 +1,11 @@
-// Package rpc 定义 Electron 主进程与 Go engine 之间控制通道的帧格式：
-// 4 字节大端长度前缀 + JSON body，单帧上限 1 MiB。
+// Package rpc defines the control-channel frame format between the Electron
+// main process and the Go engine: a 4-byte big-endian length prefix followed
+// by a JSON body, with a 1 MiB frame limit.
 //
-// 请求/响应带数值 id；事件不带 id。消息形状：
+// Requests and responses carry a numeric id; events do not. Message shapes:
 //
 //	{"id":1,"method":"hello","params":{...}}
-//	{"id":1,"result":{...}} 或 {"id":1,"error":{"code":"...","message":"..."}}
+//	{"id":1,"result":{...}} or {"id":1,"error":{"code":"...","message":"..."}}
 //	{"event":"status.changed","data":{...}}
 package rpc
 
@@ -18,9 +19,9 @@ import (
 )
 
 const (
-	// ProtocolVersion 是控制通道协议版本，hello 握手时校验。
+	// ProtocolVersion is the control-channel protocol version, checked during the hello handshake.
 	ProtocolVersion = "1.1"
-	// MaxFrameSize 是单帧上限。
+	// MaxFrameSize is the maximum frame size.
 	MaxFrameSize = 1 << 20
 )
 
@@ -30,7 +31,7 @@ var (
 	ErrInvalidMessage = errors.New("rpc: invalid message")
 )
 
-// Kind 区分控制通道消息类型。
+// Kind distinguishes control-channel message types.
 type Kind int
 
 const (
@@ -39,7 +40,7 @@ const (
 	KindEvent
 )
 
-// Error 是响应中的结构化错误。
+// Error is the structured error carried in a response.
 type Error struct {
 	Code    string `json:"code"`
 	Message string `json:"message"`
@@ -52,7 +53,7 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("%s: %s", e.Code, e.Message)
 }
 
-// Message 是解析后的控制通道消息；按 Kind 使用对应字段。
+// Message is a parsed control-channel message; the populated fields depend on Kind.
 type Message struct {
 	Kind   Kind
 	ID     uint64
@@ -74,8 +75,9 @@ type envelope struct {
 	Data   json.RawMessage `json:"data,omitempty"`
 }
 
-// Reader 从底层连接读取帧；超时由底层 net.Conn 的 deadline 控制，
-// 超时错误原样返回，不映射为截断错误。
+// Reader reads frames from the underlying connection. Timeouts are governed by
+// the net.Conn deadline and timeout errors are returned as-is, never mapped to
+// truncation errors.
 type Reader struct {
 	r io.Reader
 }
@@ -84,7 +86,7 @@ func NewReader(r io.Reader) *Reader {
 	return &Reader{r: r}
 }
 
-// Read 读取并校验一帧。连接正常关闭（首字节前 EOF）返回 io.EOF。
+// Read reads and validates one frame. A clean close (EOF before the first byte) returns io.EOF.
 func (r *Reader) Read() (Message, error) {
 	body, err := readBody(r.r)
 	if err != nil {
@@ -97,7 +99,7 @@ func (r *Reader) Read() (Message, error) {
 	return classify(env)
 }
 
-// Writer 串行化并发写入，保证帧边界不被交错。
+// Writer serializes concurrent writes so frame boundaries are never interleaved.
 type Writer struct {
 	mu sync.Mutex
 	w  io.Writer

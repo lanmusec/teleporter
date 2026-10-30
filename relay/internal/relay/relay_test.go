@@ -14,8 +14,9 @@ import (
 	"github.com/lanmusec/teleporter/shared/config"
 )
 
-// circuitLimit 必须用 nil 表示不限制：libp2p 对非 nil 的零值 Limit 会立即
-// 设置 deadline 并限制转发 0 字节，效果与"不限制"相反。
+// circuitLimit must use nil for unlimited: libp2p turns a non-nil zero-value
+// Limit into an immediate deadline that forwards 0 bytes, the opposite of
+// "unlimited".
 func TestCircuitLimit(t *testing.T) {
 	limit, err := circuitLimit(0, 0)
 	if err != nil || limit != nil {

@@ -6,12 +6,12 @@ import "client.proto";
 
 option go_package = "github.com/lanmusec/teleporter/proto;protocol";
 
-// PC 客户端与 tcenter 的 overlay 控制协议。
-// 一个流处理一次请求/响应，varint/长度前缀封帧；协议 ID：
+// Overlay control protocol between PC clients and tcenter.
+// One request/response per stream, framed with a varint length prefix; protocol ID:
 // /teleporter/overlay/1.0.0
 //
-// 认证复用 client.proto 的 DeviceAuth（设备凭据 + 签名 + 时间戳）；
-// 数据面使用独立的 libp2p 协议 /teleporter/overlay-data/1.0.0。
+// Authentication reuses DeviceAuth from client.proto (device credential + signature + timestamp);
+// the data plane uses the separate libp2p protocol /teleporter/overlay-data/1.0.0.
 
 message OverlayRequest {
   oneof kind {
@@ -19,10 +19,11 @@ message OverlayRequest {
     OverlaySyncRequest sync = 2;
     OverlayHeartbeatRequest heartbeat = 3;
     OverlayAuditRequest report_audit = 4;
-    // 网关通过同一控制流注册/续期自己的虚拟网段映射；认证由 libp2p 对端
-    // peer_id + 中心已有 enrollment/known peer 完成，不使用 DeviceAuth。
+    // Gateways register/renew their virtual-subnet mapping over the same control
+    // stream; authentication uses the libp2p remote peer_id plus the center's
+    // existing enrollment/known peer, not DeviceAuth.
     OverlayGatewayRegisterRequest gateway_register = 5;
-    // 网关拉取本网络的客户端 VIP↔peer 绑定、访问授权摘要和前缀映射。
+    // Gateways fetch this network's client VIP↔peer bindings, access-grant summary, and prefix mappings.
     OverlayGatewaySyncRequest gateway_sync = 6;
   }
 }
@@ -56,9 +57,9 @@ message OverlayJoinResponse {
   uint64 policy_revision = 6;
   uint32 renew_interval_sec = 7;
   bytes center_public_key = 8;
-  // 当前用户被授权访问的资源（仅虚拟地址，不含真实 LAN 地址）。
+  // Targets the current user is authorized to access (virtual addresses only, no real LAN addresses).
   repeated OverlayAccessGrant access_grants = 9;
-  // 中心托管的中继名称，仅用于客户端展示。
+  // Center-managed relay names, for client display only.
   repeated OverlayRelay relays = 10;
   bytes session_tag = 11;
   repeated OverlaySessionAuthorization session_authorizations = 12;
@@ -79,7 +80,7 @@ message OverlaySyncResponse {
   uint64 policy_revision = 6;
   bytes center_public_key = 7;
   repeated OverlayAccessGrant access_grants = 8;
-  // 中心托管的中继名称，仅用于客户端展示。
+  // Center-managed relay names, for client display only.
   repeated OverlayRelay relays = 9;
   bytes session_tag = 10;
   repeated OverlaySessionAuthorization session_authorizations = 11;
@@ -109,26 +110,29 @@ message OverlayAuditResponse {
   uint32 accepted = 1;
 }
 
-// 网关向中心注册一个网络的真实前缀，中心分配同掩码虚拟前缀。
-// 从多站点版本开始，一个网络允许多个网关；重复注册是幂等的，
-// 用来续期/上报新地址。
+// A gateway registers a network's real prefixes with the center, which assigns
+// virtual prefixes with the same mask. Since the multi-site version a network
+// may have multiple gateways; repeated registration is idempotent and is used
+// to renew/report new addresses.
 message OverlayGatewayRegisterRequest {
-  // 必须等于当前 libp2p 连接的对端 peer id。
+  // Must equal the remote peer id of the current libp2p connection.
   bytes peer_id = 1;
   uint64 network_uid = 2;
   string region = 3;
   repeated string addrs = 4;
-  // 可为 relay 传输地址（含 /p2p/<relay>）；客户端据此拼 p2p-circuit。
+  // May be relay transport addresses (including /p2p/<relay>); clients build p2p-circuit addresses from them.
   repeated string relay_addrs = 5;
   repeated string real_prefixes = 6;
   bool overlay_enabled = 7;
-  // v1 固定 nat。
+  // Fixed to nat in v1.
   string forward_mode = 8;
-  // 网关声明允许转发的真实目的地址（必须落在 real_prefixes 内）。中心把它映射成
-  // 虚拟地址并纳入会话授权；网关按签名授权逐包检查。
+  // Real destination addresses the gateway declares it may forward (must fall
+  // within real_prefixes). The center maps them to virtual addresses and includes
+  // them in session authorizations; the gateway checks every packet against the
+  // signed authorization.
   repeated string allowed_real_addresses = 9;
-  // 站点能力，例如 access-grant-real-v1、site-mesh-v1、
-  // site-mesh-virtual-v1。中心按能力启用真实访问/站点数据面。
+  // Site capabilities, for example access-grant-real-v1, site-mesh-v1,
+  // site-mesh-virtual-v1. The center enables real access/site data-plane behavior by capability.
   repeated string capabilities = 10;
 }
 
@@ -145,22 +149,23 @@ message OverlayPrefixMapping {
   string virtual_prefix = 2;
 }
 
-// 管理员命名、当前用户可访问的单个资源。客户端可以看到名称、真实地址、
-// 虚拟地址和中心推荐的访问地址；会话授权由网关用户态强制。
+// A single target named by an administrator and accessible to the current user.
+// Clients see the name, real address, virtual address, and center-recommended
+// access address; session authorization is enforced by the gateway in user space.
 message OverlayAccessGrant {
   uint64 id = 1;
   uint64 network_uid = 2;
   string name = 3;
   string virtual_address = 4;
-  // 真实 LAN 地址；授权客户端可见，但只有中心推荐 real 模式时才应使用。
+  // Real LAN address; visible to authorized clients but should be used only when the center recommends real mode.
   string real_address = 5;
-  // 中心推荐的访问地址（real 或 virtual）。客户端可能因本机路由冲突
-  // 改用 virtual_address，实际值以客户端上报为准。
+  // Center-recommended access address (real or virtual). Clients may switch to
+  // virtual_address due to local route conflicts; the value the client reports is authoritative.
   string access_address = 6;
   string access_mode = 7; // "real" | "virtual"
   bytes gateway_peer_id = 8;
   string region = 9;
-  bool conflict = 10; // 同一设备可访问授权中存在相同真实 /32
+  bool conflict = 10; // a device has duplicate real /32s among accessible grants
   repeated OverlayAccessGrantPermission permissions = 11;
   string unavailable_reason = 12;
 }
@@ -170,10 +175,11 @@ message OverlayAccessGrantPermission {
   string ports = 2;
 }
 
-// 中心对“peer + 用户 + 网关 + 时间窗 + 目标集合”的签名授权。客户端只转发，
-// 不验签；网关用注册响应中的 center_public_key 验签。
+// Center-signed authorization for "peer + user + gateway + time window + target set".
+// Clients only forward it and do not verify; gateways verify with center_public_key
+// from the registration response.
 message OverlaySessionAuthorization {
-  uint32 version = 1;              // 固定 1
+  uint32 version = 1;              // fixed 1
   bytes session_tag = 2;           // 16 bytes
   uint64 user_id = 3;
   uint64 device_id = 4;
@@ -181,28 +187,29 @@ message OverlaySessionAuthorization {
   bytes gateway_peer_id = 6;
   string virtual_ip = 7;
   uint64 policy_revision = 8;
-  int64 issued_at = 9;             // Unix 秒
-  int64 expires_at = 10;           // Unix 秒
+  int64 issued_at = 9;             // Unix seconds
+  int64 expires_at = 10;           // Unix seconds
   repeated OverlaySessionGrant grants = 11;
   bytes signature = 12;            // Ed25519 over canonical bytes
 }
 
 message OverlaySessionGrant {
-  uint64 access_grant_id = 1;      // 0 = 网关 allowed_real_addresses 默认放行
+  uint64 access_grant_id = 1;      // 0 = default allow from gateway allowed_real_addresses
   uint64 network_uid = 2;
   string dest_prefix = 3;          // /32
   string protocol = 4;             // any | tcp | udp | icmp
-  string ports = 5;                // 与 AccessGrantPermission 相同语法
+  string ports = 5;                // same syntax as AccessGrantPermission
   string mode = 6;                 // virtual | real
 }
 
-// 中心下发给站点的前缀视图。mode 由中心根据同网络真实前缀冲突计算：
-// real 可用于透明站点互访；virtual 必须经过地址转换。
+// Prefix view the center pushes to sites. The center computes mode from real
+// prefix conflicts within the network: real enables transparent site-to-site
+// access; virtual requires address translation.
 message OverlaySitePrefix {
   string real_prefix = 1;
   string virtual_prefix = 2;
   string mode = 3;           // "real" | "virtual"
-  string conflict_group = 4; // 与 mode=virtual 一起用于诊断/展示
+  string conflict_group = 4; // used with mode=virtual for diagnostics/display
 }
 
 message OverlaySite {
@@ -214,7 +221,8 @@ message OverlaySite {
   repeated string capabilities = 6;
 }
 
-// 网关同步的所属访问授权摘要（不含其他站点的访问授权）。
+// Access-grant summary synced by a gateway for the grants it belongs to
+// (excluding other sites' grants).
 message OverlayGatewayAccessGrant {
   uint64 id = 1;
   string real_address = 2;
@@ -226,22 +234,23 @@ message OverlayGatewaySyncRequest {
   bytes peer_id = 1;
   uint64 network_uid = 2;
   uint64 since_revision = 3;
-  // 长轮询：revision 未变化时服务器最多等待 wait_sec，然后返回当前快照。
+  // Long poll: when revision is unchanged the server waits up to wait_sec, then returns the current snapshot.
   uint32 wait_sec = 4;
 }
 
 message OverlayGatewaySyncResponse {
   uint64 policy_revision = 1;
-  // 本网络当前在线的客户端 VIP↔peer 绑定；网关用于按流校验源地址。
+  // Current online client VIP↔peer bindings in this network; gateways use them to validate stream source addresses.
   repeated OverlayClientBinding clients = 2;
-  // 前缀和访问授权摘要是全量快照；网关用摘要计算 allowed_dst，逐包授权由会话
-  // 管理器执行。
+  // Prefixes and the access-grant summary are full snapshots; gateways compute
+  // allowed_dst from the summary, and per-packet authorization is performed by
+  // the session manager.
   reserved 3;
   repeated OverlayPrefixMapping prefixes = 4;
   uint32 renew_interval_sec = 5;
-  // 同 network 的所有在线站点（含调用者）；gateway 过滤自身。
+  // All online sites in the same network (including the caller); the gateway filters out itself.
   repeated OverlaySite sites = 6;
-  // 仅属于调用 gateway 的访问授权摘要。
+  // Access-grant summary belonging only to the calling gateway.
   repeated OverlayGatewayAccessGrant access_grants = 7;
 }
 
@@ -254,7 +263,7 @@ message OverlayClientBinding {
   uint64 user_id = 6;
 }
 
-// OverlayRelay 是中心托管的中继展示名称，仅用于客户端 UI。
+// OverlayRelay is the display name of a center-managed relay, for the client UI only.
 message OverlayRelay {
   bytes peer_id = 1;
   string display_name = 2;
@@ -274,11 +283,11 @@ message OverlayGatewayEndpoint {
   uint32 priority = 5;
   uint32 latency_ms = 6;
   bool overlay_enabled = 7;
-  // v1 固定 nat；transparent 保留给后续部署模式。
+  // Fixed to nat in v1; transparent is reserved for future deployment modes.
   string forward_mode = 8;
-  // 站点能力（access-grant-real-v1/site-mesh-v1/site-mesh-virtual-v1）。
+  // Site capabilities (access-grant-real-v1/site-mesh-v1/site-mesh-virtual-v1).
   repeated string capabilities = 9;
-  // 中心托管的网关名称；仅用于客户端展示。
+  // Center-managed gateway name; for client display only.
   string display_name = 10;
 }
 
@@ -328,7 +337,7 @@ message OverlayError {
     // the client should re-join. Revoked devices fail authentication earlier
     // with CODE_DEVICE_REVOKED and must not re-join.
     CODE_LEASE_EXPIRED = 9;
-    // 同一 PeerID 的会话已被新登录替换；客户端不得自动 rejoin。
+    // The session for this PeerID was replaced by a new login; clients must not automatically rejoin.
     CODE_SESSION_SUPERSEDED = 10;
   }
   Code code = 1;

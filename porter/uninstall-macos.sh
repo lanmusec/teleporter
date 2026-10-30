@@ -264,11 +264,11 @@ for plist in "${LEGACY_DAEMONS[@]}"; do
     as_root launchctl bootout system "$plist" >/dev/null 2>&1 || true
   fi
 done
-# bootout 失败时再从 system domain 移除 job，避免 KeepAlive 重新拉起。
+# If bootout fails, also remove the job from the system domain so KeepAlive cannot restart it.
 for label in io.lanmusec.teleporter.helper io.lanmusec.teleporter.nethelper; do
   as_root launchctl remove "$label" >/dev/null 2>&1 || true
 done
-# 按二进制路径再终止残留进程。
+# Then terminate leftover processes by binary path.
 for bin in "${LEGACY_BINARIES[@]}"; do
   if pgrep -f "^$bin run$" >/dev/null 2>&1; then
     as_root pkill -TERM -f "^$bin run$" >/dev/null 2>&1 || true

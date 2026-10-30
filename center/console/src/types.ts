@@ -5,7 +5,7 @@ export interface Network {
   created_at: string
   owner_user_id?: number
   owner_username?: string
-  // admin = 系统管理员（全网络可写）；owner = 网络所有者；member = 只读成员。
+  // admin = system administrator (write access network-wide); owner = network owner; member = read-only member.
   access?: NetworkAccess
 }
 
@@ -129,7 +129,7 @@ export interface KnownPeer {
   first_enrolled_at: string
 }
 
-// PC 客户端设备（GET /v1/users/:user_id/devices，admin）。
+// PC client device (GET /v1/users/:user_id/devices, admin only).
 export interface ClientDevice {
   id: number
   user_id: number
@@ -150,7 +150,7 @@ export interface RelayConfig {
   circuit_data_bytes: number
 }
 
-// ---- 单租户认证 ----
+// ---- Single-tenant authentication ----
 
 export type UserRole = 'admin' | 'user'
 export type Restriction = 'password_change_required'
@@ -171,7 +171,7 @@ export interface LoginPayload {
   password: string
 }
 
-// 系统管理员用户管理视图（GET /v1/users）。
+// System administrator user-management view (GET /v1/users).
 export interface AdminUser {
   id: number
   username: string

@@ -11,7 +11,7 @@ func TestUsersLifecycle(t *testing.T) {
 	env := newAuthedEnv(t)
 	base := env.srv.URL
 
-	// 创建用户：默认强制改密。
+	// Create user: password change is forced by default.
 	code, body := doJSON(t, env.client, http.MethodPost, base+"/v1/users",
 		`{"username":"dave","password":"password456","role":"user"}`)
 	if code != http.StatusOK {
@@ -23,7 +23,7 @@ func TestUsersLifecycle(t *testing.T) {
 	}
 	daveID := uint64(daveView["id"].(float64))
 
-	// 冲突/校验错误。
+	// Conflict/validation errors.
 	cases := []struct {
 		body string
 		code int
@@ -41,7 +41,7 @@ func TestUsersLifecycle(t *testing.T) {
 		}
 	}
 
-	// 列表包含新用户且不泄露密码哈希。
+	// The list includes the new user and does not leak password hashes.
 	code, body = doJSON(t, env.client, http.MethodGet, base+"/v1/users", "")
 	if code != http.StatusOK {
 		t.Fatalf("list users = %d", code)
@@ -57,7 +57,7 @@ func TestUsersLifecycle(t *testing.T) {
 		}
 	}
 
-	// 新用户登录后处于强制改密限制。
+	// A new user is under the forced password change restriction after login.
 	daveClient, _ := loginAs(t, env.srv, "dave", "password456")
 	if code, body := doJSON(t, daveClient, http.MethodGet, base+"/v1/networks", ""); code != http.StatusForbidden || body["error"] != "password_change_required" {
 		t.Fatalf("restricted user networks = %d %v", code, body)
@@ -70,7 +70,7 @@ func TestUsersLifecycle(t *testing.T) {
 		t.Fatalf("dave networks after change = %d", code)
 	}
 
-	// 管理员重置密码：撤销全部会话、要求下次登录改密。
+	// Administrator password reset: revokes all sessions and requires a password change at next login.
 	code, body = doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(daveID)+"/password",
 		`{"password":"resetpass123"}`)
 	if code != http.StatusOK {
@@ -84,7 +84,7 @@ func TestUsersLifecycle(t *testing.T) {
 		t.Fatalf("restricted after reset = %d %v", code, body)
 	}
 
-	// 禁用：登录被拒；启用后恢复。
+	// Disable: login is rejected; re-enabling restores it.
 	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(daveID)+"/disabled",
 		`{"disabled":true}`); code != http.StatusOK {
 		t.Fatalf("disable = %d %v", code, body)
@@ -97,10 +97,10 @@ func TestUsersLifecycle(t *testing.T) {
 		`{"disabled":false}`); code != http.StatusOK {
 		t.Fatalf("enable = %d %v", code, body)
 	}
-	// 登录成功即可（仍受改密限制）。
+	// A successful login suffices (still under the password change restriction).
 	loginAs(t, env.srv, "dave", "resetpass123")
 
-	// 角色调整：user -> admin -> user。
+	// Role changes: user -> admin -> user.
 	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(daveID)+"/role",
 		`{"role":"admin"}`); code != http.StatusOK {
 		t.Fatalf("promote = %d %v", code, body)
@@ -110,12 +110,12 @@ func TestUsersLifecycle(t *testing.T) {
 		t.Fatalf("invalid role = %d %v", code, body)
 	}
 
-	// 不能禁用自己。
+	// Cannot disable yourself.
 	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(env.user.ID)+"/disabled",
 		`{"disabled":true}`); code != http.StatusConflict || body["error"] != "self_disable" {
 		t.Fatalf("self disable = %d %v", code, body)
 	}
-	// 最后一个启用的 admin 不能降级（dave 当前也是 admin，先降 dave，再自降）。
+	// The last enabled admin cannot be demoted (dave is currently an admin too; demote dave first, then self).
 	if code, _ := doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(daveID)+"/role",
 		`{"role":"user"}`); code != http.StatusOK {
 		t.Fatalf("demote dave = %d", code)
@@ -125,7 +125,7 @@ func TestUsersLifecycle(t *testing.T) {
 		t.Fatalf("self demote last admin = %d %v", code, body)
 	}
 
-	// 管理员重置自己的密码：保留当前会话、不强制改密。
+	// An administrator resetting their own password: keep the current session and do not force a password change.
 	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/users/"+itoa(env.user.ID)+"/password",
 		`{"password":"adminpass456"}`); code != http.StatusOK {
 		t.Fatalf("self reset = %d %v", code, body)
@@ -134,7 +134,7 @@ func TestUsersLifecycle(t *testing.T) {
 		t.Fatalf("admin session after self reset = %d", code)
 	}
 
-	// 用户创建/角色变更均写入全局审计。
+	// User creation/role changes are both written to the global audit.
 	code, body = doJSON(t, env.client, http.MethodGet, base+"/v1/audit?action=user.create", "")
 	if code != http.StatusOK {
 		t.Fatalf("audit = %d", code)

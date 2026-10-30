@@ -66,7 +66,7 @@ func TestResolveEnrollmentInviteLifecycle(t *testing.T) {
 	secret := "tp-enr-lifecycle"
 	inv := mustCreateTestInvite(t, st, netA.UID, secret)
 
-	// 无邀请且无 known peer：拒绝。
+	// No invite and no known peer: reject.
 	if _, resp := s.resolveEnrollment(ctx, remote, ""); enrollmentErrorCode(resp) != "not_enrolled" {
 		t.Fatalf("no invite response = %v, want not_enrolled", resp)
 	}
@@ -83,12 +83,12 @@ func TestResolveEnrollmentInviteLifecycle(t *testing.T) {
 		t.Fatalf("invite remains after redemption: %+v", invites)
 	}
 
-	// 同一邀请第二次使用：token_invalid。
+	// Second use of the same invite: token_invalid.
 	if _, resp := s.resolveEnrollment(ctx, peer.ID("peer-other"), secret); enrollmentErrorCode(resp) != "token_invalid" {
 		t.Fatalf("replay response = %v, want token_invalid", resp)
 	}
 
-	// 已入网 PeerID 不带邀请重注册：成功；携带其他网络邀请：不改绑且邀请保留。
+	// An enrolled PeerID re-registers without an invite: succeeds; with another network's invite: no rebind and the invite is kept.
 	if uid, resp := s.resolveEnrollment(ctx, remote, ""); resp != nil || uid != netA.UID {
 		t.Fatalf("known peer re-register = %d %v", uid, resp)
 	}
@@ -108,13 +108,13 @@ func TestResolveEnrollmentInviteLifecycle(t *testing.T) {
 		t.Fatalf("other-network invite consumed: %+v", invites)
 	}
 
-	// Store 重载后（同一底层存储的新 Server）仍可免邀请注册。
+	// After a store reload (a new Server over the same underlying storage), invite-free registration still works.
 	s2 := &Server{store: st, log: s.log}
 	if uid, resp := s2.resolveEnrollment(ctx, remote, ""); resp != nil || uid != netA.UID {
 		t.Fatalf("re-register after reload = %d %v", uid, resp)
 	}
 
-	// 兑换审计含 invite/peer/network，不含明文或 hash。
+	// The redemption audit contains invite/peer/network but not the plaintext or hash.
 	events, err := st.ListAuditRange(ctx, store.AuditRangeFilter{})
 	if err != nil {
 		t.Fatal(err)
@@ -161,7 +161,7 @@ func TestResolveEnrollmentExpiredInvite(t *testing.T) {
 	}
 }
 
-// raceEnrollmentStore 模拟 known_peers 在检查后被其他网络占用的竞态。
+// raceEnrollmentStore simulates the race where known_peers is taken by another network after the check.
 type raceEnrollmentStore struct {
 	store.Store
 	redeemErr error

@@ -24,7 +24,7 @@ type userDeviceView struct {
 	RevokedAt  *time.Time `json:"revoked_at"`
 }
 
-// registerUserDeviceRoutes 注册用户作用域设备管理（仅系统管理员）。
+// registerUserDeviceRoutes registers user-scoped device management (system administrators only).
 func registerUserDeviceRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker,
 	sessions OverlaySessionStatus, log *slog.Logger) {
 	s := a.store

@@ -1,7 +1,7 @@
 -- +goose Up
--- 网络虚拟段规划：池 → 段 → 节点虚拟段。
--- owner_type/owner_id 间接化与 parent_id 层级为多用户/多租户预留
--- （未来"池 → 租户段 → 网络段"仅增数据不改结构）。
+-- Network virtual-segment planning: pool -> segment -> node virtual segments.
+-- The owner_type/owner_id indirection and parent_id hierarchy are reserved for multi-user/multi-tenant use
+-- (a future "pool -> tenant segment -> network segment" model only adds data, not schema).
 CREATE TABLE teleporter_vnet_segments (
     id         BIGSERIAL PRIMARY KEY,
     cidr       TEXT NOT NULL,

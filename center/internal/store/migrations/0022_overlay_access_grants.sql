@@ -1,8 +1,8 @@
 -- +goose Up
--- 0022: overlay state v2 -> v3。
--- target 对象更名为 access grant，嵌套的 gateway allowlist 更名为真实地址。
--- 只改 teleporter_overlay_state.state JSONB，不改表结构；保留数组顺序、
--- 缺失与空数组的区别、revision 和 updated_at。
+-- 0022: overlay state v2 -> v3.
+-- The target object is renamed to access grant, and the nested gateway allowlist to real addresses.
+-- Only teleporter_overlay_state.state JSONB changes, not the table schema; array order,
+-- the distinction between missing and empty arrays, revision, and updated_at are preserved.
 
 -- +goose StatementBegin
 DO $$
@@ -25,7 +25,7 @@ BEGIN
     END IF;
 
     IF version_text = '3' THEN
-        -- 重复执行 Up 必须幂等；但残缺的新格式不能假装已迁移。
+        -- Re-running Up must be idempotent; but an incomplete new format must not pretend to be migrated.
         IF current_state ? 'targets' OR current_state ? 'next_target_id' THEN
             RAISE EXCEPTION '0022: version 3 still contains legacy target keys';
         END IF;
@@ -87,7 +87,7 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
--- 仅在停止新版中心并完成备份后手工执行；恢复旧中心前必须回到 v2。
+-- Run manually only after stopping the new center and taking a backup; revert to v2 before restoring the old center.
 -- +goose StatementBegin
 DO $$
 DECLARE

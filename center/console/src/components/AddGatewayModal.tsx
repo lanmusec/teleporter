@@ -33,7 +33,7 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
 
   useEffect(() => {
     if (!open) {
-      // 明文只保留在组件 state；关闭即清除，不写入浏览器存储或 URL。
+      // Plaintext lives only in component state; it is cleared on close and never written to browser storage or the URL.
       setPlaintext(null)
       setDisplayName('')
       setHealth(null)
@@ -52,7 +52,7 @@ export default function AddGatewayModal({ open, network, onClose, onCreated }: P
         if (!cancelled) setHealth(hz)
       })
       .catch(() => {
-        // 接入点读取失败不阻断邀请生成，仅在展示配置时降级。
+        // A failed health fetch does not block invite creation; it only degrades the displayed config.
         if (!cancelled) setHealth(null)
       })
       .finally(() => {

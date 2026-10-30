@@ -51,7 +51,7 @@ type OverlayStatus interface {
 	Stats(onlineSince time.Time) overlayapi.Stats
 }
 
-// Options 是管理 API 的构造参数。
+// Options holds the construction parameters for the management API.
 type Options struct {
 	Store               store.Store
 	Log                 *slog.Logger
@@ -67,13 +67,15 @@ type Options struct {
 	OverlayInspector    OverlayInspector          // optional
 }
 
-// Handler 提供管理 API：单租户、多用户。系统管理员管理全部用户/网络/中继
-// 配置/全局审计；任何已登录用户可创建网络并成为 owner；owner 可管理网络
-// 成员/网关邀请/节点/配置；被加入网络的用户为只读成员；非成员一律 404。
+// Handler provides the management API: single-tenant, multi-user. System
+// administrators manage all users/networks/relay configuration/global audit; any
+// logged-in user can create networks and become an owner; owners manage network
+// members/gateway invites/nodes/configuration; users added to a network are
+// read-only members; non-members always get 404.
 //
-// 认证只接受 Cookie 会话（无 Bearer/API Token）。除 GET /v1/healthz 与
-// 本地登录/登出外，全部 /v1/* 均要求会话；每个请求从 users 表读取角色与
-// 禁用状态。
+// Authentication accepts only Cookie sessions (no Bearer/API Token). Except for
+// GET /v1/healthz and local login/logout, all /v1/* require a session; every
+// request reads the role and disabled state from the users table.
 func Handler(opts Options) (http.Handler, error) {
 	if opts.Store == nil {
 		return nil, errors.New("store: required")
@@ -89,8 +91,8 @@ func Handler(opts Options) (http.Handler, error) {
 	s := opts.Store
 	log := opts.Log
 
-	// healthz 公开可配置接入端点：未配置时须编码为 []（而非 null），
-	// 控制台据此判断是否可拼接安装命令。
+	// healthz exposes configurable enroll endpoints: when unset they must encode as
+	// [] (not null), which the console uses to decide whether install commands can be composed.
 	enrollEndpoints := opts.EnrollEndpoints
 	if enrollEndpoints == nil {
 		enrollEndpoints = []string{}
@@ -121,7 +123,7 @@ func Handler(opts Options) (http.Handler, error) {
 		writeJSON(w, http.StatusOK, body)
 	})
 
-	// —— 认证（公开 + 会话管理）——
+	// —— Auth (public + session management) ——
 	mux.HandleFunc("POST /v1/auth/local/login", authState.handleLocalLogin)
 	mux.HandleFunc("POST /v1/logout", authState.handleLogout)
 	mux.HandleFunc("GET /v1/auth/me", authState.handleMe)
@@ -136,7 +138,7 @@ func Handler(opts Options) (http.Handler, error) {
 	registerDisplayNameRoutes(mux, authState, log)
 	registerAuditRoutes(mux, authState, log)
 
-	// —— 中继（列表登录可见；配置仅管理员）——
+	// —— Relays (list visible to logged-in users; configuration admin-only) ——
 	mux.HandleFunc("GET /v1/relays", func(w http.ResponseWriter, r *http.Request) {
 		relays, err := s.ListRelays(r.Context())
 		if err != nil {
@@ -206,9 +208,10 @@ func validateRelayConfig(rc store.RelayConfig) error {
 	return nil
 }
 
-// validateCircuitLimit 校验单电路限额。0 表示不限制；libp2p 的 RelayLimit
-// 无法表达"只限时长或只限流量"（任一字段为 0 都会使电路立即失效），因此
-// 两项必须同时为 0 或同时为正。
+// validateCircuitLimit validates the per-circuit limits. 0 means unlimited;
+// libp2p's RelayLimit cannot express "duration only or traffic only" (either
+// field being 0 makes circuits expire immediately), so both must be 0 or both
+// positive.
 func validateCircuitLimit(durationSec uint32, dataBytes uint64) error {
 	if durationSec == 0 && dataBytes == 0 {
 		return nil

@@ -53,7 +53,7 @@ console.log(`staged ${source} -> ${dest}`)
 
 if (!isWindows) process.exit(0)
 
-// Wintun 只使用官方签名 DLL，且必须与本次打包架构一致。
+// Wintun must use the official signed DLL and match the architecture of this build.
 const arch = normalizeArch(
   argValue('arch') ?? process.env.TPORTER_TARGET_ARCH ?? process.arch,
 )

@@ -1,5 +1,6 @@
-// Package control 实现 Electron 主进程与 Go engine 之间的 UDS/named pipe
-// JSON-RPC 控制通道。数据面不经过此通道。
+// Package control implements the UDS/named-pipe JSON-RPC control channel
+// between the Electron main process and the Go engine. Data traffic never
+// flows over this channel.
 package control
 
 import (
@@ -48,7 +49,8 @@ type engineEvent struct {
 	data any
 }
 
-// eventQueueSize 限制事件积压；队列满时丢弃，避免控制面阻塞数据面。
+// eventQueueSize bounds the event backlog; events are dropped when the queue is
+// full so the control plane never blocks the data plane.
 const eventQueueSize = 256
 
 func (s *Server) writeEvents(ctx context.Context, writer *rpc.Writer, events <-chan engineEvent) {

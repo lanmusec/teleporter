@@ -22,9 +22,10 @@ import (
 	"github.com/lanmusec/teleporter/shared/logging"
 )
 
-// 恢复 CLI 仅限本机/离线执行：需要 store.dsn 指向与 tcenter 相同的数据库。
-// memory 会话后端的在线 tcenter 进程内会话无法由 CLI 修改；执行后请重启
-// tcenter。redis 共享后端（HA）会直接撤销该用户全部会话。
+// Recovery CLI commands must run locally/offline: store.dsn must point at the
+// same database as tcenter. With the memory session backend, in-memory sessions
+// of a running tcenter cannot be modified by the CLI; restart tcenter afterwards.
+// The redis shared backend (HA) revokes all of the user's sessions directly.
 
 const recoveryPreamble = `Offline recovery command (run on the tcenter host with the same config/DSN).
 Back up PostgreSQL first. With session_backend=memory, restart tcenter afterwards to
@@ -80,9 +81,11 @@ func resolveUser(ctx context.Context, st store.Store, raw string) (store.User, e
 	return st.GetUserByUsername(ctx, raw)
 }
 
-// revokeRecoveredUserSessions 在 redis 共享后端下撤销用户全部会话；memory
-// 后端无共享会话（仍须重启 tcenter）。Redis 不可用时返回错误：修改已完成但
-// 会话未撤销，须修复 Redis 后重试。
+// revokeRecoveredUserSessions revokes all of the user's sessions under the redis
+// shared backend; the memory backend has no shared sessions (tcenter still needs
+// a restart). When Redis is unavailable it returns an error: the change is
+// already applied but sessions were not revoked, so Redis must be fixed and the
+// command retried.
 func revokeRecoveredUserSessions(ctx context.Context, cfg *app.Config, userID uint64) (bool, error) {
 	if strings.TrimSpace(cfg.SessionBackend) != "redis" {
 		return false, nil
@@ -234,7 +237,7 @@ Examples:
 	return cmd
 }
 
-// readPassword 从 stdin 读取一行密码（离线 CLI；无终端回显控制）。
+// readPassword reads one password line from stdin (offline CLI; no terminal echo control).
 func readPassword() (string, error) {
 	fmt.Fprint(os.Stderr, "New password (input visible): ")
 	r := bufio.NewReader(io.LimitReader(os.Stdin, 4096))
@@ -257,9 +260,11 @@ func recoveryLog() *slog.Logger {
 	return log
 }
 
-// writeRecoveryAudit 持久化恢复操作审计（关键动作）：先写 outbox 并立即尝试
-// 分发，确保恢复动作不被静默丢审计。outbox 写入失败时回退一次直接追链；
-// 两者都失败属于不可恢复的审计丢失，打印错误并返回非零。
+// writeRecoveryAudit persists recovery operation audit (a critical action):
+// write the outbox first and try immediate dispatch so recovery actions are not
+// silently lost from audit. If the outbox write fails, fall back to one direct
+// chain append; if both fail, the audit loss is unrecoverable, so print the error
+// and return non-zero.
 func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent) error {
 	log := recoveryLog()
 	if err := st.AppendAuditOutbox(ctx, ev); err != nil {
@@ -279,7 +284,7 @@ func writeRecoveryAudit(ctx context.Context, st store.Store, ev store.AuditEvent
 	return nil
 }
 
-// signalContext 让恢复命令可被 Ctrl-C/SIGTERM 中断。
+// signalContext lets recovery commands be interrupted by Ctrl-C/SIGTERM.
 func signalContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	return signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 }

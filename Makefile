@@ -85,22 +85,22 @@ check-layout:
 	if [ -n "$$bad" ]; then echo "layout violation: relay must not import center"; echo "$$bad"; exit 1; fi
 	@echo "layout ok"
 
-# 构建控制台前端 dist（VERSION 与 Go ldflags 同源，供版本一致性校验）
+# Build the console frontend dist (VERSION matches Go ldflags for version consistency checks)
 web:
 	cd center/console && npm ci --no-audit --no-fund && VERSION=$(VERSION) npm run build
 
-# 中心离线包（tcenter 镜像 + PostgreSQL/nginx/redis + 控制台）
+# Center offline package (tcenter image + PostgreSQL/nginx/redis + console)
 center-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/center/pack.sh
 
-# 中继离线包（trelay 镜像 + compose + 配置模板）
+# Relay offline package (trelay image + compose + config templates)
 relay-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) deploy/relay/pack.sh
 
-# 同时构建中心和中继离线包
+# Build both the center and relay offline packages
 packages: center-pkg relay-pkg
 
-# 网关离线包（Linux amd64/arm64）
+# Gateway offline package (Linux amd64/arm64)
 gw-pkg:
 	VERSION=$(VERSION) COMMIT=$(COMMIT) DATE=$(DATE) deploy/gateway/pack.sh
 

@@ -1,5 +1,5 @@
-// Package metrics 提供三个服务的 Prometheus 指标导出：
-// 统一 registry + /metrics HTTP handler。各地指标由各服务注册。
+// Package metrics provides Prometheus metric export for the three services:
+// a shared registry plus an /metrics HTTP handler. Each service registers its own metrics.
 package metrics
 
 import (
@@ -20,7 +20,7 @@ func NewRegistry() *prometheus.Registry {
 	return r
 }
 
-// Serve 在 addr 暴露 /metrics；addr 为空则不启动。阻塞至 ctx 结束。
+// Serve exposes /metrics on addr; it does not start when addr is empty. It blocks until ctx is done.
 func Serve(ctx context.Context, addr string, reg *prometheus.Registry, log *slog.Logger) {
 	if addr == "" {
 		<-ctx.Done()

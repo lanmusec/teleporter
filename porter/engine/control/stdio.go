@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// StdioConn 是 --control-stdio 开发/测试模式使用的 stdio 连接。
+// StdioConn is the stdio connection used by the --control-stdio development/test mode.
 func StdioConn() net.Conn {
 	return &stdioConn{in: os.Stdin, out: os.Stdout}
 }

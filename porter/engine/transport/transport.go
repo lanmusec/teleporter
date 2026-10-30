@@ -1,4 +1,4 @@
-// Package transport 创建 PC 侧 libp2p 主机并提供 relay-only 连接与流打开。
+// Package transport creates the PC-side libp2p host and provides relay-only connections and stream opening.
 package transport
 
 import (
@@ -50,7 +50,7 @@ func (c *Client) Host() host.Host { return c.node.Host }
 func (c *Client) PeerID() peer.ID { return c.node.Host.ID() }
 func (c *Client) Close() error    { return c.node.Close() }
 
-// Connect 连接目标 peer；addrs 可为直连地址或 /p2p-circuit 中继地址。
+// Connect dials the target peer; addrs may be direct addresses or /p2p-circuit relay addresses.
 func (c *Client) Connect(ctx context.Context, id peer.ID, addrs []string) error {
 	if id == "" {
 		return errors.New("transport: missing peer id")
@@ -73,7 +73,7 @@ func (c *Client) Connect(ctx context.Context, id peer.ID, addrs []string) error 
 	return nil
 }
 
-// Ping 测量到目标 peer 的 RTT（libp2p ping）。调用方负责先建立连接。
+// Ping measures the RTT to the target peer with libp2p ping. The caller must establish the connection first.
 func (c *Client) Ping(ctx context.Context, id peer.ID, timeout time.Duration) (time.Duration, error) {
 	pctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -84,8 +84,9 @@ func (c *Client) Ping(ctx context.Context, id peer.ID, timeout time.Duration) (t
 	return res.RTT, nil
 }
 
-// OpenStream 打开控制/overlay 数据协议流；调用方负责超时与关闭。
-// 经中继的数据面连接被 libp2p 标记为 limited，默认禁止开流，必须显式放行。
+// OpenStream opens a control/overlay data-protocol stream; the caller owns
+// timeouts and closing. Relay data-plane connections are marked limited by
+// libp2p, where streams are denied by default and must be explicitly allowed.
 func (c *Client) OpenStream(ctx context.Context, id peer.ID, protocolID string) (network.Stream, error) {
 	sctx, cancel := context.WithTimeout(ctx, dialTimeout)
 	defer cancel()

@@ -2,8 +2,8 @@ import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 
-// VERSION 由构建注入（来自仓库根目录 VERSION，与 tcenter ldflags 同源）；
-// 单独构建时回退到 package.json，避免显示 commit id。
+// VERSION is injected by the build (from the repo-root VERSION file, same source as tcenter ldflags);
+// standalone builds fall back to package.json to avoid showing a commit id.
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
 const version = process.env.VERSION || pkg.version
 

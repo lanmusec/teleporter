@@ -1,5 +1,6 @@
-// Package clientapi 实现 PC 客户端的 libp2p 注册/续签协议：
-// Enroll（账号密码首次绑定设备）、Refresh/Discover（设备凭据 + 私钥签名）。
+// Package clientapi implements the PC client's libp2p enroll/renew protocol:
+// Enroll (first-time device binding with username/password), Refresh/Discover
+// (device credential + private-key signature).
 package clientapi
 
 import (
@@ -22,7 +23,7 @@ import (
 	"github.com/lanmusec/teleporter/shared/devicecred"
 )
 
-// dummyPasswordHash 用于未知账号时仍执行一次 bcrypt，收敛时间侧信道。
+// dummyPasswordHash makes unknown accounts still run one bcrypt, narrowing the timing side channel.
 const dummyPasswordHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y5Z5Y5Z"
 
 const (
@@ -274,7 +275,7 @@ func (s *Server) handleDiscover(ctx context.Context, remote peer.ID, req *protoc
 	}}}
 }
 
-// authenticate 校验凭据、设备状态、用户状态与设备签名；失败时返回响应。
+// authenticate validates credentials, device status, user status, and the device signature; on failure it returns a response.
 func (s *Server) authenticate(ctx context.Context, remote peer.ID, auth *protocol.DeviceAuth, action devicecred.Action) (store.User, *protocol.DeviceCredential, store.ClientDevice, *protocol.ClientResponse) {
 	fail := func(code protocol.ClientError_Code, msg string) (store.User, *protocol.DeviceCredential, store.ClientDevice, *protocol.ClientResponse) {
 		return store.User{}, nil, store.ClientDevice{}, errResp(code, msg)

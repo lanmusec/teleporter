@@ -52,9 +52,10 @@ func (p *Postgres) Close() error {
 	return p.db.Close()
 }
 
-// TryAdvisoryLock 尝试获取会话级 Postgres advisory lock（专用连接持有，
-// 用于多实例后台任务互斥）。返回 ok=false 表示已被其他实例持有；release
-// 解锁并归还连接，连接关闭同样释放锁。
+// TryAdvisoryLock attempts to acquire a session-level Postgres advisory lock
+// (held by a dedicated connection, used to mutex background tasks across
+// instances). ok=false means another instance already holds it; release unlocks
+// and returns the connection, and closing the connection also releases the lock.
 func (p *Postgres) TryAdvisoryLock(ctx context.Context, key int64) (bool, func(context.Context) error, error) {
 	conn, err := p.db.Conn(ctx)
 	if err != nil {
@@ -98,12 +99,12 @@ func uint64OrZero(n sql.NullInt64) uint64 {
 	return uint64(n.Int64)
 }
 
-// adminInvariantLockKey 是所有用户角色/禁用变更的事务级 advisory lock。
-// SetUserRole / SetUserDisabled 在该锁内完成"计数 + 写入"，保证 last-admin
-// 不变量在并发下仍成立。
+// adminInvariantLockKey is the transaction-level advisory lock for all user
+// role/disable changes. SetUserRole / SetUserDisabled perform "count + write"
+// inside this lock, keeping the last-admin invariant under concurrency.
 const adminInvariantLockKey int64 = 0x6f6c61646d696e // "oladmin"
 
-// —— 网络 ——
+// —— Networks ——
 
 const networkColumns = `uid, id, name, owner_user_id, created_at`
 
@@ -241,7 +242,7 @@ func (p *Postgres) DeleteNetwork(ctx context.Context, uid uint64) error {
 	return tx.Commit()
 }
 
-// —— 网络只读成员 ——
+// —— Network read-only members ——
 
 func (p *Postgres) ListNetworkMembers(ctx context.Context, networkUID uint64) ([]NetworkMember, error) {
 	var exists bool
@@ -374,7 +375,7 @@ func (p *Postgres) RemoveNetworkMember(ctx context.Context, networkUID, userID u
 	return nil
 }
 
-// —— 节点 / 路由 ——
+// —— Nodes / routing ——
 
 func (p *Postgres) PutNode(ctx context.Context, n Node) (uint64, error) {
 	addrs, err := json.Marshal(n.Addrs)
@@ -565,7 +566,7 @@ func (p *Postgres) Revision(ctx context.Context) (uint64, error) {
 	return rev, nil
 }
 
-// —— 中继 ——
+// —— Relays ——
 
 func (p *Postgres) PutRelay(ctx context.Context, r Relay) error {
 	addrs, err := json.Marshal(r.Addrs)
@@ -656,7 +657,7 @@ func (p *Postgres) ListRelays(ctx context.Context) ([]Relay, error) {
 	return out, rows.Err()
 }
 
-// —— PC 客户端设备 ——
+// —— PC client devices ——
 
 const clientDeviceColumns = `id, user_id, peer_id, name, platform, status, created_at, last_seen_at, revoked_at`
 
@@ -859,7 +860,7 @@ func (p *Postgres) RevocationEpoch(ctx context.Context) (uint64, error) {
 	return epoch, nil
 }
 
-// —— 准入：网关邀请与 known_peers ——
+// —— Admission: gateway invites and known_peers ——
 
 func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, secretHash []byte) error {
 	tx, err := p.db.BeginTx(ctx, nil)
@@ -868,7 +869,7 @@ func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, s
 	}
 	defer tx.Rollback()
 
-	// 锁定网络行，串行化同一网络的待接入上限检查。
+	// Lock the network row to serialize the pending-invite cap check for the same network.
 	var exists bool
 	err = tx.QueryRowContext(ctx,
 		`SELECT TRUE FROM teleporter_networks WHERE uid = $1 FOR UPDATE`, inv.NetworkUID).Scan(&exists)
@@ -891,8 +892,9 @@ func (p *Postgres) CreateGatewayInvite(ctx context.Context, inv GatewayInvite, s
 	if inv.CreatedAt.IsZero() {
 		inv.CreatedAt = now
 	}
-	// 只吞掉可重试的 ID 冲突；secret_hash/名称唯一冲突必须显式归类，不能
-	// 被 ON CONFLICT DO NOTHING 静默转换成 ErrExists（否则调用方会误重试）。
+	// Swallow only retryable ID conflicts; secret_hash/name unique conflicts must
+	// be classified explicitly and not silently turned into ErrExists by
+	// ON CONFLICT DO NOTHING (otherwise callers may retry incorrectly).
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO teleporter_gateway_invites
 			(id, secret_hash, network_uid, created_by, display_name, expires_at, created_at)
@@ -1007,8 +1009,9 @@ func (p *Postgres) RedeemGatewayInvite(ctx context.Context, secretHash []byte, p
 		return GatewayInviteRedemption{}, fmt.Errorf("load known peer: %w", err)
 	}
 
-	// 并发兑换：另一个邀请可能刚绑定同一 PeerID。ON CONFLICT 等待提交后
-	// 返回 0，再用新语句读取最终绑定，决定成功/已入网/跨网络拒绝。
+	// Concurrent redemption: another invite may have just bound the same PeerID.
+	// ON CONFLICT waits for the commit and returns 0, then a fresh statement reads
+	// the final binding to decide success/already enrolled/cross-network rejection.
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO teleporter_known_peers (peer_id, network_uid, display_name, first_enrolled_at)
 		VALUES ($1, $2, $3, $4)
@@ -1165,7 +1168,7 @@ func (p *Postgres) ListKnownPeers(ctx context.Context) ([]KnownPeer, error) {
 	return out, rows.Err()
 }
 
-// —— 中继配置（全局）——
+// —— Relay configuration (global) ——
 
 func (p *Postgres) GetRelayConfig(ctx context.Context) (RelayConfig, error) {
 	var cfgRaw []byte
@@ -1197,7 +1200,7 @@ func (p *Postgres) UpdateRelayConfig(ctx context.Context, cfg RelayConfig) error
 	return nil
 }
 
-// —— 用户 ——
+// —— Users ——
 
 const userColumns = `id, username, password_hash, role, must_change_password, disabled,
 	created_at, updated_at, last_login_at`
@@ -1295,8 +1298,8 @@ func (p *Postgres) SetUserPasswordHash(ctx context.Context, id uint64, hash stri
 	return p.updateUser(ctx, id, `password_hash = $2`, hash)
 }
 
-// SetUserDisabled 在 adminInvariantLockKey 事务锁内校验 last-admin 后写入，
-// 与 SetUserRole 串行化。
+// SetUserDisabled validates last-admin under the adminInvariantLockKey
+// transaction lock and then writes, serialized with SetUserRole.
 func (p *Postgres) SetUserDisabled(ctx context.Context, id uint64, disabled bool) error {
 	tx, err := p.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -1341,7 +1344,7 @@ func (p *Postgres) SetUserMustChangePassword(ctx context.Context, id uint64, mus
 	return p.updateUser(ctx, id, `must_change_password = $2`, must)
 }
 
-// SetUserRole 在 adminInvariantLockKey 事务锁内校验 last-admin 后写入。
+// SetUserRole validates last-admin under the adminInvariantLockKey transaction lock and then writes.
 func (p *Postgres) SetUserRole(ctx context.Context, id uint64, role string) error {
 	if !ValidUserRole(role) {
 		return ErrInvalidArgument
@@ -1431,15 +1434,16 @@ func (p *Postgres) TouchUserLogin(ctx context.Context, id uint64, at time.Time) 
 	return nil
 }
 
-// —— 审计（单一全局链）——
+// —— Audit (single global chain) ——
 
 const auditSelectColumns = `
 	id, at, COALESCE(actor_user_id, 0), actor, roles,
 	method, action, target, detail, ip,
 	COALESCE(chain_seq, 0), hash_version, prev_hash, hash`
 
-// appendAuditTx 在调用方事务内串行链化一条审计：链头 insert-if-absent →
-// SELECT ... FOR UPDATE → seq+1 → canonical → hash → 插入行 → 更新链头。
+// appendAuditTx chains one audit record serially within the caller's
+// transaction: insert-if-absent chain head → SELECT ... FOR UPDATE → seq+1 →
+// canonical → hash → insert row → update chain head.
 func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent) (AuditEvent, error) {
 	ev = normalizeAuditEvent(ev)
 	ev.ChainSeq, ev.HashVersion, ev.PrevHash, ev.Hash = 0, 0, nil, nil
@@ -1471,8 +1475,8 @@ func (p *Postgres) appendAuditTx(ctx context.Context, tx *sql.Tx, ev AuditEvent)
 	if err != nil {
 		return AuditEvent{}, err
 	}
-	// 用 PostgreSQL 的 jsonb 规范文本参与哈希：追加与校验读取同一列文本，
-	// 避免 Go 数字/空白表示差异导致误报。
+	// Hash PostgreSQL's canonical jsonb text: append and verify read the same
+	// column text, avoiding false positives from Go number/whitespace formatting differences.
 	var detailText string
 	if err := tx.QueryRowContext(ctx, `SELECT ($1::jsonb)::text`, detailJSON).Scan(&detailText); err != nil {
 		return AuditEvent{}, fmt.Errorf("canonicalize audit detail: %w", err)
@@ -1534,9 +1538,11 @@ func (p *Postgres) AppendAuditOutbox(ctx context.Context, ev AuditEvent) error {
 	return nil
 }
 
-// ProcessAuditOutbox 逐行事务：链化 + 标记 processed 同事务提交（崩溃时不丢
-// 不重）；失败回滚后单独累加 attempts/last_error，本轮跳过该行继续下一条。
-// attempts 达到 auditOutboxMaxAttempts 的毒行不再被选中，后续行不会被饿死。
+// ProcessAuditOutbox runs one transaction per row: chaining + marking processed
+// commit together (so a crash neither loses nor duplicates). On failure it rolls
+// back and separately increments attempts/last_error, skipping the row for the
+// rest of the round. Poison rows reaching auditOutboxMaxAttempts are no longer
+// selected, so later rows are not starved.
 func (p *Postgres) ProcessAuditOutbox(ctx context.Context, limit int) (int, error) {
 	if limit <= 0 {
 		limit = defaultAuditOutboxBatch
@@ -1660,7 +1666,7 @@ func (p *Postgres) VerifyAll(ctx context.Context) ([]AuditBreak, error) {
 	return p.VerifyAudit(ctx)
 }
 
-// auditRangeWhere 构造导出范围过滤的 WHERE 子句与参数（$n 从 1 开始）。
+// auditRangeWhere builds the WHERE clause and arguments for export range filtering ($n starts at 1).
 func auditRangeWhere(f AuditRangeFilter) (string, []any) {
 	args := make([]any, 0, 4)
 	conds := make([]string, 0, 4)
@@ -1748,7 +1754,7 @@ func (p *Postgres) ListAudit(ctx context.Context, f AuditFilter) ([]AuditEvent, 
 	return scanAuditRows(rows)
 }
 
-// scanAuditChainRow 扫描一行并保留 detail 的原始 jsonb 文本（哈希校验用）。
+// scanAuditChainRow scans one row and preserves detail's raw jsonb text (for hash verification).
 func scanAuditChainRow(row scanner) (AuditEvent, []byte, error) {
 	var (
 		ev        AuditEvent

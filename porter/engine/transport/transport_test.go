@@ -24,9 +24,11 @@ import (
 
 const testProtocol = "/tporter/test/1.0.0"
 
-// 引擎无监听地址，经中继到达网关时数据面连接被 libp2p 标记为 limited，
-// 默认禁止在其上开流。测试必须确认连接确实经中继（limited），否则直连
-// 会掩盖 OpenStream 缺少 WithAllowLimitedConn 的回归。
+// The engine has no listen addresses, so data-plane connections that reach a
+// gateway through a relay are marked limited by libp2p and opening streams on
+// them is denied by default. The test must confirm the connection is really a
+// limited relay connection; otherwise a direct connection would mask a
+// regression where OpenStream omits WithAllowLimitedConn.
 func TestOpenStreamOverLimitedRelay(t *testing.T) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
@@ -41,7 +43,7 @@ func TestOpenStreamOverLimitedRelay(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rly.Close() })
 
-	// 目标节点模拟网关：只向中继预留、不监听，客户端只能经中继到达。
+	// The target simulates a gateway: it reserves a relay slot without listening, so the client can only reach it through the relay.
 	target, err := p2p.New(p2p.Options{
 		IdentityKeyPath:      filepath.Join(t.TempDir(), "target.key"),
 		Logger:               log,

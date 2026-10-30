@@ -1,10 +1,10 @@
 -- +goose Up
--- T4-A1：平台管理员、团队停用（控制面）与审计 scope。
+-- T4-A1: platform admins, team suspension (control plane), and audit scope.
 --
--- scope 取值 team/account/platform；T4-D 会在此基础上增加 hash 列与 legacy
--- 兼容，本迁移不预置 CHECK，避免阻塞后续 scope 扩展。
--- 停用团队只做控制面处置（撤销会话/API Token/邀请/enroll token，拒绝
--- Register/Sync）；数据面缓存失效需另行吊销节点。
+-- scope is one of team/account/platform; T4-D adds hash columns and legacy
+-- compatibility on top of this, and this migration adds no CHECK to avoid blocking later scope expansion.
+-- Suspending a team is a control-plane action only (revoke sessions/API Tokens/invites/enroll tokens, reject
+-- Register/Sync); invalidating data-plane caches requires separately revoking nodes.
 
 CREATE TABLE teleporter_platform_admins (
     user_id    BIGINT PRIMARY KEY REFERENCES teleporter_users (id) ON DELETE CASCADE,
@@ -23,8 +23,8 @@ UPDATE teleporter_audit SET scope = 'account' WHERE team_id IS NULL;
 
 CREATE INDEX teleporter_audit_scope_at ON teleporter_audit (scope, at DESC);
 
--- 中继配置来源：default = 0006 预置的系统默认；deployment = 部署配置首启种子；
--- platform = 平台/私有管理员 API 修改。EnsureRelayConfig 只覆盖 default。
+-- Relay config source: default = system defaults seeded by 0006; deployment = first-start seed from deployment config;
+-- platform = modified via platform/private admin API. EnsureRelayConfig overwrites only default.
 ALTER TABLE teleporter_relay_config ADD COLUMN source TEXT NOT NULL DEFAULT 'default';
 
 -- +goose Down

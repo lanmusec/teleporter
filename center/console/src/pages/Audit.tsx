@@ -145,7 +145,7 @@ export default function Audit() {
     setExporting(format)
     setErr('')
     try {
-      // 导出端点支持 from/to；actor/action 仅用于列表过滤。
+      // The export endpoint supports from/to; actor/action only filter the list.
       const result = await downloadAuditExport({
         path: '/v1/audit/export',
         format,

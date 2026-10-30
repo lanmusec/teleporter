@@ -11,8 +11,8 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// bootstrap 在 users 表为空时创建首启系统管理员。
-// 密码来源：admin_password_hash（推荐）或 admin_password。
+// bootstrap creates the initial system administrator when the users table is empty.
+// Password source: admin_password_hash (recommended) or admin_password.
 func bootstrap(ctx context.Context, st store.Store, cfg *Config, log *slog.Logger) error {
 	users, err := st.ListUsers(ctx)
 	if err != nil {
@@ -54,7 +54,7 @@ Recovery: run 'tcenter admin ensure-admin --user <username>' offline, then resta
 	return nil
 }
 
-// validateStartupState 要求至少存在一个启用状态的管理员。
+// validateStartupState requires at least one enabled administrator.
 func validateStartupState(ctx context.Context, st store.Store, log *slog.Logger) error {
 	users, err := st.ListUsers(ctx)
 	if err != nil {
@@ -74,7 +74,7 @@ func validateStartupState(ctx context.Context, st store.Store, log *slog.Logger)
 	return nil
 }
 
-// ValidateStartupState 是恢复 CLI 可复用的启动不变量校验入口。
+// ValidateStartupState is the startup invariant check entry point reusable by the recovery CLI.
 func ValidateStartupState(ctx context.Context, st store.Store, log *slog.Logger) error {
 	return validateStartupState(ctx, st, log)
 }

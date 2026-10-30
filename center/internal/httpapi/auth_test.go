@@ -49,7 +49,7 @@ func TestLoginSessionAndMe(t *testing.T) {
 	if code, _ := doJSON(t, client, http.MethodGet, srv.URL+"/v1/auth/me", ""); code != http.StatusUnauthorized {
 		t.Fatalf("me after logout = %d, want 401", code)
 	}
-	// 无 Cookie 的公开登出幂等。
+	// Public logout without a Cookie is idempotent.
 	if code, _ := doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/logout", ""); code != http.StatusOK {
 		t.Fatalf("anonymous logout = %d", code)
 	}
@@ -63,25 +63,25 @@ func TestLoginFailuresAndDisabled(t *testing.T) {
 	}
 	srv := newTestServer(t, st, AuthConfig{})
 
-	// 旧登录字段不再接受。
+	// Legacy login fields are no longer accepted.
 	code, body := doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/auth/local/login",
 		`{"email_or_username":"admin","password":`+quote(testPassword)+`}`)
 	if code != http.StatusUnauthorized || body["error"] != "invalid_credentials" {
 		t.Fatalf("legacy login = %d %v", code, body)
 	}
-	// 错误密码。
+	// Wrong password.
 	code, body = doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/auth/local/login",
 		`{"username":"admin","password":"wrong-password"}`)
 	if code != http.StatusUnauthorized || body["error"] != "invalid_credentials" {
 		t.Fatalf("wrong password = %d %v", code, body)
 	}
-	// 禁用账号即使密码正确也拒绝。
+	// A disabled account is rejected even with the correct password.
 	code, body = doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/auth/local/login",
 		`{"username":"disabled-user","password":`+quote(testPassword)+`}`)
 	if code != http.StatusUnauthorized || body["error"] != "account_disabled" {
 		t.Fatalf("disabled login = %d %v", code, body)
 	}
-	// 不存在的账号与错误密码同一泛化响应。
+	// A nonexistent account gets the same generic response as a wrong password.
 	code, body = doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/auth/local/login",
 		`{"username":"nobody","password":"whatever123"}`)
 	if code != http.StatusUnauthorized || body["error"] != "invalid_credentials" {
@@ -98,7 +98,7 @@ func TestMustChangePasswordRestriction(t *testing.T) {
 		t.Fatalf("must_change_password = %v", body)
 	}
 
-	// 受限会话：me 可用，业务/管理端点 403。
+	// Restricted session: me is available; business/admin endpoints return 403.
 	if code, _ := doJSON(t, client, http.MethodGet, srv.URL+"/v1/auth/me", ""); code != http.StatusOK {
 		t.Fatalf("me = %d", code)
 	}
@@ -111,7 +111,7 @@ func TestMustChangePasswordRestriction(t *testing.T) {
 		t.Fatalf("create while restricted = %d %v", code, body)
 	}
 
-	// 修改密码后解除限制。
+	// The restriction is lifted after changing the password.
 	code, body = doJSON(t, client, http.MethodPut, srv.URL+"/v1/auth/password",
 		`{"old_password":"initialpass1","new_password":"changedpass1"}`)
 	if code != http.StatusOK {
@@ -123,7 +123,7 @@ func TestMustChangePasswordRestriction(t *testing.T) {
 	if code, _ := doJSON(t, client, http.MethodGet, srv.URL+"/v1/auth/me", ""); code != http.StatusOK {
 		t.Fatalf("me after password change = %d", code)
 	}
-	// 旧密码失效，新密码可登录。
+	// The old password no longer works; the new one can log in.
 	if code, _ := doJSON(t, newJarClient(t), http.MethodPost, srv.URL+"/v1/auth/local/login",
 		`{"username":"newbie","password":"initialpass1"}`); code != http.StatusUnauthorized {
 		t.Fatalf("old password login = %d, want 401", code)
@@ -137,14 +137,14 @@ func TestMustChangePasswordRestriction(t *testing.T) {
 func TestCookieOnlyAuthAndRemovedRoutes(t *testing.T) {
 	env := newAuthedEnv(t)
 
-	// 仅 Bearer（无 Cookie）→ 401：Authorization 完全被忽略。
+	// Bearer only (no Cookie) → 401: Authorization is ignored entirely.
 	req, _ := http.NewRequest(http.MethodGet, env.srv.URL+"/v1/networks", nil)
 	req.Header.Set("Authorization", "Bearer some-api-token")
 	code, _ := doReq(t, newJarClient(t), req)
 	if code != http.StatusUnauthorized {
 		t.Fatalf("bearer-only = %d, want 401", code)
 	}
-	// 会话 Cookie 存在时 Authorization 头不影响认证。
+	// With a session Cookie present, the Authorization header does not affect authentication.
 	req, _ = http.NewRequest(http.MethodGet, env.srv.URL+"/v1/auth/me", nil)
 	req.Header.Set("Authorization", "Bearer garbage")
 	code, _ = doReq(t, env.client, req)
@@ -186,29 +186,29 @@ func TestCookieOnlyAuthAndRemovedRoutes(t *testing.T) {
 func TestCSRFOriginCheck(t *testing.T) {
 	env := newAuthedEnv(t)
 
-	// 携带会话 Cookie 的写请求缺少 Origin/Referer → 403。
+	// A write request carrying a session Cookie without Origin/Referer → 403.
 	code, body := doJSONNoOrigin(t, env.client, http.MethodPost, env.srv.URL+"/v1/networks", `{"id":"no-origin","name":"x"}`)
 	if code != http.StatusForbidden || body["error"] != "origin_mismatch" {
 		t.Fatalf("missing origin = %d %v", code, body)
 	}
-	// 跨站 Origin → 403。
+	// Cross-site Origin → 403.
 	req := newJSONRequest(t, http.MethodPost, env.srv.URL+"/v1/networks", `{"id":"cross-origin","name":"x"}`)
 	req.Header.Set("Origin", "http://evil.example")
 	if code, _ := doReq(t, env.client, req); code != http.StatusForbidden {
 		t.Fatalf("cross origin = %d, want 403", code)
 	}
-	// 同主机不同端口允许。
+	// Same host on a different port is allowed.
 	req = newJSONRequest(t, http.MethodPost, env.srv.URL+"/v1/networks", `{"id":"same-host","name":"x"}`)
 	req.Header.Set("Origin", "http://127.0.0.1:1")
 	if code, body := doReq(t, env.client, req); code != http.StatusOK {
 		t.Fatalf("same host origin = %d %v", code, body)
 	}
-	// 读取不要求 Origin。
+	// Reads do not require Origin.
 	code2, _ := doJSONNoOrigin(t, env.client, http.MethodGet, env.srv.URL+"/v1/networks", "")
 	if code2 != http.StatusOK {
 		t.Fatalf("GET without origin = %d", code2)
 	}
-	// 无 Cookie 的公开登录允许缺少 Origin（CLI）。
+	// Public login without a Cookie may omit Origin (CLI).
 	code2, _ = doJSONNoOrigin(t, newJarClient(t), http.MethodPost, env.srv.URL+"/v1/auth/local/login",
 		`{"username":"admin","password":`+quote(testPassword)+`}`)
 	if code2 != http.StatusOK {
@@ -235,7 +235,7 @@ func TestSessionCapAndPasswordChangeRevokesOthers(t *testing.T) {
 		t.Fatalf("newest session = %d, want 200", code)
 	}
 
-	// 改密撤销其它会话，当前会话轮换后仍有效。
+	// A password change revokes other sessions; the current session remains valid after rotation.
 	a, _ := loginAs(t, srv, "admin", testPassword)
 	b, _ := loginAs(t, srv, "admin", testPassword)
 	code, body := doJSON(t, a, http.MethodPut, srv.URL+"/v1/auth/password",

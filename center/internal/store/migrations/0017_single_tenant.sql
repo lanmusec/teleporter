@@ -1,26 +1,26 @@
 -- +goose Up
--- 0017_single_tenant：单租户私有部署模型（破坏性；升级前必须 pg_dump 备份）。
+-- 0017_single_tenant: single-tenant private deployment model (destructive; pg_dump before upgrading).
 --
--- 产品收敛：取消团队/邀请/平台管理员/API Token/OIDC/恢复码/邮箱/MFA/peering/
--- vnet placement。保留多用户：users.role ∈ {admin,user}；任意已登录用户可
--- 创建网络并成为 owner；owner 可把已存在用户加为只读成员。
+-- Product consolidation: remove teams/invites/platform admins/API Tokens/OIDC/recovery codes/email/MFA/peering/
+-- vnet placement. Multi-user is retained: users.role in {admin,user}; any logged-in user can
+-- create a network and become its owner; the owner can add existing users as read-only members.
 --
--- 数据映射（不可逆）：
---   1. 全局 network slug 冲突：保留 uid 最小者，其余改为 left(slug,23)-uid。
---   2. 原团队 owner -> role='admin'；若仍无 admin，提升 id 最小的用户。
---   3. networks.owner_user_id 填 bootstrap admin：优先 default 团队 owner，
---      其次最低 id 的启用 admin/启用用户（最后回退任意 admin/用户）；
---      有网络但完全无用户时迁移显式失败，要求恢复备份。
---   4. 原团队非 owner 成员 -> 该团队全部网络的只读成员（网络 owner 除外）。
---   5. 删除旧团队/邀请/API Token/平台/OIDC/MFA/peering 表、列、索引。
---   6. 审计表 drop/recreate：旧的按 (scope, team_id) 分链历史不保留，
---      从 hash_version=2 的单一全局链重新开始（旧历史只在备份中）。
---      teleporter_audit / _heads / _outbox 均为空表。
+-- Data mapping (irreversible):
+--   1. Global network slug conflicts: keep the smallest uid, rename the rest to left(slug,23)-uid.
+--   2. Former team owner -> role='admin'; if there is still no admin, promote the user with the smallest id.
+--   3. Fill networks.owner_user_id with the bootstrap admin: prefer the default team owner,
+--      then the lowest-id enabled admin/enabled user (finally fall back to any admin/user);
+--      the migration fails explicitly when networks exist but no users do, requiring a backup restore.
+--   4. Former non-owner team members -> read-only members of all that team's networks (except network owners).
+--   5. Drop old team/invite/API Token/platform/OIDC/MFA/peering tables, columns, and indexes.
+--   6. Audit tables are dropped/recreated: the old per-(scope, team_id) chain history is not retained;
+--      a single global chain with hash_version=2 starts fresh (old history exists only in backups).
+--      teleporter_audit / _heads / _outbox are all empty tables.
 --
--- Down 迁移明确不支持：结构可重建但团队/成员/旧审计数据无法恢复，必须从
--- 迁移前备份恢复。
+-- Down migration is explicitly unsupported: the schema can be rebuilt, but team/member/old audit data cannot be recovered
+-- and must be restored from a pre-migration backup.
 
--- —— 1. 审计：重建为单一全局 v2 链（旧历史丢弃）——
+-- -- 1. Audit: rebuild as a single global v2 chain (old history discarded) --
 DROP TABLE IF EXISTS teleporter_audit_outbox;
 DROP TABLE IF EXISTS teleporter_audit_heads;
 DROP TABLE IF EXISTS teleporter_audit;
@@ -67,7 +67,7 @@ CREATE INDEX teleporter_audit_outbox_pending
     ON teleporter_audit_outbox (id)
     WHERE processed_at IS NULL;
 
--- —— 2. 全局用户角色：原团队 owner -> admin；确保至少一个 admin ——
+-- -- 2. Global user roles: former team owner -> admin; ensure at least one admin --
 ALTER TABLE teleporter_users ADD COLUMN role TEXT NOT NULL DEFAULT 'user';
 
 UPDATE teleporter_users u
@@ -85,8 +85,8 @@ WHERE id = (SELECT id FROM teleporter_users ORDER BY id LIMIT 1)
 ALTER TABLE teleporter_users
     ADD CONSTRAINT teleporter_users_role_check CHECK (role IN ('admin', 'user'));
 
--- —— 3. 网络 slug 去重：保留最小 uid，其余改为 left(slug,23)-uid ——
--- 循环处理二次冲突（改名后可能与既有 slug 再撞）；uid 全局唯一保证收敛。
+-- -- 3. Deduplicate network slugs: keep the smallest uid, rename the rest to left(slug,23)-uid --
+-- Loop to handle secondary conflicts (a renamed slug can collide again); globally unique uid guarantees convergence.
 -- +goose StatementBegin
 DO $$
 DECLARE
@@ -118,7 +118,7 @@ BEGIN
 END $$;
 -- +goose StatementEnd
 
--- —— 4. 网络 owner（全局唯一 slug 由后面的 UNIQUE 约束保证）——
+-- -- 4. Network owner (global slug uniqueness is enforced by the UNIQUE constraint below) --
 ALTER TABLE teleporter_networks ADD COLUMN owner_user_id BIGINT;
 
 -- +goose StatementBegin
@@ -131,7 +131,7 @@ BEGIN
         RAISE EXCEPTION '0017_single_tenant: networks exist but no users; restore the pre-migration backup and create an admin first';
     END IF;
 
-    -- 优先 default 团队 owner。
+    -- Prefer the default team owner.
     SELECT m.user_id INTO bootstrap
     FROM teleporter_team_members m
     JOIN teleporter_teams t ON t.id = m.team_id
@@ -171,7 +171,7 @@ ALTER TABLE teleporter_networks
     FOREIGN KEY (owner_user_id) REFERENCES teleporter_users (id) ON DELETE RESTRICT;
 CREATE INDEX teleporter_networks_owner_user_id ON teleporter_networks (owner_user_id);
 
--- —— 5. 只读网络成员：映射原团队非 owner 成员（owner 除外）——
+-- -- 5. Read-only network members: map former non-owner team members (excluding owners) --
 CREATE TABLE teleporter_network_members (
     network_uid BIGINT NOT NULL REFERENCES teleporter_networks (uid) ON DELETE CASCADE,
     user_id     BIGINT NOT NULL REFERENCES teleporter_users (id) ON DELETE CASCADE,
@@ -190,7 +190,7 @@ WHERE m.role <> 'owner'
   AND m.user_id <> n.owner_user_id
 ON CONFLICT DO NOTHING;
 
--- —— 6. 删除网络上的团队/placement 结构，slug 改为全局唯一 ——
+-- -- 6. Drop the team/placement structure on networks; slugs become globally unique --
 ALTER TABLE teleporter_networks DROP CONSTRAINT IF EXISTS teleporter_networks_team_id_id_key;
 ALTER TABLE teleporter_networks DROP CONSTRAINT IF EXISTS teleporter_networks_team_id_fkey;
 DROP INDEX IF EXISTS teleporter_networks_team_id;
@@ -200,7 +200,7 @@ ALTER TABLE teleporter_networks DROP COLUMN IF EXISTS vnet_placement;
 ALTER TABLE teleporter_networks DROP COLUMN IF EXISTS placement_locked;
 ALTER TABLE teleporter_networks ADD CONSTRAINT teleporter_networks_id_key UNIQUE (id);
 
--- —— 7. 用户：删除邮箱/MFA 列（email 唯一索引先删）——
+-- -- 7. Users: drop email/MFA columns (drop the email unique index first) --
 DROP INDEX IF EXISTS teleporter_users_email_lower;
 ALTER TABLE teleporter_users
     DROP COLUMN IF EXISTS email,
@@ -209,10 +209,10 @@ ALTER TABLE teleporter_users
     DROP COLUMN IF EXISTS totp_enabled,
     DROP COLUMN IF EXISTS totp_secret;
 
--- —— 8. 中继配置不再有来源列（部署种子/平台覆盖语义删除）——
+-- -- 8. Relay config no longer has a source column (deployment seed/platform override semantics removed) --
 ALTER TABLE teleporter_relay_config DROP COLUMN IF EXISTS source;
 
--- —— 9. 删除旧团队/邀请/机器凭据/身份/恢复码/peering 表 ——
+-- -- 9. Drop old team/invite/machine credential/identity/recovery-code/peering tables --
 DROP TABLE IF EXISTS teleporter_peerings;
 DROP TABLE IF EXISTS teleporter_team_invites;
 DROP TABLE IF EXISTS teleporter_api_tokens;
@@ -224,8 +224,8 @@ DROP TABLE IF EXISTS teleporter_team_members;
 DROP TABLE IF EXISTS teleporter_teams;
 
 -- +goose Down
--- 0017 是破坏性迁移：团队/成员/邀请/API Token/OIDC/MFA/peering/placement
--- 数据与旧审计链已在 Up 中删除，无法通过结构回滚恢复。
+-- 0017 is a destructive migration: team/member/invite/API Token/OIDC/MFA/peering/placement
+-- data and the old audit chain were deleted in Up and cannot be recovered by rolling back the schema.
 -- +goose StatementBegin
 DO $$
 BEGIN

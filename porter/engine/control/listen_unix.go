@@ -11,8 +11,9 @@ import (
 	"time"
 )
 
-// Listen 创建 Unix domain socket：目录 0700、socket 0600；残留 socket 先试连
-// 再清理，避免误删仍在使用中的 engine。
+// Listen creates a Unix domain socket: directory 0700, socket 0600. A stale
+// socket is probed first and only then removed, so a live engine is not
+// deleted.
 func Listen(endpoint string) (net.Listener, error) {
 	if endpoint == "" {
 		return nil, fmt.Errorf("control: endpoint is required")

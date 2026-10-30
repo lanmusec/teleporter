@@ -1,6 +1,6 @@
 import { Buffer } from 'node:buffer'
 
-/** 单帧上限，与 Go 侧 rpc.MaxFrameSize 一致。 */
+/** Maximum frame size, matching rpc.MaxFrameSize on the Go side. */
 export const MAX_FRAME_SIZE = 1 << 20
 
 export type FrameErrorCode = 'frame_too_large' | 'invalid_frame'
@@ -15,7 +15,7 @@ export class FrameError extends Error {
   }
 }
 
-/** 编码一帧：4 字节大端长度 + JSON body。 */
+/** Encodes one frame: 4-byte big-endian length followed by the JSON body. */
 export function encodeFrame(value: unknown): Buffer {
   let json: string | undefined
   try {
@@ -39,8 +39,9 @@ export function encodeFrame(value: unknown): Buffer {
 }
 
 /**
- * 增量解码器：push 任意切分的字节块，返回本轮完整帧。
- * 顺序与写入顺序一致；超大帧或非法 JSON 立即抛 FrameError。
+ * Incremental decoder: push arbitrarily split byte chunks and get back the
+ * complete frames produced in this round, in write order. Oversized frames or
+ * invalid JSON throw FrameError immediately.
  */
 export class FrameDecoder {
   private buffer: Buffer = Buffer.alloc(0)

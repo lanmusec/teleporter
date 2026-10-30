@@ -1,8 +1,8 @@
 -- +goose Up
--- 网关入网从多用途 enroll token 收敛为组网内一次性邀请：
---   * 服务端只存邀请明文的 sha256，兑换成功即删除；
---   * 邀请绑定 known_peers 与 network_uid，随网络级联删除；
---   * 旧 teleporter_tokens 全部失效并移除（未使用令牌不可恢复）。
+-- Gateway onboarding narrows from multi-purpose enroll tokens to one-time per-network invites:
+--   * the server stores only the sha256 of the invite plaintext and deletes it on successful redemption;
+--   * invites bind known_peers and network_uid and are removed by the network cascade;
+--   * all old teleporter_tokens are invalidated and removed (unused tokens cannot be recovered).
 CREATE TABLE teleporter_gateway_invites (
     id          TEXT PRIMARY KEY,
     secret_hash BYTEA NOT NULL UNIQUE,
@@ -22,7 +22,7 @@ CREATE INDEX teleporter_gateway_invites_expires_at
 DROP TABLE teleporter_tokens;
 
 -- +goose Down
--- 仅为旧二进制回滚重建空表；旧令牌 hash 不可逆，无法恢复明文。
+-- Recreate an empty table only for rollback with old binaries; old token hashes are irreversible, so plaintext cannot be recovered.
 DROP TABLE teleporter_gateway_invites;
 
 CREATE TABLE teleporter_tokens (

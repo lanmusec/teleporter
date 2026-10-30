@@ -11,7 +11,7 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// newRedisAuthConfig 返回 miniredis 与 redis 会话后端配置。
+// newRedisAuthConfig returns a miniredis instance and the redis session backend config.
 func newRedisAuthConfig(t *testing.T) (*miniredis.Miniredis, AuthConfig) {
 	t.Helper()
 	mr := miniredis.RunT(t)
@@ -21,8 +21,8 @@ func newRedisAuthConfig(t *testing.T) (*miniredis.Miniredis, AuthConfig) {
 	}
 }
 
-// copyCookies 把 from 对 fromURL 的 Cookie 复制到 to 的 toURL（跨实例 HA
-// 测试显式携带会话，不依赖 jar 忽略端口的行为）。
+// copyCookies copies from's Cookies for fromURL into to for toURL (cross-instance
+// HA tests carry sessions explicitly instead of relying on jar port handling).
 func copyCookies(t *testing.T, from *http.Client, fromURL string, to *http.Client, toURL string) {
 	t.Helper()
 	fu, err := url.Parse(fromURL)
@@ -56,8 +56,9 @@ func TestAuthConfigValidation(t *testing.T) {
 	}
 }
 
-// TestSharedSessionAndRevocation 两实例共享 Redis：A 登录的 Cookie 在 B 可用；
-// A 改密撤销其它会话后 B 立即 401；A 轮换后的新会话在 B 同样可用。
+// TestSharedSessionAndRevocation covers two instances sharing Redis: A's login
+// Cookie works on B; after A's password change revokes other sessions, B gets 401
+// immediately; A's rotated new session also works on B.
 func TestSharedSessionAndRevocation(t *testing.T) {
 	st, admin := seedAdminStore(t)
 	_, cfg := newRedisAuthConfig(t)
@@ -79,7 +80,7 @@ func TestSharedSessionAndRevocation(t *testing.T) {
 	if code, _ := doJSON(t, clientB, http.MethodGet, srvB.URL+"/v1/auth/me", ""); code != http.StatusUnauthorized {
 		t.Fatalf("revoked session on B = %d, want 401", code)
 	}
-	// 轮换后的新会话跨实例有效。
+	// The rotated new session is valid across instances.
 	clientB2 := newJarClient(t)
 	copyCookies(t, jarA, srvA.URL, clientB2, srvB.URL)
 	if code, body := doJSON(t, clientB2, http.MethodGet, srvB.URL+"/v1/auth/me", ""); code != http.StatusOK {
@@ -87,7 +88,7 @@ func TestSharedSessionAndRevocation(t *testing.T) {
 	}
 }
 
-// TestCrossInstanceDisableRevokes 账号禁用（DeleteByUser）跨实例立即生效。
+// TestCrossInstanceDisableRevokes verifies that account disabling (DeleteByUser) takes effect across instances immediately.
 func TestCrossInstanceDisableRevokes(t *testing.T) {
 	st, admin := seedAdminStore(t)
 	member := mustCreateUser(t, st, "member", store.UserRoleUser)
@@ -109,8 +110,8 @@ func TestCrossInstanceDisableRevokes(t *testing.T) {
 	}
 }
 
-// TestRedisDownFailClosed Redis 不可用时认证 fail-closed（503），绝不回退到
-// 进程内状态。
+// TestRedisDownFailClosed verifies authentication fails closed (503) when Redis
+// is unavailable and never falls back to in-process state.
 func TestRedisDownFailClosed(t *testing.T) {
 	st, admin := seedAdminStore(t)
 	mr, cfg := newRedisAuthConfig(t)

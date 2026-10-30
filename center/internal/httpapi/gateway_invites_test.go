@@ -50,7 +50,7 @@ func TestGatewayInviteLifecycleAndPermissions(t *testing.T) {
 	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
 	base := env.srv.URL
 
-	// 空列表必须是 []。
+	// An empty list must be [].
 	code, body := doJSON(t, carolClient, http.MethodGet,
 		base+"/v1/networks/net-a/gateway-invites", "")
 	if code != http.StatusOK {
@@ -77,7 +77,7 @@ func TestGatewayInviteLifecycleAndPermissions(t *testing.T) {
 	}
 	idB, _, _ := createInviteHTTP(t, bobClient, base, "net-b")
 
-	// 成员可读、无写权限；非成员不可见。
+	// Members can read but not write; non-members see nothing.
 	code, body = doJSON(t, carolClient, http.MethodGet,
 		base+"/v1/networks/net-a/gateway-invites", "")
 	if code != http.StatusOK {
@@ -113,13 +113,13 @@ func TestGatewayInviteLifecycleAndPermissions(t *testing.T) {
 		base+"/v1/networks/net-b/gateway-invites/"+idA, ""); code != http.StatusNotFound {
 		t.Fatalf("non-member revoke = %d %v", code, body)
 	}
-	// 管理员对两个网络都有权限，但跨网络 ID 仍不可撤销。
+	// An administrator can access both networks, but a cross-network ID still cannot be revoked.
 	if code, body := doJSON(t, env.client, http.MethodDelete,
 		base+"/v1/networks/net-a/gateway-invites/"+idB, ""); code != http.StatusNotFound {
 		t.Fatalf("cross-network admin revoke = %d %v", code, body)
 	}
 
-	// 旧请求字段不得被静默解释为一次性邀请。
+	// Legacy request fields must not be silently interpreted as one-time invites.
 	for _, payload := range []string{
 		`{"ttl_sec":60,"uses":2}`,
 		`{"network":"net-a"}`,
@@ -133,14 +133,14 @@ func TestGatewayInviteLifecycleAndPermissions(t *testing.T) {
 		}
 	}
 
-	// 空体同样合法。
+	// An empty body is equally valid.
 	req := newJSONRequest(t, http.MethodPost, base+"/v1/networks/net-a/gateway-invites", "")
 	req.Header.Set("Origin", "http://"+req.URL.Host)
 	if code, body := doReq(t, aliceClient, req); code != http.StatusCreated {
 		t.Fatalf("empty-body create = %d %v", code, body)
 	}
 
-	// 撤销：owner 与 admin 均可；已撤销后列表消失且兑换失败。
+	// Revocation: both owner and admin may do it; after revocation the invite disappears from the list and redemption fails.
 	if code, body := doJSON(t, aliceClient, http.MethodDelete,
 		base+"/v1/networks/net-a/gateway-invites/"+idA, ""); code != http.StatusOK || body["deleted"] != idA {
 		t.Fatalf("owner revoke = %d %v", code, body)
@@ -162,7 +162,7 @@ func TestGatewayInviteLifecycleAndPermissions(t *testing.T) {
 		t.Fatalf("invites after revoke = %v", got)
 	}
 
-	// 已兑换邀请不可撤销。
+	// A redeemed invite cannot be revoked.
 	idRedeemed, plaintextRedeemed, _ := createInviteHTTP(t, aliceClient, base, "net-a")
 	sum := sha256.Sum256([]byte(plaintextRedeemed))
 	if _, err := env.st.RedeemGatewayInvite(context.Background(), sum[:], "peer-redeemed", time.Now()); err != nil {
@@ -257,7 +257,7 @@ func TestGatewayInviteCreateRateLimitPerUser(t *testing.T) {
 		t.Fatalf("11th create by same user = %d %v, want 429 rate_limited", code, body)
 	}
 
-	// 管理员是另一个用户，独立计数。
+	// The administrator is a different user and counts independently.
 	if code, body := doJSON(t, env.client, http.MethodPost,
 		base+"/v1/networks/net-a/gateway-invites", `{}`); code != http.StatusCreated {
 		t.Fatalf("admin create after alice limit = %d %v", code, body)

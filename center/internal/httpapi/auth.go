@@ -23,30 +23,31 @@ import (
 const (
 	sessionCookieName = "tcenter_session"
 
-	// 会话：空闲 30m（请求刷新）/ 绝对 12h / 单用户并发 5（淘汰最旧）。
-	// 实际存储由 sharedstate.SessionStore 后端负责（memory/redis），空闲判定
-	// 与 TTL 语义由存储层执行。
+	// Sessions: idle 30m (refreshed per request) / absolute 12h / 5 concurrent per user (oldest evicted).
+	// Actual storage is handled by the sharedstate.SessionStore backend
+	// (memory/redis); idle determination and TTL semantics are enforced by the storage layer.
 	sessionAbsoluteTTL = sharedstate.SessionAbsoluteTTL
 	maxSessionsPerUser = 5
 )
 
-// dummyPasswordHash 用于未知账号时仍执行一次 bcrypt，收敛登录时间侧信道。
+// dummyPasswordHash makes unknown accounts still run one bcrypt, narrowing the login timing side channel.
 const dummyPasswordHash = "$2a$10$7EqJtq98hPqEX7fNZaFWoOhi5B0G1s5Q1j5o5W5n5J5T5Y5Z5Y5Z5"
 
-// AuthConfig 是管理面认证配置。认证始终开启；登录以 users 表为准。
+// AuthConfig is the management-plane authentication configuration. Authentication is always enabled; the users table is authoritative for logins.
 type AuthConfig struct {
-	CookieSecure bool // 置于 nginx TLS 之后时开启
+	CookieSecure bool // enable when behind nginx TLS
 
-	// Limiter 可选：与客户端 libp2p 协议共享的登录限流/锁定实例。
+	// Limiter is optional: the login rate-limit/lockout instance shared with the client libp2p protocol.
 	Limiter sharedstate.Limiter
 
-	// SessionBackend 是会话/限流后端：memory（默认，单实例）或 redis（HA，
-	// 多实例共享）。redis 后端不可用时认证 fail-closed（503）。
+	// SessionBackend is the session/rate-limit backend: memory (default,
+	// single-instance) or redis (HA, shared across instances). When the redis
+	// backend is unavailable, authentication fails closed (503).
 	SessionBackend string
 	Redis          sharedstate.RedisConfig
 }
 
-// 会话后端名称。
+// Session backend names.
 const (
 	SessionBackendMemory = "memory"
 	SessionBackendRedis  = "redis"
@@ -61,11 +62,12 @@ type authState struct {
 	inviteLimiter *gatewayInviteRateLimiter
 }
 
-// session 是会话记录（sharedstate.Session 别名）。用户角色/禁用状态不写入
-// 会话：每个请求从 users 表实时读取。
+// session is a session record (a sharedstate.Session alias). The user role and
+// disabled state are not stored in the session: they are read from the users
+// table on every request.
 type session = sharedstate.Session
 
-// sessionInfo 是认证中间件放入请求上下文的信息。
+// sessionInfo is the information the auth middleware places in the request context.
 type sessionInfo struct {
 	Token   string
 	Session session
@@ -74,13 +76,13 @@ type sessionInfo struct {
 
 type ctxKey struct{}
 
-// sessionFrom 返回当前请求的会话信息（未认证时 ok=false）。
+// sessionFrom returns the current request's session info (ok=false when unauthenticated).
 func sessionFrom(r *http.Request) (sessionInfo, bool) {
 	si, ok := r.Context().Value(ctxKey{}).(sessionInfo)
 	return si, ok
 }
 
-// userOf 返回当前请求的操作者用户名（未认证时为空）。
+// userOf returns the current request's actor username (empty when unauthenticated).
 func userOf(r *http.Request) string {
 	if si, ok := sessionFrom(r); ok {
 		return si.User.Username
@@ -126,7 +128,7 @@ func newAuthState(cfg AuthConfig, st store.Store, log *slog.Logger) (*authState,
 	return a, nil
 }
 
-// isPublicPath 报告路径是否无需会话：healthz + 本地登录 + 幂等登出。
+// isPublicPath reports whether a path requires no session: healthz + local login + idempotent logout.
 func isPublicPath(p string) bool {
 	switch p {
 	case "/v1/healthz", "/v1/logout", "/v1/auth/local/login":
@@ -135,7 +137,7 @@ func isPublicPath(p string) bool {
 	return false
 }
 
-// allowedWhileRestricted 定义 must_change_password 会话可访问的路径。
+// allowedWhileRestricted defines the paths a must_change_password session may access.
 func allowedWhileRestricted(path string) bool {
 	switch path {
 	case "/v1/logout", "/v1/auth/me", "/v1/auth/password":
@@ -144,15 +146,17 @@ func allowedWhileRestricted(path string) bool {
 	return false
 }
 
-// wrap 保护全部非公开路径：只接受 Cookie 会话（无 Bearer/API Token），每个
-// 请求实时读取用户角色与状态，并执行必须改密限制。
+// wrap protects all non-public paths: accepts only Cookie sessions (no
+// Bearer/API Token), reads the user role and state on every request, and
+// enforces the must-change-password restriction.
 func (a *authState) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		path := r.URL.Path
 		public := isPublicPath(path)
 
-		// 缺省 Origin/Referer 只允许用于无需会话的公开端点（CLI/测试）；
-		// 一旦请求携带会话 Cookie，写操作必须是同源。
+		// A missing Origin/Referer is allowed only for public endpoints without a
+		// session (CLI/tests); once a request carries a session Cookie, writes must
+		// be same-origin.
 		cookieAuth := false
 		if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
 			cookieAuth = true
@@ -193,11 +197,14 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 	})
 }
 
-// sameOrigin 对写请求做同源校验。requireOrigin=true（受保护端点或携带会话
-// Cookie 的公开端点）时，Origin/Referer 二者皆缺省即拒绝，防止跨站表单/脚本
-// 借 Cookie 发起写操作；无会话的公开认证端点（CLI/测试）允许缺省。
-// 只比较主机名：反向代理常用 `proxy_set_header Host $host`（省略端口），
-// 而浏览器 Origin 含端口；同主机的不同端口不构成跨站请求。
+// sameOrigin performs same-origin validation for write requests. With
+// requireOrigin=true (protected endpoints or public endpoints carrying a session
+// Cookie), a request lacking both Origin and Referer is rejected, preventing
+// cross-site forms/scripts from making writes with the Cookie; public auth
+// endpoints without a session (CLI/tests) may omit them. Only hostnames are
+// compared: reverse proxies commonly set `proxy_set_header Host $host` (omitting
+// the port) while browser Origins include it; different ports on the same host
+// do not constitute a cross-site request.
 func sameOrigin(r *http.Request, requireOrigin bool) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
@@ -217,7 +224,7 @@ func sameOrigin(r *http.Request, requireOrigin bool) bool {
 	return strings.EqualFold(u.Hostname(), requestHostname(r.Host))
 }
 
-// requestHostname 去掉 Host 头中的端口/IPv6 方括号。
+// requestHostname strips the port/IPv6 brackets from the Host header.
 func requestHostname(hostport string) string {
 	if h, _, err := net.SplitHostPort(hostport); err == nil {
 		return h
@@ -225,10 +232,11 @@ func requestHostname(hostport string) string {
 	return strings.Trim(hostport, "[]")
 }
 
-// —— 会话 ——
+// —— Sessions ——
 
-// issueSession 签发会话。authAt 是凭据验证开始时刻（密码校验之前捕获），
-// 会话存储用它拒绝"登录与密码重置/禁用撤销并发"的竞态。
+// issueSession issues a session. authAt is when credential verification began
+// (captured before password verification); the session store uses it to reject
+// races between login and password reset/disable revocation.
 func (a *authState) issueSession(ctx context.Context, w http.ResponseWriter, user store.User, method string, authAt time.Time) (string, error) {
 	token, err := newSessionToken()
 	if err != nil {
@@ -250,8 +258,9 @@ func (a *authState) issueSession(ctx context.Context, w http.ResponseWriter, use
 	return token, nil
 }
 
-// issueSessionFailed 统一映射会话签发错误：撤销竞态按认证失败处理；其它
-// 存储故障 503 fail-closed。
+// issueSessionFailed maps session issuance errors uniformly: revocation races
+// are treated as authentication failures; other storage failures return 503
+// fail-closed.
 func (a *authState) issueSessionFailed(w http.ResponseWriter, err error) {
 	if errors.Is(err, sharedstate.ErrSessionRevoked) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{
@@ -263,7 +272,7 @@ func (a *authState) issueSessionFailed(w http.ResponseWriter, err error) {
 	a.storageUnavailable(w, err)
 }
 
-// rotateSession 注销旧 token 并以新 token 重发会话（保留绝对过期时间）。
+// rotateSession deletes the old token and reissues the session under a new token (keeping the absolute expiry).
 func (a *authState) rotateSession(ctx context.Context, w http.ResponseWriter, oldToken string) error {
 	now := time.Now()
 	old, ok, err := a.sessions.Get(ctx, oldToken, now)
@@ -311,19 +320,19 @@ func (a *authState) revokeSession(ctx context.Context, token string) error {
 	return a.sessions.Delete(ctx, token)
 }
 
-// revokeSessionBestEffort 用于已判定无效的会话清理：存储故障只记录日志。
+// revokeSessionBestEffort cleans up sessions already judged invalid: storage failures are only logged.
 func (a *authState) revokeSessionBestEffort(ctx context.Context, token string) {
 	if err := a.revokeSession(ctx, token); err != nil {
 		a.log.Warn("revoke invalid session", "err", err)
 	}
 }
 
-// revokeUserSessions 撤销用户的全部会话；exceptToken 非空时保留该会话。
+// revokeUserSessions revokes all of the user's sessions; a non-empty exceptToken keeps that session.
 func (a *authState) revokeUserSessions(ctx context.Context, userID uint64, exceptToken string) error {
 	return a.sessions.DeleteByUser(ctx, userID, exceptToken)
 }
 
-// sessionClose 关闭会话后端（Redis 客户端）；正常由进程退出回收。
+// sessionClose closes the session backend (Redis client); normally reclaimed on process exit.
 func (a *authState) sessionClose(ctx context.Context) error {
 	return a.sessions.Close(ctx)
 }
@@ -352,9 +361,9 @@ func clearSessionCookie(w http.ResponseWriter, secure bool) {
 	})
 }
 
-// —— 登录防护 / 限流（memory 或 Redis 共享）——
+// —— Login protection / rate limiting (memory or shared Redis) ——
 
-// storageUnavailable 是后端故障的 fail-closed 响应。
+// storageUnavailable is the fail-closed response for backend failures.
 func (a *authState) storageUnavailable(w http.ResponseWriter, err error) {
 	a.log.Error("auth storage unavailable", "err", err)
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -379,7 +388,7 @@ func (a *authState) resetFailures(ctx context.Context, keys ...string) error {
 	return a.limiter.ResetFailures(ctx, keys...)
 }
 
-// —— 视图 ——
+// —— Views ——
 
 type authUserView struct {
 	ID                 uint64 `json:"id"`
@@ -397,12 +406,12 @@ func authUserViewOf(u store.User) authUserView {
 	}
 }
 
-// authPayload 构造登录/me 响应：单租户部署只有全局用户，无团队切换。
+// authPayload builds the login/me response: a single-tenant deployment has only global users, with no team switching.
 func authPayload(u store.User) map[string]any {
 	return map[string]any{"user": authUserViewOf(u)}
 }
 
-// requireAdmin 要求系统管理员；非管理员 403 forbidden。
+// requireAdmin requires a system administrator; non-admins get 403 forbidden.
 func requireAdmin(w http.ResponseWriter, r *http.Request) (sessionInfo, bool) {
 	si, ok := sessionFrom(r)
 	if !ok {
@@ -416,7 +425,7 @@ func requireAdmin(w http.ResponseWriter, r *http.Request) (sessionInfo, bool) {
 	return si, true
 }
 
-// —— 公开认证端点 ——
+// —— Public auth endpoints ——
 
 func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	var req struct {
@@ -458,7 +467,7 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	u, err := a.store.GetUserByUsername(ctx, login)
 	if err != nil {
-		// 未知账号也执行一次 bcrypt，收敛时间侧信道。
+		// Run one bcrypt even for unknown accounts, narrowing the timing side channel.
 		_ = bcrypt.CompareHashAndPassword([]byte(dummyPasswordHash), []byte(req.Password))
 		if !recordFailure("ip:" + ip) {
 			return
@@ -477,8 +486,10 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 		generic(http.StatusTooManyRequests, "locked", "尝试次数过多，请稍后重试")
 		return
 	}
-	// authAt 在密码验证之前捕获：若验证期间发生密码重置/禁用等全量撤销，
-	// Create 会因 authAt 早于撤销时间而拒绝，避免旧密码登录"复活"会话。
+	// authAt is captured before password verification: if a full revocation
+	// (password reset/disable, etc.) happens during verification, Create rejects
+	// it because authAt predates the revocation, so an old-password login cannot
+	// resurrect a session.
 	authAt := time.Now()
 	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.Password)) != nil {
 		if !recordFailure("ip:" + ip) {
@@ -522,7 +533,7 @@ func (a *authState) handleLogout(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// —— 已认证端点 ——
+// —— Authenticated endpoints ——
 
 func (a *authState) handleMe(w http.ResponseWriter, r *http.Request) {
 	si, ok := sessionFrom(r)
@@ -569,7 +580,7 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 	if err := a.store.SetUserMustChangePassword(r.Context(), u.ID, false); err != nil {
 		a.log.Error("clear must_change_password", "user_id", u.ID, "err", err)
 	}
-	// 自助改密：撤销其它会话，当前会话换发新 token。
+	// Self-service password change: revoke other sessions and reissue the current session with a new token.
 	sessionErr := a.revokeUserSessions(r.Context(), u.ID, si.Token)
 	if sessionErr != nil {
 		a.log.Error("revoke sessions after password change", "user_id", u.ID, "err", sessionErr)
@@ -591,7 +602,7 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
-// —— 输入归一化 ——
+// —— Input normalization ——
 
 func validateUsername(name string) error {
 	if len(name) < 3 || len(name) > 32 {
@@ -626,11 +637,14 @@ func newSessionToken() (string, error) {
 	return newRandomToken()
 }
 
-// clientIP 取客户端真实 IP：tcenter 仅经 nginx/本机可达（http_listen 绑回环）。
-// nginx 以 `X-Forwarded-For $remote_addr` 覆盖该头（不追加）；若部署在多级
-// 代理后仍收到多值，取最右（最后一个受信代理追加）值——左侧条目可由客户端
-// 伪造，不能用于信任判断或限流键。最右值必须是合法 IP（net.ParseIP），否则
-// 视为头不可信并回退 RemoteAddr。缺失时同样回退 RemoteAddr。
+// clientIP returns the real client IP: tcenter is reachable only through
+// nginx/the local host (http_listen binds loopback). nginx overwrites the header
+// with `X-Forwarded-For $remote_addr` (no append); if multiple values still
+// arrive behind multi-level proxies, the rightmost one (appended by the last
+// trusted proxy) is used — entries to its left can be forged by clients and must
+// not be used for trust decisions or rate-limit keys. The rightmost value must be
+// a valid IP (net.ParseIP), otherwise the header is untrusted and RemoteAddr is
+// used. When absent, RemoteAddr is likewise used.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		parts := strings.Split(xff, ",")

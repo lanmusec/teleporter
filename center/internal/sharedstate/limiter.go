@@ -7,24 +7,28 @@ import (
 	"time"
 )
 
-// 登录防护参数（与原内存实现一致）：
-// IP 渐进延时（每次失败 +250ms，封顶 3s）与单用户 10 次失败/15m 锁定。
+// Login protection parameters (matching the original in-memory implementation):
+// progressive IP delay (+250ms per failure, capped at 3s) and a 10-failure/15m
+// lockout per user.
 const (
 	LoginDelayStep = 250 * time.Millisecond
 	MaxLoginDelay  = 3 * time.Second
 	FailureWindow  = 15 * time.Minute
 	MaxUserFails   = 10
 
-	maxRateBuckets = 4096 // 内存桶表上限（超过时清理过期桶）
+	maxRateBuckets = 4096 // in-memory bucket table cap (expired buckets are swept when exceeded)
 
-	// maxFailureEntries 限制内存失败计数条目数（IP/用户键）。写入前按需
-	// 清理过期条目；仍超限时淘汰最久未失败条目，保证内存模式不会无限增长。
+	// maxFailureEntries bounds the in-memory failure entries (IP/user keys).
+	// Expired entries are swept on demand before writes; if still over the limit,
+	// the least recently failed entry is evicted so memory mode cannot grow
+	// unbounded.
 	maxFailureEntries = 4096
 )
 
-// Limiter 是认证限流与登录失败计数的共享抽象。Allow 是按 key 的固定窗口
-// 限流；Failure* 系列实现登录 IP 延时与用户锁定。Redis 实现异常必须由
-// 调用方 fail-closed 处理。
+// Limiter is the shared abstraction for auth rate limiting and login failure
+// counting. Allow is fixed-window rate limiting by key; the Failure* family
+// implements login IP delay and user lockout. Redis implementation failures must
+// be handled fail-closed by the caller.
 type Limiter interface {
 	Allow(ctx context.Context, key string, limit int, window time.Duration) (bool, error)
 	FailureDelay(ctx context.Context, ip string) (time.Duration, error)
@@ -43,14 +47,14 @@ type memLoginFailure struct {
 	last  time.Time
 }
 
-// MemoryLimiter 是单实例实现（与 T1–T3 行为一致）。
+// MemoryLimiter is the single-instance implementation (behavior matches T1–T3).
 type MemoryLimiter struct {
 	mu       sync.Mutex
 	failures map[string]*memLoginFailure
 	rates    map[string]*memRateBucket
 }
 
-// NewMemoryLimiter 创建内存限流器。
+// NewMemoryLimiter creates an in-memory limiter.
 func NewMemoryLimiter() *MemoryLimiter {
 	return &MemoryLimiter{
 		failures: make(map[string]*memLoginFailure),
@@ -102,7 +106,8 @@ func (m *MemoryLimiter) RecordFailure(_ context.Context, key string) error {
 	now := time.Now()
 	if _, ok := m.failures[key]; !ok && len(m.failures) >= maxFailureEntries {
 		m.sweepFailuresLocked(now)
-		// 全部未过期时淘汰最久未失败的条目，防止攻击者用随机键撑爆内存。
+		// If none are expired, evict the least recently failed entry so an
+		// attacker cannot exhaust memory with random keys.
 		for len(m.failures) >= maxFailureEntries {
 			var oldestKey string
 			var oldest time.Time
@@ -139,7 +144,7 @@ func (m *MemoryLimiter) UserLocked(_ context.Context, userID uint64) (bool, erro
 	return f.count >= MaxUserFails, nil
 }
 
-// sweepFailuresLocked 删除超过失败窗口的条目（调用方持有锁）。
+// sweepFailuresLocked deletes entries older than the failure window (caller holds the lock).
 func (m *MemoryLimiter) sweepFailuresLocked(now time.Time) {
 	for k, f := range m.failures {
 		if now.Sub(f.last) > FailureWindow {
