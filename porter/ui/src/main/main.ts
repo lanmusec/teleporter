@@ -98,8 +98,8 @@ function installCSP(): void {
 function createWindow(): void {
   const { width: areaWidth, height: areaHeight } = screen.getPrimaryDisplay().workAreaSize
   win = new BrowserWindow({
-    width: Math.min(1120, areaWidth),
-    height: Math.min(760, areaHeight),
+    width: Math.min(960, areaWidth),
+    height: Math.min(640, areaHeight),
     minWidth: Math.min(720, areaWidth),
     minHeight: Math.min(440, areaHeight),
     show: false,
