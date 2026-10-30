@@ -123,7 +123,18 @@ function createWindow(): void {
   win.on('close', (event) => {
     if (!quitting && settings.closeToTray) {
       event.preventDefault()
-      win?.hide()
+      const target = win
+      if (!target || target.isDestroyed()) return
+      // Hiding a macOS fullscreen window leaves a black screen; leave the
+      // fullscreen space first, then hide.
+      if (target.isFullScreen()) {
+        target.once('leave-full-screen', () => {
+          if (!quitting && !target.isDestroyed()) target.hide()
+        })
+        target.setFullScreen(false)
+        return
+      }
+      target.hide()
     }
   })
   win.once('ready-to-show', () => {
@@ -231,14 +242,14 @@ function registerIPC(): void {
   ipcMain.handle('engine:enroll', async (_event, input: unknown) => {
     if (!manager) throw new Error(t('app.loading'))
     const value = input as Partial<EnrollInput>
-    if (!value?.center || !value.username || !value.password || !value.deviceName) {
+    if (!value?.center || !value.username || !value.password) {
       throw new Error(t('bind.centerRequired'))
     }
     const status = await manager.enroll({
       center: value.center.trim(),
       username: value.username,
       password: value.password,
-      deviceName: value.deviceName.trim(),
+      deviceName: deviceNameFromHostname(os.hostname()),
     })
     // First bind: request helper privileges after the identity exists.
     void ensureHelper(false)
@@ -287,7 +298,7 @@ function registerIPC(): void {
       ...requested,
       language: normalizeLanguage(requested.language ?? settings.language),
       center: typeof requested.center === 'string' ? requested.center.trim() : settings.center,
-      deviceName: typeof requested.deviceName === 'string' ? requested.deviceName.trim() : settings.deviceName,
+      deviceName: deviceNameFromHostname(os.hostname()),
       autoStart: typeof requested.autoStart === 'boolean' ? requested.autoStart : settings.autoStart,
       closeToTray:
         typeof requested.closeToTray === 'boolean' ? requested.closeToTray : settings.closeToTray,
@@ -361,6 +372,7 @@ async function bootstrap(): Promise<void> {
   manager.setHelper(helper.connection())
   manager.onStatus = (status) => tray?.update(status)
   await manager.init()
+  await manager.requireLoginOnStartup()
 
   registerIPC()
   createWindow()

@@ -3,7 +3,7 @@ import { DEFAULT_SETTINGS } from '../shared/defaults'
 import { translate } from '../shared/i18n'
 import { autoUnlockDelayMs, EngineManager, helperBlocksConnect, unlockRetryable } from './engine-manager'
 import { EngineRPCError } from './engine-rpc'
-import type { SecureStore, StoredIdentity } from './secure-store'
+import type { SecureStore, StoredIdentity, LinkedIdentity } from './secure-store'
 import type { SettingsStore } from './settings'
 import { MAX_AUTO_RECONNECT_ATTEMPTS } from '../shared/types'
 import type { EngineEvent, EngineStatus, HelperState, LogEntry } from '../shared/types'
@@ -20,12 +20,9 @@ const onlineStatus: EngineStatus = { state: 'online', traffic_up: 0, traffic_dow
 
 function retryManager(getHelperState?: () => HelperState): {
   manager: EngineManager
-  updateCredential: ReturnType<typeof vi.fn>
 } {
-  const updateCredential = vi.fn()
   const secure = {
     load: async () => identity,
-    updateCredential,
     clear: vi.fn(),
   } as unknown as SecureStore
   const settings = {
@@ -44,7 +41,7 @@ function retryManager(getHelperState?: () => HelperState): {
   // requestUnlock is mocked in these tests; mark the control channel usable so
   // retryAutoUnlock reaches it.
   ;(manager as unknown as { rpc: unknown }).rpc = { connected: true }
-  return { manager, updateCredential }
+  return { manager }
 }
 
 describe('EngineManager.identity', () => {
@@ -141,7 +138,7 @@ describe('automatic unlock retry', () => {
 
   it('recovers from a transient startup failure', async () => {
     vi.useFakeTimers()
-    const { manager, updateCredential } = retryManager()
+    const { manager } = retryManager()
     const requestUnlock = vi
       .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
       .mockRejectedValueOnce(new EngineRPCError('center_unreachable', 'stream negotiation timed out'))
@@ -169,7 +166,8 @@ describe('automatic unlock retry', () => {
     expect(requestUnlock).toHaveBeenCalledTimes(2)
     expect(manager.getStatus().state).toBe('online')
     expect(manager.getReconnect().phase).toBe('idle')
-    expect(updateCredential).toHaveBeenCalledWith('refreshed-credential')
+    const stored = (manager as unknown as { storedIdentity: StoredIdentity | null }).storedIdentity
+    expect(stored?.credential).toBe('refreshed-credential')
     expect(
       manager.getLogs().some((entry) => entry.message.includes('automatic reconnect succeeded')),
     ).toBe(true)
@@ -594,5 +592,114 @@ describe('helper gating', () => {
     const reason = translate(DEFAULT_SETTINGS.language, 'error.helperUnavailable')
     expect(manager.getStatus().last_error).toBe(reason)
     expect(manager.getReconnect()).toMatchObject({ phase: 'failed', reason })
+  })
+})
+
+describe('startup login requirement', () => {
+  function startupManager(save: ReturnType<typeof vi.fn>): EngineManager {
+    const secure = {
+      load: async () => ({ ...identity, centerPublicKey: 'center-public-key' }),
+      save,
+      updateCredential: vi.fn(),
+      clear: vi.fn(),
+    } as unknown as SecureStore
+    const settings = {
+      load: () => ({ ...DEFAULT_SETTINGS, center: identity.center }),
+      save: vi.fn(),
+    } as unknown as SettingsStore
+    return new EngineManager({
+      userDataDir: '/tmp',
+      appVersion: 'test',
+      enginePath: '/nonexistent',
+      settings,
+      secure,
+      getHelper: () => null,
+    })
+  }
+
+  it('discards the stored session credential and keeps the installation identity', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    const manager = startupManager(save)
+    await manager.init()
+    expect(manager.isSignedIn()).toBe(true)
+
+    await manager.requireLoginOnStartup()
+
+    expect(manager.isSignedIn()).toBe(false)
+    expect(manager.identity()).toMatchObject({ deviceName: 'test-device', loggedIn: false })
+    expect(save).toHaveBeenCalledWith({ deviceKey: 'device-key', deviceName: 'test-device' })
+    expect(manager.getLogs().some((entry) => entry.message.includes('startup requires sign-in'))).toBe(true)
+  })
+
+  it('still requires sign-in when discarding the credential fails', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('disk full'))
+    const manager = startupManager(save)
+    await manager.init()
+
+    await manager.requireLoginOnStartup()
+
+    expect(manager.isSignedIn()).toBe(false)
+    expect(manager.getLogs().some((entry) => entry.message.includes('failed to discard'))).toBe(true)
+  })
+
+  it('does not auto-unlock on startup even if a credential is still on disk', async () => {
+    const save = vi.fn().mockRejectedValue(new Error('disk full'))
+    const manager = startupManager(save)
+    await manager.init()
+    await manager.requireLoginOnStartup()
+    const internals = manager as unknown as {
+      spawnEngine: () => void
+      connectRPC: () => Promise<void>
+      hello: () => Promise<void>
+      request: () => Promise<EngineStatus>
+      unlockWithIdentity: (id: StoredIdentity) => Promise<void>
+      doStart: () => Promise<void>
+    }
+    const unlock = vi.spyOn(internals, 'unlockWithIdentity').mockResolvedValue(undefined)
+    internals.spawnEngine = vi.fn()
+    internals.connectRPC = vi.fn().mockResolvedValue(undefined)
+    internals.hello = vi.fn().mockResolvedValue(undefined)
+    internals.request = vi.fn().mockResolvedValue({ state: 'locked', traffic_up: 0, traffic_down: 0 })
+
+    await internals.doStart()
+
+    expect(unlock).not.toHaveBeenCalled()
+    expect(manager.isSignedIn()).toBe(false)
+  })
+
+  it('auto-unlocks an in-session engine restart from the in-memory credential', async () => {
+    const save = vi.fn().mockResolvedValue(undefined)
+    const manager = startupManager(save)
+    await manager.init()
+    await manager.requireLoginOnStartup()
+    const internals = manager as unknown as {
+      spawnEngine: () => void
+      connectRPC: () => Promise<void>
+      hello: () => Promise<void>
+      request: () => Promise<EngineStatus>
+      requestUnlock: () => Promise<{ status: EngineStatus; credential: string }>
+      applyUnlock: (id: LinkedIdentity) => Promise<unknown>
+      unlockWithIdentity: (id: StoredIdentity) => Promise<void>
+      doStart: () => Promise<void>
+    }
+    vi.spyOn(internals, 'requestUnlock').mockResolvedValue({
+      status: onlineStatus,
+      credential: 'fresh-credential',
+    })
+    await internals.applyUnlock({
+      ...identity,
+      center: identity.center as string,
+      credential: identity.credential as string,
+      centerPublicKey: 'center-public-key',
+    })
+    const unlock = vi.spyOn(internals, 'unlockWithIdentity').mockResolvedValue(undefined)
+    internals.spawnEngine = vi.fn()
+    internals.connectRPC = vi.fn().mockResolvedValue(undefined)
+    internals.hello = vi.fn().mockResolvedValue(undefined)
+    internals.request = vi.fn().mockResolvedValue({ state: 'locked', traffic_up: 0, traffic_down: 0 })
+
+    await internals.doStart()
+
+    expect(unlock).toHaveBeenCalledTimes(1)
   })
 })

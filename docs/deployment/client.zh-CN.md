@@ -15,8 +15,10 @@
 首次成功 enroll 时，engine 生成一个 libp2p 私钥，Electron 主进程把它保存在
 `<userData>/identity.bin`，并使用平台 `safeStorage` 加密。enroll 只上传公钥，
 私钥永不离开本机。登出会清除保存的凭据并停止 overlay 会话，但保留私钥；切换
-账号、刷新凭据和应用升级都复用它，因此 PeerID 和 VIP 保持稳定。一个安装同时
-只有一个活跃 overlay 会话；再次登录会顶掉旧会话。
+账号、刷新凭据和应用升级都复用它，因此 PeerID 和 VIP 保持稳定。磁盘上只保存
+安装私钥和设备元数据；会话凭据仅保留在内存中，不会落盘，因此每次启动应用都需要
+重新登录。设备名固定为当前主机名，不可修改。一个安装同时只有一个活跃 overlay
+会话；再次登录会顶掉旧会话。
 
 Linux 上 `safeStorage` 使用桌面 Secret Service（gnome-keyring）或 KWallet。没有
 密钥环的会话（例如 SSH 或无桌面的启动环境）会退化为 `basic_text` 后端：文件仍

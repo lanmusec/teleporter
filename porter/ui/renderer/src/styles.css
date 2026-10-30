@@ -597,8 +597,6 @@ p { line-height: 1.6; }
 .settings-switches .ant-form-item { display: flex; align-items: center; gap: 9px; margin-bottom: 0; }
 .panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
 
-.device-name-label { display: inline-flex; align-items: center; gap: 2px; }
-.device-name-label .ant-btn { height: auto; padding: 0 2px; font-size: 11.5px; }
 .ant-input.device-name-input.is-locked,
 .ant-input.device-name-input.is-locked:hover,
 .ant-input.device-name-input.is-locked:focus {

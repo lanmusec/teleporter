@@ -9,11 +9,6 @@ import {
 } from '@ant-design/icons'
 import { Brand } from '../components'
 import { useI18n } from '../i18n'
-import {
-  MAX_DEVICE_NAME_CHARS,
-  deviceNameError,
-  suggestedDeviceName,
-} from '../../../src/shared/device-name'
 import { LANGUAGES, type Language, type Translator } from '../../../src/shared/i18n'
 import type {
   AppSettings,
@@ -39,7 +34,6 @@ interface Fields {
   center: string
   username: string
   password: string
-  deviceName: string
 }
 
 export default function BindPage({
@@ -58,10 +52,8 @@ export default function BindPage({
   const [form] = Form.useForm<Fields>()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState('')
-  const [customName, setCustomName] = useState(false)
   const signedIn = identity?.loggedIn === true
   const relogin = identity !== null
-  const suggested = suggestedDeviceName(identity?.deviceName, defaultDeviceName)
   const title = relogin ? t('bind.titleRelogin') : t('bind.titleBind')
   const subtitle = relogin ? t('bind.subtitleRelogin') : t('bind.subtitleBind')
   const notice = buildNotice(
@@ -79,18 +71,12 @@ export default function BindPage({
       center: identity?.center ?? settings.center,
       username: '',
       password: '',
-      deviceName: suggested,
     })
-    // Reset only when the identity, center address, or default device name changes; switching language must not clear entered credentials.
-  }, [form, identity, settings.center, suggested])
+    // Reset only when the identity or center address changes; switching language must not clear entered credentials.
+  }, [form, identity, settings.center])
 
-  const toggleCustomName = () => {
-    if (customName) form.setFieldValue('deviceName', suggested)
-    setCustomName(!customName)
-  }
-
-  const submit = async () => {
-    const v = await form.validateFields()
+  const submit = async (v: Fields) => {
+    if (busy) return
     setBusy(true)
     setErr('')
     try {
@@ -98,7 +84,7 @@ export default function BindPage({
         center: v.center.trim(),
         username: v.username.trim(),
         password: v.password,
-        deviceName: v.deviceName.trim(),
+        deviceName: defaultDeviceName,
       })
       message.success(t('bind.success'))
     } catch (e) {
@@ -199,7 +185,13 @@ export default function BindPage({
             />
           )}
 
-          <Form form={form} layout="vertical" requiredMark={false} className="login-form">
+          <Form
+            form={form}
+            layout="vertical"
+            requiredMark={false}
+            className="login-form"
+            onFinish={(values: Fields) => void submit(values)}
+          >
             <Form.Item
               label={t('bind.center')}
               name="center"
@@ -225,41 +217,18 @@ export default function BindPage({
               </Form.Item>
             </div>
             <Form.Item
-              label={
-                <span className="device-name-label">
-                  {t('bind.deviceName')}
-                  <Button type="link" size="small" onClick={toggleCustomName}>
-                    {customName ? t('bind.useDefault') : t('bind.custom')}
-                  </Button>
-                </span>
-              }
-              name="deviceName"
-              rules={[
-                {
-                  validator: (_, value) => {
-                    const error = deviceNameError(String(value ?? ''), language)
-                    return error ? Promise.reject(new Error(error)) : Promise.resolve()
-                  },
-                },
-              ]}
-              extra={
-                relogin ? t('bind.deviceNameExtraExisting') : t('bind.deviceNameExtra')
-              }
+              label={t('bind.deviceName')}
+              extra={relogin ? t('bind.deviceNameExtraExisting') : t('bind.deviceNameExtra')}
             >
-              <Input
-                className={`device-name-input${customName ? '' : ' is-locked'}`}
-                readOnly={!customName}
-                maxLength={MAX_DEVICE_NAME_CHARS}
-                placeholder={suggested}
-              />
+              <Input className="device-name-input is-locked" readOnly value={defaultDeviceName} />
             </Form.Item>
             <Button
               type="primary"
               size="large"
               block
+              htmlType="submit"
               loading={busy}
               disabled={!encryptionAvailable}
-              onClick={() => void submit()}
             >
               {relogin ? t('bind.submitLogin') : t('bind.submitBind')}
             </Button>

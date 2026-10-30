@@ -214,7 +214,8 @@ Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`; clients renew at
 - An installation owns one libp2p private key and PeerID for its lifetime.
   Logout and account switch keep the key; enrolling with the same key yields the
   same PeerID and VIP. Device credentials are short-lived and can be refreshed
-  without changing the PeerID.
+  without changing the PeerID. Session credentials are memory-only and never
+  persisted, so the desktop app requires sign-in on every launch.
 - With a helper configured, the engine preflights it (control `hello`, protocol 1.2,
   `access-grant-routes-v1`) before Join; a failure aborts startup with
   `helper_unavailable` without consuming a join. Headless and built-in capture

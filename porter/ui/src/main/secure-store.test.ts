@@ -48,7 +48,7 @@ describe('SecureStore installation identity', () => {
     expect(hasCredential(await store.load())).toBe(false)
   })
 
-  it('reports signed in only when the center and credential are present', async () => {
+  it('persists only installation fields, never the session credential', async () => {
     const linked: StoredIdentity = {
       ...retained,
       center: '/ip4/127.0.0.1/udp/4001/quic-v1/p2p/12D3KooWTest',
@@ -59,8 +59,8 @@ describe('SecureStore installation identity', () => {
     await store.save(linked)
 
     const loaded = await store.load()
-    expect(hasCredential(loaded)).toBe(true)
-    expect(loaded).toMatchObject({ center: linked.center, credential: 'credential' })
+    expect(loaded).toEqual(retained)
+    expect(hasCredential(loaded)).toBe(false)
   })
 
   it('rejects a file without a device key', async () => {
@@ -76,14 +76,6 @@ describe('SecureStore installation identity', () => {
     )
 
     await expect(store.load()).resolves.toBeNull()
-  })
-
-  it('does not attach a refreshed credential to a signed-out identity', async () => {
-    await store.save(retained)
-
-    await store.updateCredential('refreshed-credential')
-
-    await expect(store.load()).resolves.toEqual(retained)
   })
 
   it('uses async safeStorage availability', async () => {

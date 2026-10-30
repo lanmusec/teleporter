@@ -18,9 +18,12 @@ Electron main process stores it in `<userData>/identity.bin`, encrypted with the
 platform's `safeStorage` mechanism. Enrollment sends only the public key; the
 private key never leaves the machine. Logout clears the saved credential and
 stops the overlay session but keeps the key. Account switch, credential refresh,
-and application upgrade reuse it, so the PeerID and VIP stay stable. One
-installation has at most one active overlay session; signing in again supersedes
-the previous session.
+and application upgrade reuse it, so the PeerID and VIP stay stable. Only the
+installation key and device metadata are written to disk; session credentials
+are kept in memory and never persisted, so every application launch requires
+signing in again. The device name is the current hostname and cannot be edited.
+One installation has at most one active overlay session; signing in again
+supersedes the previous session.
 
 On Linux, `safeStorage` uses the desktop Secret Service (gnome-keyring) or
 KWallet. In sessions without a keyring (for example SSH or headless boots),

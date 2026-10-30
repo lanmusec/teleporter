@@ -164,7 +164,8 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
 
 - 安装拥有一个 libp2p 私钥和 PeerID，并在整个生命周期内保持不变。登出和切换账号
   保留私钥；使用同一私钥重新 enroll 得到同一 PeerID 和 VIP。设备凭据短时有效，
-  刷新凭据不会改变 PeerID。
+  刷新凭据不会改变 PeerID。会话凭据仅保留在内存中，不会落盘，因此桌面应用每次
+  启动都要求重新登录。
 - 配置 helper 时，engine 会在 Join 之前预检 helper（控制通道 `hello`、协议 1.2、
   `access-grant-routes-v1`）；失败会以 `helper_unavailable` 终止启动，且不消耗 join。
   无头与内置 capture 模式跳过该检查；Join 之后的 capture 建立仍会再次校验 helper，

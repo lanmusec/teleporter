@@ -11,7 +11,7 @@ describe('overlay i18n', () => {
 
   it('interpolates parameters and keeps unknown placeholders', () => {
     expect(translate('en', 'home.routeNetwork', { uid: 7 })).toBe('Network #7')
-    expect(translate('zh-CN', 'deviceName.tooManyChars', { count: 64 })).toContain('64')
+    expect(translate('zh-CN', 'bind.boundAs', { name: 'PC-01' })).toContain('PC-01')
   })
 
   it('supports all declared languages', () => {

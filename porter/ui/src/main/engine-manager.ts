@@ -7,6 +7,7 @@ import { EngineRPC, EngineRPCError } from './engine-rpc'
 import type { HelperConnection } from './helper/helper-manager'
 import {
   hasCredential,
+  installationIdentity,
   type LinkedIdentity,
   type SecureStore,
   type StoredIdentity,
@@ -156,6 +157,27 @@ export class EngineManager {
     this.storedIdentity = await this.opts.secure.load()
   }
 
+  /** Disables silent unlock for this process and drops any persisted session credential. */
+  async requireLoginOnStartup(): Promise<void> {
+    const identity = await this.opts.secure.load()
+    if (!identity) {
+      this.storedIdentity = null
+      return
+    }
+    const retained = installationIdentity(identity)
+    this.storedIdentity = retained
+    if (!hasCredential(identity)) return
+    try {
+      await this.opts.secure.save(retained)
+      this.addAppLog('info', 'startup requires sign-in; stored session credential discarded')
+    } catch (err) {
+      this.addAppLog(
+        'error',
+        `failed to discard the stored session credential: ${messageOf(err)}; sign-in is still required for this launch`,
+      )
+    }
+  }
+
   getStatus(): EngineStatus {
     return this.status
   }
@@ -220,7 +242,7 @@ export class EngineManager {
     try {
       await this.connectRPC()
       await this.hello()
-      const identity = await this.opts.secure.load()
+      const identity = this.storedIdentity ?? (await this.opts.secure.load())
       if (identity) this.storedIdentity = identity
       if (identity && hasCredential(identity)) {
         await this.unlockWithIdentity(identity)
@@ -353,11 +375,6 @@ export class EngineManager {
       throw new EngineRPCError('helper_unavailable', helper.message || `net-helper is ${helper.phase}`)
     }
     const result = await this.requestUnlock(identity)
-    try {
-      await this.opts.secure.updateCredential(result.credential)
-    } catch (err) {
-      this.addLog('app', 'error', `failed to persist refreshed credential: ${messageOf(err)}`)
-    }
     this.storedIdentity = { ...identity, credential: result.credential }
     this.everConnected = true
     if (this.settings.center !== identity.center) {
@@ -636,7 +653,7 @@ export class EngineManager {
   async unlock(): Promise<EngineStatus> {
     this.cancelRequested = false
     this.lastNotifiedError = ''
-    const identity = await this.opts.secure.load()
+    const identity = this.storedIdentity ?? (await this.opts.secure.load())
     if (!hasCredential(identity)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
     }
@@ -660,7 +677,7 @@ export class EngineManager {
       await this.restart()
     }
     if (this.unlockAlreadySettled()) return this.status
-    const current = (await this.opts.secure.load()) ?? identity
+    const current = this.storedIdentity ?? identity
     if (!hasCredential(current)) {
       throw new EngineRPCError('not_bound', translate(this.settings.language, 'bind.titleBind'))
     }
@@ -735,11 +752,7 @@ export class EngineManager {
       this.addAppLog('info', 'no local device identity to retain')
       return
     }
-    const retained: StoredIdentity = {
-      deviceKey: existing.deviceKey,
-      deviceName: existing.deviceName,
-    }
-    if (existing.peerId) retained.peerId = existing.peerId
+    const retained = installationIdentity(existing)
     try {
       await this.opts.secure.save(retained)
       this.storedIdentity = retained
@@ -802,13 +815,8 @@ export class EngineManager {
   private handleEngineEvent(event: EngineEvent): void {
     if (event.event === 'credential.updated') {
       const credential = (event.data as { credential?: string } | null)?.credential
-      if (credential) {
-        if (hasCredential(this.storedIdentity)) {
-          this.storedIdentity = { ...this.storedIdentity, credential }
-        }
-        void this.opts.secure.updateCredential(credential).catch((err) => {
-          this.addLog('app', 'warn', `failed to persist credential: ${messageOf(err)}`)
-        })
+      if (credential && hasCredential(this.storedIdentity)) {
+        this.storedIdentity = { ...this.storedIdentity, credential }
       }
       return
     }

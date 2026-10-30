@@ -3,9 +3,9 @@ import path from 'node:path'
 import { safeStorage } from 'electron'
 
 /**
- * The installation identity survives sign-out; the login state does not.
- * Both live in one safeStorage-encrypted file so the private key never leaves
- * the OS secure-storage boundary.
+ * The installation identity survives sign-out; session credentials do not.
+ * Only installation-level fields are written to disk. Session credentials are
+ * memory-only, so every application launch requires signing in again.
  */
 export interface StoredIdentity {
   deviceKey: string
@@ -25,6 +25,16 @@ export type LinkedIdentity = StoredIdentity & {
 
 export function hasCredential(identity: StoredIdentity | null): identity is LinkedIdentity {
   return identity !== null && Boolean(identity.center && identity.credential)
+}
+
+/** Strips session fields so only installation-level data is persisted or retained. */
+export function installationIdentity(identity: StoredIdentity): StoredIdentity {
+  const retained: StoredIdentity = {
+    deviceKey: identity.deviceKey,
+    deviceName: identity.deviceName,
+  }
+  if (identity.peerId) retained.peerId = identity.peerId
+  return retained
 }
 
 export class SecureStore {
@@ -77,17 +87,10 @@ export class SecureStore {
     }
     const dir = path.dirname(this.file)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(identity))
+    const encrypted = await safeStorage.encryptStringAsync(JSON.stringify(installationIdentity(identity)))
     const tmp = this.file + '.tmp'
     fs.writeFileSync(tmp, encrypted, { mode: 0o600 })
     fs.renameSync(tmp, this.file)
-  }
-
-  async updateCredential(credential: string): Promise<void> {
-    const identity = await this.load()
-    if (!hasCredential(identity)) return
-    identity.credential = credential
-    await this.save(identity)
   }
 
   /**

@@ -23,8 +23,9 @@ system DNS.
   versions identical.
 - Client identity is installation-level and stable: the OS-encrypted
   `<userData>/identity.bin` key is reused across logout, account switch,
-  credential refresh, and upgrade. There is one active overlay session per
-  PeerID; a newer join supersedes the old session.
+  credential refresh, and upgrade. Session credentials are memory-only and never
+  persisted; the desktop app requires sign-in on every launch. There is one
+  active overlay session per PeerID; a newer join supersedes the old session.
 - Gateways verify center-signed per-user `OverlaySessionAuthorization` per packet
   in user space. nftables is a coarse source/destination gate plus DNAT/SNAT and
   site mesh, not a per-device ACL.
