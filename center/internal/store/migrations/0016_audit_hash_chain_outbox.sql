@@ -1,22 +1,22 @@
 -- +goose Up
--- T4-D：审计哈希链、链头与可靠 outbox。
+-- T4-D: audit hash chain, chain heads, and a reliable outbox.
 --
--- 链按 (scope, scope_id) 分链：team 使用 team_id，account/platform 使用 0。
--- 存量行一律 hash_version=0（legacy）：不伪造历史，hash/prev_hash/chain_seq
--- 保持 NULL，校验与导出时标注为 legacy。
--- hash = sha256(prev_hash || canonical(event))，canonical 由 hash_version 定义；
--- 当前仅实现版本 1。
+-- Chains are split by (scope, scope_id): team uses team_id, account/platform use 0.
+-- Existing rows get hash_version=0 (legacy): history is not fabricated, hash/prev_hash/chain_seq
+-- stay NULL, and verification/export mark them as legacy.
+-- hash = sha256(prev_hash || canonical(event)), where canonical is defined by hash_version;
+-- currently only version 1 is implemented.
 --
--- 关键操作先写 teleporter_audit_outbox（业务成功后的持久意图），由分发器串行
--- 追加进链；非关键事件 best-effort 直接追链。
+-- Critical operations first write teleporter_audit_outbox (a durable intent after business success), and a dispatcher appends
+-- them to the chain serially; non-critical events append to the chain directly on a best-effort basis.
 
 ALTER TABLE teleporter_audit
     ADD COLUMN prev_hash BYTEA,
     ADD COLUMN hash BYTEA,
     ADD COLUMN chain_seq BIGINT;
 
--- 两步添加 hash_version，确保存量行被明确标记为 legacy（不加默认值就无法
--- 区分存量与新行；先加可空列并回填 0，再设置默认值与 NOT NULL）。
+-- Add hash_version in two steps to mark existing rows explicitly as legacy (without a default there is no way
+-- to distinguish existing from new rows; add a nullable column and backfill 0, then set the default and NOT NULL).
 ALTER TABLE teleporter_audit ADD COLUMN hash_version INT;
 UPDATE teleporter_audit SET hash_version = 0;
 ALTER TABLE teleporter_audit ALTER COLUMN hash_version SET DEFAULT 1;
@@ -43,18 +43,18 @@ CREATE TABLE teleporter_audit_outbox (
     last_error   TEXT   NOT NULL DEFAULT ''
 );
 
--- 分发器按 id 顺序取待处理行；部分索引避免扫描已处理历史。
+-- The dispatcher takes pending rows in id order; the partial index avoids scanning processed history.
 CREATE INDEX teleporter_audit_outbox_pending
     ON teleporter_audit_outbox (id)
     WHERE processed_at IS NULL;
 
--- 链校验按 (scope, team_id, chain_seq) 顺序扫描已链化行；team_id 对
--- account/platform 为 NULL（scope_id=0）。
+-- Chain verification scans chained rows in (scope, team_id, chain_seq) order; team_id is
+-- NULL for account/platform (scope_id=0).
 CREATE INDEX teleporter_audit_chain_seq
     ON teleporter_audit (scope, team_id, chain_seq)
     WHERE chain_seq IS NOT NULL;
 
--- 导出按 id 升序流式扫描，可按 scope/team + at 过滤。
+-- Export streams rows in ascending id order and can filter by scope/team + at.
 CREATE INDEX teleporter_audit_scope_team_at
     ON teleporter_audit (scope, team_id, at);
 

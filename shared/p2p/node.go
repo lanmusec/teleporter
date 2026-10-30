@@ -24,21 +24,25 @@ import (
 
 type Options struct {
 	IdentityKeyPath string
-	// IdentityKey 是内存中的 libp2p 私钥（PC engine unlock 时注入），
-	// 设置后优先于 IdentityKeyPath，不读写磁盘。
+	// IdentityKey is the in-memory libp2p private key (injected when the PC
+	// engine unlocks). When set it takes precedence over IdentityKeyPath and
+	// nothing is read from or written to disk.
 	IdentityKey       crypto.PrivKey
 	ListenAddrs       []string
 	PrivateNetworkKey string
 	Logger            *slog.Logger
 
-	// EnableHolePunching 启用 DCUtR 打洞服务（经中继连接后尝试升级直连）。
+	// EnableHolePunching enables the DCUtR hole-punching service (attempts to
+	// upgrade a relayed connection to a direct one).
 	EnableHolePunching bool
-	// EnableRelayTransport 启用中继传输，用于无监听地址的客户端经 /p2p-circuit 拨号。
-	// libp2p 的 NoListenAddrs 默认关闭 relay，因此这类节点必须显式开启。
+	// EnableRelayTransport enables relay transport for clients without listen
+	// addresses to dial via /p2p-circuit. libp2p disables relay by default with
+	// NoListenAddrs, so such nodes must enable it explicitly.
 	EnableRelayTransport bool
-	// HolePunchHook 可选：接收 DCUtR 事件（用于指标导出）。
+	// HolePunchHook is optional: it receives DCUtR events (for metrics export).
 	HolePunchHook func(*holepunch.Event)
-	// ConnectionGater 在连接建立时做准入拦截（如仅允许经中继的入站）。
+	// ConnectionGater performs admission checks when a connection is
+	// established (for example, allowing inbound connections only via relay).
 	ConnectionGater connmgr.ConnectionGater
 }
 
@@ -131,7 +135,7 @@ func AddrStrings(addrs []ma.Multiaddr) []string {
 	return out
 }
 
-// ParseAddrs 解析字符串形式的 multiaddr 列表。
+// ParseAddrs parses a list of multiaddrs in string form.
 func ParseAddrs(ss []string) ([]ma.Multiaddr, error) {
 	out := make([]ma.Multiaddr, 0, len(ss))
 	for _, s := range ss {

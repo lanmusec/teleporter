@@ -1,7 +1,7 @@
 -- +goose Up
--- T3：OIDC 身份绑定。同一 (issuer, subject) 全局唯一；同一用户在同一 issuer
--- 下至多一个 subject（UNIQUE(user_id, issuer)）。邮箱仅为 IdP 声明快照，
--- 不参与按邮箱自动关联账号。用户删除时级联清理绑定。
+-- T3: OIDC identity bindings. (issuer, subject) is globally unique; a user has at most
+-- one subject per issuer (UNIQUE(user_id, issuer)). The email is only an IdP claim snapshot and is
+-- not used for automatic account linking by email. Bindings are removed by cascade when a user is deleted.
 
 CREATE TABLE teleporter_user_identities (
     issuer     TEXT NOT NULL,

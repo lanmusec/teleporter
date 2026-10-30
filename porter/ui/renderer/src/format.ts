@@ -46,7 +46,7 @@ export function expiry(ms?: number, language: Language = 'zh-CN'): string {
   return new Date(ms * 1000).toLocaleString(LOCALES[language], { hour12: false })
 }
 
-/** 把凭据到期时间（秒）格式化为剩余时长。 */
+/** Formats the credential expiry time (in seconds) as a remaining duration. */
 export function remainingUntil(
   unixSeconds?: number,
   now = Date.now(),

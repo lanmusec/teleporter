@@ -1,6 +1,6 @@
 -- +goose Up
--- 中继单电路限额默认改为不限制（0/0）。仅迁移仍为旧系统默认值的行，
--- 管理员自定义过的配额保持不变。
+-- Relay per-circuit limits now default to unlimited (0/0). Only rows still at the old system defaults are migrated;
+-- admin-customized quotas are left unchanged.
 UPDATE teleporter_relay_config
 SET config = jsonb_set(
         jsonb_set(config, '{circuit_duration_sec}', '0'::jsonb),

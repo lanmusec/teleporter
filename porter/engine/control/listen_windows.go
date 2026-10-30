@@ -9,7 +9,7 @@ import (
 	"github.com/Microsoft/go-winio"
 )
 
-// Listen 创建当前用户独占的 named pipe（Windows）。
+// Listen creates a named pipe owned exclusively by the current user (Windows).
 func Listen(endpoint string) (net.Listener, error) {
 	if endpoint == "" {
 		return nil, fmt.Errorf("control: endpoint is required")

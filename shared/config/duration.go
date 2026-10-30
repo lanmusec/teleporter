@@ -7,7 +7,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// Duration 以 "60s"、"20m" 这类字符串解析。零值视为未配置。
+// Duration parses strings such as "60s" and "20m". The zero value means unset.
 type Duration time.Duration
 
 func (d *Duration) UnmarshalYAML(node *yaml.Node) error {

@@ -8,9 +8,10 @@ import (
 	"time"
 )
 
-// Mem 是内存实现。它保证与 Postgres 相同的业务不变量（唯一性、owner 存在性、
-// 网络全局 slug、last-admin、邀请原子兑换等）；Postgres 通过外键提供的引用
-// 完整性在 Mem 中做显式校验。
+// Mem is the in-memory implementation. It enforces the same business
+// invariants as Postgres (uniqueness, owner existence, globally unique network
+// slug, last-admin, atomic invite redemption, etc.); referential integrity that
+// Postgres provides via foreign keys is checked explicitly in Mem.
 type Mem struct {
 	mu             sync.RWMutex
 	networks       map[uint64]Network // uid → network
@@ -26,10 +27,10 @@ type Mem struct {
 	overlayRevision uint64
 
 	invites   map[string]*memGatewayInvite // id → invite
-	inviteIdx map[string]*memGatewayInvite // string(secretHash) → invite（同一记录指针）
+	inviteIdx map[string]*memGatewayInvite // string(secretHash) → invite (same record pointer)
 	known     map[string]KnownPeer
 
-	relayConfig *RelayConfig // nil = 无行/系统默认
+	relayConfig *RelayConfig // nil = no row/system default
 
 	users          map[uint64]User
 	nextUser       uint64
@@ -43,14 +44,14 @@ type Mem struct {
 	nextOutbox     uint64
 }
 
-// memAuditHead 是内存链头。
+// memAuditHead is the in-memory chain head.
 type memAuditHead struct {
 	lastHash    []byte
 	lastSeq     int64
 	hashVersion int
 }
 
-// memAuditOutbox 是待追链事件（payload 为 AppendAuditOutbox 时的归一化副本）。
+// memAuditOutbox is a pending-chain event (payload is the normalized copy taken at AppendAuditOutbox time).
 type memAuditOutbox struct {
 	id        uint64
 	payload   AuditEvent
@@ -79,7 +80,7 @@ func NewMem() *Mem {
 	}
 }
 
-// —— 网络 ——
+// —— Networks ——
 
 func (m *Mem) CreateNetwork(_ context.Context, n Network) error {
 	if n.OwnerUserID == 0 || n.ID == "" {
@@ -167,8 +168,8 @@ func (m *Mem) DeleteNetwork(_ context.Context, uid uint64) error {
 	return nil
 }
 
-// deleteNetworkLocked 删除网络及其节点/邀请/known_peers/成员
-// （调用方持写锁）。
+// deleteNetworkLocked deletes a network along with its nodes/invites/known_peers/members
+// (caller holds the write lock).
 func (m *Mem) deleteNetworkLocked(uid uint64) {
 	delete(m.networks, uid)
 	for id, n := range m.nodes {
@@ -191,7 +192,7 @@ func (m *Mem) deleteNetworkLocked(uid uint64) {
 	m.revision++
 }
 
-// —— 网络只读成员 ——
+// —— Network read-only members ——
 
 func (m *Mem) ListNetworkMembers(_ context.Context, networkUID uint64) ([]NetworkMember, error) {
 	m.mu.RLock()
@@ -272,7 +273,7 @@ func (m *Mem) RemoveNetworkMember(_ context.Context, networkUID, userID uint64) 
 	return nil
 }
 
-// —— 节点 / 路由 ——
+// —— Nodes / routing ——
 
 func (m *Mem) PutNode(_ context.Context, n Node) (uint64, error) {
 	m.mu.Lock()
@@ -407,7 +408,7 @@ func (m *Mem) ListRelays(_ context.Context) ([]Relay, error) {
 	return out, nil
 }
 
-// —— PC 客户端设备 ——
+// —— PC client devices ——
 
 func (m *Mem) CreateClientDevice(_ context.Context, d ClientDevice) (ClientDevice, error) {
 	if d.UserID == 0 || d.PeerID == "" {
@@ -544,7 +545,7 @@ func cloneNode(n Node) Node {
 	return n
 }
 
-// —— 准入：网关邀请与 known_peers ——
+// —— Admission: gateway invites and known_peers ——
 
 func (m *Mem) CreateGatewayInvite(_ context.Context, inv GatewayInvite, secretHash []byte) error {
 	m.mu.Lock()
@@ -563,7 +564,7 @@ func (m *Mem) CreateGatewayInvite(_ context.Context, inv GatewayInvite, secretHa
 		return ErrGatewayInviteLimit
 	}
 	if inv.DisplayName != "" {
-		// 与 Postgres 的唯一索引保持一致：未清理的过期邀请仍占用名称。
+		// Match the Postgres unique index: unexpired invites not yet cleaned up still hold their names.
 		for _, other := range m.invites {
 			if other.inv.NetworkUID == inv.NetworkUID && other.inv.DisplayName != "" &&
 				strings.EqualFold(other.inv.DisplayName, inv.DisplayName) {
@@ -756,7 +757,7 @@ func (m *Mem) ListKnownPeers(_ context.Context) ([]KnownPeer, error) {
 	return out, nil
 }
 
-// —— 中继配置 ——
+// —— Relay configuration ——
 
 func (m *Mem) GetRelayConfig(_ context.Context) (RelayConfig, error) {
 	m.mu.RLock()
@@ -775,7 +776,7 @@ func (m *Mem) UpdateRelayConfig(_ context.Context, cfg RelayConfig) error {
 	return nil
 }
 
-// —— 用户 ——
+// —— Users ——
 
 func (m *Mem) CreateUser(_ context.Context, u User) (uint64, error) {
 	m.mu.Lock()
@@ -848,7 +849,7 @@ func (m *Mem) SetUserPasswordHash(_ context.Context, id uint64, hash string) err
 	return m.updateUser(id, func(u *User) { u.PasswordHash = hash })
 }
 
-// countEnabledAdminsLocked 统计启用的 admin（调用方须持锁）。
+// countEnabledAdminsLocked counts enabled admins (caller must hold the lock).
 func (m *Mem) countEnabledAdminsLocked(exclude uint64) int {
 	n := 0
 	for id, u := range m.users {
@@ -933,7 +934,7 @@ func (m *Mem) TouchUserLogin(_ context.Context, id uint64, at time.Time) error {
 	return nil
 }
 
-// —— 审计（单一全局链）——
+// —— Audit (single global chain) ——
 
 func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	m.mu.Lock()
@@ -942,7 +943,7 @@ func (m *Mem) AppendAudit(_ context.Context, ev AuditEvent) error {
 	return err
 }
 
-// appendAuditLocked 在写锁内串行链化：seq+1、prev=链头、hash=sha256(prev||canonical)。
+// appendAuditLocked chains serially under the write lock: seq+1, prev=chain head, hash=sha256(prev||canonical).
 func (m *Mem) appendAuditLocked(ev AuditEvent) (AuditEvent, error) {
 	ev = normalizeAuditEvent(ev)
 	detail, err := cloneAuditDetail(ev.Detail)
@@ -1011,7 +1012,7 @@ func (m *Mem) ProcessAuditOutbox(_ context.Context, limit int) (int, error) {
 		if item.processed {
 			continue
 		}
-		// 达到尝试上限的毒行不再选中，避免永久占据每轮分发额度。
+		// Rows that reached the attempt cap are no longer selected, so they cannot permanently occupy the per-round budget.
 		if item.attempts >= auditOutboxMaxAttempts {
 			continue
 		}
@@ -1033,7 +1034,7 @@ func (m *Mem) ProcessAuditOutbox(_ context.Context, limit int) (int, error) {
 	return processed, firstErr
 }
 
-// verifyAuditLocked 要求调用方持有读锁。
+// verifyAuditLocked requires the caller to hold a read lock.
 func (m *Mem) verifyAuditLocked() []AuditBreak {
 	rows := append([]AuditEvent(nil), m.audit...)
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ChainSeq < rows[j].ChainSeq })
@@ -1064,7 +1065,7 @@ func (m *Mem) VerifyAll(ctx context.Context) ([]AuditBreak, error) {
 	return m.VerifyAudit(ctx)
 }
 
-// matchAuditRange 判断事件是否落在导出范围内（from/to/after_id）。
+// matchAuditRange reports whether the event falls within the export range (from/to/after_id).
 func matchAuditRange(ev AuditEvent, f AuditRangeFilter) bool {
 	if f.AfterID > 0 && ev.ID <= f.AfterID {
 		return false

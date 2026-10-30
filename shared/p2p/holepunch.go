@@ -9,8 +9,9 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-// slogTracer 把 DCUtR 事件转成日志：开始/成功/失败（含耗时）/尝试/协议错误；
-// 可选 hook 供指标导出（在日志之前调用）。
+// slogTracer turns DCUtR events into logs: start/success/failure (with
+// elapsed time)/attempt/protocol error; the optional hook is for metrics export
+// (called before logging).
 type slogTracer struct {
 	log  *slog.Logger
 	hook func(*holepunch.Event)
@@ -23,7 +24,7 @@ func (t *slogTracer) Trace(evt *holepunch.Event) {
 		t.hook(evt)
 	}
 	remote := evt.Remote.String()
-	// libp2p 以指针形式投递事件（Evt: &XXXEvt{...}）
+	// libp2p delivers events as pointers (Evt: &XXXEvt{...})
 	switch e := evt.Evt.(type) {
 	case *holepunch.StartHolePunchEvt:
 		t.log.Info("holepunch started", "remote", remote, "their_addrs", e.RemoteAddrs, "rtt", e.RTT.String())
@@ -42,10 +43,12 @@ func (t *slogTracer) Trace(evt *holepunch.Event) {
 	}
 }
 
-// AttachHolePunchService 手工挂载 DCUtR 服务，listenAddrs 为对端可拨的地址集
-// （nil 时用当前监听地址）。basic host 内建打洞服务要求存在公网地址才会启动，
-// 此入口绕过该门控，供测试、统计与 netns 内网调试使用；
-// 生产路径走 Options.EnableHolePunching（公网地址由 identify/中继观测提供）。
+// AttachHolePunchService manually attaches a DCUtR service; listenAddrs is the
+// set of addresses peers can dial (nil means the current listen addresses). The
+// hole-punching service built into basic host only starts when a public address
+// exists; this entry point bypasses that gate for tests, statistics, and netns
+// debugging. The production path uses Options.EnableHolePunching (public
+// addresses come from identify/relay observation).
 func (n *Node) AttachHolePunchService(log *slog.Logger, listenAddrs func() []ma.Multiaddr) (closeFn func(), err error) {
 	if listenAddrs == nil {
 		listenAddrs = n.Host.Addrs

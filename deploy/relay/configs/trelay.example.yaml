@@ -2,18 +2,18 @@ trelay:
   listen:
     - /ip4/0.0.0.0/udp/4002/quic-v1
   identity_key: /var/lib/teleporter/trelay.key
-  # private_network_key: /etc/teleporter/psk.key  # 可选：私网 PSK，32+ 字节 hex
+  # private_network_key: /etc/teleporter/psk.key  # Optional: private-network PSK, 32+ bytes hex
   tcenter_endpoints:
     - /ip4/203.0.113.20/udp/4001/quic-v1/p2p/12D3KooWTcenterPlaceholder
   register_interval: 30s
-  # 对外通告地址：NAT/云 EIP 场景显式填写公网可达地址（支持 /ip4、/ip6、/dns4）。
-  # 留空时上报监听地址中的非 loopback 地址；无可用地址则启动失败。
+  # Announced addresses: set publicly reachable addresses explicitly behind NAT/cloud EIP (supports /ip4, /ip6, /dns4).
+  # When empty, non-loopback listen addresses are reported; startup fails if none are available.
   # announce_addrs:
   #   - /ip4/203.0.113.10/udp/4002/quic-v1
   #   - /dns4/relay.example.com/udp/4002/quic-v1
-  # region 与配额（max_reservations、电路限额）由中心配置下发（控制台
-  # PUT /v1/relays/config），本地仅保留资源类参数。单电路限额默认 0/0
-  # （不限制），如启用则时长与数据上限须同时为正。
+  # region and quotas (max_reservations, circuit limits) are delivered by center config (console
+  # PUT /v1/relays/config); only resource parameters live here. Per-circuit limits default to 0/0
+  # (unlimited); when enabled, both duration and data caps must be positive.
   limits:
     max_circuits: 16
     reservation_ttl: 1h

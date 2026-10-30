@@ -87,7 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       await api('/v1/logout', { method: 'POST' })
     } catch {
-      // 会话可能已失效，忽略
+      // The session may already be invalid; ignore.
     }
     setAuthed(false)
     setUser(null)

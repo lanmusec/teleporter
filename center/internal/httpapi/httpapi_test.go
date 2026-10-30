@@ -103,7 +103,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 	carolClient, _ := loginAs(t, env.srv, "carol", testPassword)
 	base := env.srv.URL
 
-	// 任意已登录用户可建网并成为 owner。
+	// Any logged-in user can create a network and become its owner.
 	code, body := doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks",
 		`{"id":"net-a","name":"Alice Net"}`)
 	if code != http.StatusOK {
@@ -113,7 +113,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 	if nv["id"] != "net-a" || nv["owner_user_id"] != float64(alice.ID) || nv["access"] != networkAccessOwner {
 		t.Fatalf("created network = %v", nv)
 	}
-	// 全局 slug 冲突。
+	// Global slug conflict.
 	if code, body := doJSON(t, bobClient, http.MethodPost, base+"/v1/networks",
 		`{"id":"net-a","name":"dup"}`); code != http.StatusConflict || body["error"] != "network_exists" {
 		t.Fatalf("duplicate network = %d %v", code, body)
@@ -123,7 +123,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		t.Fatalf("invalid id = %d", code)
 	}
 
-	// 列表可见性：admin 全部；owner 自己；非成员空。
+	// List visibility: admin sees all; owner sees their own; non-members see none.
 	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/networks", "")
 	nets := body["networks"].([]any)
 	if len(nets) != 1 {
@@ -142,7 +142,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 	if len(body["networks"].([]any)) != 0 {
 		t.Fatalf("carol networks = %v", body)
 	}
-	// 非成员 404，不泄露存在性。
+	// Non-members get 404 without leaking existence.
 	if code, _ := doJSON(t, carolClient, http.MethodGet, base+"/v1/networks/net-a", ""); code != http.StatusNotFound {
 		t.Fatalf("carol detail = %d, want 404", code)
 	}
@@ -150,7 +150,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		t.Fatalf("bob nodes before join = %d, want 404", code)
 	}
 
-	// owner 添加只读成员：仅已存在且启用的用户。
+	// Owner adds a read-only member: only existing, enabled users.
 	code, body = doJSON(t, aliceClient, http.MethodPost, base+"/v1/networks/net-a/members",
 		`{"username":"bob"}`)
 	if code != http.StatusOK || body["member"].(map[string]any)["username"] != "bob" {
@@ -169,7 +169,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		t.Fatalf("disabled member = %d %v", code, body)
 	}
 
-	// 成员可读全部资源。
+	// Members can read all resources.
 	code, body = doJSON(t, bobClient, http.MethodGet, base+"/v1/networks", "")
 	if body["networks"].([]any)[0].(map[string]any)["access"] != networkAccessMember {
 		t.Fatalf("bob networks = %v", body)
@@ -189,7 +189,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		}
 	}
 
-	// 成员所有写路由 403（权限判定先于资源校验）。
+	// All write routes return 403 for members (authorization precedes resource validation).
 	writeCases := []struct{ method, path, body string }{
 		{http.MethodPost, "/v1/networks/net-a/nodes/peer-x/revoke", ""},
 		{http.MethodPost, "/v1/networks/net-a/members", `{"username":"carol"}`},
@@ -204,7 +204,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		}
 	}
 
-	// 成员管理：不能移除 owner；owner 可移除成员。
+	// Member management: the owner cannot be removed; the owner can remove members.
 	if code, body := doJSON(t, aliceClient, http.MethodDelete,
 		base+"/v1/networks/net-a/members/"+itoa(alice.ID), ""); code != http.StatusConflict || body["error"] != "owner_remove" {
 		t.Fatalf("remove owner = %d %v", code, body)
@@ -217,7 +217,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		t.Fatalf("bob after removal = %d, want 404", code)
 	}
 
-	// 删除网络：有节点时 409；清空后成功。
+	// Deleting a network: 409 while nodes exist; succeeds once empty.
 	net, err := env.st.GetNetworkByID(ctx, "net-a")
 	if err != nil {
 		t.Fatal(err)
@@ -238,7 +238,7 @@ func TestNetworkCRUDAndAccess(t *testing.T) {
 		t.Fatalf("deleted network detail = %d", code)
 	}
 
-	// 关键动作均写入全局审计。
+	// Critical actions are all written to the global audit.
 	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/audit?limit=500", "")
 	actions := map[string]bool{}
 	for _, raw := range body["events"].([]any) {
@@ -269,7 +269,7 @@ func TestNetworkNodeResources(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// 节点读取。
+	// Node read.
 	code, body := doJSON(t, bobClient, http.MethodGet, base+"/v1/networks/net-a/nodes", "")
 	if code != http.StatusOK || len(body["nodes"].([]any)) != 1 {
 		t.Fatalf("bob nodes = %d %v", code, body)
@@ -279,7 +279,7 @@ func TestNetworkNodeResources(t *testing.T) {
 		t.Fatalf("node view = %v", body)
 	}
 
-	// 待上线节点。
+	// Pending nodes.
 	if err := env.st.PutKnownPeer(ctx, store.KnownPeer{PeerID: "peer-pending", NetworkUID: net.UID}); err != nil {
 		t.Fatal(err)
 	}
@@ -291,7 +291,7 @@ func TestNetworkNodeResources(t *testing.T) {
 		t.Fatalf("non-member pending = %d, want 404", code)
 	}
 
-	// 吊销：member 403；owner 成功并清除节点/known peer/覆盖。
+	// Revoke: member gets 403; the owner succeeds and clears the node/known peer/overlay.
 	if code, _ := doJSON(t, bobClient, http.MethodPost, base+"/v1/networks/net-a/nodes/peer-a/revoke", ""); code != http.StatusForbidden {
 		t.Fatalf("member revoke = %d", code)
 	}
@@ -317,11 +317,11 @@ func TestRelayConfigAndListing(t *testing.T) {
 	userClient, _ := loginAs(t, env.srv, "plain-user", testPassword)
 	base := env.srv.URL
 
-	// 所有登录用户可看中继列表。
+	// All logged-in users can view the relay list.
 	if code, body := doJSON(t, userClient, http.MethodGet, base+"/v1/relays", ""); code != http.StatusOK || len(body["relays"].([]any)) != 0 {
 		t.Fatalf("list relays = %d %v", code, body)
 	}
-	// 仅管理员可读写配置。
+	// Only administrators can read/write the configuration.
 	if code, _ := doJSON(t, userClient, http.MethodGet, base+"/v1/relays/config", ""); code != http.StatusForbidden {
 		t.Fatalf("user get relay config = %d", code)
 	}
@@ -339,7 +339,7 @@ func TestRelayConfigAndListing(t *testing.T) {
 	if code != http.StatusOK || got["region"] != "test" || got["max_reservations"] != float64(7) {
 		t.Fatalf("get relay config = %d %v", code, body)
 	}
-	// 0/0 表示单电路不限制；只关闭其中一项是非法组合。
+	// 0/0 means no per-circuit limit; disabling only one of the two is an invalid combination.
 	if code, body := doJSON(t, env.client, http.MethodPut, base+"/v1/relays/config",
 		`{"region":"test","max_reservations":7,"circuit_duration_sec":0,"circuit_data_bytes":0}`); code != http.StatusOK {
 		t.Fatalf("unlimited relay config = %d %v", code, body)
@@ -362,7 +362,7 @@ func TestRelayConfigAndListing(t *testing.T) {
 		t.Fatalf("relays after register = %d %v", code, body)
 	}
 
-	// relay.config 入审计。
+	// relay.config is audited.
 	_, body = doJSON(t, env.client, http.MethodGet, base+"/v1/audit?action=relay.config", "")
 	if len(body["events"].([]any)) == 0 {
 		t.Fatal("relay.config audit missing")

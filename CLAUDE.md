@@ -131,6 +131,11 @@ Put cross-component logic in `shared/`; do not reverse-import role packages.
   `[English](<name>.md) | [简体中文](<name>.zh-CN.md)`.
   English pages link to English pages; Chinese pages link to `.zh-CN.md` pages.
   Update both versions and the indexes in the same change.
+- **Code comments are English**: write all comments in hand-written source
+  (Go, TypeScript/TSX, proto, SQL, shell, Makefile, and example configs) in
+  English. Keep Simplified Chinese only in user-facing strings, i18n resources,
+  and the bilingual docs; never translate identifiers, literals, log/error
+  messages, config keys, or literal command output.
 - Keep code identifiers, paths, API routes, metric names, config keys, CLI flags,
   and literal command output unchanged when translating.
 - Do not edit generated/dependency trees: `node_modules/`, `dist/`, `bin/`,

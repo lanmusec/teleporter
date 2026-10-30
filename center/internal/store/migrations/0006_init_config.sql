@@ -1,9 +1,9 @@
 -- +goose Up
--- C2 配置下发：网络默认配置 + 节点覆盖 + 中继配置（中心权威）。
+-- C2 config delivery: network defaults + node overrides + relay config (center is authoritative).
 ALTER TABLE teleporter_networks ADD COLUMN default_config JSONB NOT NULL DEFAULT '{}'::jsonb;
 ALTER TABLE teleporter_networks ADD COLUMN config_revision BIGINT NOT NULL DEFAULT 0;
 
--- 存量网络补系统默认种子（与 store.SystemDefaultConfig 的取值快照一致）
+-- Seed existing networks with system defaults (matching the store.SystemDefaultConfig value snapshot)
 UPDATE teleporter_networks
 SET default_config = '{"reachable_subnets":null,"renew_interval_sec":20,"tun_mtu":1350,"mss_clamp":true,"datapath_enabled":true,"region":"","max_reservations":4096,"circuit_duration_sec":120,"circuit_data_bytes":134217728}'
 WHERE default_config = '{}'::jsonb;

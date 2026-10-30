@@ -8,7 +8,7 @@ const LOGIN_ERROR_KEYS: Record<string, string> = {
   password_change_required: 'auth.passwordChangeRequired',
 }
 
-// 认证错误一律给泛化提示，避免账号枚举；未知错误不向外透传后端原文。
+// Always return a generic authentication error to prevent account enumeration; never expose raw backend text for unknown errors.
 export function loginErrorKey(codeOrMessage: string): string {
   const key = codeOrMessage.trim().toLowerCase().replace(/\s+/g, '_')
   return LOGIN_ERROR_KEYS[key] ?? 'auth.loginFailed'
@@ -29,7 +29,7 @@ export function isSystemAdmin(user?: Pick<AuthUser, 'role'> | null): boolean {
   return user?.role === 'admin'
 }
 
-// 网络写权限：系统管理员或网络所有者；只读成员一律不可写。
+// Network write access: system administrator or network owner; read-only members can never write.
 export function canWriteNetwork(network?: Pick<Network, 'access'> | null): boolean {
   return network?.access === 'admin' || network?.access === 'owner'
 }

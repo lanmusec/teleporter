@@ -2,14 +2,15 @@ package sharedstate
 
 import "context"
 
-// Lock 是后台任务（每日未验证账号清理）的跨实例互斥：TryLock 返回是否
-// 获得；持锁方必须在结束后 Unlock。未获得锁的实例跳过本轮。
+// Lock is the cross-instance mutex for background tasks (daily cleanup of
+// unverified accounts): TryLock reports whether it was acquired; the holder must
+// Unlock when done. Instances that fail to acquire the lock skip the round.
 type Lock interface {
 	TryLock(ctx context.Context) (bool, error)
 	Unlock(ctx context.Context) error
 }
 
-// NoopLock 用于单实例内存存储（无可共享资源，总是获得锁）。
+// NoopLock is for single-instance in-memory storage (nothing to share; always acquires).
 type NoopLock struct{}
 
 func (NoopLock) TryLock(context.Context) (bool, error) { return true, nil }

@@ -20,8 +20,10 @@ const (
 	gatewayInviteIDAttempts          = 3
 )
 
-// gatewayInviteRateLimiter 是进程内滑动窗口，仅抑制误操作；多实例部署下各
-// 实例独立计数，不作为安全边界。数据库待接入上限仍是权威约束。
+// gatewayInviteRateLimiter is an in-process sliding window that only dampens
+// accidental repeated actions; in multi-instance deployments each instance
+// counts independently and it is not a security boundary. The database
+// pending-invite cap remains the authoritative constraint.
 type gatewayInviteRateLimiter struct {
 	mu       sync.Mutex
 	attempts map[uint64][]time.Time
@@ -31,7 +33,7 @@ func newGatewayInviteRateLimiter() *gatewayInviteRateLimiter {
 	return &gatewayInviteRateLimiter{attempts: make(map[uint64][]time.Time)}
 }
 
-// allow 记录一次创建尝试；窗口内达到上限时拒绝，且不写入新记录。
+// allow records one creation attempt; when the window's cap is reached it rejects and does not record a new entry.
 func (l *gatewayInviteRateLimiter) allow(userID uint64, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -51,7 +53,7 @@ func (l *gatewayInviteRateLimiter) allow(userID uint64, now time.Time) bool {
 	return true
 }
 
-// gatewayInviteView 是邀请的可公开视图；不含明文或 secret hash。
+// gatewayInviteView is the publicly visible view of an invite; it contains no plaintext or secret hash.
 type gatewayInviteView struct {
 	ID                string    `json:"id"`
 	Network           string    `json:"network"`
@@ -198,8 +200,9 @@ func (a *authState) gatewayInviteView(ctx context.Context, net store.Network, in
 	return views[0], nil
 }
 
-// gatewayInviteViews 组装视图；每个不同创建者至多查询一次用户名，用户已
-// 删除时省略用户名（存量邀请仍可撤销）。
+// gatewayInviteViews assembles views; the username of each distinct creator is
+// looked up at most once, and omitted when the user has been deleted (existing
+// invites can still be revoked).
 func (a *authState) gatewayInviteViews(ctx context.Context, net store.Network, invites []store.GatewayInvite) ([]gatewayInviteView, error) {
 	names := make(map[uint64]string)
 	for _, inv := range invites {
@@ -234,7 +237,7 @@ func (a *authState) gatewayInviteViews(ctx context.Context, net store.Network, i
 	return views, nil
 }
 
-// newGatewayInviteSecret 生成邀请明文（tp-enr- 前缀 + 48 hex，192 bit 熵）。
+// newGatewayInviteSecret generates the invite plaintext (tp-enr- prefix + 48 hex chars, 192 bits of entropy).
 func newGatewayInviteSecret() (string, error) {
 	s, err := newRandomHex(24)
 	if err != nil {

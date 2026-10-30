@@ -88,14 +88,14 @@ export function setRestrictionHandler(fn: ((code: Restriction) => void) | null) 
   restrictionHandler = fn
 }
 
-// 这些端点 401 是正常的业务结果（登录失败等），不触发全局登出。
+// A 401 from these endpoints is a normal business result (e.g. failed login) and must not trigger a global logout.
 const PUBLIC_AUTH_PATHS = ['/v1/auth/local/login', '/v1/logout']
 
 function isPublicAuthPath(path: string): boolean {
   return PUBLIC_AUTH_PATHS.some((p) => path === p || path.startsWith(p + '/'))
 }
 
-// 这些 401 是表单校验失败（如旧密码错误），不是会话失效，不应触发全局登出。
+// These 401s are form validation failures (e.g. wrong old password), not an expired session, so they must not trigger a global logout.
 const AUTH_FAILURE_CODES = new Set([
   'invalid_credentials',
   'invalid_password',
@@ -117,7 +117,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       data = JSON.parse(text)
     } catch {
-      // 非 JSON 响应（如代理层错误页）
+      // Non-JSON response (e.g. a proxy error page)
     }
   }
   if (!res.ok) {
@@ -125,7 +125,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
     const code = payload?.code || payload?.error || ''
     const normalized = code.trim().toLowerCase().replace(/\s+/g, '_')
     const mappedKey = errorKeyFor(normalized)
-    // 已知错误码优先本地化；未命中的服务端原文作为兜底。
+    // Localize known error codes first; fall back to the server's original message otherwise.
     const msg = mappedKey
       ? translate(mappedKey)
       : payload?.message || payload?.error || `HTTP ${res.status}`

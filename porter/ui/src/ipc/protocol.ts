@@ -46,7 +46,7 @@ function isValidID(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
 }
 
-/** 按形状分类并校验一条解码后的消息。 */
+/** Classifies and validates one decoded message by its shape. */
 export function classifyMessage(value: unknown): ClassifiedMessage {
   if (!isRecord(value)) {
     throw new ProtocolError('message must be a JSON object')

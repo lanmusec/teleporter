@@ -2,9 +2,10 @@ import { translate } from './i18n'
 import { ApiError } from './api'
 import { apiErrorCode } from './auth-utils'
 
-// 审计导出的公共封装：同源 Cookie 拉取 Blob、解析 Content-Disposition
-// 文件名并触发下载；失败时把 JSON 错误体转成 ApiError，供调用方展示。
-// 导出接口为流式响应，只有完整读取后才能区分成功与错误，因此先整体读取 Blob。
+// Shared audit-export wrapper: fetch the Blob with same-origin cookies, parse the
+// Content-Disposition filename and trigger the download; on failure, convert the JSON
+// error body into an ApiError for the caller. The export endpoint streams, so success
+// and error can only be distinguished after a full read; read the whole Blob first.
 
 export type AuditExportFormat = 'jsonl' | 'csv'
 export type QueryValue = string | number | boolean | undefined | null
@@ -19,7 +20,7 @@ export function buildQuery(params: Record<string, QueryValue>): string {
   return s ? `?${s}` : ''
 }
 
-// format 固定带上；from/to/actor 等空值省略（与列表查询一致）。
+// format is always included; empty from/to/actor values are omitted (matching the list query).
 export function buildAuditExportQuery(
   format: AuditExportFormat,
   params: Record<string, QueryValue> = {},
@@ -35,14 +36,14 @@ function sanitizeFilename(raw: string): string {
   ) {
     name = name.slice(1, -1)
   }
-  // 仅保留文件名部分，避免服务端/代理返回路径导致浏览器拒绝保存。
+  // Keep only the filename part so a server/proxy-supplied path does not make the browser refuse the save.
   const slash = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'))
   if (slash >= 0) name = name.slice(slash + 1)
   return name.replace(/[\u0000-\u001f]/g, '').trim()
 }
 
-// 解析 attachment 头：优先 RFC 5987 的 filename*=UTF-8''…，其次 filename="…"。
-// 无法解析时返回空串，由调用方使用兜底文件名。
+// Parse the attachment header: prefer RFC 5987 filename*=UTF-8''..., then filename="...".
+// Returns an empty string when unparseable so the caller can use a fallback filename.
 export function parseContentDispositionFilename(header: string | null | undefined): string {
   if (!header) return ''
   const extended = /filename\*\s*=\s*([^;]+)/i.exec(header)
@@ -54,7 +55,7 @@ export function parseContentDispositionFilename(header: string | null | undefine
     try {
       decoded = decodeURIComponent(encoded)
     } catch {
-      // 非法百分号编码：退回原始值
+      // Invalid percent-encoding: fall back to the raw value
     }
     const name = sanitizeFilename(decoded)
     if (name) return name
@@ -70,8 +71,8 @@ interface ExportErrorBody {
   message?: string
 }
 
-// 导出失败响应：后端返回 {"error": "...", "message"?: "..."}；
-// 代理层错误页等非 JSON 响应退回 HTTP 状态码。
+// Export failure response: the backend returns {"error": "...", "message"?: "..."};
+// non-JSON responses such as proxy error pages fall back to the HTTP status code.
 export function parseAuditExportError(status: number, body: string): ApiError {
   let data: ExportErrorBody | null = null
   if (body) {
@@ -99,7 +100,7 @@ export function auditExportErrorMessage(err: unknown): string {
 }
 
 export interface AuditExportRequest {
-  // 如 /v1/audit/export
+  // e.g. /v1/audit/export
   path: string
   format: AuditExportFormat
   params?: Record<string, QueryValue>
@@ -116,11 +117,11 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(a)
   a.click()
   a.remove()
-  // 立即 revoke 在部分浏览器会取消下载，留一个 tick。
+  // Revoking immediately cancels the download in some browsers; wait one tick.
   setTimeout(() => URL.revokeObjectURL(url), 1000)
 }
 
-// 后端在导出超过 100000 行时设置 X-Audit-Truncated: true（同源可直接读取）。
+// The backend sets X-Audit-Truncated: true when an export exceeds 100000 rows (readable directly on the same origin).
 export function auditExportTruncatedWarning(): string {
   return translate('audit.errors.truncated')
 }
@@ -144,7 +145,7 @@ export async function downloadAuditExport(
     const text = await res.text().catch(() => '')
     throw parseAuditExportError(res.status, text)
   }
-  // 响应头在读取 Blob 前后均可用；先读再消费响应体。
+  // Headers are available before or after reading the Blob; read them first, then consume the body.
   const truncated = (res.headers.get('X-Audit-Truncated') ?? '').trim().toLowerCase() === 'true'
   const blob = await res.blob()
   const filename =

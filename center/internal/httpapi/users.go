@@ -12,7 +12,7 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// registerUserRoutes 注册系统管理员用户管理（admin-only）。
+// registerUserRoutes registers system administrator user management (admin-only).
 func registerUserRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker, log *slog.Logger) {
 	s := a.store
 
@@ -137,8 +137,10 @@ func registerUserRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker
 			return
 		}
 		self := target.ID == si.User.ID
-		// 管理员重置他人密码：强制下次登录改密并撤销全部会话。重置自己
-		// （通过管理员端点）等价于自助改密：保留当前会话、撤销其它会话。
+		// An administrator resetting another user's password forces a password
+		// change at next login and revokes all sessions. Resetting one's own
+		// password (via the admin endpoint) is equivalent to a self-service
+		// change: keep the current session and revoke the others.
 		mustChange := !self
 		if err := s.SetUserMustChangePassword(r.Context(), id, mustChange); err != nil {
 			log.Warn("set must_change_password", "user_id", id, "err", err)

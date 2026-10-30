@@ -1,24 +1,24 @@
 -- +goose Up
--- 0018_proxy_mode：代理接入模式（破坏性；升级前必须 pg_dump 备份）。
+-- 0018_proxy_mode: proxy access mode (destructive; pg_dump before upgrading).
 --
--- 数据映射：
---   1. nodes.reachable_subnets -> nodes.egress_cidrs（网关可出口 CIDR）。
---   2. 网络默认配置与节点覆盖中的 reachable_subnets -> egress_cidrs；
---      删除 tun_mtu/mss_clamp/datapath_enabled，补充代理资源参数。
---   3. 删除 teleporter_routes、teleporter_nodes.vnets 与旧 teleporter_acl
---      （源/目标虚拟段模型不可转换，需按目标型规则重建）。
---   4. 新增 client_devices 与设备撤销 epoch。
+-- Data mapping:
+--   1. nodes.reachable_subnets -> nodes.egress_cidrs (CIDRs a gateway can egress to).
+--   2. reachable_subnets -> egress_cidrs in network defaults and node overrides;
+--      drop tun_mtu/mss_clamp/datapath_enabled and add proxy resource parameters.
+--   3. Drop teleporter_routes, teleporter_nodes.vnets, and the old teleporter_acl
+--      (the source/destination virtual-segment model cannot be converted; rebuild as target-based rules).
+--   4. Add client_devices and the device revocation epoch.
 --
--- Down 迁移明确不支持：路由、旧 ACL、虚拟段数据已在 Up 中删除，必须从迁移前
--- 备份恢复。
+-- Down migration is explicitly unsupported: routes, old ACLs, and virtual-segment data were deleted in Up and must be
+-- restored from a pre-migration backup.
 
--- —— 1. 节点：虚拟段与 TUN 语义移除，改为代理出口能力 ——
+-- -- 1. Nodes: remove virtual-segment and TUN semantics in favor of proxy egress capability --
 ALTER TABLE teleporter_nodes RENAME COLUMN reachable_subnets TO egress_cidrs;
 ALTER TABLE teleporter_nodes DROP COLUMN IF EXISTS vnets;
 ALTER TABLE teleporter_nodes ADD COLUMN proxy_enabled BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE teleporter_nodes ADD COLUMN proxy_protocol TEXT NOT NULL DEFAULT '';
 
--- —— 2. 网络默认配置与节点覆盖：JSON 字段迁移 ——
+-- -- 2. Network defaults and node overrides: JSON field migration --
 UPDATE teleporter_networks
 SET default_config =
     (default_config - 'reachable_subnets' - 'tun_mtu' - 'mss_clamp' - 'datapath_enabled')
@@ -54,10 +54,10 @@ SET config =
        END
 WHERE config <> '{}'::jsonb;
 
--- —— 3. 设备撤销 epoch（设备级，不随网络删除）——
+-- -- 3. Device revocation epoch (device-level; survives network deletion) --
 ALTER TABLE teleporter_meta ADD COLUMN device_revocation_epoch BIGINT NOT NULL DEFAULT 0;
 
--- —— 4. 客户端设备 ——
+-- -- 4. Client devices --
 CREATE TABLE teleporter_client_devices (
     id           BIGSERIAL PRIMARY KEY,
     user_id      BIGINT NOT NULL REFERENCES teleporter_users (id) ON DELETE CASCADE,
@@ -75,12 +75,12 @@ CREATE INDEX teleporter_client_devices_user ON teleporter_client_devices (user_i
 CREATE INDEX teleporter_client_devices_revoked
     ON teleporter_client_devices (id) WHERE status = 'revoked';
 
--- —— 5. 删除 TUN/虚拟段数据面表 ——
+-- -- 5. Drop TUN/virtual-segment data-plane tables --
 DROP TABLE IF EXISTS teleporter_routes;
 DROP TABLE IF EXISTS teleporter_acl;
 
 -- +goose Down
--- 0018 是破坏性迁移：路由、旧 ACL 与虚拟段配置已删除，无法通过结构回滚恢复。
+-- 0018 is a destructive migration: routes, old ACLs, and virtual-segment config were deleted and cannot be recovered by rolling back the schema.
 -- +goose StatementBegin
 DO $$
 BEGIN

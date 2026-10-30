@@ -1,6 +1,6 @@
 -- +goose Up
--- overlay 控制器持久化快照：单行 JSONB，保存网关映射、客户端 VIP/绑定和
--- revision，供中心重启 rehydrate。地址池使用情况由快照恢复。
+-- Overlay controller persistence snapshot: a single JSONB row holding gateway mappings, client VIPs/bindings, and
+-- revision, used to rehydrate after a center restart. Address-pool usage is restored from the snapshot.
 CREATE TABLE teleporter_overlay_state (
     id         SMALLINT PRIMARY KEY CHECK (id = 1),
     revision   BIGINT NOT NULL,

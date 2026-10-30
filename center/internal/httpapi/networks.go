@@ -12,7 +12,7 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// 网络访问级别：系统管理员 > 网络所有者 > 只读成员。非成员不可见（404）。
+// Network access levels: system administrator > network owner > read-only member. Non-members cannot see it (404).
 const (
 	networkAccessAdmin  = "admin"
 	networkAccessOwner  = "owner"
@@ -21,7 +21,7 @@ const (
 
 var networkIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
 
-// accessForNetwork 计算用户对网络的访问级别；非成员返回 ErrNotFound。
+// accessForNetwork computes the user's access level for the network; non-members get ErrNotFound.
 func (a *authState) accessForNetwork(ctx context.Context, net store.Network, u store.User) (string, error) {
 	if u.Role == store.UserRoleAdmin {
 		return networkAccessAdmin, nil
@@ -38,8 +38,9 @@ func (a *authState) accessForNetwork(ctx context.Context, net store.Network, u s
 	return networkAccessMember, nil
 }
 
-// resolveNetworkAccess 按全局 slug 解析网络并计算访问级别。网络不存在或用户
-// 非成员一律 404（不泄露存在性）；其它存储故障 500。
+// resolveNetworkAccess resolves the network by global slug and computes the
+// access level. A missing network or non-member user always gets 404 (without
+// leaking existence); other storage failures get 500.
 func (a *authState) resolveNetworkAccess(w http.ResponseWriter, r *http.Request, slug string) (store.Network, string, bool) {
 	si, ok := sessionFrom(r)
 	if !ok {
@@ -67,12 +68,12 @@ func (a *authState) resolveNetworkAccess(w http.ResponseWriter, r *http.Request,
 	return net, access, true
 }
 
-// requireNetworkRead 允许管理员/owner/只读成员。
+// requireNetworkRead allows administrators/owners/read-only members.
 func (a *authState) requireNetworkRead(w http.ResponseWriter, r *http.Request) (store.Network, string, bool) {
 	return a.resolveNetworkAccess(w, r, r.PathValue("network"))
 }
 
-// requireNetworkWrite 允许管理员/owner；只读成员 403；非成员 404。
+// requireNetworkWrite allows administrators/owners; read-only members get 403; non-members get 404.
 func (a *authState) requireNetworkWrite(w http.ResponseWriter, r *http.Request) (store.Network, string, bool) {
 	net, access, ok := a.resolveNetworkAccess(w, r, r.PathValue("network"))
 	if !ok {
@@ -89,8 +90,8 @@ func canWriteAccess(access string) bool {
 	return access == networkAccessAdmin || access == networkAccessOwner
 }
 
-// networkView 是网络列表/详情视图：在 store.Network 上补充节点数、所有者
-// 用户名与当前用户访问级别。
+// networkView is the network list/detail view: store.Network plus node count,
+// owner username, and the current user's access level.
 type networkView struct {
 	store.Network
 	Nodes         int    `json:"nodes"`
@@ -282,7 +283,7 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayM
 		})
 	})
 
-	// —— 网络维度视图（读：member；写：owner/admin）——
+	// —— Network-scoped views (read: member; write: owner/admin) ——
 
 	mux.HandleFunc("GET /v1/networks/{network}/nodes", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkRead(w, r)
@@ -308,7 +309,7 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayM
 		writeJSON(w, http.StatusOK, map[string]any{"nodes": out})
 	})
 
-	// 吊销：删 known_peers + 节点记录（再入网须新 token）。
+	// Revoke: delete the known_peers entry and the node record (re-enrollment requires a new token).
 	mux.HandleFunc("POST /v1/networks/{network}/nodes/{peer}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkWrite(w, r)
 		if !ok {
@@ -361,7 +362,7 @@ func registerNetworkRoutes(mux *http.ServeMux, a *authState, membership OverlayM
 		})
 	})
 
-	// 待上线节点：known_peers 有、节点记录无（已入网但未注册/租约已过期）。
+	// Pending nodes: present in known_peers but with no node record (enrolled but not registered/lease expired).
 	mux.HandleFunc("GET /v1/networks/{network}/pending", func(w http.ResponseWriter, r *http.Request) {
 		net, _, ok := a.requireNetworkRead(w, r)
 		if !ok {

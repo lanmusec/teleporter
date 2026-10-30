@@ -5,7 +5,7 @@ CREATE TABLE teleporter_networks (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- 存量部署（单网络）归入 default
+-- Existing deployments (single network) are folded into default
 INSERT INTO teleporter_networks (id, name) VALUES ('default', '默认网络')
 ON CONFLICT (id) DO NOTHING;
 

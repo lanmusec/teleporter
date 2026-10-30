@@ -1,8 +1,8 @@
 -- +goose Up
--- T2：TOTP 恢复码（仅存哈希、单次使用）；删除 T1 遗留的 meta 管理员密码列。
+-- T2: TOTP recovery codes (hashes only, single use); drop the meta admin password column left over from T1.
 --
--- 恢复码以 (user_id, code_hash) 为主键：SetUserRecoveryCodes 全量替换（先删后插），
--- ConsumeRecoveryCode 以 used_at IS NULL 为条件原子单次消费。只存 sha256，不存明文。
+-- Recovery codes use (user_id, code_hash) as the primary key: SetUserRecoveryCodes replaces them all (delete then insert),
+-- and ConsumeRecoveryCode consumes a code atomically once, conditioned on used_at IS NULL. Only sha256 is stored, never plaintext.
 
 CREATE TABLE teleporter_user_recovery_codes (
     user_id   BIGINT NOT NULL REFERENCES teleporter_users (id) ON DELETE CASCADE,
@@ -11,15 +11,15 @@ CREATE TABLE teleporter_user_recovery_codes (
     PRIMARY KEY (user_id, code_hash)
 );
 
--- 0010 保留该列仅供 T1 首启 bootstrap 回退读取；T2 起管理员身份已在 users 表，
--- 不再需要。bootstrap 对缺失列容错（返回空 hash）。
+-- 0010 kept this column only for the T1 first-start bootstrap fallback; from T2 on, admin identity lives in the users table
+-- and is no longer needed. Bootstrap tolerates the missing column (returns an empty hash).
 ALTER TABLE teleporter_meta DROP COLUMN IF EXISTS admin_password_hash;
 
--- 团队审计按 id 降序分页（ListTeamAudit：WHERE team_id=? AND id<? ORDER BY id DESC）。
+-- Team audit paginates by descending id (ListTeamAudit: WHERE team_id=? AND id<? ORDER BY id DESC).
 CREATE INDEX teleporter_audit_team_id_id ON teleporter_audit (team_id, id DESC);
 
 -- +goose Down
--- 尽力恢复：重建 meta 列（旧值不可恢复，默认空）与恢复码表。
+-- Best-effort restore: recreate the meta column (old value is unrecoverable; default empty) and the recovery-code table.
 DROP INDEX IF EXISTS teleporter_audit_team_id_id;
 ALTER TABLE teleporter_meta ADD COLUMN IF NOT EXISTS admin_password_hash TEXT NOT NULL DEFAULT '';
 DROP TABLE IF EXISTS teleporter_user_recovery_codes;

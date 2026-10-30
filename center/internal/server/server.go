@@ -25,10 +25,10 @@ type Options struct {
 	Store store.Store
 	TTL   time.Duration
 
-	// SweepEvery 是租约清扫周期，<=0 时取 TTL/3（最小 1s）。
+	// SweepEvery is the lease sweep period; <=0 uses TTL/3 (minimum 1s).
 	SweepEvery time.Duration
 
-	// Metrics 非 nil 时注册 RPC 指标（方法计数与耗时）。
+	// When Metrics is non-nil, RPC metrics (method counts and durations) are registered.
 	Metrics prometheus.Registerer
 
 	Log *slog.Logger
@@ -89,7 +89,7 @@ func (s *Server) Start() {
 	s.host.SetStreamHandler(libp2pprotocol.ID(protocol.ID), s.handleStream)
 }
 
-// Run 运行租约清扫循环，阻塞到 ctx 结束。
+// Run runs the lease sweep loop and blocks until ctx ends.
 func (s *Server) Run(ctx context.Context) {
 	t := time.NewTicker(s.sweepEvery)
 	defer t.Stop()
@@ -233,14 +233,16 @@ func (s *Server) handleRegister(ctx context.Context, remote peer.ID, req *protoc
 	}}}
 }
 
-// resolveEnrollment 决定注册节点归属（不信任自报）：首次入网凭一次性网关
-// 邀请（校验并原子兑换、绑定 known_peers）；此后一律凭 known_peers 免邀请
-// 重注册。两者皆无 → 拒绝（不静默绕过准入）。返回网络内部标识（network_uid）。
+// resolveEnrollment decides the registering node's ownership (self-reports are
+// not trusted): first enrollment requires a one-time gateway invite (validated,
+// atomically redeemed, and bound to known_peers); afterwards re-registration is
+// always invite-free via known_peers. Neither present → reject (never silently
+// bypass admission). Returns the network's internal identifier (network_uid).
 func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token string) (uint64, *protocol.Response) {
 	known, err := s.store.GetKnownPeer(ctx, remote.String())
 	if err == nil {
 		if token != "" {
-			// 已入网节点携 token 重注册：不重复消耗（支持配置中保留 token 的部署）
+			// An enrolled node re-registering with a token: not consumed again (supports deployments that keep the token in configuration)
 			s.log.Debug("gateway invite ignored: peer already enrolled",
 				"peer", remote.String(), "network_uid", known.NetworkUID)
 		}
@@ -285,7 +287,7 @@ func (s *Server) resolveEnrollment(ctx context.Context, remote peer.ID, token st
 	return invite.NetworkUID, nil
 }
 
-// auditGatewayInviteRedeem 尽力记录兑换事件；失败不回滚已完成的入网绑定。
+// auditGatewayInviteRedeem audits the redemption event on a best-effort basis; failures do not roll back a completed enrollment binding.
 func (s *Server) auditGatewayInviteRedeem(ctx context.Context, invite store.GatewayInvite, peerID string) {
 	detail := map[string]any{
 		"network_uid": invite.NetworkUID,
@@ -318,7 +320,7 @@ func relayConfigToProto(rc store.RelayConfig) *protocol.NodeConfig {
 	}
 }
 
-// peerIDBytes 把存储层的 PeerID 字符串（base58 文本）转成线上原始字节。
+// peerIDBytes converts the store's PeerID string (base58 text) into the raw wire bytes.
 func peerIDBytes(s string) []byte {
 	pid, err := peer.Decode(s)
 	if err != nil {
@@ -349,7 +351,7 @@ func (s *Server) handleRegisterRelay(ctx context.Context, remote peer.ID, req *p
 		return errResp("bad_request", "addrs: at least one non-loopback address is required")
 	}
 
-	// region 与配额由中心配置填写（登记职责收敛为上报可达地址）
+	// Region and quota are filled in from the center configuration (registration is now only address reporting)
 	rc, err := s.store.GetRelayConfig(ctx)
 	if err != nil {
 		s.log.Error("load relay config", "err", err)

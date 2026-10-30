@@ -1,8 +1,9 @@
-// Package devicecred 签发和验证 PC 设备凭据。
+// Package devicecred issues and verifies PC device credentials.
 //
-// 凭据由中心 Ed25519 身份签名，绑定 device_id/user_id/peer_id/网络集合，
-// 短期有效。设备私钥另行对 refresh/discover/overlay 转录签名，证明凭据持有者
-// 就是凭据中的 libp2p peer。
+// Credentials are signed by the center Ed25519 identity, bound to
+// device_id/user_id/peer_id/network set, and short-lived. The device private
+// key separately signs refresh/discover/overlay transcripts to prove the
+// credential holder is the libp2p peer named in the credential.
 package devicecred
 
 import (
@@ -21,21 +22,24 @@ import (
 )
 
 const (
-	// DefaultTTL 是设备凭据默认有效期；客户端在到期前用设备密钥续签。
+	// DefaultTTL is the default device credential lifetime; clients renew with
+	// the device key before expiry.
 	DefaultTTL = time.Hour
-	// DefaultClockSkew 是凭据签发时间与 Auth 时间戳允许的时钟偏差。
+	// DefaultClockSkew is the allowed clock skew between credential issuance
+	// time and Auth timestamps.
 	DefaultClockSkew = 2 * time.Minute
 )
 
-// Action 是设备签名转录的业务动作，避免跨协议重放。
+// Action is the business action in a device-signed transcript; it prevents
+// cross-protocol replay.
 type Action string
 
 const (
 	ActionRefresh  Action = "refresh"
 	ActionDiscover Action = "discover"
 
-	// Overlay 控制流的动作按方法区分，避免 join/sync/heartbeat/audit
-	// 之间重放。
+	// Overlay control-stream actions are distinguished per method to prevent
+	// replay between join/sync/heartbeat/audit.
 	ActionOverlayJoin      Action = "overlay_join"
 	ActionOverlaySync      Action = "overlay_sync"
 	ActionOverlayHeartbeat Action = "overlay_heartbeat"
@@ -57,7 +61,8 @@ var (
 	authDomain       = "teleporter/device-auth/v1\n"
 )
 
-// Claims 是凭据中由中心签名的逻辑字段（不含 signature）。
+// Claims are the logical fields signed by the center in a credential
+// (excluding signature).
 type Claims struct {
 	DeviceID       uint64
 	UserID         uint64
@@ -68,7 +73,8 @@ type Claims struct {
 	ExpiresAt      time.Time
 }
 
-// Issue 由中心身份签发设备凭据。networks 会去重并按升序写入，保证编码确定。
+// Issue signs a device credential with the center identity. networks is
+// deduplicated and written in ascending order for deterministic encoding.
 func Issue(signer crypto.PrivKey, deviceID, userID uint64, peerID peer.ID, networks []uint64, policyRevision uint64, now time.Time, ttl time.Duration) (*protocol.DeviceCredential, error) {
 	if signer == nil || signer.Type() != crypto.Ed25519 {
 		return nil, fmt.Errorf("%w: signer must be an Ed25519 key", ErrUnsupported)
@@ -103,7 +109,7 @@ func Issue(signer crypto.PrivKey, deviceID, userID uint64, peerID peer.ID, netwo
 	return cred, nil
 }
 
-// Decode 解析序列化的设备凭据（不验证签名）。
+// Decode parses a serialized device credential (without verifying the signature).
 func Decode(b []byte) (*protocol.DeviceCredential, error) {
 	if len(b) == 0 {
 		return nil, fmt.Errorf("%w: empty encoding", ErrMalformed)
@@ -115,7 +121,7 @@ func Decode(b []byte) (*protocol.DeviceCredential, error) {
 	return cred, nil
 }
 
-// Encode 序列化设备凭据，供协议帧携带或 Electron 持久化。
+// Encode serializes a device credential for protocol frames or Electron persistence.
 func Encode(cred *protocol.DeviceCredential) ([]byte, error) {
 	if cred == nil {
 		return nil, fmt.Errorf("%w: nil credential", ErrMalformed)
@@ -127,7 +133,8 @@ func Encode(cred *protocol.DeviceCredential) ([]byte, error) {
 	return b, nil
 }
 
-// ClaimsOf 解析凭据字段并做结构校验，不验证签名。
+// ClaimsOf parses credential fields and validates their structure without
+// verifying the signature.
 func ClaimsOf(cred *protocol.DeviceCredential) (Claims, error) {
 	if cred == nil {
 		return Claims{}, fmt.Errorf("%w: nil credential", ErrMalformed)
@@ -153,13 +160,14 @@ func ClaimsOf(cred *protocol.DeviceCredential) (Claims, error) {
 	}, nil
 }
 
-// Verify 验证中心签名、结构、有效期与时钟偏差。
+// Verify checks the center signature, structure, validity period, and clock skew.
 func Verify(centerPub crypto.PubKey, cred *protocol.DeviceCredential, now time.Time) error {
 	_, err := verifySigned(centerPub, cred, now)
 	return err
 }
 
-// VerifyForPeer 在 Verify 基础上要求凭据 peer_id 与当前 libp2p 连接对端一致。
+// VerifyForPeer extends Verify by requiring the credential peer_id to match
+// the peer of the current libp2p connection.
 func VerifyForPeer(centerPub crypto.PubKey, cred *protocol.DeviceCredential, expected peer.ID, now time.Time) error {
 	claims, err := verifySigned(centerPub, cred, now)
 	if err != nil {
@@ -171,7 +179,8 @@ func VerifyForPeer(centerPub crypto.PubKey, cred *protocol.DeviceCredential, exp
 	return nil
 }
 
-// SignAuth 用设备私钥对业务转录签名；私钥必须对应凭据中的 peer_id。
+// SignAuth signs a business transcript with the device private key; the key
+// must match the credential peer_id.
 func SignAuth(priv crypto.PrivKey, cred *protocol.DeviceCredential, action Action, audience string, timestamp int64) ([]byte, error) {
 	if priv == nil || cred == nil {
 		return nil, fmt.Errorf("%w: nil key or credential", ErrMalformed)
@@ -198,7 +207,8 @@ func SignAuth(priv crypto.PrivKey, cred *protocol.DeviceCredential, action Actio
 	return sig, nil
 }
 
-// VerifyAuth 依次验证中心签名/有效期、时间戳新鲜度和设备私钥签名。
+// VerifyAuth verifies, in order, the center signature/validity, timestamp
+// freshness, and the device private-key signature.
 func VerifyAuth(centerPub crypto.PubKey, cred *protocol.DeviceCredential, action Action, audience string, timestamp int64, sig []byte, now time.Time) error {
 	claims, err := verifySigned(centerPub, cred, now)
 	if err != nil {

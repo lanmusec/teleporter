@@ -6,8 +6,9 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// 审计链离线校验：直接连接 PostgreSQL（与恢复命令一致），重算全局 hash 链并
-// 定位首个断点；发现断点返回非零退出码。
+// Offline audit chain verification: connects directly to PostgreSQL (like the
+// recovery commands), recomputes the global hash chain, and locates the first
+// break; finding a break returns a non-zero exit code.
 
 func newAuditCmd(configPath *string) *cobra.Command {
 	cmd := &cobra.Command{

@@ -1,4 +1,4 @@
-// Package center 实现 PC 客户端到 tcenter 的 libp2p 注册/续签协议。
+// Package center implements the PC client's libp2p enrollment/refresh protocol with tcenter.
 package center
 
 import (
@@ -20,7 +20,7 @@ import (
 
 const callTimeout = 15 * time.Second
 
-// Error 是 tcenter 返回的应用层错误。
+// Error is an application-level error returned by tcenter.
 type Error struct {
 	Code    string
 	Message string

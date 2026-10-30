@@ -1,8 +1,8 @@
 -- +goose Up
--- 0024: overlay state v3 -> v4。
--- 访问授权改为网络级：删除 allowed_user_ids。网络成员关系由客户端加入凭据
--- 保证，授权本身不再保存用户列表。只改 teleporter_overlay_state.state JSONB，
--- 不改表结构；保留数组顺序、revision 和 updated_at。
+-- 0024: overlay state v3 -> v4.
+-- Access grants become network-wide: allowed_user_ids is removed. Network membership is guaranteed by client join credentials,
+-- so grants no longer store a user list. Only teleporter_overlay_state.state JSONB changes,
+-- not the table schema; array order, revision, and updated_at are preserved.
 
 -- +goose StatementBegin
 DO $$
@@ -36,7 +36,7 @@ BEGIN
     END IF;
 
     IF version_text = '4' THEN
-        -- 重复执行 Up 必须幂等；但残留的旧字段不能假装已迁移。
+        -- Re-running Up must be idempotent; but leftover legacy fields must not pretend to be migrated.
         IF EXISTS (
             SELECT 1
             FROM jsonb_array_elements(COALESCE(current_state->'access_grants', '[]'::jsonb)) AS g
@@ -64,8 +64,8 @@ END $$;
 -- +goose StatementEnd
 
 -- +goose Down
--- 0024 不可逆：v4 已删除按用户限制。恢复到旧版中心请使用升级前备份，
--- 不要在旧模型中静默放宽为当前网络成员。
+-- 0024 is irreversible: v4 removed per-user restrictions. To roll back to an older center, use the pre-upgrade backup;
+-- do not silently widen access to current network members in the old model.
 -- +goose StatementBegin
 DO $$
 BEGIN

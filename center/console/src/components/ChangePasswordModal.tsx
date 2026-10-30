@@ -42,7 +42,7 @@ export default function ChangePasswordModal({ open, onClose, onChanged }: Props)
       try {
         await refresh()
       } catch {
-        // 改密成功后当前会话已重发；刷新失败不阻断。
+        // The session is already reissued after a successful password change; a failed refresh must not block.
       }
       onChanged?.()
       close()

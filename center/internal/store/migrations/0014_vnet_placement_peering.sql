@@ -1,19 +1,19 @@
 -- +goose Up
--- T4-B1：独立 vnet placement 与同团队 peering。
+-- T4-B1: independent vnet placement and same-team peering.
 --
--- vnet_placement NULL = legacy 网络（沿用网络内复用 vnet_space 语义，不可 peering）。
--- placement 全局唯一（部分唯一索引）且应用层额外校验互不重叠（索引只能阻止
--- 完全相同的 CIDR）。peering 以 (network_a_uid, network_b_uid) 规范化（a<b），
--- 状态 pending/active/rejected/revoked；网络删除级联删除 peering。
+-- vnet_placement NULL = legacy network (keeps the in-network vnet_space reuse semantics; cannot peer).
+-- placement is globally unique (partial unique index), and the application also checks for non-overlap (the index only prevents
+-- identical CIDRs). Peerings are normalized as (network_a_uid, network_b_uid) with a<b,
+-- status pending/active/rejected/revoked; deleting a network cascades to its peerings.
 
 ALTER TABLE teleporter_networks ADD COLUMN vnet_placement CIDR;
 
 CREATE UNIQUE INDEX teleporter_networks_vnet_placement
     ON teleporter_networks (vnet_placement) WHERE vnet_placement IS NOT NULL;
 
--- placement_locked：首次节点注册时置 true，此后 network 的 placement 不可再改。
--- 注册前先原子加锁（BeginNetworkRegistration），与 UpdateNetworkPlacement 串行化，
--- 避免分配 vnet 与改 placement 的竞态。已有节点的网络（含 legacy）一律回填锁定。
+-- placement_locked: set to true on the first node registration; afterwards the network's placement can no longer change.
+-- Registration takes the lock atomically first (BeginNetworkRegistration), serializing with UpdateNetworkPlacement
+-- to avoid races between vnet allocation and placement changes. Networks that already have nodes (including legacy) are backfilled as locked.
 ALTER TABLE teleporter_networks ADD COLUMN placement_locked BOOL NOT NULL DEFAULT false;
 
 UPDATE teleporter_networks n SET placement_locked = true

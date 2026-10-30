@@ -11,8 +11,8 @@ import (
 	"github.com/lanmusec/teleporter/center/internal/store"
 )
 
-// registerMemberRoutes 注册网络只读成员管理：读取对所有可见者开放，写操作
-// 仅 owner/admin。
+// registerMemberRoutes registers network read-only member management: reads are
+// open to everyone who can see the network, writes are owner/admin only.
 func registerMemberRoutes(mux *http.ServeMux, a *authState, membership OverlayMembership, log *slog.Logger) {
 	s := a.store
 

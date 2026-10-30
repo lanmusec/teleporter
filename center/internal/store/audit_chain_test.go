@@ -35,7 +35,7 @@ func assertVerifyOK(t *testing.T, s Store) []AuditEvent {
 	return events
 }
 
-// testAuditChainContinuity 是 Mem/Postgres 共用的全局链连续性测试。
+// testAuditChainContinuity is the global chain continuity test shared by Mem/Postgres.
 func testAuditChainContinuity(t *testing.T, s Store) {
 	t.Helper()
 	for i := 1; i <= 5; i++ {
@@ -73,7 +73,7 @@ func TestMemAuditChainContinuity(t *testing.T) {
 	testAuditChainContinuity(t, NewMem())
 }
 
-// TestMemAuditChainTamperAndDeletion 覆盖改行/删中间行/删尾行/链头篡改。
+// TestMemAuditChainTamperAndDeletion covers row tampering/middle-row deletion/tail-row deletion/head tampering.
 func TestMemAuditChainTamperAndDeletion(t *testing.T) {
 	ctx := context.Background()
 
@@ -138,7 +138,7 @@ func TestMemAuditChainTamperAndDeletion(t *testing.T) {
 	t.Run("unsupported hash version", func(t *testing.T) {
 		s := NewMem()
 		appendChainEvent(t, s, "chained.1", nil)
-		// 模拟修复前的 v1 行：不允许混入单一 v2 链。
+		// Simulate a pre-fix v1 row: it must not be mixed into a single v2 chain.
 		s.mu.Lock()
 		s.nextAudit++
 		s.audit = append(s.audit, AuditEvent{
@@ -180,7 +180,7 @@ func TestMemAuditChainTamperAndDeletion(t *testing.T) {
 	})
 }
 
-// TestMemAuditConcurrentAppends 并发追加必须串行成一条连续链。
+// TestMemAuditConcurrentAppends verifies concurrent appends are serialized into one continuous chain.
 func TestMemAuditConcurrentAppends(t *testing.T) {
 	s := NewMem()
 	const n = 40
@@ -215,7 +215,7 @@ func TestMemAuditConcurrentAppends(t *testing.T) {
 	}
 }
 
-// TestMemAuditOutboxRetry 覆盖 outbox 幂等、失败累加 attempts 及修复后追链。
+// TestMemAuditOutboxRetry covers outbox idempotency, attempts accumulation on failure, and chaining after a fix.
 func TestMemAuditOutboxRetry(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()
@@ -240,7 +240,7 @@ func TestMemAuditOutboxRetry(t *testing.T) {
 		t.Fatalf("chained outbox events = %d", len(events))
 	}
 
-	// 失败行：payload 含不可 JSON 序列化的 detail，处理失败后保持 pending。
+	// Failing row: the payload contains detail that cannot be JSON-encoded, so it stays pending after processing fails.
 	if err := s.AppendAuditOutbox(ctx, AuditEvent{
 		Actor: "outbox", Action: "critical.bad",
 	}); err != nil {
@@ -277,7 +277,7 @@ func TestMemAuditOutboxRetry(t *testing.T) {
 	}
 }
 
-// TestMemAuditListRangeFilters 覆盖 from/to/after_id 与升序。
+// TestMemAuditListRangeFilters covers from/to/after_id and ascending order.
 func TestMemAuditListRangeFilters(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()
@@ -310,7 +310,7 @@ func TestMemAuditListRangeFilters(t *testing.T) {
 		t.Fatalf("unfiltered = %d", len(all))
 	}
 
-	// ListAudit：actor/action/beforeID 过滤 + id 降序。
+	// ListAudit: actor/action/beforeID filtering + descending id.
 	if err := s.AppendAudit(ctx, AuditEvent{Actor: "other", Action: "audit.export"}); err != nil {
 		t.Fatal(err)
 	}
@@ -328,8 +328,8 @@ func TestMemAuditListRangeFilters(t *testing.T) {
 	}
 }
 
-// TestMemAuditOutboxPoisonAttemptCap 覆盖毒行 attempts 达到上限后被跳过，
-// 不再饿死后续 outbox 事件。
+// TestMemAuditOutboxPoisonAttemptCap covers poison rows being skipped once
+// attempts reach the cap, so later outbox events are no longer starved.
 func TestMemAuditOutboxPoisonAttemptCap(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()
@@ -375,8 +375,8 @@ func TestMemAuditOutboxPoisonAttemptCap(t *testing.T) {
 	}
 }
 
-// TestMemCountAuditRangeBoundary 覆盖导出预探测：最多扫描 limit+1，恰好 limit
-// 与存在额外行可区分。
+// TestMemCountAuditRangeBoundary covers the export pre-probe: at most limit+1
+// rows are scanned, so exactly limit is distinguishable from extra rows.
 func TestMemCountAuditRangeBoundary(t *testing.T) {
 	s := NewMem()
 	ctx := context.Background()

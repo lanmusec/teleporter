@@ -41,14 +41,15 @@ type OverlayConfig struct {
 	NetworkPool   string          `yaml:"network_pool"`
 	Reserved      []string        `yaml:"reserved"`
 	RenewInterval config.Duration `yaml:"renew_interval"`
-	// LeaseTTL 是客户端 overlay 绑定无心跳后的回收时间；sweeper 每个
-	// min(TTL/3, 10s) 运行一次。默认 3 倍 renew。
+	// LeaseTTL is the reclaim time for a client overlay binding without
+	// heartbeats; the sweeper runs every min(TTL/3, 10s). Defaults to 3x renew.
 	LeaseTTL config.Duration `yaml:"lease_ttl"`
-	// GatewayLeaseTTL 是 gateway 站点无注册/同步后的回收时间；sweeper 每个
-	// min(TTL/3, 10s) 运行一次。默认 90s。
+	// GatewayLeaseTTL is the reclaim time for a gateway site without
+	// registration/sync; the sweeper runs every min(TTL/3, 10s). Defaults to 90s.
 	GatewayLeaseTTL config.Duration `yaml:"gateway_lease_ttl"`
-	// AccessGrantRealAccess 允许中心推荐访问授权的真实地址。
-	// 默认 true；设为 false 时所有访问授权强制回到虚拟地址路径。
+	// AccessGrantRealAccess lets the center recommend the real address of an
+	// access grant. Defaults to true; when false, all access grants are forced
+	// back to the virtual-address path.
 	AccessGrantRealAccess bool `yaml:"access_grant_real_access"`
 }
 
@@ -69,8 +70,9 @@ type Config struct {
 	AdminPasswordHash string `yaml:"admin_password_hash"`
 	AdminCookieSecure bool   `yaml:"admin_cookie_secure"`
 
-	// SessionBackend 会话/限流后端：memory（默认，单实例）或 redis（HA）。
-	// redis 时 Redis.Addr 必填并在启动时 PING（fail-closed）。
+	// SessionBackend is the session/rate-limit backend: memory (default,
+	// single-instance) or redis (HA). With redis, Redis.Addr is required and
+	// PINGed at startup (fail-closed).
 	SessionBackend string                  `yaml:"session_backend"`
 	Redis          sharedstate.RedisConfig `yaml:"redis"`
 }
@@ -177,7 +179,7 @@ func (c *Config) validateOverlay() error {
 	return nil
 }
 
-// sessionBackend 返回生效的共享状态后端（空 = memory）。
+// sessionBackend returns the effective shared-state backend (empty = memory).
 func (c *Config) sessionBackend() string {
 	switch strings.TrimSpace(c.SessionBackend) {
 	case "", httpapi.SessionBackendMemory:
@@ -189,8 +191,9 @@ func (c *Config) sessionBackend() string {
 	}
 }
 
-// validateSessionBackend 校验会话共享后端：redis 必须配置 addr；TLS 布尔
-// 开关无需额外字段。memory 为默认（private 单实例）。
+// validateSessionBackend validates the shared session backend: redis requires an
+// addr; the TLS boolean toggle needs no extra field. memory is the default
+// (private single instance).
 func (c *Config) validateSessionBackend() error {
 	switch c.sessionBackend() {
 	case httpapi.SessionBackendMemory:
@@ -228,16 +231,18 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	defer st.Close()
 
-	// 首启 bootstrap 与启动不变量在任何对外服务之前完成（fail-closed）。
+	// First-start bootstrap and startup invariants complete before any external
+	// service starts (fail-closed).
 	if err := bootstrap(ctx, st, cfg, log); err != nil {
 		return err
 	}
 	if err := validateStartupState(ctx, st, log); err != nil {
 		return err
 	}
-	// T4-D 审计 outbox 分发器：每 5s 将关键操作串行追链（失败重试/多实例安全）。
+	// T4-D audit outbox dispatcher: chains critical operations serially every 5s
+	// (retries on failure, safe across instances).
 	go runAuditOutboxDispatcher(ctx, st, log)
-	// 网关邀请过期清理：启动即清理一次，之后每 5 分钟一次。
+	// Gateway invite expiry cleanup: runs once at startup, then every 5 minutes.
 	go runGatewayInviteCleanup(ctx, st, log)
 
 	node, err := p2p.New(p2p.Options{
@@ -262,7 +267,8 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		metricsReg = metrics.NewRegistry()
 	}
 
-	// Metrics 是接口字段：仅在确有 registry 时传入（typed-nil 会被判为非 nil 而 panic）
+	// Metrics is an interface field: pass it only when a registry actually exists
+	// (a typed nil would be judged non-nil and panic)
 	opts := server.Options{
 		Host:  node.Host,
 		Store: st,
@@ -641,12 +647,13 @@ func overlayAuthError(err error) error {
 	return err
 }
 
-// —— 审计 outbox 分发 ——
+// —— Audit outbox dispatch ——
 
 const auditOutboxInterval = 5 * time.Second
 
-// gatewayInviteCleanupInterval 是网关邀请过期清理周期。启动即清理一次，
-// 失败只记日志，不影响注册、列表或其他维护循环。
+// gatewayInviteCleanupInterval is the gateway invite expiry cleanup period. It
+// runs once at startup; failures only log and do not affect enrollment, listing,
+// or other maintenance loops.
 const gatewayInviteCleanupInterval = 5 * time.Minute
 
 func runGatewayInviteCleanup(ctx context.Context, st store.Store, log *slog.Logger) {
@@ -673,9 +680,10 @@ func runGatewayInviteCleanup(ctx context.Context, st store.Store, log *slog.Logg
 	}
 }
 
-// runAuditOutboxDispatcher 每 5s 处理一批 pending outbox；启动即执行一次追赶。
-// 处理为逐行原子事务（链化 + 标记 processed），多实例由 SKIP LOCKED/链头锁
-// 串行化。ctx 取消即优雅退出。
+// runAuditOutboxDispatcher processes one batch of pending outbox rows every 5s
+// and runs one catch-up pass at startup. Processing is one atomic transaction per
+// row (chaining + marking processed); across instances it is serialized by SKIP
+// LOCKED/the chain-head lock. Cancelling ctx exits gracefully.
 func runAuditOutboxDispatcher(ctx context.Context, st store.Store, log *slog.Logger) {
 	dispatch := func() {
 		n, err := st.ProcessAuditOutbox(ctx, 100)
@@ -699,7 +707,7 @@ func runAuditOutboxDispatcher(ctx context.Context, st store.Store, log *slog.Log
 	}
 }
 
-// clientLimiter 为控制台与客户端 libp2p 协议提供同一个登录限流/锁定实例。
+// clientLimiter provides the same login rate-limit/lockout instance to the console and the client libp2p protocol.
 func clientLimiter(ctx context.Context, cfg *Config) (sharedstate.Limiter, func(), error) {
 	if cfg.sessionBackend() != httpapi.SessionBackendRedis {
 		return sharedstate.NewMemoryLimiter(), func() {}, nil

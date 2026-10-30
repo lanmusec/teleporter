@@ -1,5 +1,6 @@
-// Package device 管理 PC 设备 libp2p 密钥：首启生成，之后由 Electron
-// safeStorage 注入；私钥只在引擎内存中使用。
+// Package device manages the PC device's libp2p key: generated on first launch
+// and later injected by Electron safeStorage; the private key is used only in
+// engine memory.
 package device
 
 import (

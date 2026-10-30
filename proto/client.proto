@@ -4,9 +4,10 @@ package teleporter.client.v1;
 
 option go_package = "github.com/lanmusec/teleporter/proto;protocol";
 
-// PC 客户端注册/续签协议：一个流处理一次请求/响应，varint 长度前缀（go-msgio）封帧。
-// 协议 ID：/teleporter/client/1.0.0
-// 密码只出现在 Enroll；Refresh/Discover 使用设备凭据 + 设备私钥签名。
+// PC client registration/renewal protocol: one request/response per stream,
+// framed with a varint length prefix (go-msgio).
+// Protocol ID: /teleporter/client/1.0.0
+// Passwords appear only in Enroll; Refresh/Discover use device credentials + device private-key signatures.
 
 message ClientRequest {
   oneof kind {
@@ -25,8 +26,8 @@ message ClientResponse {
   }
 }
 
-// DeviceCredential 由中心 Ed25519 签名；signature 覆盖除自身外的全部字段
-// （shared/devicecred 的确定性编码）。
+// DeviceCredential is signed by the center Ed25519 identity; signature covers
+// every field except itself (deterministic encoding from shared/devicecred).
 message DeviceCredential {
   uint64 device_id = 1;
   uint64 user_id = 2;
@@ -43,7 +44,7 @@ message EnrollRequest {
   string password = 2;
   string device_name = 3;
   string platform = 4;
-  // libp2p 设备身份；device_public_key 必须能推导出 peer_id。
+  // libp2p device identity; peer_id must be derivable from device_public_key.
   bytes peer_id = 5;
   bytes device_public_key = 6;
 }
@@ -52,13 +53,14 @@ message EnrollResponse {
   DeviceCredential credential = 1;
   repeated NetworkInfo networks = 2;
   reserved 3;
-  // 中心 libp2p 公钥（marshaled），用于验证设备凭据签名。
+  // Center libp2p public key (marshaled), used to verify device credential signatures.
   bytes center_public_key = 4;
   uint32 renew_interval_sec = 5;
 }
 
-// DeviceAuth 证明设备私钥持有：signature 覆盖 action、audience（中心或网关
-// PeerID）、timestamp 与凭据编码（shared/devicecred.SignAuth）。
+// DeviceAuth proves possession of the device private key: signature covers the
+// action, audience (center or gateway PeerID), timestamp, and credential
+// encoding (shared/devicecred.SignAuth).
 message DeviceAuth {
   bytes credential = 1;
   int64 timestamp = 2;
@@ -87,7 +89,7 @@ message DiscoverResponse {
 
 message NetworkInfo {
   uint64 uid = 1;
-  // 全局唯一 slug，用于显示；uid 是稳定标识。
+  // Globally unique slug for display; uid is the stable identifier.
   string id = 2;
   string name = 3;
   uint64 policy_revision = 4;

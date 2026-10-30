@@ -181,7 +181,7 @@ func TestPostgresAuditChain(t *testing.T) {
 			t.Fatalf("chained outbox events = %d", len(events))
 		}
 
-		// roles 类型非法 → 解码失败：attempts+1、last_error、保持 pending。
+		// Invalid roles type → decode failure: attempts+1, last_error set, stays pending.
 		var badID uint64
 		if err := p.db.QueryRowContext(ctx, `
 			INSERT INTO teleporter_audit_outbox (payload)

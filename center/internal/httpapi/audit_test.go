@@ -49,7 +49,7 @@ func TestGlobalAuditQuery(t *testing.T) {
 		}
 	}
 
-	// 匿名 401；普通用户 403；管理员 200。
+	// Anonymous 401; regular user 403; administrator 200.
 	if code, _ := doJSON(t, newJarClient(t), http.MethodGet, env.srv.URL+"/v1/audit", ""); code != http.StatusUnauthorized {
 		t.Fatalf("anonymous audit = %d, want 401", code)
 	}
@@ -86,7 +86,7 @@ func TestGlobalAuditQuery(t *testing.T) {
 		}
 	}
 
-	// actor/action 过滤。
+	// actor/action filtering.
 	_, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&actor=alice", "")
 	if got := len(body["events"].([]any)); got != 2 {
 		t.Fatalf("actor filter = %d", got)
@@ -96,7 +96,7 @@ func TestGlobalAuditQuery(t *testing.T) {
 		t.Fatalf("unknown actor filter = %d", got)
 	}
 
-	// limit + before_id 游标分页。
+	// limit + before_id cursor pagination.
 	_, body = doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?action=test.ev&limit=2", "")
 	page1 := body["events"].([]any)
 	if len(page1) != 2 {
@@ -112,7 +112,7 @@ func TestGlobalAuditQuery(t *testing.T) {
 	if len(page2) != 1 {
 		t.Fatalf("page2 = %v", page2)
 	}
-	// 非法分页参数。
+	// Invalid pagination parameters.
 	if code, body := doJSON(t, env.client, http.MethodGet, env.srv.URL+"/v1/audit?limit=abc", ""); code != http.StatusBadRequest || body["error"] != "invalid_limit" {
 		t.Fatalf("invalid limit = %d %v", code, body)
 	}
@@ -148,7 +148,7 @@ func TestGlobalAuditExport(t *testing.T) {
 		t.Fatalf("content-disposition = %q", cd)
 	}
 	lines := strings.Split(strings.TrimSpace(body), "\n")
-	if len(lines) < 3 { // 2 条测试事件 + 导出自身审计
+	if len(lines) < 3 { // 2 test events + the export's own audit
 		t.Fatalf("jsonl lines = %d: %s", len(lines), body)
 	}
 	var lastID uint64
@@ -214,13 +214,13 @@ func TestGlobalAuditExport(t *testing.T) {
 		t.Fatalf("csv chain columns = %v", records[1])
 	}
 
-	// 时间过滤：from 晚于所有已有事件 → 0 行。
+	// Time filtering: from later than all existing events → 0 rows.
 	future := time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
 	resp, body = httpGetBody(t, env.client, base+"?format=jsonl&from="+future)
 	if resp.StatusCode != http.StatusOK || strings.TrimSpace(body) != "" {
 		t.Fatalf("future filter = %d %q", resp.StatusCode, body)
 	}
-	// 非法 format/from。
+	// Invalid format/from.
 	if code, _ := doJSON(t, env.client, http.MethodGet, base+"?format=xml", ""); code != http.StatusBadRequest {
 		t.Fatalf("invalid format = %d", code)
 	}
@@ -228,7 +228,7 @@ func TestGlobalAuditExport(t *testing.T) {
 		t.Fatalf("invalid from = %d", code)
 	}
 
-	// 权限：普通用户 403；匿名 401。
+	// Permissions: regular user 403; anonymous 401.
 	user := mustCreateUser(t, env.st, "audit-viewer", store.UserRoleUser)
 	viewerClient, _ := loginAs(t, env.srv, user.Username, testPassword)
 	if resp, _ := httpGetBody(t, viewerClient, base+"?format=jsonl"); resp.StatusCode != http.StatusForbidden {
@@ -239,7 +239,7 @@ func TestGlobalAuditExport(t *testing.T) {
 	}
 }
 
-// auditFailStore 包装 store.Store，用于注入 outbox/直链写入失败。
+// auditFailStore wraps store.Store to inject outbox/direct-chain write failures.
 type auditFailStore struct {
 	store.Store
 	outboxErr   error
@@ -446,7 +446,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 
 	t.Run("exactly max rows is not truncated", func(t *testing.T) {
 		env := newAuthedEnv(t)
-		// 1 条登录审计 + 1 条测试事件 + 导出自身审计 = 恰好 3（上限）。
+		// 1 login audit + 1 test event + the export's own audit = exactly 3 (the cap).
 		appendEvents(t, env, 1)
 		resp, records := exportCSV(t, env)
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "" {
@@ -455,14 +455,14 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 		if got := resp.Trailer.Get("X-Teleporter-Export-Truncated"); got != "" {
 			t.Fatalf("trailer truncated = %q, want empty", got)
 		}
-		if len(records) != 4 { // header + 3 行
+		if len(records) != 4 { // header + 3 rows
 			t.Fatalf("csv rows = %d, want 4:\n%v", len(records), records)
 		}
 	})
 
 	t.Run("extra row sets header and trailer", func(t *testing.T) {
 		env := newAuthedEnv(t)
-		// 1 条登录审计 + 2 条测试事件 + 导出自身审计 = 4 > 上限。
+		// 1 login audit + 2 test events + the export's own audit = 4 > the cap.
 		appendEvents(t, env, 2)
 		resp, records := exportCSV(t, env)
 		if got := resp.Header.Get("X-Audit-Truncated"); got != "true" {
@@ -471,7 +471,7 @@ func TestAuditExportTruncationBoundary(t *testing.T) {
 		if got := resp.Trailer.Get("X-Teleporter-Export-Truncated"); got != "true" {
 			t.Fatalf("trailer truncated = %q, want true", got)
 		}
-		if len(records) != 4 { // header + 上限 3 行
+		if len(records) != 4 { // header + 3 rows at the cap
 			t.Fatalf("csv rows = %d, want 4:\n%v", len(records), records)
 		}
 	})
