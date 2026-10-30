@@ -69,6 +69,8 @@ type sessionManager struct {
 	writeTUN  func([]byte) error
 	localPeer peer.ID
 
+	directEnabled bool
+
 	mu        sync.RWMutex
 	centerPub libp2pcrypto.PubKey
 	byPeer    map[peer.ID]*clientSession
@@ -82,13 +84,13 @@ type sessionManager struct {
 }
 
 func newSessionManager(log *slog.Logger, metrics *gatewayMetrics, writeTUN func([]byte) error,
-	localPeer peer.ID, centerPub libp2pcrypto.PubKey) *sessionManager {
+	localPeer peer.ID, centerPub libp2pcrypto.PubKey, directEnabled bool) *sessionManager {
 	return &sessionManager{
 		log: log, metrics: metrics, writeTUN: writeTUN, localPeer: localPeer,
-		centerPub: centerPub,
-		byPeer:    make(map[peer.ID]*clientSession),
-		byVIP:     make(map[netip.Addr]*clientSession),
-		bindings:  make(map[peer.ID]bindingState),
+		centerPub: centerPub, directEnabled: directEnabled,
+		byPeer:   make(map[peer.ID]*clientSession),
+		byVIP:    make(map[netip.Addr]*clientSession),
+		bindings: make(map[peer.ID]bindingState),
 	}
 }
 
@@ -183,9 +185,11 @@ func (m *sessionManager) Open(stream network.Stream) {
 }
 
 func (m *sessionManager) open(stream sessionStream) {
-	if !stream.IsRelayed() {
-		m.metrics.drop("stream_not_relayed")
-		m.log.Warn("rejecting non-relayed overlay data stream", "peer", stream.RemotePeer().String())
+	relayed := stream.IsRelayed()
+	if !relayed && !m.directEnabled {
+		m.metrics.drop("stream_direct_disabled")
+		m.log.Warn("rejecting direct overlay data stream (direct disabled)",
+			"peer", stream.RemotePeer().String())
 		_ = stream.Reset()
 		return
 	}
@@ -250,9 +254,11 @@ func (m *sessionManager) open(stream sessionStream) {
 	}
 	m.metrics.sessionAuthResult("ok")
 	m.metrics.sessions.Inc()
+	m.metrics.datapathStream("client", streamPath(relayed))
 	m.log.Info("overlay client session authorized",
 		"peer", pid.String(), "user_id", auth.UserID, "device_id", auth.DeviceID,
-		"vip", auth.VirtualIP.String(), "revision", auth.PolicyRevision)
+		"vip", auth.VirtualIP.String(), "revision", auth.PolicyRevision,
+		"path", streamPath(relayed))
 	m.publishActiveSources()
 	go session.writeLoop()
 	go session.readLoop()

@@ -27,9 +27,10 @@ provided.
   virtual address instead.
 - **Default deny**: an access grant (AccessGrant) constrains the user, target,
   and protocol/port together; the gateway is the final enforcement point.
-- **relay-only data plane**: all overlay traffic is forwarded through `trelay`'s
-  libp2p Circuit Relay v2. Multiple relay reservations, RTT ordering, health
-  probing, and failover are supported.
+- **relay-first data plane**: overlay traffic starts on `trelay`'s libp2p
+  Circuit Relay v2 and opportunistically upgrades to a libp2p DCUtR direct path
+  when both peers enable it; relay remains the fallback. Multiple relay
+  reservations, RTT ordering, health probing, and failover are supported.
 - **Multi-site**: a network can register multiple `tgateway` instances; the
   optional `site_mesh` enables real-address access between LANs, and overlapping
   prefixes communicate through virtual addresses using nftables prefix NAT.

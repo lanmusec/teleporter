@@ -276,6 +276,7 @@ export class EngineManager {
 
   private spawnEngine(): void {
     const args = ['--control', this.endpoint, '--log-level', 'info']
+    if (this.settings.relayOnly) args.push('--relay-only')
     if (this.helper) {
       args.push('--helper-socket', this.helper.endpoint, '--helper-token-file', this.helper.tokenFile)
     }

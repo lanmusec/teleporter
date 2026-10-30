@@ -73,6 +73,7 @@ func main() {
 		timeout      = flag.Duration("timeout", 0, "exit after this duration (0 = until signal)")
 		readyTimeout = flag.Duration("ready-timeout", 45*time.Second, "wait for an active relay stream")
 		logLevel     = flag.String("log-level", "debug", "debug|info|warn|error")
+		relayOnly    = flag.Bool("relay-only", true, "disable DCUtR direct paths (E2E default)")
 		logout       = flag.Bool("logout", false, "clear the saved credential and exit; keep the device key")
 	)
 	flag.Parse()
@@ -127,7 +128,7 @@ func main() {
 		return
 	}
 
-	settings := engine.Settings{EnableCapture: *helperSocket == "", TunName: *tun, MTU: *mtu}
+	settings := engine.Settings{EnableCapture: *helperSocket == "", TunName: *tun, MTU: *mtu, RelayOnly: *relayOnly}
 	if *helperSocket != "" {
 		if *helperToken == "" {
 			logger.Error("-helper-socket requires -helper-token-file")

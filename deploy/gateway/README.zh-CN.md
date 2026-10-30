@@ -3,7 +3,8 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
 `tgateway` 是 Linux 上的 L3 overlay 网关：从 `tcenter` 领取真实前缀的虚拟映射，
-从 `trelay` 预留中继，客户端经 relay-only 数据流访问网关后方的 LAN。
+从 `trelay` 预留中继，客户端经 relay 优先的数据流访问网关后方的 LAN；双方启用时
+可升级为 DCUtR 直连。
 
 ## 前提
 
@@ -52,14 +53,16 @@ sudo ./install.sh --config /path/to/tgateway.yaml
 - `metrics_listen` / `health_listen`：默认仅 loopback
 - `site_mesh.enabled`：启用同网络站点间的真实地址 LAN 互访（默认关闭）
 
-网关保留一个 libp2p 监听地址用于注册和 Node 保活，但数据面无条件要求
-`/p2p-circuit`（relay-only）；可将该 UDP 端口在防火墙/安全组中对公网关闭。
+网关保留一个 libp2p 监听地址用于注册和 Node 保活。需要 DCUtR 直连数据时，应在
+防火墙放行该 UDP 端口入站；需要严格 relay-only 隐私时，设置 `direct.enabled: false`
+并在防火墙/安全组中对公网关闭该端口。
 
 ## 多站点 LAN 互访（Phase C/D）
 
 同一 overlay network 可注册多个网关，每个网关的 PeerID 就是站点 ID。启用
 `site_mesh.enabled: true` 后，网关上报 `site-mesh-v1`，并按中心站点表为每个
-远端站点建立一条经 `trelay` 的 `/p2p-circuit` 数据流；不直连、不打洞。
+远端站点建立一条经 `trelay` 的数据流；双方启用直连时可通过 DCUtR 升级为直连，
+否则继续走 relay。
 
 前提与边界：
 

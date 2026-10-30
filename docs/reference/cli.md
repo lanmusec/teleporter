@@ -87,6 +87,7 @@ tporter-engine --control-stdio
 | `--helper-token-file` | — | helper control token file |
 | `--tun` | `tporter0` | TUN name for built-in capture |
 | `--mtu` | `1350` | MTU for built-in capture |
+| `--relay-only` | off | Disable DCUtR direct paths and use only the relay |
 | `--log-level` | `info` | Log level |
 | `--version` | — | Print only the version number |
 

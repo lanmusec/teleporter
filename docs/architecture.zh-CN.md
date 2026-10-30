@@ -14,8 +14,8 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
    同址或本机路由冲突时改用中心分配的虚拟地址，绝不覆盖已有路由。
 3. **默认拒绝**：网络成员关系决定谁可以使用 overlay，访问授权决定能访问哪个目标
    和哪些协议/端口；网关是最终执行点。
-4. **relay-only 数据面**：所有 overlay 业务流量都经 trelay 的 Circuit Relay v2；
-   不建立网关/客户端直连，也不打洞。
+4. **relay 优先、可升级直连的数据面**：overlay 业务流量先走 trelay 的 Circuit
+   Relay v2；双方都启用时通过 libp2p DCUtR 机会式升级为直连，relay 始终是兜底。
 5. **fail-closed**：租约过期、站点失效、中继不可用或策略无法应用时，相关流量立即
    不可达，而不是回退到不受控路径。
 6. **硬切契约**：中心、控制台、网关、客户端和 helper 同版本发布，不支持混合版本或
@@ -74,7 +74,8 @@ LAN 映射到一张虚拟网，让授权用户从自己的设备访问具体主�
 | LAN A → LAN B（real，无冲突） | LAN A 主机 → tgateway A TUN → trelay circuit → tgateway B → LAN B；保留真实源/目的地址 |
 | LAN A → LAN B（virtual，冲突） | LAN A 主机使用虚拟目的 → tgateway A → trelay → tgateway B → 虚拟↔真实转换；源地址在源站做 1:1 转换 |
 
-网关之间不会建立直连或打洞；relay 故障时站点流断开，恢复后重新建立。
+客户端和网关会在现有 relayed 连接上尝试 DCUtR 直连升级；打洞失败（例如对称
+NAT）时继续走 relay，relay 故障仍会断开站点流量直到恢复。
 
 ## 地址模型
 
@@ -211,7 +212,7 @@ helper 会在应用计划时重新评估；以下情况回退虚拟地址或标�
 - 不支持 IPv6 overlay、L2 广播/组播、完整 mDNS 跨网。
 - 不支持客户端之间互访。
 - 不支持 IPv4 分片；MTU 默认 1350，大包依赖 DF/PMTUD。
-- 不做网关 HA，不提供直连/打洞回退。
+- 不做网关 HA；DCUtR 直连在对称 NAT/CGNAT 下回退 relay，单 relay 仍是可用性单点。
 - 私有单租户，仅本地账号，不提供 OIDC、MFA、自助注册或计费。
 - Windows capture 使用 Wintun 适配器和 LocalSystem helper 服务；MSI 仅安装应用，
   首次使用时通过 UAC 安装/修复服务。macOS 的 launchd、签名/公证、睡眠/网络切换

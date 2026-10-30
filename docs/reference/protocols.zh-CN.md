@@ -15,7 +15,8 @@
 - 注册、客户端和 overlay 控制协议使用 go-msgio varint 分帧，单条消息上限 1 MiB，
   每个流一次请求/响应。
 - 只注册精确的 `1.0.0` 处理器，没有带内版本协商；旧协议 ID 不会连接成功。
-- 数据流必须经 relay；非 relayed 的客户端/站点流会被重置。
+- 数据流先走 relay；双方都启用直连时可通过 libp2p DCUtR 升级为直连。relay-only
+  模式会拒绝直连流，只保留 `/p2p-circuit`。
 
 ## capability
 

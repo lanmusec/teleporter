@@ -52,6 +52,14 @@ form. While the session is online but a gateway data channel is unavailable,
 Home shows a gateway-unreachable banner and marks affected resources; the engine
 keeps retrying that channel independently.
 
+## Data path
+
+Data starts on the relay and opportunistically upgrades to a libp2p DCUtR direct
+connection when the gateway enables it. If hole punching fails (for example
+behind symmetric NAT/CGNAT), the relay remains in use. Settings → Data path →
+Relay only disables direct paths; direct paths reveal the local public IP to
+gateways and peers.
+
 ## Build Installation Packages
 
 ### Linux / macOS

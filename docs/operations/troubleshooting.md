@@ -81,7 +81,7 @@ use the value assigned by the center.
 ## Registered but no data
 
 - Check the relay: whether trelay registered successfully, whether the gateway has a relay reservation, and whether the client obtained candidate relays.
-- Data flows between the client and gateway must use `/p2p-circuit`; direct connections are rejected by connection gating.
+- Check the data path: with direct paths enabled, a direct DCUtR stream is expected when hole punching succeeds; if direct is unavailable or relay-only is set, client/gateway streams must show `/p2p-circuit`.
 - Check the access grant: whether the destination is `enabled`, whether the
   device's user is a joined member of the network, and whether the protocol/port
   matches.

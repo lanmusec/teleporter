@@ -16,6 +16,7 @@ export class SettingsStore {
         deviceName: typeof raw.deviceName === 'string' ? raw.deviceName : DEFAULT_SETTINGS.deviceName,
         autoStart: raw.autoStart === true,
         closeToTray: raw.closeToTray !== false,
+        relayOnly: raw.relayOnly === true,
       }
     } catch {
       return { ...DEFAULT_SETTINGS }

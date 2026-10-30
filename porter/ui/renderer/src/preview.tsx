@@ -33,6 +33,7 @@ const state: InitState = {
     deviceName: 'workstation',
     autoStart: false,
     closeToTray: true,
+    relayOnly: false,
   },
   status: {
     state: 'online',

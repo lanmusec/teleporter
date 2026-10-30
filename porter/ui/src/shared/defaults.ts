@@ -7,4 +7,5 @@ export const DEFAULT_SETTINGS: AppSettings = {
   deviceName: '',
   autoStart: false,
   closeToTray: true,
+  relayOnly: false,
 }

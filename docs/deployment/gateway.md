@@ -120,10 +120,11 @@ access. When enabled:
 - if the prefix NAT preflight fails, the gateway refuses to start and does not
   publish `site-mesh-virtual-v1`.
 
-Site traffic also goes only through the relay; no direct connections or hole
-punching are established. The site lease defaults to 90 seconds; after expiry,
-the center removes the site, releases the virtual prefixes, and marks the
-related access grants unavailable; the gateway re-registers after recovery.
+Site traffic starts on the relay and may upgrade to a DCUtR direct connection
+when both gateways enable direct paths; relay remains the fallback. The site
+lease defaults to 90 seconds; after expiry, the center removes the site,
+releases the virtual prefixes, and marks the related access grants unavailable;
+the gateway re-registers after recovery.
 
 ## Session Authorization and Data Path
 

@@ -14,7 +14,7 @@
 
 - The registration, client, and overlay control protocols use go-msgio varint framing, with a maximum message size of 1 MiB and one request/response per stream.
 - Only exact `1.0.0` handlers are registered; there is no in-band version negotiation, and old protocol IDs will not connect successfully.
-- Data streams must go through a relay; non-relayed client/site streams are reset.
+- Data streams start over a relay and may upgrade to a libp2p DCUtR direct connection when both peers enable direct paths; relay-only mode rejects direct streams and keeps `/p2p-circuit`.
 
 ## capabilities
 

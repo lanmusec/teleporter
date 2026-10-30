@@ -158,6 +158,10 @@ tgateway:
     min_backoff: 1s
     max_backoff: 30s
     queue_size: 256
+  direct:
+    enabled: true
+    psk_allowed: false
+    migration_cooldown: 30s
   state_cache: /var/lib/teleporter/tgateway-state.json
   metrics_listen: 127.0.0.1:9102
   health_listen: 127.0.0.1:9103
@@ -169,7 +173,7 @@ tgateway:
 | --- | --- | --- |
 | `enroll_token` | empty | One-time gateway invitation; after the first enrollment, it is taken over by `known_peers` |
 | `identity_key` | none | Required; gateway identity |
-| `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | Registration/keepalive listener; the data plane is still forced through the relay |
+| `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | Registration/keepalive listener; data is relay-first and may upgrade to a DCUtR direct path (allow inbound UDP for direct QUIC) |
 | `private_network_key` | none | Optional PSK |
 | `tcenter_endpoints` | none | Required; must contain `/p2p/<center-peer-id>` |
 | `region` | empty | Site display name; not a unique identifier |
@@ -190,6 +194,9 @@ tgateway:
 | `site_mesh.connect_timeout` | `10s` | Site stream connection timeout |
 | `site_mesh.min_backoff` / `max_backoff` | `1s` / `30s` | Reconnect backoff |
 | `site_mesh.queue_size` | `256` | Queue length per site, range 1–4096 |
+| `direct.enabled` | `true` | Enable opportunistic DCUtR direct paths for client and site data; `false` restores relay-only |
+| `direct.psk_allowed` | `false` | With `private_network_key`, direct stays disabled unless this is true (TCP hole punching only) |
+| `direct.migration_cooldown` | `30s` | Minimum interval between direct-path migration attempts, range 1s–10m |
 | `state_cache` | `/var/lib/teleporter/tgateway-state.json` | State cache path; the lock file and datapath journal are based on this path |
 | `metrics_listen` | `127.0.0.1:9102` | Metrics; empty means disabled |
 | `health_listen` | `127.0.0.1:9103` | `/healthz`, `/readyz`, `/status`; empty means disabled |
@@ -197,6 +204,7 @@ tgateway:
 
 Additional notes:
 
+- Direct paths reveal peer public IPs to each other; deployments that require relay-only privacy should set `direct.enabled: false` or use the client relay-only setting.
 - `real_prefixes` must not overlap the overlay address pools; the center also rejects prefixes that conflict with the pools.
 - Scenarios using nftables prefix NAT (virtual prefixes, `site_mesh`) require kernel ≥ 5.8; the current explicit preflight only runs when `site_mesh` is enabled, and other virtual address deployments should also verify nft support first.
 - `state_cache` is currently used to write diagnostic state; the startup flow does not rely on it for recovery. The datapath journal is located at `<state_cache>.datapath` and is used to clean up its own resources after a crash.

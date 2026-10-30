@@ -21,6 +21,7 @@ interface Fields {
   language: Language
   autoStart: boolean
   closeToTray: boolean
+  relayOnly: boolean
 }
 
 export default function SettingsPage({
@@ -44,6 +45,7 @@ export default function SettingsPage({
       language: settings.language,
       autoStart: settings.autoStart,
       closeToTray: settings.closeToTray,
+      relayOnly: settings.relayOnly,
     })
   }, [form, settings])
 
@@ -97,6 +99,14 @@ export default function SettingsPage({
                 <Switch /> <span>{t('settings.closeToTray')}</span>
               </Form.Item>
             </div>
+          </Form.Item>
+          <Form.Item label={t('settings.dataPath')}>
+            <div className="settings-switches">
+              <Form.Item name="relayOnly" valuePropName="checked" noStyle>
+                <Switch /> <span>{t('settings.relayOnly')}</span>
+              </Form.Item>
+            </div>
+            <div className="kicker">{t('settings.relayOnlyHint')}</div>
           </Form.Item>
           <Button type="primary" htmlType="submit" loading={busy}>
             {t('settings.save')}

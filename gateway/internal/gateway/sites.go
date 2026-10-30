@@ -30,9 +30,21 @@ import (
 const maxRemoteSites = 128
 
 const (
+	directMigrationFailureCap = 3
+	maxInboundStreamsPerSite  = 4
+)
+
+const (
 	siteModeReal    = "real"
 	siteModeVirtual = "virtual"
 )
+
+func streamPath(relayed bool) string {
+	if relayed {
+		return "relay"
+	}
+	return "direct"
+}
 
 // sitePrefixConfig is one local or remote real/virtual pair together with the
 // endpoint mode derived by the center. Exactly one wire prefix is routable:
@@ -492,14 +504,16 @@ type siteManager struct {
 	self     peer.ID
 	mtu      int
 
-	mu      sync.RWMutex
-	local   []sitePrefixConfig
-	sites   map[peer.ID]*remoteSite
-	routes  []siteRoute
-	inbound map[peer.ID]map[network.Stream]struct{}
-	closed  bool
-	wg      sync.WaitGroup
-	queued  atomic.Int64
+	directEnabled  bool
+	directCooldown time.Duration
+	mu             sync.RWMutex
+	local          []sitePrefixConfig
+	sites          map[peer.ID]*remoteSite
+	routes         []siteRoute
+	inbound        map[peer.ID]map[network.Stream]struct{}
+	closed         bool
+	wg             sync.WaitGroup
+	queued         atomic.Int64
 }
 
 type remoteSite struct {
@@ -514,23 +528,31 @@ type remoteSite struct {
 	lastError     string
 	lastConnected time.Time
 	reconnects    uint64
+
+	direct          bool
+	preferDirect    bool
+	fastRetry       bool
+	lastMigrate     time.Time
+	migrateFailures int
 }
 
 func newSiteManager(ctx context.Context, log *slog.Logger, metrics *gatewayMetrics, host host.Host,
 	writeTUN func([]byte) error, cfg SiteMeshConfig, self peer.ID, mtu int,
-	gater *p2p.RelayOnlyGater) *siteManager {
+	gater *p2p.RelayOnlyGater, directEnabled bool, directCooldown time.Duration) *siteManager {
 	return &siteManager{
-		ctx:      ctx,
-		log:      log,
-		metrics:  metrics,
-		host:     host,
-		gater:    gater,
-		writeTUN: writeTUN,
-		cfg:      cfg,
-		self:     self,
-		mtu:      mtu,
-		sites:    make(map[peer.ID]*remoteSite),
-		inbound:  make(map[peer.ID]map[network.Stream]struct{}),
+		ctx:            ctx,
+		log:            log,
+		metrics:        metrics,
+		host:           host,
+		gater:          gater,
+		writeTUN:       writeTUN,
+		cfg:            cfg,
+		self:           self,
+		mtu:            mtu,
+		directEnabled:  directEnabled,
+		directCooldown: directCooldown,
+		sites:          make(map[peer.ID]*remoteSite),
+		inbound:        make(map[peer.ID]map[network.Stream]struct{}),
 	}
 }
 
@@ -614,8 +636,8 @@ func (m *siteManager) OpenInbound(stream network.Stream) {
 		stream.Reset()
 		return
 	}
-	if !p2p.IsRelayed(stream.Conn()) {
-		m.metrics.siteDrop("inbound_not_relayed")
+	if !p2p.IsRelayed(stream.Conn()) && !m.directEnabled {
+		m.metrics.siteDrop("inbound_direct_disabled")
 		stream.Reset()
 		return
 	}
@@ -628,6 +650,12 @@ func (m *siteManager) OpenInbound(stream network.Stream) {
 		stream.Reset()
 		return
 	}
+	if len(m.inbound[pid]) >= maxInboundStreamsPerSite {
+		m.mu.Unlock()
+		m.metrics.siteDrop("inbound_stream_limit")
+		stream.Reset()
+		return
+	}
 	if m.inbound[pid] == nil {
 		m.inbound[pid] = make(map[network.Stream]struct{})
 	}
@@ -635,6 +663,7 @@ func (m *siteManager) OpenInbound(stream network.Stream) {
 	m.mu.Unlock()
 
 	m.metrics.siteInbound.Inc()
+	m.metrics.datapathStream("site", streamPath(p2p.IsRelayed(stream.Conn())))
 	go m.readInbound(site, stream)
 }
 
@@ -1030,6 +1059,41 @@ func (m *siteManager) Close() {
 	m.updateQueueDepth()
 }
 
+func (s *remoteSite) requestDirect() {
+	if s.mgr == nil || !s.mgr.directEnabled || s.ctx.Err() != nil {
+		return
+	}
+	s.mu.Lock()
+	if s.direct || time.Since(s.lastMigrate) < s.mgr.directCooldown ||
+		s.migrateFailures >= directMigrationFailureCap {
+		s.mu.Unlock()
+		return
+	}
+	s.lastMigrate = time.Now()
+	s.preferDirect = true
+	s.fastRetry = true
+	stream := s.active
+	s.mu.Unlock()
+	s.mgr.log.Info("holepunch succeeded; reconnecting site stream for direct path",
+		"site", s.cfg.peerID.String(), "region", s.cfg.region)
+	if stream != nil {
+		_ = stream.Close()
+	}
+}
+
+// RequestDirect asks the outbound stream for pid to migrate to a direct path.
+func (m *siteManager) RequestDirect(pid peer.ID) {
+	if m == nil || !m.directEnabled {
+		return
+	}
+	m.mu.RLock()
+	site := m.sites[pid]
+	m.mu.RUnlock()
+	if site != nil {
+		site.requestDirect()
+	}
+}
+
 func (s *remoteSite) run() {
 	defer s.mgr.wg.Done()
 	minBackoff := s.mgr.cfg.MinBackoff.D()
@@ -1073,8 +1137,18 @@ func (s *remoteSite) run() {
 		s.mgr.metrics.siteSessions.Dec()
 		s.drainQueue()
 		_ = stream.Close()
+		s.mu.Lock()
+		fast := s.fastRetry
+		s.fastRetry = false
+		s.mu.Unlock()
 		if s.ctx.Err() != nil {
 			return
+		}
+		if fast {
+			// Planned close for a direct-path migration; keep the direct
+			// connection and reconnect immediately.
+			backoff = minBackoff
+			continue
 		}
 		s.setError(err)
 		s.mgr.log.Warn("site stream ended", "site", s.cfg.peerID.String(), "err", err)
@@ -1115,11 +1189,16 @@ func (s *remoteSite) open() (network.Stream, error) {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, s.mgr.cfg.ConnectTimeout.D())
 	defer cancel()
-	// Identify over a relayed connection also learns the peer's direct listen
-	// addresses. Drop them so a reconnect cannot prefer a direct dial; the
-	// connection gater enforces the same rule at the swarm layer.
+	s.mu.Lock()
+	prefer := s.preferDirect
+	s.mu.Unlock()
 	ps := s.mgr.host.Peerstore()
-	ps.ClearAddrs(s.cfg.peerID)
+	if !s.mgr.directEnabled {
+		// Relay-only: identify over a relayed connection also learns the peer's
+		// direct listen addresses. Drop them so a reconnect cannot prefer a
+		// direct dial; the connection gater enforces the same rule.
+		ps.ClearAddrs(s.cfg.peerID)
+	}
 	for _, addr := range addrs {
 		ps.AddAddr(s.cfg.peerID, addr, peerstore.TempAddrTTL)
 	}
@@ -1131,9 +1210,27 @@ func (s *remoteSite) open() (network.Stream, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open site stream: %w", err)
 	}
-	if !p2p.IsRelayed(stream.Conn()) {
+	relayed := p2p.IsRelayed(stream.Conn())
+	if !relayed && !s.mgr.directEnabled {
 		_ = stream.Reset()
-		return nil, errors.New("site connection is not relayed")
+		return nil, errors.New("direct site connection rejected: direct mode is disabled")
+	}
+	s.mu.Lock()
+	s.direct = !relayed
+	s.preferDirect = false
+	if relayed && prefer {
+		s.migrateFailures++
+	}
+	s.mu.Unlock()
+	s.mgr.metrics.datapathStream("site", streamPath(relayed))
+	if !relayed {
+		s.mgr.metrics.datapathMigration("site", "success")
+		s.mgr.log.Info("site data path upgraded to direct",
+			"site", s.cfg.peerID.String(), "region", s.cfg.region)
+	} else if prefer {
+		s.mgr.metrics.datapathMigration("site", "failed")
+		s.mgr.log.Warn("holepunch upgrade fell back to relay",
+			"site", s.cfg.peerID.String(), "region", s.cfg.region)
 	}
 	return stream, nil
 }

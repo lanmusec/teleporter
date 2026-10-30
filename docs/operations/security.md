@@ -122,8 +122,9 @@
 | `8443/tcp` | Console | Loopback by default; public exposure requires TLS + access control |
 | `9102/9103/tcp` | tgateway metrics/health | Loopback or firewall-restricted |
 
-The tgateway libp2p listen port is used only for registration and keepalive, and the data plane is forced through the relay;
-inbound traffic on this UDP port can be blocked at the firewall. trelay is a single point of failure for data plane
+The tgateway libp2p listen port is used for registration/keepalive and, when DCUtR succeeds, for direct data.
+Allow inbound UDP on this port for direct QUIC, or set `direct.enabled: false` to force relay-only and block it.
+Direct paths reveal peer public IPs to each other. trelay is a single point of failure for data plane
 availability, so single-relay deployments require additional process and host monitoring.
 
 ## Audit

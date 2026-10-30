@@ -19,8 +19,9 @@ LAN 映射成一张虚拟网，让授权用户从自己的设备访问具体主�
 - **真实地址优先，冲突时回退虚拟地址**：同一真实 `/32` 在多个站点重复，或与本机现有
   路由冲突时，helper 不覆盖本地路由，改用中心分配的虚拟地址访问。
 - **默认拒绝**：访问授权（AccessGrant）同时约束用户、目标与协议/端口；网关是最终执行点。
-- **relay-only 数据面**：所有 overlay 业务流量经 `trelay` 的 libp2p Circuit Relay v2
-  转发；支持多 relay 预留、RTT 排序、健康探测与故障切换。
+- **relay 优先的数据面**：overlay 业务流量先经 `trelay` 的 libp2p Circuit Relay v2；
+  双方启用时机会式升级为 libp2p DCUtR 直连，relay 始终兜底。支持多 relay 预留、
+  RTT 排序、健康探测与故障切换。
 - **多站点**：一个网络可注册多个 `tgateway`；可选的 `site_mesh` 支持 LAN 间真实地址
   互访，重叠前缀通过 nftables prefix NAT 使用虚拟地址互访。
 - **可恢复**：客户端/网关租约与自动重新入网、helper journal 崩溃恢复、中心重启后的
@@ -318,8 +319,8 @@ CentOS Stream 9 aarch64 / 5.14 环境完成 E2E；目标 x86_64 宿主仍需单�
 
 ## 当前限制
 
-- **relay 是必选路径**：不支持客户端或网关直连/打洞；单 relay 部署仍是可用性单点，
-  多 relay 可故障切换但不会聚合单流带宽。
+- **直连是机会式的**：客户端或网关直连/打洞在对称 NAT/CGNAT 下会回退 relay；单 relay
+  部署仍是可用性单点，多 relay 可故障切换但不会聚合单流带宽。
 - **不做网关 HA**：网关故障由客户端重连、中心租约回收和管理员处理。
 - 不支持 IPv6 overlay、L2 广播/组播、完整 mDNS 跨网；客户端之间不支持互访。
 - 不支持 IPv4 分片；MTU 默认 1350（helper 允许 576–9000），大包依赖 DF/PMTUD。

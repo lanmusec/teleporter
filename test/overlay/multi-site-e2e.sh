@@ -879,6 +879,8 @@ tgateway:
     min_backoff: 1s
     max_backoff: 5s
     queue_size: 512
+  direct:
+    enabled: false
   state_cache: $dir/state.json
   metrics_listen: 127.0.0.1:9102
   health_listen: 127.0.0.1:9103

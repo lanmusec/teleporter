@@ -20,9 +20,9 @@ requiring no client on the LAN side.
 3. **Default deny**: network membership decides who may use the overlay; access
    grants decide which target and protocols/ports. The gateway is the final
    enforcement point.
-4. **relay-only data plane**: all overlay traffic goes through trelay's Circuit
-   Relay v2; no direct gateway/client connections are established and no hole
-   punching is performed.
+4. **relay-first data plane with direct upgrade**: overlay traffic starts on
+   trelay's Circuit Relay v2 and opportunistically upgrades to a libp2p DCUtR
+   direct path when both peers enable it; relay remains the mandatory fallback.
 5. **fail-closed**: when a lease expires, a site fails, a relay is unavailable,
    or a policy cannot be applied, the affected traffic immediately becomes
    unreachable instead of falling back to an uncontrolled path.
@@ -87,8 +87,9 @@ requiring no client on the LAN side.
 | LAN A → LAN B (real, no conflict) | LAN A host → tgateway A TUN → trelay circuit → tgateway B → LAN B; real source/destination addresses are preserved |
 | LAN A → LAN B (virtual, conflict) | LAN A host uses the virtual destination → tgateway A → trelay → tgateway B → virtual↔real translation; the source address is translated 1:1 at the source site |
 
-Gateways do not establish direct connections or perform hole punching with each
-other; when a relay fails, site traffic is disconnected and re-established after
+Clients and gateways attempt a DCUtR direct upgrade over the existing relayed
+connection. If hole punching fails (for example behind symmetric NAT), traffic
+stays on the relay; a relay failure still disconnects site traffic until
 recovery.
 
 ## Address Model
@@ -281,7 +282,8 @@ Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`; clients renew at
 - Clients cannot access each other.
 - IPv4 fragmentation is not supported; MTU defaults to 1350, and large packets
   rely on DF/PMTUD.
-- No gateway HA and no direct-connection/hole-punching fallback.
+- No gateway HA; DCUtR direct paths fall back to relay on symmetric NAT/CGNAT,
+  and a single relay remains an availability SPOF.
 - Private single-tenant with local accounts only; OIDC, MFA, self-service
   registration, and billing are not provided.
 - Windows capture uses a Wintun adapter and a LocalSystem helper service; the

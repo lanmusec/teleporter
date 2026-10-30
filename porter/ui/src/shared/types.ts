@@ -75,6 +75,8 @@ export interface EngineStatus {
   last_error?: string
   /** Per-gateway relay data-channel state reported by the engine. */
   gateway_states?: GatewayDataState[]
+  /** True when the engine is configured to use only the relay. */
+  relay_only?: boolean
   traffic_up: number
   traffic_down: number
   /** Active access-grant /32 routes installed by the local helper. */
@@ -104,6 +106,7 @@ export interface AppSettings {
   deviceName: string
   autoStart: boolean
   closeToTray: boolean
+  relayOnly: boolean
 }
 
 export interface IdentitySummary {
@@ -126,6 +129,7 @@ export type GatewayDataPhase = 'connected' | 'retrying'
 export interface GatewayDataState {
   peer_id: string
   state: GatewayDataPhase
+  path?: 'direct' | 'relay'
   last_error?: string
   updated_at?: number
 }

@@ -44,6 +44,10 @@ type gatewayMetrics struct {
 
 	sessionAuth     *prometheus.CounterVec
 	accessGrantHits *prometheus.CounterVec
+
+	holePunchEvents    *prometheus.CounterVec
+	datapathStreams    *prometheus.CounterVec
+	datapathMigrations *prometheus.CounterVec
 }
 
 func newGatewayMetrics() *gatewayMetrics {
@@ -154,6 +158,18 @@ func newGatewayMetrics() *gatewayMetrics {
 			Name: "tgateway_access_grant_hits_total",
 			Help: "Packets admitted by a signed access grant, by address mode.",
 		}, []string{"mode"}),
+		holePunchEvents: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_holepunch_events_total",
+			Help: "DCUtR events by result (start, success, failure, direct_dial_failure).",
+		}, []string{"result"}),
+		datapathStreams: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_datapath_streams_total",
+			Help: "Accepted overlay data streams by plane (client, site) and path (direct, relay).",
+		}, []string{"plane", "path"}),
+		datapathMigrations: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "tgateway_datapath_migrations_total",
+			Help: "Direct-path migration attempts by plane and result.",
+		}, []string{"plane", "result"}),
 	}
 	reg.MustRegister(
 		m.ready, m.syncTotal, m.syncErrors, m.sessions, m.revision, m.relays,
@@ -164,7 +180,19 @@ func newGatewayMetrics() *gatewayMetrics {
 		m.sitePrefixes, m.siteVirtualPacketsIn, m.siteVirtualPacketsOut, m.datapathApplyErrors,
 		m.syncApplyDuration,
 		m.sessionAuth, m.accessGrantHits,
+		m.holePunchEvents, m.datapathStreams, m.datapathMigrations,
 	)
+	for _, result := range []string{"start", "success", "failure", "direct_dial_failure"} {
+		m.holePunchEvents.WithLabelValues(result).Add(0)
+	}
+	for _, plane := range []string{"client", "site"} {
+		for _, path := range []string{"direct", "relay"} {
+			m.datapathStreams.WithLabelValues(plane, path).Add(0)
+		}
+		for _, result := range []string{"success", "failed", "skipped"} {
+			m.datapathMigrations.WithLabelValues(plane, result).Add(0)
+		}
+	}
 	for _, side := range []string{"local", "remote"} {
 		for _, mode := range []string{"real", "virtual"} {
 			m.sitePrefixes.WithLabelValues(side, mode).Set(0)
@@ -201,6 +229,18 @@ func (m *gatewayMetrics) accessGrantHit(mode string) {
 }
 
 func (m *gatewayMetrics) siteDrop(reason string) { m.siteDrops.WithLabelValues(reason).Inc() }
+
+func (m *gatewayMetrics) holePunch(result string) {
+	m.holePunchEvents.WithLabelValues(result).Inc()
+}
+
+func (m *gatewayMetrics) datapathStream(plane, path string) {
+	m.datapathStreams.WithLabelValues(plane, path).Inc()
+}
+
+func (m *gatewayMetrics) datapathMigration(plane, result string) {
+	m.datapathMigrations.WithLabelValues(plane, result).Inc()
+}
 
 // datapathApplyError counts a failed Apply by its reported stage.
 func (m *gatewayMetrics) datapathApplyError(err error) {

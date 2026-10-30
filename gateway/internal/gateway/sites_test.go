@@ -771,7 +771,7 @@ func TestSetSitesSwitchesWireRouteAtomically(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	m := newSiteManager(ctx, slog.Default(), newGatewayMetrics(), nil, nil,
-		SiteMeshConfig{QueueSize: 4}, testPeerID(t), 1400, nil)
+		SiteMeshConfig{QueueSize: 4}, testPeerID(t), 1400, nil, false, 0)
 	m.SetSites(local, []remoteSiteConfig{remote})
 	if len(m.routes) != 1 || m.routes[0].prefix != netip.MustParsePrefix("10.241.1.0/24") ||
 		m.routes[0].mode != siteModeVirtual {

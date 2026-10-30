@@ -54,6 +54,9 @@ type Settings struct {
 	// the authenticated conduit. HelperToken is the local control token.
 	HelperSocket string
 	HelperToken  string
+
+	// RelayOnly disables DCUtR direct data paths and accepts only relay streams.
+	RelayOnly bool
 }
 
 type EnrollParams struct {
@@ -118,12 +121,14 @@ type GatewayView struct {
 type GatewayDataState struct {
 	PeerID    string `json:"peer_id"`
 	State     string `json:"state"`
+	Path      string `json:"path,omitempty"`
 	LastError string `json:"last_error,omitempty"`
 	UpdatedAt int64  `json:"updated_at"`
 }
 
 type Status struct {
 	State               string             `json:"state"`
+	RelayOnly           bool               `json:"relay_only,omitempty"`
 	DeviceID            uint64             `json:"device_id,omitempty"`
 	UserID              uint64             `json:"user_id,omitempty"`
 	PeerID              string             `json:"peer_id,omitempty"`
@@ -289,9 +294,31 @@ func (e *Engine) reportGatewayState(id, state, lastErr string) {
 	e.gatewayStates[id] = GatewayDataState{
 		PeerID:    id,
 		State:     state,
+		Path:      e.gatewayStates[id].Path,
 		LastError: lastErr,
 		UpdatedAt: time.Now().UnixMilli(),
 	}
+	e.mu.Unlock()
+	e.emitEvent("status.changed", e.Status())
+}
+
+// reportGatewayPath records whether the live data stream to a gateway is direct
+// or relayed.
+func (e *Engine) reportGatewayPath(id, path string) {
+	if id == "" || path == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.gatewayStates == nil {
+		e.gatewayStates = make(map[string]GatewayDataState)
+	}
+	state := e.gatewayStates[id]
+	state.PeerID = id
+	state.Path = path
+	if state.UpdatedAt == 0 {
+		state.UpdatedAt = time.Now().UnixMilli()
+	}
+	e.gatewayStates[id] = state
 	e.mu.Unlock()
 	e.emitEvent("status.changed", e.Status())
 }
@@ -311,6 +338,7 @@ func (e *Engine) Status() Status {
 	defer e.mu.Unlock()
 	st := Status{
 		State:           e.state,
+		RelayOnly:       e.settings.RelayOnly,
 		VirtualIP:       e.vip.String(),
 		PolicyRevision:  e.revision,
 		ActiveRelay:     e.activeRelay,
@@ -387,8 +415,10 @@ func (e *Engine) Enroll(ctx context.Context, p EnrollParams) (*EnrollResult, err
 			return nil, &Error{Code: "internal", Message: err.Error()}
 		}
 	}
-	gater := p2p.NewRelayOnlyGater()
-	tr, err := transport.NewWithGater(priv, gater, e.log)
+	gater := p2p.NewOverlayGater(!e.settings.RelayOnly)
+	tr, err := transport.NewWithOptions(priv, e.log, transport.Options{
+		Gater: gater, Direct: !e.settings.RelayOnly,
+	})
 	if err != nil {
 		e.setState(StateError, err.Error())
 		return nil, &Error{Code: "internal", Message: err.Error()}
@@ -480,8 +510,10 @@ func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*UnlockResult, err
 	e.stopSession()
 	e.setState(StateConnecting, "")
 
-	gater := p2p.NewRelayOnlyGater()
-	tr, err := transport.NewWithGater(p.DeviceKey, gater, e.log)
+	gater := p2p.NewOverlayGater(!e.settings.RelayOnly)
+	tr, err := transport.NewWithOptions(p.DeviceKey, e.log, transport.Options{
+		Gater: gater, Direct: !e.settings.RelayOnly,
+	})
 	if err != nil {
 		e.setState(StateError, err.Error())
 		return nil, &Error{Code: "internal", Message: err.Error()}
