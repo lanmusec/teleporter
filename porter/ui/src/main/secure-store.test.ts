@@ -92,6 +92,6 @@ describe('SecureStore installation identity', () => {
 
     electronState.available = false
     await expect(store.load()).resolves.toBeNull()
-    await expect(store.save(retained)).rejects.toThrow('系统安全存储不可用')
+    await expect(store.save(retained)).rejects.toThrow('system secure storage')
   })
 })

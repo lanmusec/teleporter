@@ -225,6 +225,15 @@ func (e *Engine) startSession(ctx context.Context) error {
 	if tr == nil || oc == nil {
 		return errors.New("engine: transport is not initialized")
 	}
+	if e.settings.HelperSocket != "" {
+		preflightCtx, cancel := context.WithTimeout(ctx, helperPreflightTimeout)
+		err := preflightHelper(preflightCtx, e.settings)
+		cancel()
+		if err != nil {
+			return &Error{Code: "helper_unavailable", Message: fmt.Sprintf(
+				"net-helper is not ready: %v; start or repair net-helper, then retry", err)}
+		}
+	}
 
 	s := newSession(e, tr, oc, renew)
 	joinCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -924,7 +933,7 @@ func (s *session) heartbeatLoop() {
 					failing = false
 				}
 			case proto.OverlayError_CODE_CREDENTIAL_EXPIRED:
-				s.reportFatal(StateUnauthorized, "设备凭据已过期，请重新绑定")
+				s.reportFatal(StateUnauthorized, "device credential expired; bind again")
 				return
 			case proto.OverlayError_CODE_UNAUTHENTICATED, proto.OverlayError_CODE_DEVICE_REVOKED,
 				proto.OverlayError_CODE_NETWORK_FORBIDDEN:

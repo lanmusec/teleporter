@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { EngineState } from '../../src/shared/types'
 import type { MessageKey } from '../../src/shared/i18n'
 import { useI18n } from './i18n'
@@ -104,14 +104,42 @@ export function CopyValue({
   display?: string
 }) {
   const { t } = useI18n()
+  const [feedback, setFeedback] = useState<'idle' | 'copied' | 'failed'>('idle')
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current)
+    },
+    [],
+  )
+
   const copy = async () => {
-    await window.teleporter.copyText(value)
+    let next: 'copied' | 'failed' = 'copied'
+    try {
+      await window.teleporter.copyText(value)
+    } catch {
+      next = 'failed'
+    }
+    setFeedback(next)
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = setTimeout(() => setFeedback('idle'), 1600)
   }
-  const labelText = label ?? t('common.copy')
+
+  const idleLabel = label ?? t('common.copy')
+  const labelText =
+    feedback === 'copied' ? t('common.copied') : feedback === 'failed' ? t('common.copyFailed') : idleLabel
   return (
-    <button type="button" className="copy-value" onClick={() => void copy()} title={labelText}>
+    <button
+      type="button"
+      className={`copy-value${feedback === 'copied' ? ' is-copied' : feedback === 'failed' ? ' is-failed' : ''}`}
+      onClick={() => void copy()}
+      title={labelText}
+    >
       <span className="mono">{display ?? (value || '—')}</span>
-      <span className="copy-value__hint">{labelText}</span>
+      <span className="copy-value__hint" role="status" aria-live="polite">
+        {labelText}
+      </span>
     </button>
   )
 }

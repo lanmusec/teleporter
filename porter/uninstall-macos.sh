@@ -39,7 +39,7 @@ EOF
 }
 
 die() {
-  printf '错误: %s\n' "$*" >&2
+  printf 'Error: %s\n' "$*" >&2
   exit 2
 }
 
@@ -53,7 +53,7 @@ while [ "$#" -gt 0 ]; do
       ;;
     --app)
       shift
-      [ "$#" -gt 0 ] || die "--app 需要路径"
+      [ "$#" -gt 0 ] || die "--app requires a path"
       APP_PATH=$1
       ;;
     -h|--help)
@@ -61,21 +61,21 @@ while [ "$#" -gt 0 ]; do
       exit 0
       ;;
     *)
-      die "未知参数: $1（使用 --help 查看用法）"
+      die "unknown argument: $1 (see --help)"
       ;;
   esac
   shift
 done
 
-[ "$(uname -s)" = 'Darwin' ] || die '本脚本只适用于 macOS'
+[ "$(uname -s)" = 'Darwin' ] || die 'this script only runs on macOS'
 APP_PATH=${APP_PATH%/}
 case "$APP_PATH" in
   /*) ;;
-  *) die 'APP_PATH 必须是绝对路径' ;;
+  *) die 'APP_PATH must be an absolute path' ;;
 esac
 case "$APP_PATH" in
   *.app|*.app/) ;;
-  *) die 'APP_PATH 必须以 .app 结尾' ;;
+  *) die 'APP_PATH must end with .app' ;;
 esac
 
 if [ "$(id -u)" -eq 0 ]; then
@@ -89,24 +89,24 @@ else
 fi
 case "$TARGET_USER" in
   ''|root|loginwindow|_mbsetupuser)
-    die '无法确定当前桌面用户；请以登录用户运行，或在 sudo 中保留 SUDO_USER'
+    die 'cannot determine the current desktop user; run as the logged-in user or preserve SUDO_USER'
     ;;
 esac
 TARGET_UID=$(id -u "$TARGET_USER" 2>/dev/null || true)
 case "$TARGET_UID" in
-  ''|*[!0-9]*) die "无法解析用户 $TARGET_USER 的 UID" ;;
+  ''|*[!0-9]*) die "cannot resolve UID for user $TARGET_USER" ;;
 esac
 TARGET_HOME=$(dscl . -read "/Users/$TARGET_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
 if [ -z "$TARGET_HOME" ] || [ ! -d "$TARGET_HOME" ]; then
   TARGET_HOME=$(eval echo "~$TARGET_USER")
 fi
-[ -d "$TARGET_HOME" ] || die "无法解析用户 $TARGET_USER 的 home 目录"
+[ -d "$TARGET_HOME" ] || die "cannot resolve home directory for user $TARGET_USER"
 
 if [ -d "$APP_PATH" ]; then
   INSTALLED_BUNDLE=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' \
     "$APP_PATH/Contents/Info.plist" 2>/dev/null || true)
   if [ -n "$INSTALLED_BUNDLE" ] && [ "$INSTALLED_BUNDLE" != "$BUNDLE_ID" ]; then
-    die "$APP_PATH 的 bundle id 是 $INSTALLED_BUNDLE，不是 $BUNDLE_ID"
+    die "$APP_PATH has bundle id $INSTALLED_BUNDLE, expected $BUNDLE_ID"
   fi
 fi
 
@@ -148,47 +148,47 @@ SYSTEM_PATHS=(
   "/var/db/tporter-nethelper-$TARGET_UID"
 )
 
-printf 'tporter 卸载器\n'
-printf '  用户: %s (uid=%s)\n' "$TARGET_USER" "$TARGET_UID"
+printf 'tporter uninstaller\n'
+printf '  User: %s (uid=%s)\n' "$TARGET_USER" "$TARGET_UID"
 printf '  App : %s\n' "$APP_PATH"
-printf '  本地身份/token: %s\n' "$TARGET_HOME/Library/Application Support/tporter"
+printf '  Local identity/tokens: %s\n' "$TARGET_HOME/Library/Application Support/tporter"
 printf '  Keychain: tporter Safe Storage / tporter Key\n'
-printf '  旧代理 helper: io.lanmusec.teleporter.helper, io.lanmusec.teleporter.nethelper\n'
+printf '  Legacy proxy helpers: io.lanmusec.teleporter.helper, io.lanmusec.teleporter.nethelper\n'
 printf '\n'
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  printf '将停止的进程:\n'
+  printf 'Processes to stop:\n'
   pgrep -fl 'tporter|net-helper' 2>/dev/null | sed 's/^/  /' || true
-  printf '将删除的文件/目录:\n'
+  printf 'Files/directories to remove:\n'
   for p in "$APP_PATH" "${USER_PATHS[@]}" "${SYSTEM_PATHS[@]}" "${LEGACY_DAEMONS[@]}" \
     "${LEGACY_BINARIES[@]}" "${LEGACY_RUNTIME[@]}" "${LEGACY_STATE[@]}" "${LEGACY_LOGS[@]}"; do
     [ -e "$p" ] && printf '  %s\n' "$p"
   done
   TEMP_HINT=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null || printf '/var/folders/.../T')
-  printf '  %s/tporter-nethelper-%s（运行时 socket 目录，若存在）\n' \
+  printf '  %s/tporter-nethelper-%s (runtime socket directory, if present)\n' \
     "${TEMP_HINT%/}" "$TARGET_UID"
-  printf '\n将卸载旧 LaunchDaemon、删除 App、用户数据、Keychain 和 root helper。\n'
-  printf 'dry-run 完成：未修改任何文件。\n'
+  printf '\nThis will unload legacy LaunchDaemons and remove the app, user data, Keychain items, and root helper.\n'
+  printf 'dry-run complete: no files were modified.\n'
   exit 0
 fi
 
 if [ "$ASSUME_YES" -ne 1 ]; then
   cat <<EOF
-警告：
-  - 将删除 App、本地设备身份/凭据、token、日志、TUN/路由和旧代理特权服务。
-  - 本机将退出登录绑定；再次使用需要重新入网。
-  - 中心侧的设备记录不会被删除，需要在控制台设备页另行撤销。
-  - 不会修改其他 App、其他 utun/VPN、默认路由或系统 DNS。
+Warning:
+  - The app, local device identity/credential, tokens, logs, TUN/routes, and legacy privileged proxy services will be removed.
+  - This device will be signed out; using tporter again requires re-enrollment.
+  - The center-side device record is not removed; revoke it separately from the console devices page.
+  - Other apps, other utun/VPN interfaces, the default route, and system DNS are not modified.
 
-如确认卸载，请输入 uninstall：
+Type uninstall to confirm:
 EOF
   read -r answer
-  [ "$answer" = 'uninstall' ] || { printf '已取消。\n'; exit 1; }
+  [ "$answer" = 'uninstall' ] || { printf 'Cancelled.\n'; exit 1; }
 fi
 
 if [ "$(id -u)" -ne 0 ]; then
-  printf '\n需要管理员权限以停止 root helper 并删除系统服务。\n'
-  sudo -v || die '未获得管理员权限'
+  printf '\nAdministrator privileges are required to stop the root helper and remove system services.\n'
+  sudo -v || die 'administrator privileges were not granted'
 fi
 
 as_root() {
@@ -211,9 +211,9 @@ FAILED=0
 remove_path() {
   local p=$1
   if [ -e "$p" ] || [ -L "$p" ]; then
-    printf '  删除 %s\n' "$p"
+    printf '  removing %s\n' "$p"
     if ! as_root rm -rf -- "$p"; then
-      printf '  删除失败: %s\n' "$p" >&2
+      printf '  failed to remove: %s\n' "$p" >&2
       FAILED=1
     fi
   fi
@@ -230,7 +230,7 @@ wait_gone_name() {
   return 1
 }
 
-printf '\n== 停止 App、engine 和 net-helper ==\n'
+printf '\n== Stopping the app, engine, and net-helper ==\n'
 if pgrep -x tporter >/dev/null 2>&1; then
   as_user pkill -TERM -x tporter >/dev/null 2>&1 || true
 fi
@@ -239,36 +239,36 @@ if pgrep -x tporter-engine >/dev/null 2>&1; then
 fi
 sleep 2
 if pgrep -x tporter >/dev/null 2>&1 || pgrep -x tporter-engine >/dev/null 2>&1; then
-  printf '  进程未在 2 秒内退出，强制结束 App/engine\n'
+  printf '  processes did not exit within 2 seconds; forcing app/engine termination\n'
   as_root pkill -KILL -x tporter >/dev/null 2>&1 || true
   as_root pkill -KILL -x tporter-engine >/dev/null 2>&1 || true
 fi
 
 HELPER_NAME='tporter-net-helper'
 if pgrep -x "$HELPER_NAME" >/dev/null 2>&1; then
-  printf '  向 root net-helper 发送 SIGTERM\n'
+  printf '  sending SIGTERM to the root net-helper\n'
   as_root pkill -TERM -x "$HELPER_NAME" >/dev/null 2>&1 || true
   if ! wait_gone_name "$HELPER_NAME"; then
-    printf '  helper 未在 10 秒内退出，强制结束（可能残留 TUN/路由）\n'
+    printf '  helper did not exit within 10 seconds; forcing termination (TUN/routes may remain)\n'
     as_root pkill -KILL -x "$HELPER_NAME" >/dev/null 2>&1 || true
     FAILED=1
   fi
 else
-  printf '  未发现当前 net-helper\n'
+  printf '  no running net-helper found\n'
 fi
 
-printf '\n== 卸载旧代理 helper 服务 ==\n'
+printf '\n== Unloading legacy proxy helper services ==\n'
 for plist in "${LEGACY_DAEMONS[@]}"; do
   if [ -f "$plist" ]; then
     printf '  bootout %s\n' "$plist"
     as_root launchctl bootout system "$plist" >/dev/null 2>&1 || true
   fi
 done
-# bootout 失败时再从 system domain 移除 job，避免 KeepAlive 重新拉起。
+# If bootout fails, remove the job from the system domain so KeepAlive cannot restart it.
 for label in io.lanmusec.teleporter.helper io.lanmusec.teleporter.nethelper; do
   as_root launchctl remove "$label" >/dev/null 2>&1 || true
 done
-# 按二进制路径再终止残留进程。
+# Terminate leftover processes by binary path as well.
 for bin in "${LEGACY_BINARIES[@]}"; do
   if pgrep -f "^$bin run$" >/dev/null 2>&1; then
     as_root pkill -TERM -f "^$bin run$" >/dev/null 2>&1 || true
@@ -281,7 +281,7 @@ for p in "${LEGACY_DAEMONS[@]}" "${LEGACY_BINARIES[@]}" "${LEGACY_RUNTIME[@]}" \
   remove_path "$p"
 done
 
-printf '\n== 删除 App 和本地数据 ==\n'
+printf '\n== Removing the app and local data ==\n'
 remove_path "$APP_PATH"
 for p in "${USER_PATHS[@]}" "${SYSTEM_PATHS[@]}"; do
   remove_path "$p"
@@ -291,7 +291,7 @@ done
 as_user defaults delete "$BUNDLE_ID" >/dev/null 2>&1 || true
 
 # Remove the safeStorage key after identity.bin is gone.
-printf '  删除 Keychain: tporter Safe Storage / tporter Key\n'
+printf '  removing Keychain items: tporter Safe Storage / tporter Key\n'
 as_user /usr/bin/security delete-generic-password -s 'tporter Safe Storage' -a 'tporter Key' >/dev/null 2>&1 || true
 
 # Runtime sockets live under the user's per-boot temp directory.
@@ -305,12 +305,12 @@ if [ -n "${TEMPROOT:-}" ]; then
   remove_path "$TEMPROOT/tporter-nethelper-$TARGET_UID"
 fi
 
-printf '\n== 检查残留 ==\n'
+printf '\n== Checking for leftovers ==\n'
 LEFTOVER=0
 check_leftover() {
   local p=$1
   if [ -e "$p" ] || [ -L "$p" ]; then
-    printf '  残留: %s\n' "$p"
+    printf '  leftover: %s\n' "$p"
     LEFTOVER=1
   fi
 }
@@ -320,35 +320,35 @@ for p in "${USER_PATHS[@]}" "${SYSTEM_PATHS[@]}" "${LEGACY_DAEMONS[@]}" \
   check_leftover "$p"
 done
 if pgrep -x "$HELPER_NAME" >/dev/null 2>&1; then
-  printf '  残留进程: net-helper\n'
+  printf '  leftover process: net-helper\n'
   LEFTOVER=1
 fi
 if pgrep -x tporter >/dev/null 2>&1 || pgrep -x tporter-engine >/dev/null 2>&1; then
-  printf '  残留进程: App/engine\n'
+  printf '  leftover process: app/engine\n'
   LEFTOVER=1
 fi
 if launchctl list 2>/dev/null | grep -qiE 'lanmusec|tporter'; then
-  printf '  残留 LaunchService 条目:\n'
+  printf '  leftover LaunchService entries:\n'
   launchctl list 2>/dev/null | grep -iE 'lanmusec|tporter' | sed 's/^/    /'
   LEFTOVER=1
 fi
 if as_user /usr/bin/security find-generic-password -s 'tporter Safe Storage' -a 'tporter Key' >/dev/null 2>&1; then
-  printf '  残留 Keychain: tporter Safe Storage / tporter Key\n'
+  printf '  leftover Keychain items: tporter Safe Storage / tporter Key\n'
   LEFTOVER=1
 fi
 ROUTES=$(netstat -rn -f inet 2>/dev/null | awk '$1 ~ /^10\.24[01]/ {print "  " $0}')
 if [ -n "$ROUTES" ]; then
-  printf '  残留 overlay 路由（helper 可能未正常清理；不要直接删其他 utun）：\n%s\n' "$ROUTES"
+  printf '  leftover overlay routes (the helper may not have cleaned up; do not delete other utun interfaces):\n%s\n' "$ROUTES"
   LEFTOVER=1
 fi
 DEFAULT_IFACE=$(route -n get default 2>/dev/null | awk '/interface:/{print $2}')
-printf '  默认路由接口: %s\n' "${DEFAULT_IFACE:-unknown}"
+printf '  default route interface: %s\n' "${DEFAULT_IFACE:-unknown}"
 
 printf '\n'
 if [ "$LEFTOVER" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
-  printf 'tporter 已卸载完成。\n'
-  printf '中心设备记录仍需在控制台设备页撤销（本机身份已删除，无法自动撤销）。\n'
+  printf 'tporter has been uninstalled.\n'
+  printf 'The center device record must still be revoked from the console devices page (the local identity is gone, so it cannot be revoked automatically).\n'
   exit 0
 fi
-printf '卸载已执行，但检测到残留项；请根据上面的路径/进程手工清理，必要时重启后复查。\n' >&2
+printf 'Uninstall completed, but leftovers were detected; clean them up manually using the paths/processes above and re-check after a reboot if needed.\n' >&2
 exit 1

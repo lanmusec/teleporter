@@ -19,6 +19,7 @@ import {
   type EngineEvent,
   type EngineStatus,
   type EnrollInput,
+  type HelperState,
   type IdentitySummary,
   type LogEntry,
   type ReconnectState,
@@ -31,6 +32,7 @@ interface Options {
   settings: SettingsStore
   secure: SecureStore
   getHelper: () => HelperConnection | null
+  getHelperState?: () => HelperState
   onStatus?: (status: EngineStatus) => void
   onEvent?: (event: EngineEvent) => void
   onLog?: (entry: LogEntry) => void
@@ -67,6 +69,7 @@ const NON_RETRYABLE_UNLOCK_CODES = new Set([
   'invalid_request',
   'engine_not_running',
   'engine_closed',
+  'helper_unavailable',
 ])
 
 /** User-facing explanations; raw engine/RPC details stay in the logs. */
@@ -90,6 +93,7 @@ const FAILURE_REASON_KEYS: Record<string, MessageKey> = {
   engine_not_running: 'error.engineUnavailable',
   engine_closed: 'error.engineUnavailable',
   not_unlocked: 'error.engineUnavailable',
+  helper_unavailable: 'error.helperUnavailable',
 }
 
 /** Delay before the next automatic unlock attempt (2s, 4s, ... capped at 30s). */
@@ -102,6 +106,11 @@ export function autoUnlockDelayMs(attempt: number): number {
 export function unlockRetryable(err: unknown): boolean {
   if (!(err instanceof EngineRPCError)) return true
   return !NON_RETRYABLE_UNLOCK_CODES.has(err.code)
+}
+
+/** A connection attempt must not start while the capture helper is unusable. */
+export function helperBlocksConnect(state: HelperState): boolean {
+  return state.phase === 'not_installed' || state.phase === 'starting' || state.phase === 'error'
 }
 
 export class EngineManager {
@@ -339,6 +348,10 @@ export class EngineManager {
 
   private async applyUnlock(identity: LinkedIdentity): Promise<UnlockResponse> {
     if (this.cancelRequested) throw new EngineRPCError('cancelled', 'connection attempt cancelled')
+    const helper = this.opts.getHelperState?.() ?? { phase: 'unsupported' as const }
+    if (helperBlocksConnect(helper)) {
+      throw new EngineRPCError('helper_unavailable', helper.message || `net-helper is ${helper.phase}`)
+    }
     const result = await this.requestUnlock(identity)
     try {
       await this.opts.secure.updateCredential(result.credential)

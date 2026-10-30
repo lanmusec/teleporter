@@ -184,7 +184,7 @@ func (a *authState) wrap(next http.Handler) http.Handler {
 		if user.MustChangePassword && !allowedWhileRestricted(path) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error":   "password_change_required",
-				"message": "须先修改初始密码",
+				"message": "password change required before continuing",
 			})
 			return
 		}
@@ -256,7 +256,7 @@ func (a *authState) issueSessionFailed(w http.ResponseWriter, err error) {
 	if errors.Is(err, sharedstate.ErrSessionRevoked) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{
 			"error":   "invalid_credentials",
-			"message": "凭据已失效，请使用最新凭据重新登录",
+			"message": "credential is no longer valid; sign in again with the latest credential",
 		})
 		return
 	}
@@ -359,7 +359,7 @@ func (a *authState) storageUnavailable(w http.ResponseWriter, err error) {
 	a.log.Error("auth storage unavailable", "err", err)
 	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 		"error":   "storage_unavailable",
-		"message": "认证状态存储不可用，请稍后重试",
+		"message": "authentication state store is unavailable; try again later",
 	})
 }
 
@@ -453,7 +453,7 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
-		generic(http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
+		generic(http.StatusUnauthorized, "invalid_credentials", "incorrect username or password")
 		return
 	}
 	u, err := a.store.GetUserByUsername(ctx, login)
@@ -464,7 +464,7 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.auditAccount(ctx, r, 0, login, "login.failure", "login:unknown", map[string]any{"reason": "invalid_credentials"})
-		generic(http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
+		generic(http.StatusUnauthorized, "invalid_credentials", "incorrect username or password")
 		return
 	}
 	locked, err := a.userLocked(ctx, u.ID)
@@ -474,7 +474,7 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if locked {
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "locked"})
-		generic(http.StatusTooManyRequests, "locked", "尝试次数过多，请稍后重试")
+		generic(http.StatusTooManyRequests, "locked", "too many attempts; try again later")
 		return
 	}
 	// authAt 在密码验证之前捕获：若验证期间发生密码重置/禁用等全量撤销，
@@ -488,12 +488,12 @@ func (a *authState) handleLocalLogin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "invalid_credentials"})
-		generic(http.StatusUnauthorized, "invalid_credentials", "用户名或密码错误")
+		generic(http.StatusUnauthorized, "invalid_credentials", "incorrect username or password")
 		return
 	}
 	if u.Disabled {
 		a.auditAccount(ctx, r, u.ID, u.Username, "login.failure", "user:"+fmt.Sprint(u.ID), map[string]any{"reason": "account_disabled"})
-		generic(http.StatusUnauthorized, "account_disabled", "账号已被禁用，请联系系统管理员")
+		generic(http.StatusUnauthorized, "account_disabled", "account is disabled; contact the system administrator")
 		return
 	}
 	if _, err := a.issueSession(ctx, w, u, "local", authAt); err != nil {
@@ -548,12 +548,12 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if len(req.NewPassword) < 8 || len(req.NewPassword) > 72 {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_password", "message": "新密码长度需在 8–72 字节"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_password", "message": "new password must be 8-72 bytes"})
 		return
 	}
 	u := si.User
 	if u.PasswordHash == "" || bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(req.OldPassword)) != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_password", "message": "旧密码不正确"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_password", "message": "old password is incorrect"})
 		return
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
@@ -595,13 +595,13 @@ func (a *authState) handleChangePassword(w http.ResponseWriter, r *http.Request)
 
 func validateUsername(name string) error {
 	if len(name) < 3 || len(name) > 32 {
-		return errors.New("用户名长度需在 3–32 字符")
+		return errors.New("username must be 3-32 characters")
 	}
 	for _, r := range name {
 		switch {
 		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == '-':
 		default:
-			return errors.New("用户名仅允许字母、数字、点、下划线与连字符")
+			return errors.New("username may contain only letters, digits, dots, underscores, and hyphens")
 		}
 	}
 	return nil
@@ -609,7 +609,7 @@ func validateUsername(name string) error {
 
 func validatePassword(pw string) error {
 	if len(pw) < 8 || len(pw) > 72 {
-		return errors.New("密码长度需在 8–72 字节")
+		return errors.New("password must be 8-72 bytes")
 	}
 	return nil
 }

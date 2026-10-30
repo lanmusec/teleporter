@@ -102,7 +102,7 @@ func registerMemberRoutes(mux *http.ServeMux, a *authState, membership OverlayMe
 			return
 		}
 		if userID == net.OwnerUserID {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "owner_remove", "message": "不能移除网络所有者"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "owner_remove", "message": "cannot remove the network owner"})
 			return
 		}
 		username := ""

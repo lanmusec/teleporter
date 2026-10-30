@@ -182,6 +182,7 @@ export default function UserDetail() {
                   title={t('userDetail.revokeConfirm', { name: d.name || `#${d.id}` })}
                   okText={t('common.revoke')}
                   cancelText={t('common.cancel')}
+                  styles={{ root: { maxWidth: 320 } }}
                   onConfirm={() => void revoke(d)}
                 >
                   <Button type="link" size="small" danger>

@@ -45,6 +45,7 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 
 - Version: `1.1`, `hello` must be the first request.
 - Methods: `hello`, `unlock`, `enroll`, `refresh`, `lock`, `status`, `shutdown`.
+- With `--helper-socket` configured, the engine preflights the helper before an overlay join: dial, `hello`, exact protocol `1.2`, and the `access-grant-routes-v1` capability. A failure returns the control error code `helper_unavailable` and consumes no join/VIP authorization. Engines without a helper socket (headless or built-in capture) skip the preflight; capture setup still re-validates the helper after Join to cover a helper restart.
 - Transport: local UDS/named pipe, or stdio for development; there is no additional application-layer token, and it relies on the socket directory/permissions.
 - Events: `status.changed`; `traffic` once per second, containing this second's `up`/`down` and cumulative `total_up`/`total_down`; `error` with payload `{"code": "...", "message": "..."}`, whose codes include `session_superseded`; the event queue holds 256 events and drops when full.
 - `status.changed` may include `gateway_states` entries `{peer_id, state: "connected"|"retrying", updated_at}` for each gateway data channel. `last_error` is a diagnostic detail; clients keep it out of the UI and display a localized reason while logs retain the raw text.

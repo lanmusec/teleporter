@@ -75,7 +75,7 @@ func registerUserRoutes(mux *http.ServeMux, a *authState, revoker OverlayRevoker
 		switch {
 		case err == nil:
 		case errors.Is(err, store.ErrExists):
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "user_exists", "message": "用户名已存在"})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "user_exists", "message": "username already exists"})
 			return
 		case errors.Is(err, store.ErrInvalidArgument):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_user"})

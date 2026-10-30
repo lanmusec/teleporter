@@ -17,7 +17,10 @@ import (
 	"github.com/lanmusec/teleporter/shared/version"
 )
 
-const helperCallTimeout = 20 * time.Second
+const (
+	helperCallTimeout      = 20 * time.Second
+	helperPreflightTimeout = 5 * time.Second
+)
 
 type helperRPC struct {
 	mu     sync.Mutex
@@ -86,6 +89,40 @@ func (h *helperRPC) close() {
 	_ = h.conn.Close()
 }
 
+// verifyHelperHello validates the control protocol negotiation shared by the
+// preflight and capture startup paths.
+func verifyHelperHello(hello helperapi.HelloResult) error {
+	if hello.ProtocolVersion != helperapi.ProtocolVersion {
+		return fmt.Errorf("engine: net-helper protocol %q is not supported; update net-helper and the app (need %s)",
+			hello.ProtocolVersion, helperapi.ProtocolVersion)
+	}
+	if !hasCapability(hello.Capabilities, helperapi.CapabilityAccessGrantRoutesV1) {
+		return errors.New("engine: net-helper does not advertise access-grant-routes-v1; update net-helper and the app")
+	}
+	return nil
+}
+
+// preflightHelper checks that the configured helper is reachable and speaks the
+// expected protocol without starting capture. It is a no-op when no helper
+// socket is configured (headless capture or capture disabled).
+func preflightHelper(ctx context.Context, settings Settings) error {
+	if settings.HelperSocket == "" {
+		return nil
+	}
+	control, err := dialHelper(settings.HelperSocket, settings.HelperToken)
+	if err != nil {
+		return err
+	}
+	defer control.close()
+	var hello helperapi.HelloResult
+	if err := control.call(ctx, "hello", helperapi.HelloParams{
+		ProtocolVersion: helperapi.ProtocolVersion, AppVersion: version.Version,
+	}, &hello); err != nil {
+		return err
+	}
+	return verifyHelperHello(hello)
+}
+
 type helperError struct {
 	Code    string
 	Message string
@@ -118,12 +155,8 @@ func createHelperCapture(ctx context.Context, settings Settings, vip string, pre
 	}, &hello); err != nil {
 		return fail(err)
 	}
-	if hello.ProtocolVersion != helperapi.ProtocolVersion {
-		return fail(fmt.Errorf("engine: net-helper protocol %q is not supported; update net-helper and the app (need %s)",
-			hello.ProtocolVersion, helperapi.ProtocolVersion))
-	}
-	if !hasCapability(hello.Capabilities, helperapi.CapabilityAccessGrantRoutesV1) {
-		return fail(errors.New("engine: net-helper does not advertise access-grant-routes-v1; update net-helper and the app"))
+	if err := verifyHelperHello(hello); err != nil {
+		return fail(err)
 	}
 	request := helperapi.StartRequest{
 		VirtualIP: vip, Routes: prefixes, TunName: settings.TunName, MTU: settings.MTU,

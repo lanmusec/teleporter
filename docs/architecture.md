@@ -215,6 +215,11 @@ Authorization TTL is `clamp(3 × renew_interval, 60s, 300s)`; clients renew at
   Logout and account switch keep the key; enrolling with the same key yields the
   same PeerID and VIP. Device credentials are short-lived and can be refreshed
   without changing the PeerID.
+- With a helper configured, the engine preflights it (control `hello`, protocol 1.2,
+  `access-grant-routes-v1`) before Join; a failure aborts startup with
+  `helper_unavailable` without consuming a join. Headless and built-in capture
+  modes skip this check, and capture setup re-validates the helper after Join to
+  cover a helper restart.
 - After a client joins, it receives a VIP and routes; overlay bindings and signed
   authorizations use heartbeats according to `overlay.renew_interval` (default
   30 seconds).

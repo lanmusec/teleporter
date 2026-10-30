@@ -73,7 +73,7 @@ export class SecureStore {
 
   async save(identity: StoredIdentity): Promise<void> {
     if (!(await this.available())) {
-      throw new Error('系统安全存储不可用（safeStorage），无法保存设备密钥')
+      throw new Error('system secure storage (safeStorage) is unavailable; cannot save the device key')
     }
     const dir = path.dirname(this.file)
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 })

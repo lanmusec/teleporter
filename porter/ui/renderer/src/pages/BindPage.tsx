@@ -275,6 +275,7 @@ export default function BindPage({
                 description={t('bind.logoutBody')}
                 okText={t('bind.logout')}
                 cancelText={t('bind.cancel')}
+                styles={{ root: { maxWidth: 320 } }}
                 onConfirm={() => void clear()}
               >
                 <Button size="small" danger icon={<LogoutOutlined />} loading={busy}>

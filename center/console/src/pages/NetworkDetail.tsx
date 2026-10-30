@@ -278,6 +278,7 @@ export default function NetworkDetail() {
                         title={t('networkDetail.nodes.revokeConfirm', { peer: shortId(r.peer_id, 12) })}
                         okText={t('common.revoke')}
                         cancelText={t('common.cancel')}
+                        styles={{ root: { maxWidth: 320 } }}
                         onConfirm={() => void revoke(r.peer_id)}
                       >
                         <Button type="link" size="small" danger>
