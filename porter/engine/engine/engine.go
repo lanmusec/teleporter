@@ -114,20 +114,29 @@ type GatewayView struct {
 	ForwardMode string   `json:"forward_mode,omitempty"`
 }
 
+// GatewayDataState is the local relay data-channel state for one gateway.
+type GatewayDataState struct {
+	PeerID    string `json:"peer_id"`
+	State     string `json:"state"`
+	LastError string `json:"last_error,omitempty"`
+	UpdatedAt int64  `json:"updated_at"`
+}
+
 type Status struct {
-	State               string            `json:"state"`
-	DeviceID            uint64            `json:"device_id,omitempty"`
-	UserID              uint64            `json:"user_id,omitempty"`
-	PeerID              string            `json:"peer_id,omitempty"`
-	CredentialExpiresAt int64             `json:"credential_expires_at,omitempty"`
-	VirtualIP           string            `json:"virtual_ip,omitempty"`
-	Networks            []NetworkView     `json:"networks,omitempty"`
-	Routes              []RouteView       `json:"routes,omitempty"`
-	AccessGrants        []AccessGrantView `json:"access_grants,omitempty"`
-	Gateways            []GatewayView     `json:"gateways,omitempty"`
-	PolicyRevision      uint64            `json:"policy_revision,omitempty"`
-	ActiveRelay         string            `json:"active_relay,omitempty"`
-	ActiveRelayName     string            `json:"active_relay_name,omitempty"`
+	State               string             `json:"state"`
+	DeviceID            uint64             `json:"device_id,omitempty"`
+	UserID              uint64             `json:"user_id,omitempty"`
+	PeerID              string             `json:"peer_id,omitempty"`
+	CredentialExpiresAt int64              `json:"credential_expires_at,omitempty"`
+	VirtualIP           string             `json:"virtual_ip,omitempty"`
+	Networks            []NetworkView      `json:"networks,omitempty"`
+	Routes              []RouteView        `json:"routes,omitempty"`
+	AccessGrants        []AccessGrantView  `json:"access_grants,omitempty"`
+	Gateways            []GatewayView      `json:"gateways,omitempty"`
+	GatewayStates       []GatewayDataState `json:"gateway_states,omitempty"`
+	PolicyRevision      uint64             `json:"policy_revision,omitempty"`
+	ActiveRelay         string             `json:"active_relay,omitempty"`
+	ActiveRelayName     string             `json:"active_relay_name,omitempty"`
 	// RelayNames maps a full relay multiaddr to its center-managed display name.
 	RelayNames   map[string]string `json:"relay_names,omitempty"`
 	CaptureState string            `json:"capture_state,omitempty"`
@@ -185,6 +194,7 @@ type Engine struct {
 	routes          []RouteView
 	accessGrants    []AccessGrantView
 	gateways        []GatewayView
+	gatewayStates   map[string]GatewayDataState
 	revision        uint64
 	activeRelay     string
 	activeRelayName string
@@ -265,6 +275,33 @@ func (e *Engine) setState(state, lastErr string) {
 	}
 }
 
+// reportGatewayState records the relay data-channel state for one gateway and
+// publishes it with the next status event. The raw error is only logged; the
+// UI receives a sanitized status.
+func (e *Engine) reportGatewayState(id, state, lastErr string) {
+	if id == "" {
+		return
+	}
+	e.mu.Lock()
+	if e.gatewayStates == nil {
+		e.gatewayStates = make(map[string]GatewayDataState)
+	}
+	e.gatewayStates[id] = GatewayDataState{
+		PeerID:    id,
+		State:     state,
+		LastError: lastErr,
+		UpdatedAt: time.Now().UnixMilli(),
+	}
+	e.mu.Unlock()
+	e.emitEvent("status.changed", e.Status())
+}
+
+func (e *Engine) clearGatewayStates() {
+	e.mu.Lock()
+	e.gatewayStates = nil
+	e.mu.Unlock()
+}
+
 func (e *Engine) Traffic() (up, down uint64) {
 	return e.trafficUp.Load(), e.trafficDown.Load()
 }
@@ -287,6 +324,12 @@ func (e *Engine) Status() Status {
 		Routes:          append([]RouteView(nil), e.routes...),
 		AccessGrants:    append([]AccessGrantView(nil), e.accessGrants...),
 		Gateways:        append([]GatewayView(nil), e.gateways...),
+	}
+	if len(e.gatewayStates) > 0 {
+		st.GatewayStates = make([]GatewayDataState, 0, len(e.gatewayStates))
+		for _, state := range e.gatewayStates {
+			st.GatewayStates = append(st.GatewayStates, state)
+		}
 	}
 	if e.vip == (netip.Addr{}) {
 		st.VirtualIP = ""
@@ -548,6 +591,7 @@ func (e *Engine) teardown(keepIdentity bool, finalState string) {
 	e.centerAddr = ""
 	e.vip = netip.Addr{}
 	e.routes, e.accessGrants, e.gateways = nil, nil, nil
+	e.gatewayStates = nil
 	e.revision, e.policyRevision = 0, 0
 	e.activeRelay = ""
 	e.activeRelayName = ""

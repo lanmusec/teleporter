@@ -124,6 +124,8 @@ export class EngineManager {
   private lastNotifiedError = ''
   private lastFailureReason = ''
   private cancelRequested = false
+  private enrollInFlight = false
+  private everConnected = false
   private reconnect: ReconnectState = {
     phase: 'idle',
     attempt: 0,
@@ -344,6 +346,7 @@ export class EngineManager {
       this.addLog('app', 'error', `failed to persist refreshed credential: ${messageOf(err)}`)
     }
     this.storedIdentity = { ...identity, credential: result.credential }
+    this.everConnected = true
     if (this.settings.center !== identity.center) {
       const current = this.opts.settings.load()
       this.settings = { ...current, center: identity.center }
@@ -430,10 +433,23 @@ export class EngineManager {
   }
 
   private failureReasonForCode(code: string, raw = ''): string {
-    if (code === 'session_failed' && /net-helper|helper/i.test(raw)) {
+    if (code === 'session_failed' && /net-helper|helper|capture/i.test(raw)) {
       return translate(this.settings.language, 'error.helperUnavailable')
     }
+    if (code === 'session_failed' && /gateway|relay candidate|relay-only/i.test(raw)) {
+      return translate(this.settings.language, 'error.gatewayUnavailable')
+    }
     return translate(this.settings.language, FAILURE_REASON_KEYS[code] ?? 'error.unknown')
+  }
+
+  private failureReasonFromMessage(raw: string): string {
+    if (/net-helper|helper|capture/i.test(raw)) {
+      return translate(this.settings.language, 'error.helperUnavailable')
+    }
+    if (/gateway|relay candidate|relay-only/i.test(raw)) {
+      return translate(this.settings.language, 'error.gatewayUnavailable')
+    }
+    return translate(this.settings.language, 'error.sessionFailed')
   }
 
   /** Engine statuses may carry raw protocol errors; keep them out of the UI. */
@@ -522,43 +538,77 @@ export class EngineManager {
 
   async enroll(input: EnrollInput): Promise<EngineStatus> {
     this.cancelRequested = false
+    this.everConnected = false
     this.clearAutoUnlockTimer()
     this.autoUnlockAttempts = 0
     this.lastNotifiedError = ''
     this.resetReconnect()
-    await this.start()
-    const existing = (await this.opts.secure.load()) ?? this.storedIdentity
-    const result = await this.request<EnrollResponse>(
-      'enroll',
-      {
+    this.enrollInFlight = true
+    try {
+      await this.start()
+      const existing = (await this.opts.secure.load()) ?? this.storedIdentity
+      const result = await this.request<EnrollResponse>(
+        'enroll',
+        {
+          center: input.center,
+          username: input.username,
+          password: input.password,
+          device_name: input.deviceName,
+          platform: platformName(),
+          ...(existing?.deviceKey ? { device_key: existing.deviceKey } : {}),
+        },
+        60000,
+      )
+      const identity: StoredIdentity = {
         center: input.center,
-        username: input.username,
-        password: input.password,
-        device_name: input.deviceName,
-        platform: platformName(),
-        ...(existing?.deviceKey ? { device_key: existing.deviceKey } : {}),
-      },
-      60000,
-    )
-    const identity: StoredIdentity = {
-      center: input.center,
-      deviceName: input.deviceName,
-      deviceKey: result.device_key,
-      credential: result.credential,
-      centerPublicKey: result.center_public_key,
-      deviceId: result.status.device_id,
-      peerId: result.status.peer_id ?? existing?.peerId,
+        deviceName: input.deviceName,
+        deviceKey: result.device_key,
+        credential: result.credential,
+        centerPublicKey: result.center_public_key,
+        deviceId: result.status.device_id,
+        peerId: result.status.peer_id ?? existing?.peerId,
+      }
+      await this.opts.secure.save(identity)
+      this.storedIdentity = identity
+      this.clearAutoUnlockTimer()
+      this.autoUnlockAttempts = 0
+      const current = this.opts.settings.load()
+      this.settings = { ...current, center: input.center, deviceName: input.deviceName }
+      this.opts.settings.save(this.settings)
+
+      if (result.status.state === 'online') {
+        this.everConnected = true
+        this.resetReconnect()
+        this.setStatus(result.status)
+        return this.status
+      }
+
+      // Enrollment only covers center authentication. If the overlay session
+      // could not be established, keep the saved identity and enter the same
+      // reconnect flow as a manual unlock instead of sending the user back to
+      // the login form.
+      const raw = result.status.last_error ?? ''
+      const reason =
+        result.status.state === 'unauthorized'
+          ? translate(this.settings.language, 'error.credential')
+          : this.failureReasonFromMessage(raw)
+      this.lastFailureReason = reason
+      this.setStatus({ ...result.status, last_error: reason })
+      if (result.status.state !== 'unauthorized' && hasCredential(this.storedIdentity)) {
+        this.scheduleAutoUnlock(reason)
+      } else {
+        this.setReconnect({
+          phase: 'failed',
+          attempt: 0,
+          nextRetryAt: undefined,
+          reason,
+          failedAt: Date.now(),
+        })
+      }
+      return this.status
+    } finally {
+      this.enrollInFlight = false
     }
-    await this.opts.secure.save(identity)
-    this.storedIdentity = identity
-    this.clearAutoUnlockTimer()
-    this.autoUnlockAttempts = 0
-    const current = this.opts.settings.load()
-    this.settings = { ...current, center: input.center, deviceName: input.deviceName }
-    this.opts.settings.save(this.settings)
-    this.resetReconnect()
-    this.setStatus(result.status)
-    return this.status
   }
 
   private unlockAlreadySettled(): boolean {
@@ -658,6 +708,7 @@ export class EngineManager {
   async logout(): Promise<void> {
     this.addAppLog('info', 'signing out; stopping engine')
     this.cancelRequested = false
+    this.everConnected = false
     this.resetReconnect()
     try {
       await this.stop()
@@ -753,7 +804,10 @@ export class EngineManager {
       if (status?.state) {
         const clean = this.engineStatus(status)
         this.setStatus(clean)
-        if (clean.state === 'online' || clean.state === 'locked' || clean.state === 'stopped') {
+        if (clean.state === 'online') {
+          this.everConnected = true
+          this.resetReconnect()
+        } else if (clean.state === 'locked' || clean.state === 'stopped') {
           this.resetReconnect()
         }
       }
@@ -770,7 +824,7 @@ export class EngineManager {
       const code = data?.code ?? ''
       const raw = data?.message ?? 'engine error'
       this.addLog('app', 'warn', `engine error${code ? ` (${code})` : ''}: ${raw}`)
-      if (this.cancelRequested) return
+      if (this.cancelRequested || this.enrollInFlight) return
       // The pending unlock RPC reports the authoritative reason; do not surface
       // the raw engine copy as a separate notification.
       if (this.unlockInFlight) return
@@ -800,13 +854,18 @@ export class EngineManager {
 
   private setReconnect(next: Partial<ReconnectState>): void {
     const value: ReconnectState = { ...this.reconnect, ...next }
+    if (value.phase !== 'idle' && this.reconnect.phase === 'idle' && next.initial === undefined) {
+      value.initial = !this.everConnected
+    }
+    if (value.phase === 'idle') value.initial = undefined
     const current = this.reconnect
     if (
       value.phase === current.phase &&
       value.attempt === current.attempt &&
       value.nextRetryAt === current.nextRetryAt &&
       value.reason === current.reason &&
-      value.failedAt === current.failedAt
+      value.failedAt === current.failedAt &&
+      value.initial === current.initial
     ) {
       return
     }
@@ -824,14 +883,24 @@ export class EngineManager {
       nextRetryAt: undefined,
       reason: undefined,
       failedAt: undefined,
+      initial: undefined,
     })
   }
 
   private setStatus(status: EngineStatus): void {
     if (!status.last_error) this.lastFailureReason = ''
-    this.status = status
-    this.onStatus?.(status)
-    this.onEvent?.({ event: 'status.changed', data: status })
+    const cleaned: EngineStatus = status.gateway_states
+      ? {
+          ...status,
+          gateway_states: status.gateway_states.map((state) => ({
+            ...state,
+            last_error: undefined,
+          })),
+        }
+      : status
+    this.status = cleaned
+    this.onStatus?.(cleaned)
+    this.onEvent?.({ event: 'status.changed', data: cleaned })
   }
 
   private consumeOutput(text: string, source: 'engine' | 'app'): void {

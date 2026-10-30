@@ -73,6 +73,8 @@ export interface EngineStatus {
   /** disabled | restarting | tun:<iface> | helper:<iface> */
   capture_state?: string
   last_error?: string
+  /** Per-gateway relay data-channel state reported by the engine. */
+  gateway_states?: GatewayDataState[]
   traffic_up: number
   traffic_down: number
   /** Active access-grant /32 routes installed by the local helper. */
@@ -119,6 +121,15 @@ export interface LogEntry {
   message: string
 }
 
+export type GatewayDataPhase = 'connected' | 'retrying'
+
+export interface GatewayDataState {
+  peer_id: string
+  state: GatewayDataPhase
+  last_error?: string
+  updated_at?: number
+}
+
 export const MAX_AUTO_RECONNECT_ATTEMPTS = 5
 
 export type ReconnectPhase = 'idle' | 'connecting' | 'retrying' | 'failed'
@@ -133,6 +144,8 @@ export interface ReconnectState {
   /** Localized user-facing failure reason. */
   reason?: string
   failedAt?: number
+  /** True when this device has not completed an online session yet. */
+  initial?: boolean
 }
 
 export interface InitState {

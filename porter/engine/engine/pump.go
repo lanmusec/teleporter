@@ -80,6 +80,7 @@ type dataPlane struct {
 	up             *atomic.Uint64
 	down           *atomic.Uint64
 	onRelay        func(peer.ID, string)
+	onGatewayState func(peer.ID, string, string)
 
 	fatal     chan error
 	fatalOnce sync.Once
@@ -90,7 +91,8 @@ type dataPlane struct {
 func newDataPlane(parent context.Context, log *slog.Logger, tr *transport.Client, capture packetCapture,
 	vip netip.Addr, routes []routeEntry, endpoints []gatewayEndpoint, accessGrants []accessGrantRoute,
 	sessionTag [sessionauth.TagSize]byte, authorizations map[peer.ID]*proto.OverlaySessionAuthorization,
-	up, down *atomic.Uint64, onRelay func(peer.ID, string)) *dataPlane {
+	up, down *atomic.Uint64, onRelay func(peer.ID, string),
+	onGatewayState func(peer.ID, string, string)) *dataPlane {
 	ctx, cancel := context.WithCancel(parent)
 	dp := &dataPlane{
 		ctx: ctx, cancel: cancel, log: log, tr: tr, cap: capture, vip: vip,
@@ -98,7 +100,7 @@ func newDataPlane(parent context.Context, log *slog.Logger, tr *transport.Client
 		accessGrants:   append([]accessGrantRoute(nil), accessGrants...),
 		sessionTag:     sessionTag,
 		authorizations: cloneSessionAuthorizations(authorizations),
-		up:             up, down: down, onRelay: onRelay,
+		up:             up, down: down, onRelay: onRelay, onGatewayState: onGatewayState,
 		fatal: make(chan error, 1),
 	}
 	dp.gws = dp.makeGateways(routes, endpoints, accessGrants, sessionTag, authorizations)
@@ -355,9 +357,23 @@ type gatewayStream struct {
 	queue      chan []byte
 	done       chan struct{}
 	wake       chan struct{}
+	lastState  string
+	lastErr    string
 
 	mu     sync.Mutex
 	active *streamConn
+}
+
+func (gs *gatewayStream) report(state, lastErr string) {
+	if gs.dp.onGatewayState == nil || gs.ctx.Err() != nil {
+		return
+	}
+	if state == gs.lastState && lastErr == gs.lastErr {
+		return
+	}
+	gs.lastState = state
+	gs.lastErr = lastErr
+	gs.dp.onGatewayState(gs.id, state, lastErr)
 }
 
 func (gs *gatewayStream) setCandidates(candidates []relaysel.Candidate) {
@@ -447,6 +463,7 @@ func (gs *gatewayStream) run() {
 		gs.mu.Unlock()
 		if !hasAuth {
 			gs.dp.log.Warn("gateway has no session authorization", "gateway", gs.id.String())
+			gs.report("retrying", "gateway has no session authorization")
 			select {
 			case <-gs.ctx.Done():
 				return
@@ -462,6 +479,7 @@ func (gs *gatewayStream) run() {
 		candidates := gs.candidateList()
 		if len(candidates) == 0 {
 			gs.dp.log.Warn("gateway has no relay candidates", "gateway", gs.id.String())
+			gs.report("retrying", "gateway has no relay candidates")
 			select {
 			case <-gs.ctx.Done():
 				return
@@ -473,10 +491,12 @@ func (gs *gatewayStream) run() {
 		}
 		idx %= len(candidates)
 		connected := false
+		var lastErr error
 		for i := 0; i < len(candidates); i++ {
 			cand := candidates[(idx+i)%len(candidates)]
 			sc, err := gs.open(cand)
 			if err != nil {
+				lastErr = err
 				gs.dp.log.Debug("gateway relay attempt failed",
 					"gateway", gs.id.String(), "relay", cand.Relay, "err", err)
 				continue
@@ -484,6 +504,7 @@ func (gs *gatewayStream) run() {
 			idx = (idx + i) % len(candidates)
 			connected = true
 			backoff = reconnectMin
+			gs.report("connected", "")
 			if gs.dp.onRelay != nil {
 				gs.dp.onRelay(gs.id, cand.Relay)
 			}
@@ -503,7 +524,16 @@ func (gs *gatewayStream) run() {
 			break
 		}
 		if !connected {
-			gs.dp.log.Warn("all relay candidates failed", "gateway", gs.id.String())
+			attrs := []any{"gateway", gs.id.String()}
+			if lastErr != nil {
+				attrs = append(attrs, "err", lastErr)
+			}
+			gs.dp.log.Warn("all relay candidates failed", attrs...)
+			msg := "all relay candidates failed"
+			if lastErr != nil {
+				msg = lastErr.Error()
+			}
+			gs.report("retrying", msg)
 		}
 		select {
 		case <-gs.ctx.Done():

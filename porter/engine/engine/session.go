@@ -394,10 +394,14 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 		bundle, err := s.buildCapture(current)
 		if err == nil {
 			s.orderEndpoints(current)
+			s.e.clearGatewayStates()
 			dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, current.vip, current.routes, current.endpoints,
 				activeAccessGrantRoutes(current.accessGrants, bundle.accessGrants),
 				current.sessionTag, current.sessionAuthorizations,
-				&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
+				&s.e.trafficUp, &s.e.trafficDown, s.onRelay,
+				func(id peer.ID, state, lastErr string) {
+					s.e.reportGatewayState(id.String(), state, lastErr)
+				})
 			dp.Start()
 			s.stateMu.Lock()
 			s.dp = dp
@@ -610,10 +614,14 @@ func (s *session) apply(snap *centerSnapshot) error {
 			return err
 		}
 		s.orderEndpoints(snap)
+		s.e.clearGatewayStates()
 		dp := newDataPlane(s.ctx, s.log, s.tr, bundle.capture, snap.vip, snap.routes, snap.endpoints,
 			activeAccessGrantRoutes(snap.accessGrants, bundle.accessGrants),
 			snap.sessionTag, snap.sessionAuthorizations,
-			&s.e.trafficUp, &s.e.trafficDown, s.onRelay)
+			&s.e.trafficUp, &s.e.trafficDown, s.onRelay,
+			func(id peer.ID, state, lastErr string) {
+				s.e.reportGatewayState(id.String(), state, lastErr)
+			})
 		dp.Start()
 		s.stateMu.Lock()
 		s.dp = dp
@@ -707,6 +715,19 @@ func (s *session) publish(snap *centerSnapshot) {
 	s.e.routes = snap.routeViews()
 	s.e.accessGrants = overlayAccessGrantViews(snap.accessGrantViews(), results)
 	s.e.gateways = snap.gatewayViews()
+	if len(snap.endpoints) == 0 {
+		s.e.gatewayStates = nil
+	} else if len(s.e.gatewayStates) > 0 {
+		keep := make(map[string]struct{}, len(snap.endpoints))
+		for _, ep := range snap.endpoints {
+			keep[ep.ID.String()] = struct{}{}
+		}
+		for id := range s.e.gatewayStates {
+			if _, ok := keep[id]; !ok {
+				delete(s.e.gatewayStates, id)
+			}
+		}
+	}
 	s.e.relayNames = snap.relayNamesByAddr()
 	s.e.activeRelayName = s.e.relayNames[s.e.activeRelay]
 	s.e.revision = snap.revision

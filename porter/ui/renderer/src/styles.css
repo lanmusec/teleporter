@@ -253,6 +253,21 @@ p { line-height: 1.6; }
 .notice--warn { border-color: #e6cfa8; background: #fdf7ea; }
 .notice--warn span { color: var(--amber); }
 
+.gateway-notice { align-items: center; gap: 10px; padding: 5px 12px; }
+.gateway-notice p { flex: 1; min-width: 0; margin: 0; font-size: 11px; line-height: 1.3; }
+.gateway-notice__action {
+  flex: none;
+  padding: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--teal);
+  font-family: var(--sans);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.gateway-note { color: var(--amber); white-space: nowrap; }
+
 .empty-state {
   padding: 26px 16px;
   text-align: center;

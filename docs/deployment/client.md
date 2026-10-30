@@ -42,7 +42,12 @@ a failure card with a localized reason; raw protocol/RPC errors are written to
 the client logs. Authentication failures (expired or revoked credentials,
 superseded sessions) do not retry and require signing in again. The connecting
 and retrying cards offer cancel/disconnect; the failure card offers reconnect
-and a link to the logs, and reconnecting starts a fresh retry cycle.
+and a link to the logs, and reconnecting starts a fresh retry cycle. If
+enrollment succeeds but the overlay session cannot start, the identity is kept
+and the same reconnect states appear on Home instead of returning to the login
+form. While the session is online but a gateway data channel is unavailable,
+Home shows a gateway-unreachable banner and marks affected resources; the engine
+keeps retrying that channel independently.
 
 ## Build Installation Packages
 

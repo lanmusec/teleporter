@@ -58,6 +58,20 @@ export default function HomePage({
   const networkName = (uid: number) => networks.find((n) => n.uid === uid)?.name || `#${uid}`
   const relayLabel =
     status.active_relay_name || (status.active_relay ? shortID(status.active_relay, 24) : '—')
+  const unreachableGateways = online
+    ? (status.gateway_states ?? []).filter((state) => state.state === 'retrying')
+    : []
+  const unreachablePeers = new Set(unreachableGateways.map((state) => state.peer_id))
+  const unreachableNames = unreachableGateways.map((state) => {
+    const gateway = (status.gateways ?? []).find((item) => item.peer_id === state.peer_id)
+    return gateway?.display_name || shortID(state.peer_id, 16)
+  })
+  const unreachableNetworks = new Set(
+    (status.gateways ?? [])
+      .filter((gateway) => unreachablePeers.has(gateway.peer_id))
+      .map((gateway) => gateway.network_uid),
+  )
+  const gatewayDown = online && unreachableGateways.length > 0
 
   const [now, setNow] = useState(() => Date.now())
   const [cancelling, setCancelling] = useState(false)
@@ -147,6 +161,16 @@ export default function HomePage({
         </section>
       )}
 
+      {gatewayDown && (
+        <div className="notice notice--warn gateway-notice">
+          <span>{t('home.gatewayUnreachable')}</span>
+          <p>{t('home.gatewayUnreachableBody', { names: unreachableNames.join(' · ') })}</p>
+          <button type="button" className="gateway-notice__action" onClick={onViewLogs}>
+            {t('home.failedViewLogs')}
+          </button>
+        </div>
+      )}
+
       {status.last_error && !reconnectActive && (
         <div className="notice notice--warn">
           <span>{t('home.lastError')}</span>
@@ -201,7 +225,13 @@ export default function HomePage({
             <div className="eyebrow">Accessible resources</div>
             <h2>{t('home.accessibleResourcesTitle')}</h2>
           </div>
-          {!online && <span className="kicker">{t('home.resourcesOffline')}</span>}
+          {gatewayDown ? (
+            <span className="kicker gateway-note">
+              {t('home.gatewayUnreachableCount', { count: unreachableGateways.length })}
+            </span>
+          ) : (
+            !online && <span className="kicker">{t('home.resourcesOffline')}</span>
+          )}
         </div>
         {accessGrants.length === 0 ? (
           <div className="empty-state">{t('home.accessibleResourcesEmpty')}</div>
@@ -232,6 +262,9 @@ export default function HomePage({
                   </div>
                   <div className="gateway-row__egress">
                     <Tag color={grant.access_mode === 'real' ? 'green' : undefined}>{mode}</Tag>
+                    {unreachableNetworks.has(grant.network_uid) && (
+                      <Tag color="orange">{t('home.gatewayUnreachable')}</Tag>
+                    )}
                     {grant.route_state === 'fallback' && (
                       <Tag color="orange" title={grant.reason}>
                         {t('home.accessibleResourceFallback')}
@@ -304,6 +337,9 @@ export default function HomePage({
                         </Tag>
                       )
                     })}
+                    {unreachablePeers.has(g.peer_id) && (
+                      <Tag color="orange">{t('home.gatewayUnreachable')}</Tag>
+                    )}
                   </div>
                   <span className="kicker">{g.forward_mode || 'nat'}</span>
                 </div>
@@ -369,11 +405,13 @@ function ReconnectHero({
         : t('state.connecting')
   const title = failed
     ? t('home.failedTitle')
-    : waiting
-      ? t('home.retryTitle')
-      : inFlight
-        ? t('home.retryInFlightTitle')
-        : t('home.connectingTitle')
+    : waiting || inFlight
+      ? reconnect.initial
+        ? t('home.retryInitialTitle')
+        : waiting
+          ? t('home.retryTitle')
+          : t('home.retryInFlightTitle')
+      : t('home.connectingTitle')
   const lastConnection = status.virtual_ip
     ? t('home.retryLast', { vip: status.virtual_ip, relay: relayLabel })
     : ''

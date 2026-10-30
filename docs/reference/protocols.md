@@ -47,6 +47,7 @@ Gateway capabilities are sorted and deduplicated; there can be at most 64, each 
 - Methods: `hello`, `unlock`, `enroll`, `refresh`, `lock`, `status`, `shutdown`.
 - Transport: local UDS/named pipe, or stdio for development; there is no additional application-layer token, and it relies on the socket directory/permissions.
 - Events: `status.changed`; `traffic` once per second, containing this second's `up`/`down` and cumulative `total_up`/`total_down`; `error` with payload `{"code": "...", "message": "..."}`, whose codes include `session_superseded`; the event queue holds 256 events and drops when full.
+- `status.changed` may include `gateway_states` entries `{peer_id, state: "connected"|"retrying", updated_at}` for each gateway data channel. `last_error` is a diagnostic detail; clients keep it out of the UI and display a localized reason while logs retain the raw text.
 
 ### packet conduit
 

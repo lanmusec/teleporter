@@ -58,6 +58,9 @@
 - 事件：`status.changed`；每秒一次 `traffic`，包含本秒 `up`/`down` 和累计
   `total_up`/`total_down`；`error`，payload 为 `{"code": "...", "message": "..."}`，
   code 包含 `session_superseded`；事件队列 256，满时丢弃。
+- `status.changed` 可包含 `gateway_states`，每个网关数据通道一项
+  `{peer_id, state: "connected"|"retrying", updated_at}`。其中 `last_error` 是诊断
+  细节，客户端不直接显示，只在日志保留原文，界面展示本地化原因。
 
 ### packet conduit
 

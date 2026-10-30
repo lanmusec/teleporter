@@ -34,6 +34,7 @@ const zhCN = {
   'error.invalidRequest': '请求被拒绝，请查看日志或联系支持。',
   'error.engineUnavailable': '本地 engine 不可用，请重启应用或查看日志。',
   'error.helperUnavailable': '本地 capture 服务不可用，请在设置中启动或修复 helper。',
+  'error.gatewayUnavailable': '没有可用的网关或 relay，请联系管理员检查网关状态后再试。',
   'error.unknown': '连接失败，请重试；详细信息见日志。',
 
   'account.signedInDevice': '当前登录设备',
@@ -82,6 +83,7 @@ const zhCN = {
   'home.relayPending': '自动选择中',
   'home.retryStatus': '重连中',
   'home.retryTitle': '连接中断，正在重试',
+  'home.retryInitialTitle': '连接失败，正在重试',
   'home.retryInFlightTitle': '正在重新连接',
   'home.retryAttempt': '第 {attempt} 次重试',
   'home.retryCountdown': '{seconds} 秒后自动重试',
@@ -98,6 +100,9 @@ const zhCN = {
   'home.failedReconnect': '重新连接',
   'home.failedViewLogs': '查看日志',
   'home.resourcesOffline': '未连接 · 恢复后可访问',
+  'home.gatewayUnreachable': '网关不可达',
+  'home.gatewayUnreachableBody': '{names} 的数据通道正在自动重试；相关资源暂时不可用。',
+  'home.gatewayUnreachableCount': '{count} 个网关不可达',
   'home.descOnline':
     '只把 Overlay 虚拟路由送到本机 TUN，其余流量保持直连；实际访问仍以资源授权为准。',
   'home.descOffline': '连接后由中心分配虚拟 IP，并按访问授权访问远端 LAN。',
@@ -286,6 +291,8 @@ const en: Record<MessageKey, string> = {
   'error.engineUnavailable': 'The local engine is unavailable. Restart the app or check the logs.',
   'error.helperUnavailable':
     'The local capture service is unavailable. Start or repair the helper in Settings.',
+  'error.gatewayUnavailable':
+    'No gateway or relay is available. Contact the administrator to check the gateway status.',
   'error.unknown': 'Connection failed. Retry; see the logs for details.',
 
   'account.signedInDevice': 'Signed-in device',
@@ -334,6 +341,7 @@ const en: Record<MessageKey, string> = {
   'home.relayPending': 'Selecting automatically',
   'home.retryStatus': 'Retrying',
   'home.retryTitle': 'Connection lost, retrying',
+  'home.retryInitialTitle': 'Connection failed, retrying',
   'home.retryInFlightTitle': 'Reconnecting',
   'home.retryAttempt': 'Retry {attempt}',
   'home.retryCountdown': 'Next attempt in {seconds}s',
@@ -350,6 +358,10 @@ const en: Record<MessageKey, string> = {
   'home.failedReconnect': 'Reconnect',
   'home.failedViewLogs': 'View logs',
   'home.resourcesOffline': 'Offline · available after reconnect',
+  'home.gatewayUnreachable': 'Gateway unreachable',
+  'home.gatewayUnreachableBody':
+    'The data channel to {names} is retrying automatically; affected resources are temporarily unavailable.',
+  'home.gatewayUnreachableCount': '{count} gateway(s) unreachable',
   'home.descOnline':
     'Only overlay virtual routes are sent to the local TUN; actual access is still governed by access grants.',
   'home.descOffline': 'Connect to receive a virtual IP and reach remote LANs according to access grants.',

@@ -444,4 +444,74 @@ describe('EngineManager.enroll', () => {
     })
     expect(manager.isSignedIn()).toBe(true)
   })
+
+  it('enters the reconnect flow when enrollment cannot establish the overlay', async () => {
+    vi.useFakeTimers()
+    try {
+      const retained: StoredIdentity = {
+        deviceKey: 'device-key',
+        peerId: 'old-peer',
+        deviceName: 'test-device',
+      }
+      const save = vi.fn(async () => undefined)
+      const secure = {
+        load: vi.fn(async () => retained),
+        save,
+        updateCredential: vi.fn(),
+        clear: vi.fn(),
+      } as unknown as SecureStore
+      const settings = {
+        load: () => ({ ...DEFAULT_SETTINGS }),
+        save: vi.fn(),
+      } as unknown as SettingsStore
+      const manager = new EngineManager({
+        userDataDir: '/tmp',
+        appVersion: 'test',
+        enginePath: '/nonexistent',
+        settings,
+        secure,
+        getHelper: () => null,
+      })
+      vi.spyOn(manager, 'start').mockResolvedValue(undefined)
+      const raw = 'engine: route 10.241.0.0/24 has no relay-only gateway candidate'
+      vi.spyOn(
+        manager as unknown as {
+          request: (method: string, params?: unknown, timeout?: number) => Promise<unknown>
+        },
+        'request',
+      ).mockResolvedValue({
+        status: {
+          state: 'error',
+          last_error: raw,
+          traffic_up: 0,
+          traffic_down: 0,
+        },
+        device_key: 'device-key',
+        credential: 'credential-2',
+        center_public_key: 'center-key',
+      })
+
+      const status = await manager.enroll({
+        center: 'center-b',
+        username: 'alice',
+        password: 'secret',
+        deviceName: 'office',
+      })
+
+      const reason = translate(DEFAULT_SETTINGS.language, 'error.gatewayUnavailable')
+      expect(status.state).toBe('error')
+      expect(status.last_error).toBe(reason)
+      expect(manager.getReconnect()).toMatchObject({
+        phase: 'retrying',
+        attempt: 1,
+        reason,
+        initial: true,
+      })
+      expect(save).toHaveBeenCalled()
+      expect(JSON.stringify(manager.getStatus())).not.toContain('relay-only gateway candidate')
+      expect(JSON.stringify(manager.getReconnect())).not.toContain('relay-only gateway candidate')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

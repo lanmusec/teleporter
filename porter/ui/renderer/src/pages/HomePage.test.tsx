@@ -143,6 +143,29 @@ describe('HomePage overlay view', () => {
     expect(screen.getByText('authorization cancelled')).toBeTruthy()
   })
 
+  it('uses initial-connection wording before the first successful session', () => {
+    renderHome({ phase: 'ready' }, { state: 'error' }, {
+      phase: 'retrying',
+      attempt: 1,
+      maxAttempts: 5,
+      nextRetryAt: Date.now() + 2000,
+      reason: 'No gateway or relay is available.',
+      initial: true,
+    })
+    expect(screen.getByText('Connection failed, retrying')).toBeTruthy()
+  })
+
+  it('shows a gateway-unreachable warning while the session is online', () => {
+    const gatewayPeer = status.gateways![0].peer_id
+    renderHome({ phase: 'ready' }, {
+      gateway_states: [{ peer_id: gatewayPeer, state: 'retrying' }],
+    })
+    expect(screen.getAllByText('Gateway unreachable').length).toBeGreaterThan(0)
+    expect(screen.getByText('1 gateway(s) unreachable')).toBeTruthy()
+    expect(screen.getAllByText(/The data channel to Office gateway/).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Gateway unreachable').length).toBeGreaterThan(1)
+  })
+
   it('shows the connecting state with a cancel action', () => {
     renderHome({ phase: 'ready' }, { state: 'connecting' }, {
       phase: 'connecting',
