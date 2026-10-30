@@ -74,6 +74,7 @@ function RailAccount({
         okText={t('account.logout')}
         cancelText={t('account.cancel')}
         placement="right"
+        styles={{ root: { maxWidth: 320 } }}
         onConfirm={() => void onLogout()}
       >
         <Button type="text" size="small" danger block icon={<LogoutOutlined />} loading={busy}>
@@ -344,6 +345,7 @@ export default function App({ initialPage = 'home' }: { initialPage?: PageKey } 
             okText={t('account.logout')}
             cancelText={t('account.cancel')}
             placement="bottomRight"
+            styles={{ root: { maxWidth: 320 } }}
             onConfirm={() => void logout()}
           >
             <Button

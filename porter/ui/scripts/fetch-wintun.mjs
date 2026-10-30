@@ -1,5 +1,7 @@
-// 下载官方 Wintun 预编译 DLL，校验固定版本与 SHA256 后放入 resources/net-helper。
-// 不修改、不重签 DLL；wintun.dll 的 Authenticode 签名由 WireGuard LLC 提供。
+// Download the official prebuilt Wintun DLL, verify the pinned version and SHA256,
+// then place it under resources/net-helper.
+// Do not modify or re-sign the DLL; the Authenticode signature of wintun.dll is
+// provided by WireGuard LLC.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -37,7 +39,7 @@ function argValue(flag) {
 function normalizeArch(value) {
   if (value === 'arm64') return 'arm64'
   if (value === 'x64' || value === 'amd64') return 'amd64'
-  throw new Error(`不支持的架构：${value}（仅支持 x64/arm64）`)
+  throw new Error(`unsupported architecture: ${value} (only x64/arm64 are supported)`)
 }
 
 function sha256File(file) {
@@ -52,7 +54,7 @@ function fail(message) {
 async function download(file) {
   console.log(`downloading ${ZIP_URL}`)
   const response = await fetch(ZIP_URL, { redirect: 'follow' })
-  if (!response.ok) fail(`下载失败：HTTP ${response.status} ${response.statusText}`)
+  if (!response.ok) fail(`download failed: HTTP ${response.status} ${response.statusText}`)
   fs.writeFileSync(file, Buffer.from(await response.arrayBuffer()))
 }
 
@@ -66,12 +68,12 @@ function extract(zipPath, dest) {
       ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
       { encoding: 'utf8' },
     )
-    if (result.status !== 0) fail(`解压失败：${result.stderr || result.stdout || result.status}`)
+    if (result.status !== 0) fail(`extract failed: ${result.stderr || result.stdout || result.status}`)
     return
   }
   const result = spawnSync('unzip', ['-q', '-o', zipPath, '-d', dest], { encoding: 'utf8' })
-  if (result.error?.code === 'ENOENT') fail('缺少 unzip；请安装 unzip 后重试')
-  if (result.status !== 0) fail(`解压失败：${result.stderr || result.stdout || result.status}`)
+  if (result.error?.code === 'ENOENT') fail('unzip is missing; install unzip and retry')
+  if (result.status !== 0) fail(`extract failed: ${result.stderr || result.stdout || result.status}`)
 }
 
 const arch = normalizeArch(
@@ -87,17 +89,17 @@ try {
   if (!fs.existsSync(zipPath)) await download(zipPath)
   const zipSum = sha256File(zipPath)
   if (zipSum !== ZIP_SHA256) {
-    fail(`ZIP 校验失败：期望 ${ZIP_SHA256}，实际 ${zipSum}（${zipPath}）`)
+    fail(`ZIP checksum mismatch: expected ${ZIP_SHA256}, got ${zipSum} (${zipPath})`)
   }
   extract(zipPath, extractDir)
   const member = path.join(extractDir, target.member)
-  if (!fs.existsSync(member)) fail(`压缩包内缺少 ${target.member}`)
+  if (!fs.existsSync(member)) fail(`archive is missing ${target.member}`)
   const dllSum = sha256File(member)
   if (dllSum !== target.sha256) {
-    fail(`wintun.dll 校验失败：期望 ${target.sha256}，实际 ${dllSum}`)
+    fail(`wintun.dll checksum mismatch: expected ${target.sha256}, got ${dllSum}`)
   }
   const license = path.join(extractDir, 'wintun', 'LICENSE.txt')
-  if (!fs.existsSync(license)) fail('压缩包内缺少 wintun/LICENSE.txt')
+  if (!fs.existsSync(license)) fail('archive is missing wintun/LICENSE.txt')
 
   fs.mkdirSync(destDir, { recursive: true })
   fs.copyFileSync(member, path.join(destDir, 'wintun.dll'))

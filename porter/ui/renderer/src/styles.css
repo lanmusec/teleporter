@@ -295,6 +295,10 @@ p { line-height: 1.6; }
 .copy-value > .mono { min-width: 0; overflow-wrap: anywhere; text-align: left; }
 .copy-value:hover { border-color: var(--teal); box-shadow: 0 0 0 3px rgba(11, 107, 95, 0.10); }
 .copy-value__hint { flex: none; color: var(--muted); font-size: 10.5px; }
+.copy-value.is-copied { border-color: var(--teal); }
+.copy-value.is-copied .copy-value__hint { color: var(--teal); font-weight: 600; }
+.copy-value.is-failed { border-color: var(--danger); }
+.copy-value.is-failed .copy-value__hint { color: var(--danger); font-weight: 600; }
 
 /* ---- connection hero ---- */
 .conn-hero {

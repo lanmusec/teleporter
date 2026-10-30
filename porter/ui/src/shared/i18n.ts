@@ -66,6 +66,8 @@ const zhCN = {
 
   'common.copy': '复制',
   'common.copyAddress': '复制地址',
+  'common.copied': '已复制',
+  'common.copyFailed': '复制失败',
   'common.refresh': '刷新',
   'common.cancel': '取消',
   'common.retry': '重试',
@@ -324,6 +326,8 @@ const en: Record<MessageKey, string> = {
 
   'common.copy': 'Copy',
   'common.copyAddress': 'Copy address',
+  'common.copied': 'Copied',
+  'common.copyFailed': 'Copy failed',
   'common.refresh': 'Refresh',
   'common.cancel': 'Cancel',
   'common.retry': 'Retry',

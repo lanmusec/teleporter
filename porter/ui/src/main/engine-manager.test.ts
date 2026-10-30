@@ -1,12 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_SETTINGS } from '../shared/defaults'
 import { translate } from '../shared/i18n'
-import { autoUnlockDelayMs, EngineManager, unlockRetryable } from './engine-manager'
+import { autoUnlockDelayMs, EngineManager, helperBlocksConnect, unlockRetryable } from './engine-manager'
 import { EngineRPCError } from './engine-rpc'
 import type { SecureStore, StoredIdentity } from './secure-store'
 import type { SettingsStore } from './settings'
 import { MAX_AUTO_RECONNECT_ATTEMPTS } from '../shared/types'
-import type { EngineEvent, EngineStatus, LogEntry } from '../shared/types'
+import type { EngineEvent, EngineStatus, HelperState, LogEntry } from '../shared/types'
 
 const identity: StoredIdentity = {
   center: '/ip4/127.0.0.1/udp/4001/quic-v1/p2p/12D3KooWTest',
@@ -18,7 +18,7 @@ const identity: StoredIdentity = {
 
 const onlineStatus: EngineStatus = { state: 'online', traffic_up: 0, traffic_down: 0 }
 
-function retryManager(): {
+function retryManager(getHelperState?: () => HelperState): {
   manager: EngineManager
   updateCredential: ReturnType<typeof vi.fn>
 } {
@@ -39,6 +39,7 @@ function retryManager(): {
     settings,
     secure,
     getHelper: () => null,
+    getHelperState,
   })
   // requestUnlock is mocked in these tests; mark the control channel usable so
   // retryAutoUnlock reaches it.
@@ -135,6 +136,7 @@ describe('automatic unlock retry', () => {
     expect(unlockRetryable(new EngineRPCError('credential_expired', 'expired'))).toBe(false)
     expect(unlockRetryable(new EngineRPCError('engine_not_running', 'gone'))).toBe(false)
     expect(unlockRetryable(new EngineRPCError('session_superseded', 'superseded'))).toBe(false)
+    expect(unlockRetryable(new EngineRPCError('helper_unavailable', 'net-helper is not ready'))).toBe(false)
   })
 
   it('recovers from a transient startup failure', async () => {
@@ -513,5 +515,84 @@ describe('EngineManager.enroll', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+})
+
+describe('helper gating', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('identifies the helper phases that must block a connection', () => {
+    expect(['not_installed', 'starting', 'error'].map((phase) => helperBlocksConnect({ phase } as HelperState))).toEqual([
+      true,
+      true,
+      true,
+    ])
+    expect(['ready', 'unsupported'].map((phase) => helperBlocksConnect({ phase } as HelperState))).toEqual([
+      false,
+      false,
+    ])
+  })
+
+  it('blocks connection attempts while the helper is not usable', async () => {
+    const { manager } = retryManager(() => ({ phase: 'not_installed', message: 'net-helper binary not found' }))
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockResolvedValue({ status: onlineStatus, credential: 'credential' })
+
+    await (manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> })
+      .unlockWithIdentity(identity)
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.helperUnavailable')
+    expect(requestUnlock).not.toHaveBeenCalled()
+    expect(manager.getReconnect()).toMatchObject({ phase: 'failed', reason })
+    expect(manager.getStatus().last_error).toBe(reason)
+    expect(
+      manager.getLogs().some((entry) => entry.message.includes('unlock failed (helper_unavailable)')),
+    ).toBe(true)
+  })
+
+  it('allows connection attempts when the helper is intentionally unsupported', async () => {
+    const { manager } = retryManager(() => ({ phase: 'unsupported' }))
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockResolvedValue({ status: onlineStatus, credential: 'credential' })
+
+    await (manager as unknown as { unlockWithIdentity: (id: StoredIdentity) => Promise<void> })
+      .unlockWithIdentity(identity)
+
+    expect(requestUnlock).toHaveBeenCalledTimes(1)
+    expect(manager.getStatus().state).toBe('online')
+  })
+
+  it('does not start automatic retries while the helper is unavailable', async () => {
+    const { manager } = retryManager(() => ({ phase: 'error', message: 'net-helper did not start' }))
+    await manager.init()
+    const requestUnlock = vi
+      .spyOn(manager as unknown as { requestUnlock: () => Promise<unknown> }, 'requestUnlock')
+      .mockResolvedValue({ status: onlineStatus, credential: 'credential' })
+
+    await (manager as unknown as { retryAutoUnlock: () => Promise<void> }).retryAutoUnlock()
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.helperUnavailable')
+    expect(requestUnlock).not.toHaveBeenCalled()
+    expect(manager.getReconnect()).toMatchObject({ phase: 'failed', reason })
+  })
+
+  it('maps the engine helper_unavailable code to a localized reason', () => {
+    const { manager } = retryManager()
+    ;(
+      manager as unknown as {
+        handleEngineEvent: (event: { event: string; data: unknown }) => void
+      }
+    ).handleEngineEvent({
+      event: 'error',
+      data: { code: 'helper_unavailable', message: 'net-helper is not ready' },
+    })
+
+    const reason = translate(DEFAULT_SETTINGS.language, 'error.helperUnavailable')
+    expect(manager.getStatus().last_error).toBe(reason)
+    expect(manager.getReconnect()).toMatchObject({ phase: 'failed', reason })
   })
 })

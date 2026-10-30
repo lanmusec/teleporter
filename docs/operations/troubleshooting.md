@@ -138,6 +138,10 @@ to trigger re-evaluation.
 
 ## Helper fails to start or capture is unavailable
 
+- When a helper is configured, the engine preflights it (dial, `hello` protocol 1.2, `access-grant-routes-v1`) before
+  joining the center. A failure surfaces `helper_unavailable` without consuming a join, and the client does not auto-retry
+  while the helper is down. Start/repair the helper from Settings; once it is ready the engine restarts and reconnects
+  automatically. Engines without a helper socket (headless/built-in capture) skip this preflight.
 - Privilege escalation uses `pkexec` on Linux, `osascript` on macOS, and UAC on Windows; canceling authorization prevents
   the helper from starting/installing. On Windows the NSIS installer registers the service during setup, while the MSI
   installs/repairs it on first use.

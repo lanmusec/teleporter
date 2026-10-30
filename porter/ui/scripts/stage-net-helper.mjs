@@ -26,13 +26,13 @@ function argValue(flag) {
 function normalizeArch(value) {
   if (value === 'arm64') return 'arm64'
   if (value === 'x64' || value === 'amd64') return 'amd64'
-  throw new Error(`不支持的架构：${value}（仅支持 x64/arm64）`)
+  throw new Error(`unsupported architecture: ${value} (only x64/arm64 are supported)`)
 }
 
 const source = candidates.find((p) => fs.existsSync(p))
 if (!source) {
   console.error(
-    `未找到 TUN net-helper 二进制；请先运行 make build 或平台构建脚本，或设置 TPORTER_NETHELPER_BIN。查找路径：\n${candidates.join('\n')}`,
+    `TUN net-helper binary not found; run make build or the platform build script first, or set TPORTER_NETHELPER_BIN. Looked in:\n${candidates.join('\n')}`,
   )
   process.exit(1)
 }
@@ -53,7 +53,7 @@ console.log(`staged ${source} -> ${dest}`)
 
 if (!isWindows) process.exit(0)
 
-// Wintun 只使用官方签名 DLL，且必须与本次打包架构一致。
+// Wintun must use the official signed DLL and match the architecture of this build.
 const arch = normalizeArch(
   argValue('arch') ?? process.env.TPORTER_TARGET_ARCH ?? process.arch,
 )
@@ -62,11 +62,11 @@ const metaPath = path.join(destDir, 'wintun.json')
 if (process.env.TPORTER_WINTUN_DLL) {
   const override = process.env.TPORTER_WINTUN_DLL
   if (!fs.existsSync(override)) {
-    console.error(`TPORTER_WINTUN_DLL 不存在：${override}`)
+    console.error(`TPORTER_WINTUN_DLL does not exist: ${override}`)
     process.exit(1)
   }
   fs.copyFileSync(override, wintunPath)
-  console.log(`staged ${override} -> ${wintunPath}（跳过官方版本校验）`)
+  console.log(`staged ${override} -> ${wintunPath} (skipped official version verification)`)
   process.exit(0)
 }
 function readMeta() {
@@ -81,7 +81,7 @@ function readMeta() {
 const current = readMeta()
 if (!fs.existsSync(wintunPath) || !current || current.arch !== arch) {
   const target = arch === 'amd64' ? 'x64' : 'arm64'
-  console.log(`wintun.dll 未就绪或架构不符，运行 fetch-wintun --arch ${target}`)
+  console.log(`wintun.dll is missing or has the wrong architecture; run fetch-wintun --arch ${target}`)
   const result = spawnSync(
     process.execPath,
     [path.join(scriptDir, 'fetch-wintun.mjs'), '--arch', target],
@@ -91,18 +91,18 @@ if (!fs.existsSync(wintunPath) || !current || current.arch !== arch) {
 }
 const meta = readMeta()
 if (!meta) {
-  console.error('缺少 resources/net-helper/wintun.json；请重新运行 npm run fetch-wintun。')
+  console.error('missing resources/net-helper/wintun.json; run npm run fetch-wintun again.')
   process.exit(1)
 }
 if (meta.arch !== arch) {
   console.error(
-    `wintun.dll 架构为 ${meta.arch}，本次打包需要 ${arch}；请运行 npm run fetch-wintun -- --arch ${arch === 'amd64' ? 'x64' : 'arm64'}。`,
+    `wintun.dll architecture is ${meta.arch}, but this build needs ${arch}; run npm run fetch-wintun -- --arch ${arch === 'amd64' ? 'x64' : 'arm64'}.`,
   )
   process.exit(1)
 }
 const actual = crypto.createHash('sha256').update(fs.readFileSync(wintunPath)).digest('hex')
 if (actual !== meta.sha256) {
-  console.error(`wintun.dll 校验失败：期望 ${meta.sha256}，实际 ${actual}`)
+  console.error(`wintun.dll checksum mismatch: expected ${meta.sha256}, got ${actual}`)
   process.exit(1)
 }
 console.log(`verified wintun ${meta.version} ${arch} sha256=${actual}`)

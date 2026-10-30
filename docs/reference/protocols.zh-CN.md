@@ -53,6 +53,11 @@
 
 - 版本：`1.1`，`hello` 必须为首个请求。
 - 方法：`hello`、`unlock`、`enroll`、`refresh`、`lock`、`status`、`shutdown`。
+- 配置 `--helper-socket` 时，engine 会在 overlay join 之前预检 helper：拨号、`hello`、
+  精确匹配协议 `1.2`、并检查 `access-grant-routes-v1` 能力。失败返回控制错误码
+  `helper_unavailable`，不会消耗 join/VIP 授权。未配置 helper socket 的 engine
+  （无头或内置 capture）跳过预检；Join 之后的 capture 建立仍会再次校验 helper，
+  以覆盖 helper 重启。
 - 传输：本地 UDS/named pipe，或开发用 stdio；无额外应用层 token，依赖 socket
   目录/权限。
 - 事件：`status.changed`；每秒一次 `traffic`，包含本秒 `up`/`down` 和累计

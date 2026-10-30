@@ -14,7 +14,7 @@ const candidates = [
 const source = candidates.find((p) => fs.existsSync(p))
 if (!source) {
   console.error(
-    `未找到 engine 二进制；请先运行 make build，或设置 TPORTER_ENGINE_BIN。查找路径：\n${candidates.join('\n')}`,
+    `engine binary not found; run make build first, or set TPORTER_ENGINE_BIN. Looked in:\n${candidates.join('\n')}`,
   )
   process.exit(1)
 }

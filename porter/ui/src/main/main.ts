@@ -308,7 +308,8 @@ function registerIPC(): void {
   })
 
   ipcMain.handle('app:copy', (_event, text: unknown) => {
-    if (typeof text === 'string' && text.length <= 4096) clipboard.writeText(text)
+    if (typeof text !== 'string' || text.length > 4096) throw new Error('invalid copy text')
+    clipboard.writeText(text)
   })
 }
 
@@ -345,6 +346,7 @@ async function bootstrap(): Promise<void> {
     settings: settingsStore,
     secure: secureStore,
     getHelper: () => helper?.connection() ?? null,
+    getHelperState: () => helper?.getState() ?? { phase: 'unsupported' },
     onStatus: (status) => {
       tray?.update(status)
     },

@@ -129,6 +129,10 @@ ip -4 addr show
 
 ## helper 无法启动或 capture 不可用
 
+- 配置 helper 时，engine 会在 join 中心之前预检 helper（拨号、`hello` 协议 1.2、
+  `access-grant-routes-v1`）。失败返回 `helper_unavailable`，不会消耗 join；helper
+  不可用期间客户端不会自动重试。请在设置页启动/修复 helper，就绪后 engine 会重启并
+  自动重连。未配置 helper socket 的 engine（无头或内置 capture）跳过该预检。
 - Linux 通过 `pkexec`、macOS 通过 `osascript`、Windows 通过 UAC 提权；取消授权会导致
   helper 未启动/未安装。Windows 上 NSIS 安装包在安装时注册服务，MSI 在首次使用时
   安装/修复服务。

@@ -399,7 +399,7 @@ func TestClassifyFatalSessionSuperseded(t *testing.T) {
 		t.Fatalf("classifyFatal = %v,%q,%q", fatal, state, msg)
 	}
 	code, mapped := mapCenterError(err)
-	if code != "session_superseded" || !strings.Contains(mapped, "会话") {
+	if code != "session_superseded" || !strings.Contains(mapped, "session") {
 		t.Fatalf("mapCenterError = %q,%q", code, mapped)
 	}
 	if got := fatalErrorCode(err); got != "session_superseded" {

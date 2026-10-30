@@ -526,6 +526,11 @@ func (e *Engine) Unlock(ctx context.Context, p UnlockParams) (*UnlockResult, err
 	e.mu.Unlock()
 	if err := e.startSession(ctx); err != nil {
 		e.stopSession()
+		var engineErr *Error
+		if errors.As(err, &engineErr) {
+			e.setState(StateError, engineErr.Message)
+			return nil, engineErr
+		}
 		e.setState(StateError, err.Error())
 		return nil, &Error{Code: "session_failed", Message: err.Error()}
 	}
@@ -630,32 +635,32 @@ func (e *Engine) auth(action devicecred.Action) (*proto.DeviceAuth, error) {
 
 func mapCenterError(err error) (string, string) {
 	if overlayCode(err) == proto.OverlayError_CODE_SESSION_SUPERSEDED {
-		return "session_superseded", "该设备已在其他位置登录，会话已被替换"
+		return "session_superseded", "this device signed in elsewhere; the session was replaced"
 	}
 	var ce *center.Error
 	if errors.As(err, &ce) {
 		switch ce.Code {
 		case "CODE_INVALID_CREDENTIALS":
-			return "invalid_credentials", "用户名或密码错误"
+			return "invalid_credentials", "incorrect username or password"
 		case "CODE_ACCOUNT_LOCKED":
-			return "account_locked", "尝试次数过多，请稍后重试"
+			return "account_locked", "too many attempts; try again later"
 		case "CODE_RATE_LIMITED":
-			return "rate_limited", "请求过于频繁，请稍后重试"
+			return "rate_limited", "too many requests; try again later"
 		case "CODE_CREDENTIAL_EXPIRED":
-			return "credential_expired", "设备凭据已过期，请重新绑定"
+			return "credential_expired", "device credential expired; bind again"
 		case "CODE_DEVICE_REVOKED":
-			return "device_revoked", "设备已被吊销"
+			return "device_revoked", "device has been revoked"
 		case "CODE_UNAUTHORIZED":
-			return "unauthorized", "设备未授权或账号已禁用"
+			return "unauthorized", "device is not authorized or the account is disabled"
 		case "CODE_PASSWORD_CHANGE_REQUIRED":
-			return "password_change_required", "请先在浏览器控制台修改密码"
+			return "password_change_required", "change your password in the web console first"
 		case "CODE_INVALID_REQUEST":
 			return "invalid_request", ce.Message
 		default:
 			return "center_error", ce.Message
 		}
 	}
-	return "center_unreachable", fmt.Sprintf("无法连接中心：%v", err)
+	return "center_unreachable", fmt.Sprintf("cannot reach the center: %v", err)
 }
 
 // eventLogHandler mirrors engine logs to the local event stream for the UI.
