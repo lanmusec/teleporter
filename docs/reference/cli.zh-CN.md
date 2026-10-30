@@ -95,6 +95,7 @@ tporter-engine --control-stdio
 | `--helper-token-file` | — | helper 控制 token 文件 |
 | `--tun` | `tporter0` | 内置 capture 的 TUN 名 |
 | `--mtu` | `1350` | 内置 capture 的 MTU |
+| `--relay-only` | 关闭 | 禁用 DCUtR 直连，仅使用中继 |
 | `--log-level` | `info` | 日志级别 |
 | `--version` | — | 只输出版本号 |
 

@@ -17,6 +17,8 @@ import (
 
 	libp2pcrypto "github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 
 	"github.com/lanmusec/teleporter/gateway/internal/datapath"
 	proto "github.com/lanmusec/teleporter/proto"
@@ -94,13 +96,45 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		log.Info("site mesh virtual prefix NAT preflight passed")
 	}
 
-	gater := p2p.NewRelayOnlyGater()
+	gater := p2p.NewOverlayGater(cfg.Direct.Enabled)
+	directEnabled := cfg.EffectiveDirect()
+	if cfg.Direct.Enabled && !directEnabled {
+		log.Warn("direct data paths disabled under private network; set direct.psk_allowed to enable TCP hole punching")
+	}
+	gater.SetDirect(directEnabled)
+	gm := newGatewayMetrics()
+	punchEvents := make(chan peer.ID, 32)
+	var punchHook func(*holepunch.Event)
+	if directEnabled {
+		punchHook = func(evt *holepunch.Event) {
+			switch e := evt.Evt.(type) {
+			case *holepunch.StartHolePunchEvt:
+				gm.holePunch("start")
+			case *holepunch.EndHolePunchEvt:
+				if e.Success {
+					gm.holePunch("success")
+					select {
+					case punchEvents <- evt.Remote:
+					default:
+					}
+				} else {
+					gm.holePunch("failure")
+				}
+			case *holepunch.DirectDialEvt:
+				if !e.Success {
+					gm.holePunch("direct_dial_failure")
+				}
+			}
+		}
+	}
 	node, err := p2p.New(p2p.Options{
 		IdentityKeyPath:      cfg.IdentityKey,
 		ListenAddrs:          cfg.Listen,
 		PrivateNetworkKey:    cfg.PrivateNetworkKey,
 		Logger:               log,
 		EnableRelayTransport: true,
+		EnableHolePunching:   directEnabled,
+		HolePunchHook:        punchHook,
 		ConnectionGater:      gater,
 	})
 	if err != nil {
@@ -127,7 +161,7 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 		node:            node,
 		overlay:         overlay,
 		registry:        registry,
-		metrics:         newGatewayMetrics(),
+		metrics:         gm,
 		siteMeshVirtual: siteMeshVirtual,
 	}
 	g.relays = newRelayManager(cfg, node, registry, log)
@@ -166,15 +200,25 @@ func Run(ctx context.Context, cfg *Config, log *slog.Logger, connect []string) e
 	}
 	g.dp = dp
 	defer g.dp.Close()
-	g.sessions = newSessionManager(log, g.metrics, g.dp.Write, node.Host.ID(), g.centerPublicKey())
+	g.sessions = newSessionManager(log, g.metrics, g.dp.Write, node.Host.ID(), g.centerPublicKey(), directEnabled)
 	g.sessions.SetActiveSourcesHook(g.updateActiveSources)
 	defer g.sessions.Close()
 	if cfg.SiteMesh.Enabled {
 		g.sites = newSiteManager(ctx, log, g.metrics, node.Host, g.dp.Write, cfg.SiteMesh,
-			node.Host.ID(), cfg.TUN.MTU, gater)
+			node.Host.ID(), cfg.TUN.MTU, gater, directEnabled, cfg.Direct.MigrationCooldown.D())
 		defer g.sites.Close()
 		node.Host.SetStreamHandler(proto.SiteDataID, g.sites.OpenInbound)
 		defer node.Host.RemoveStreamHandler(proto.SiteDataID)
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case pid := <-punchEvents:
+					g.sites.RequestDirect(pid)
+				}
+			}
+		}()
 	}
 	go serveHealth(ctx, cfg.HealthListen, &g.ready, g.status, log)
 

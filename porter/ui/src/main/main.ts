@@ -302,13 +302,22 @@ function registerIPC(): void {
       autoStart: typeof requested.autoStart === 'boolean' ? requested.autoStart : settings.autoStart,
       closeToTray:
         typeof requested.closeToTray === 'boolean' ? requested.closeToTray : settings.closeToTray,
+      relayOnly: typeof requested.relayOnly === 'boolean' ? requested.relayOnly : settings.relayOnly,
     }
     const languageChanged = next.language !== settings.language
+    const relayOnlyChanged = next.relayOnly !== settings.relayOnly
     settings = next
     settingsStore.save(next)
     manager?.updateSettings(next)
     applyAutoStart(next.autoStart)
     if (languageChanged) tray?.setLanguage(next.language)
+    if (relayOnlyChanged && manager) {
+      try {
+        await manager.restart()
+      } catch (err) {
+        manager.addAppLog('warn', `engine restart after relay-only change failed: ${String(err)}`)
+      }
+    }
     return settings
   })
 

@@ -10,7 +10,9 @@ tgateway:
   identity_key: /var/lib/teleporter/tgateway.key
 
   # The gateway must advertise at least one listen address to the registry.
-  # Data traffic is still relay-only; block inbound UDP to this port if desired.
+  # Data prefers a DCUtR direct path when both peers support it and falls back
+  # to the relay. For direct QUIC, allow inbound UDP to this port; relay-only
+  # deployments can block it.
   listen:
     - /ip4/0.0.0.0/udp/4001/quic-v1
 
@@ -49,7 +51,8 @@ tgateway:
     max_stale: 0s
 
   # Optional LAN-to-LAN routing between gateways of the same network.
-  # Linux-only (kernel >= 5.8 for prefix NAT) and relay-only. Every LAN host's
+  # Linux-only (kernel >= 5.8 for prefix NAT). Data prefers a DCUtR direct path
+  # and falls back to the relay. Every LAN host's
   # default gateway must point at its local tgateway, or its router must have a
   # static route for the other sites' real/virtual wire prefixes. Overlapping
   # real prefixes are marked virtual by the center: applications use the
@@ -62,6 +65,15 @@ tgateway:
     min_backoff: 1s
     max_backoff: 30s
     queue_size: 256
+
+  # Opportunistic DCUtR direct data paths (client<->gateway and site mesh).
+  # Relay remains the mandatory fallback. With private_network_key, direct is
+  # disabled unless psk_allowed is true (TCP hole punching only). Direct paths
+  # reveal this gateway's public IP to peers.
+  direct:
+    enabled: true
+    psk_allowed: false
+    migration_cooldown: 30s
 
   state_cache: /var/lib/teleporter/tgateway-state.json
   # Prometheus metrics; keep these on loopback or firewall them.

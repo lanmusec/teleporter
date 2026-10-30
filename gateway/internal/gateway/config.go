@@ -34,6 +34,7 @@ type Config struct {
 	Sync     SyncConfig     `yaml:"sync"`
 	Policy   PolicyConfig   `yaml:"policy"`
 	SiteMesh SiteMeshConfig `yaml:"site_mesh"`
+	Direct   DirectConfig   `yaml:"direct"`
 
 	StateCache    string     `yaml:"state_cache"`
 	MetricsListen string     `yaml:"metrics_listen"`
@@ -78,6 +79,15 @@ type SiteMeshConfig struct {
 	QueueSize      int             `yaml:"queue_size"`
 }
 
+// DirectConfig enables opportunistic DCUtR direct data paths. Relay remains the
+// fallback. With a private-network PSK, QUIC is unavailable and direct mode is
+// disabled unless psk_allowed is explicitly set (TCP hole punching only).
+type DirectConfig struct {
+	Enabled           bool            `yaml:"enabled"`
+	PSKAllowed        bool            `yaml:"psk_allowed"`
+	MigrationCooldown config.Duration `yaml:"migration_cooldown"`
+}
+
 type file struct {
 	Tgateway Config `yaml:"tgateway"`
 }
@@ -104,6 +114,10 @@ func DefaultConfig() *Config {
 			MaxBackoff:     config.Duration(30 * time.Second),
 			QueueSize:      256,
 		},
+		Direct: DirectConfig{
+			Enabled:           true,
+			MigrationCooldown: config.Duration(30 * time.Second),
+		},
 		StateCache:    "/var/lib/teleporter/tgateway-state.json",
 		MetricsListen: "127.0.0.1:9102",
 		HealthListen:  "127.0.0.1:9103",
@@ -117,6 +131,19 @@ func LoadFile(path string) (*Config, error) {
 		return nil, err
 	}
 	return &f.Tgateway, nil
+}
+
+// EffectiveDirect reports whether DCUtR direct paths are enabled. A private
+// network PSK disables them unless psk_allowed is explicitly set because QUIC
+// is unavailable and only TCP hole punching remains.
+func (c *Config) EffectiveDirect() bool {
+	if !c.Direct.Enabled {
+		return false
+	}
+	if strings.TrimSpace(c.PrivateNetworkKey) != "" && !c.Direct.PSKAllowed {
+		return false
+	}
+	return true
 }
 
 func (c *Config) Validate() error {
@@ -193,6 +220,9 @@ func (c *Config) Validate() error {
 		if c.SiteMesh.QueueSize <= 0 || c.SiteMesh.QueueSize > 4096 {
 			return errors.New("site_mesh.queue_size: must be within [1,4096]")
 		}
+	}
+	if c.Direct.MigrationCooldown.D() < time.Second || c.Direct.MigrationCooldown.D() > 10*time.Minute {
+		return errors.New("direct.migration_cooldown: must be within [1s,10m]")
 	}
 	if strings.TrimSpace(c.StateCache) == "" {
 		return errors.New("state_cache: required")

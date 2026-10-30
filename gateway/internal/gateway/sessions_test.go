@@ -80,7 +80,7 @@ func newAuthFixture(t *testing.T) *authFixture {
 			}
 			return nil
 		},
-		gateway, pub,
+		gateway, pub, false,
 	)
 	f.mgr.SetActiveSourcesHook(func(addrs []netip.Addr) {
 		f.activeMu.Lock()
@@ -120,6 +120,51 @@ func (f *authFixture) stream(t *testing.T) (*testSessionStream, net.Conn) {
 	t.Helper()
 	server, client := net.Pipe()
 	return &testSessionStream{Conn: server, peerID: f.device, relayed: true}, client
+}
+
+func TestSessionOpenRejectsDirectWhenDisabled(t *testing.T) {
+	f := newAuthFixture(t)
+	stream, conn := f.stream(t)
+	defer conn.Close()
+	stream.relayed = false
+
+	f.mgr.open(stream)
+
+	_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if _, err := conn.Read(make([]byte, 1)); err == nil {
+		t.Fatal("direct stream was not rejected while direct mode is disabled")
+	}
+}
+
+func TestSessionOpenAcceptsDirectWhenEnabled(t *testing.T) {
+	f := newAuthFixture(t)
+	stream, conn := f.stream(t)
+	defer conn.Close()
+	stream.relayed = false
+	f.mgr.directEnabled = true
+	auth := f.auth(t, 7)
+	body, err := sessionauth.Encode(auth)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = overlaydata.WriteSessionFrame(conn, overlaydata.TypeSessionAuth, f.tag, body)
+	}()
+
+	f.mgr.open(stream)
+
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		f.mgr.mu.RLock()
+		session := f.mgr.byPeer[f.device]
+		f.mgr.mu.RUnlock()
+		if session != nil {
+			session.close("test")
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("direct session was not accepted")
 }
 
 func writeAuth(t *testing.T, conn net.Conn, tag [sessionauth.TagSize]byte, auth *proto.OverlaySessionAuthorization) {

@@ -794,6 +794,8 @@ tgateway:
   sync: {wait: 1s, retry_interval: 500ms}
   site_mesh:
     enabled: false
+  direct:
+    enabled: false
   state_cache: $dir/state.json
   metrics_listen: 127.0.0.1:9102
   health_listen: 127.0.0.1:9103

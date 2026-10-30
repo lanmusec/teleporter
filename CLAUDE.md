@@ -16,8 +16,10 @@ system DNS.
 - `AccessGrant` is the only authorization object for targets. Do not reintroduce
   the old `target` API/domain names. Grants are network-wide: every user joined
   to the network can access an enabled grant; do not add per-grant user lists.
-- Data transport is **relay-only** through `trelay`; do not add direct or
-  hole-punched data paths for v1.
+- Data transport prefers opportunistic DCUtR direct paths (client↔gateway and
+  site mesh) and always falls back to `trelay`. Direct is disabled by default
+  under a private-network PSK; relay-only remains available as a per-client and
+  per-gateway setting.
 - Production deploys the center (`tcenter` + PostgreSQL + console) and relay
   (`trelay`) on separate hosts with separate offline packages; keep their
   versions identical.
@@ -160,8 +162,9 @@ Put cross-component logic in `shared/`; do not reverse-import role packages.
 
 ## Known limitations
 
-- relay-only; no direct/hole-punched fallback, and a single relay is an
-  availability SPOF.
+- DCUtR direct paths are opportunistic: symmetric NAT/CGNAT deployments fall
+  back to relay, and a single relay remains an availability SPOF; direct paths
+  reveal peer public IPs.
 - No gateway HA, IPv6 overlay, L2 broadcast/multicast, or client-to-client access.
 - No IPv4 fragmentation; default MTU is 1350 and large packets rely on PMTUD.
 - `site_mesh`/virtual-prefix NAT requires Linux kernel >= 5.8 for the relevant

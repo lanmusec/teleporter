@@ -411,6 +411,10 @@ func (s *session) recoverCapture(failure dataPlaneFailure) error {
 				func(id peer.ID, state, lastErr string) {
 					s.e.reportGatewayState(id.String(), state, lastErr)
 				})
+			dp.direct = !s.e.settings.RelayOnly
+			dp.onGatewayPath = func(id peer.ID, path string) {
+				s.e.reportGatewayPath(id.String(), path)
+			}
 			dp.Start()
 			s.stateMu.Lock()
 			s.dp = dp

@@ -39,6 +39,12 @@ Linux 上 `safeStorage` 使用桌面 Secret Service（gnome-keyring）或 KWalle
 不会退回登录页。会话在线但某个网关的数据通道不可达时，首页显示“网关不可达”
 提示并标记受影响资源；engine 会独立重试该通道。
 
+## 数据路径
+
+数据先走 relay；网关启用直连时，客户端会机会式升级为 libp2p DCUtR 直连。打洞失败
+（例如对称 NAT/CGNAT）时继续使用 relay。设置 → 数据路径 → 仅使用中继 可禁用直连；
+直连会向网关和对端暴露本机公网 IP。
+
 ## 构建安装包
 
 ### Linux / macOS

@@ -68,13 +68,16 @@ conflict_prefixes/access_grants/unmappable_access_grants/revision）。
 | `tgateway_real_access_grants` | — | 启用真实访问的授权 `/32` 数 |
 | `tgateway_packets_in_total` / `tgateway_packets_out_total` | — | 客户端路径包数 |
 | `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | — | 客户端路径字节数 |
+| `tgateway_datapath_streams_total` | `plane`（`client`/`site`）、`path`（`direct`/`relay`） | 按路径统计的已接受数据流 |
+| `tgateway_holepunch_events_total` | `result`（`start`/`success`/`failure`/`direct_dial_failure`） | DCUtR 打洞事件 |
+| `tgateway_datapath_migrations_total` | `plane`、`result`（`success`/`failed`/`skipped`） | 直连迁移尝试 |
 
 ### 丢弃与错误
 
 | 指标 | 标签 | 含义 |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | 客户端路径丢包；原因包括 `stream_not_relayed`、`unbound_peer`、`malformed_packet`、`source_spoof`、`session_auth_missing`、`session_auth_invalid`、`session_tag_mismatch`、`session_auth_expired`、`session_vip_mismatch`、`destination_denied`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
-| `tgateway_site_drops_total` | `reason` | 站点路径丢弃；包括非 relayed、未知站点、超大/分片、模式不匹配、源伪造、目的不在本端、队列满等 |
+| `tgateway_drops_total` | `reason` | 客户端路径丢包；原因包括 `stream_direct_disabled`、`unbound_peer`、`malformed_packet`、`source_spoof`、`session_auth_missing`、`session_auth_invalid`、`session_tag_mismatch`、`session_auth_expired`、`session_vip_mismatch`、`destination_denied`、`malformed_return`、`no_session_for_vip`、`session_queue_full` |
+| `tgateway_site_drops_total` | `reason` | 站点路径丢弃；包括 `inbound_direct_disabled`、`inbound_stream_limit`、未知站点、超大/分片、模式不匹配、源伪造、目的不在本端、队列满等 |
 | `tgateway_datapath_apply_errors_total` | `stage` | 数据面应用失败；`validation`/`nft`/`route`/`other` |
 
 ### 站点互访

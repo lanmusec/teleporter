@@ -26,6 +26,9 @@ const (
 	gatewayQueueSize = 256
 	reconnectMin     = 500 * time.Millisecond
 	reconnectMax     = 10 * time.Second
+
+	directMigrationCooldown   = 30 * time.Second
+	directMigrationFailureCap = 3
 )
 
 type routeEntry struct {
@@ -79,8 +82,10 @@ type dataPlane struct {
 	authorizations map[peer.ID]*proto.OverlaySessionAuthorization
 	up             *atomic.Uint64
 	down           *atomic.Uint64
+	direct         bool
 	onRelay        func(peer.ID, string)
 	onGatewayState func(peer.ID, string, string)
+	onGatewayPath  func(peer.ID, string)
 
 	fatal     chan error
 	fatalOnce sync.Once
@@ -145,6 +150,10 @@ func (dp *dataPlane) makeGateways(routes []routeEntry, endpoints []gatewayEndpoi
 }
 
 func (dp *dataPlane) Start() {
+	if dp.direct {
+		dp.wg.Add(1)
+		go dp.watchDirect()
+	}
 	if dp.cap != nil {
 		dp.wg.Add(1)
 		go dp.readCapture()
@@ -158,6 +167,26 @@ func (dp *dataPlane) Start() {
 	for _, gs := range gateways {
 		dp.wg.Add(1)
 		go gs.run()
+	}
+}
+
+// watchDirect reacts to successful DCUtR upgrades by reconnecting the affected
+// gateway stream so it can use the new direct connection instead of the old
+// relayed one.
+func (dp *dataPlane) watchDirect() {
+	defer dp.wg.Done()
+	for {
+		select {
+		case <-dp.ctx.Done():
+			return
+		case pid := <-dp.tr.DirectEvents():
+			dp.mu.RLock()
+			gs := dp.gws[pid]
+			dp.mu.RUnlock()
+			if gs != nil {
+				gs.requestDirect()
+			}
+		}
 	}
 }
 
@@ -360,6 +389,12 @@ type gatewayStream struct {
 	lastState  string
 	lastErr    string
 
+	direct          bool
+	preferDirect    bool
+	fastRetry       bool
+	lastMigrate     time.Time
+	migrateFailures int
+
 	mu     sync.Mutex
 	active *streamConn
 }
@@ -380,6 +415,36 @@ func (gs *gatewayStream) setCandidates(candidates []relaysel.Candidate) {
 	gs.mu.Lock()
 	gs.candidates = append([]relaysel.Candidate(nil), candidates...)
 	gs.mu.Unlock()
+	select {
+	case gs.wake <- struct{}{}:
+	default:
+	}
+}
+
+// requestDirect reconnects the gateway stream after a successful DCUtR upgrade
+// so the new stream can use the direct connection. The relay stream is closed
+// only at migration time; a failed direct reconnect falls back to the relay.
+func (gs *gatewayStream) requestDirect() {
+	if !gs.dp.direct || gs.ctx.Err() != nil {
+		return
+	}
+	gs.mu.Lock()
+	if gs.direct || time.Since(gs.lastMigrate) < directMigrationCooldown ||
+		gs.migrateFailures >= directMigrationFailureCap {
+		gs.mu.Unlock()
+		return
+	}
+	gs.lastMigrate = time.Now()
+	gs.preferDirect = true
+	gs.fastRetry = true
+	sc := gs.active
+	gs.mu.Unlock()
+	gs.dp.log.Info("holepunch succeeded; reconnecting data stream for direct path",
+		"gateway", gs.id.String())
+	if sc != nil {
+		sc.close()
+		return
+	}
 	select {
 	case gs.wake <- struct{}{}:
 	default:
@@ -457,6 +522,7 @@ func (gs *gatewayStream) run() {
 	defer close(gs.done)
 	idx := 0
 	backoff := reconnectMin
+outer:
 	for {
 		gs.mu.Lock()
 		hasAuth := gs.auth != nil
@@ -513,8 +579,18 @@ func (gs *gatewayStream) run() {
 			err = sc.readLoop(gs)
 			gs.clearActive(sc)
 			sc.close()
+			gs.mu.Lock()
+			fast := gs.fastRetry
+			gs.fastRetry = false
+			gs.mu.Unlock()
 			if gs.ctx.Err() != nil {
 				return
+			}
+			if fast {
+				// The close was planned for a direct-path migration; keep the
+				// direct connection and retry the stream immediately.
+				backoff = reconnectMin
+				continue outer
 			}
 			gs.dp.log.Warn("overlay data stream ended", "gateway", gs.id.String(), "err", err)
 			// Drop any stale paths to the gateway so the next candidate is a
@@ -564,9 +640,13 @@ func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !p2p.IsRelayed(stream.Conn()) {
+	path := p2p.ConnPath(stream.Conn())
+	if path == p2p.PathUnknown || (path == p2p.PathDirect && !gs.dp.direct) {
 		_ = stream.Reset()
-		return nil, fmt.Errorf("overlay data connection to %s is not relayed", gs.id)
+		if path == p2p.PathDirect {
+			return nil, fmt.Errorf("overlay data connection to %s is direct but direct mode is disabled", gs.id)
+		}
+		return nil, fmt.Errorf("overlay data connection to %s has an unknown path", gs.id)
 	}
 	sc, err := newStreamConn(gs.dp, stream, tag, auth)
 	if err != nil {
@@ -580,8 +660,28 @@ func (gs *gatewayStream) open(cand relaysel.Candidate) (*streamConn, error) {
 		return nil, errors.New("gateway session authorization changed while opening the stream")
 	}
 	gs.active = sc
+	preferred := gs.preferDirect
+	gs.preferDirect = false
+	gs.direct = path == p2p.PathDirect
+	if gs.direct {
+		gs.migrateFailures = 0
+	} else if preferred {
+		gs.migrateFailures++
+	}
 	gs.mu.Unlock()
 	go sc.writeLoop()
+	if gs.dp.onGatewayPath != nil {
+		name := "relay"
+		if path == p2p.PathDirect {
+			name = "direct"
+		}
+		gs.dp.onGatewayPath(gs.id, name)
+	}
+	if path == p2p.PathDirect {
+		gs.dp.log.Info("overlay data path upgraded to direct", "gateway", gs.id.String())
+	} else if preferred {
+		gs.dp.log.Warn("holepunch upgrade fell back to relay", "gateway", gs.id.String())
+	}
 	// A data-plane shutdown must not wait for a healthy gateway stream to end
 	// on its own; close it so readLoop can return promptly.
 	go func() {

@@ -107,9 +107,10 @@
 | `8443/tcp` | 控制台 | 默认 loopback；公网需 TLS + 访问控制 |
 | `9102/9103/tcp` | tgateway 指标/健康 | loopback 或防火墙限制 |
 
-tgateway 的 libp2p 监听端口只用于注册与保活，数据面强制走 relay；可以在防火墙上
-关闭该 UDP 端口的入站。trelay 是数据面可用性单点，单 relay 部署需要额外的进程/
-主机监控。
+tgateway 的 libp2p 监听端口用于注册与保活；DCUtR 成功时也承载直连数据。启用直连
+需在防火墙放行该 UDP 端口的入站；设置 `direct.enabled: false` 可强制 relay-only 并
+关闭入站。直连会向对端暴露公网 IP。trelay 是数据面可用性单点，单 relay 部署需要
+额外的进程/主机监控。
 
 ## 审计
 

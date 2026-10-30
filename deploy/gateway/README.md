@@ -4,7 +4,8 @@
 
 `tgateway` is an L3 overlay gateway on Linux: it obtains the virtual mappings of
 real prefixes from `tcenter`, reserves a relay from `trelay`, and clients access
-the LAN behind the gateway through relay-only data streams.
+the LAN behind the gateway over relay-first data streams that may upgrade to a
+DCUtR direct connection.
 
 ## Prerequisites
 
@@ -67,17 +68,19 @@ See `tgateway.example.yaml`. Key fields:
 - `site_mesh.enabled`: enables real-address LAN access between sites in the same
   network (disabled by default)
 
-The gateway keeps one libp2p listen address for registration and Node keepalive,
-but the data plane unconditionally requires `/p2p-circuit` (relay-only); you can
-close that UDP port to the public network in the firewall/security group.
+The gateway keeps one libp2p listen address for registration and Node keepalive.
+For DCUtR direct data, allow inbound UDP on that port; for relay-only privacy,
+set `direct.enabled: false` and close it to the public network in the
+firewall/security group.
 
 ## Multi-site LAN access (Phase C/D)
 
 Multiple gateways can register with the same overlay network; each gateway's
 PeerID is its site ID. With `site_mesh.enabled: true`, the gateway advertises
-`site-mesh-v1` and establishes one `/p2p-circuit` data stream through `trelay`
-to each remote site according to the center's site table; there are no direct
-connections and no hole punching.
+`site-mesh-v1` and establishes one relayed data stream through `trelay` to each
+remote site according to the center's site table; when both sides enable direct
+paths, DCUtR may upgrade the site stream to a direct connection, otherwise it
+stays on the relay.
 
 Prerequisites and boundaries:
 

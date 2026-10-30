@@ -29,6 +29,7 @@ func main() {
 		helperSocket    string
 		helperTokenFile string
 		logLevel        string
+		relayOnly       bool
 		showVersion     bool
 	)
 	flag.StringVar(&controlEndpoint, "control", "", "control endpoint (UDS path or \\\\.\\pipe\\name)")
@@ -38,6 +39,7 @@ func main() {
 	flag.StringVar(&helperTokenFile, "helper-token-file", "", "file containing the net-helper control token")
 	flag.StringVar(&tunName, "tun", "tporter0", "capture TUN interface name")
 	flag.IntVar(&mtu, "mtu", 1350, "capture MTU")
+	flag.BoolVar(&relayOnly, "relay-only", false, "disable DCUtR direct data paths and use only the relay")
 	flag.StringVar(&logLevel, "log-level", "info", "log level: debug|info|warn|error")
 	flag.BoolVar(&showVersion, "version", false, "print version")
 	flag.Parse()
@@ -94,6 +96,7 @@ func main() {
 		MTU:           mtu,
 		HelperSocket:  helperSocket,
 		HelperToken:   helperToken,
+		RelayOnly:     relayOnly,
 	}, logger)
 	if err != nil {
 		logger.Error("engine init failed", "err", err)

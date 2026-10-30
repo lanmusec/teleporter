@@ -72,6 +72,16 @@ export default function HomePage({
       .map((gateway) => gateway.network_uid),
   )
   const gatewayDown = online && unreachableGateways.length > 0
+  const gatewayPaths = (status.gateway_states ?? [])
+    .map((state) => state.path)
+    .filter((path): path is 'direct' | 'relay' => path === 'direct' || path === 'relay')
+  const directPaths = gatewayPaths.filter((path) => path === 'direct').length
+  const dataPath =
+    directPaths > 0
+      ? t('home.pathDirect', { direct: directPaths, total: gatewayPaths.length })
+      : gatewayPaths.length > 0
+        ? t('home.pathRelay')
+        : '—'
 
   const [now, setNow] = useState(() => Date.now())
   const [cancelling, setCancelling] = useState(false)
@@ -139,6 +149,10 @@ export default function HomePage({
               <div className="conn-meta">
                 <span className="kicker">{t('settings.capture')}</span>
                 <span className="conn-meta__value mono">{capture}</span>
+              </div>
+              <div className="conn-meta">
+                <span className="kicker">{t('home.dataPath')}</span>
+                <span className="conn-meta__value">{dataPath}</span>
               </div>
             </div>
           </div>

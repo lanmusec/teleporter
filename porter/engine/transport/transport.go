@@ -14,6 +14,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	libp2pprotocol "github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/protocol/holepunch"
 
 	"github.com/lanmusec/teleporter/shared/p2p"
 )
@@ -21,30 +22,61 @@ import (
 const dialTimeout = 10 * time.Second
 
 type Client struct {
-	node *p2p.Node
+	node         *p2p.Node
+	directEvents chan peer.ID
+}
+
+// Options configures the PC-side libp2p host.
+type Options struct {
+	Gater         connmgr.ConnectionGater
+	Direct        bool
+	HolePunchHook func(*holepunch.Event)
 }
 
 func New(priv crypto.PrivKey, log *slog.Logger) (*Client, error) {
-	return NewWithGater(priv, nil, log)
+	return NewWithOptions(priv, log, Options{})
 }
 
-// NewWithGater creates the client host with a relay-only connection gater.
-// Hole punching is intentionally disabled for overlay v1.
+// NewWithGater creates a relay-only client host (compatibility wrapper).
 func NewWithGater(priv crypto.PrivKey, gater connmgr.ConnectionGater, log *slog.Logger) (*Client, error) {
+	return NewWithOptions(priv, log, Options{Gater: gater})
+}
+
+func NewWithOptions(priv crypto.PrivKey, log *slog.Logger, opts Options) (*Client, error) {
 	if priv == nil {
 		return nil, errors.New("transport: device key is required")
+	}
+	directEvents := make(chan peer.ID, 16)
+	var holePunchHook func(*holepunch.Event)
+	if opts.Direct {
+		holePunchHook = func(evt *holepunch.Event) {
+			if opts.HolePunchHook != nil {
+				opts.HolePunchHook(evt)
+			}
+			if end, ok := evt.Evt.(*holepunch.EndHolePunchEvt); ok && end.Success {
+				select {
+				case directEvents <- evt.Remote:
+				default:
+				}
+			}
+		}
 	}
 	node, err := p2p.New(p2p.Options{
 		IdentityKey:          priv,
 		Logger:               log,
 		EnableRelayTransport: true,
-		ConnectionGater:      gater,
+		EnableHolePunching:   opts.Direct,
+		HolePunchHook:        holePunchHook,
+		ConnectionGater:      opts.Gater,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("transport: %w", err)
 	}
-	return &Client{node: node}, nil
+	return &Client{node: node, directEvents: directEvents}, nil
 }
+
+// DirectEvents reports successful DCUtR upgrades for peers.
+func (c *Client) DirectEvents() <-chan peer.ID { return c.directEvents }
 
 func (c *Client) Host() host.Host { return c.node.Host }
 func (c *Client) PeerID() peer.ID { return c.node.Host.ID() }

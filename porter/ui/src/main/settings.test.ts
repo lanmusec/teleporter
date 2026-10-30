@@ -28,6 +28,7 @@ describe('SettingsStore', () => {
       deviceName: 'laptop',
       autoStart: true,
       closeToTray: false,
+      relayOnly: false,
     })
     expect('socksListen' in loaded).toBe(false)
     fs.rmSync(dir, { recursive: true, force: true })

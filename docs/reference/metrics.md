@@ -64,13 +64,16 @@ Note: if `overlay.online_clients` appears in the endpoint, it represents the sna
 | `tgateway_real_access_grants` | — | Number of grant `/32`s with real access enabled |
 | `tgateway_packets_in_total` / `tgateway_packets_out_total` | — | Packet counts on the client path |
 | `tgateway_bytes_in_total` / `tgateway_bytes_out_total` | — | Byte counts on the client path |
+| `tgateway_datapath_streams_total` | `plane` (`client`/`site`), `path` (`direct`/`relay`) | Accepted overlay data streams by path |
+| `tgateway_holepunch_events_total` | `result` (`start`/`success`/`failure`/`direct_dial_failure`) | DCUtR hole-punch events |
+| `tgateway_datapath_migrations_total` | `plane`, `result` (`success`/`failed`/`skipped`) | Direct-path migration attempts |
 
 ### Drops and errors
 
 | Metric | Labels | Meaning |
 | --- | --- | --- |
-| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_not_relayed`, `unbound_peer`, `malformed_packet`, `source_spoof`, `session_auth_missing`, `session_auth_invalid`, `session_tag_mismatch`, `session_auth_expired`, `session_vip_mismatch`, `destination_denied`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
-| `tgateway_site_drops_total` | `reason` | Site-path drops; includes non-relayed, unknown site, oversized/fragmented, mode mismatch, source spoofing, destination not local, queue full, and others |
+| `tgateway_drops_total` | `reason` | Client-path drops; reasons include `stream_direct_disabled`, `unbound_peer`, `malformed_packet`, `source_spoof`, `session_auth_missing`, `session_auth_invalid`, `session_tag_mismatch`, `session_auth_expired`, `session_vip_mismatch`, `destination_denied`, `malformed_return`, `no_session_for_vip`, `session_queue_full` |
+| `tgateway_site_drops_total` | `reason` | Site-path drops; includes `inbound_direct_disabled`, `inbound_stream_limit`, unknown site, oversized/fragmented, mode mismatch, source spoofing, destination not local, queue full, and others |
 | `tgateway_datapath_apply_errors_total` | `stage` | Data-plane application failures; `validation`/`nft`/`route`/`other` |
 
 ### Site mesh

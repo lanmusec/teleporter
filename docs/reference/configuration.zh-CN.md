@@ -163,6 +163,10 @@ tgateway:
     min_backoff: 1s
     max_backoff: 30s
     queue_size: 256
+  direct:
+    enabled: true
+    psk_allowed: false
+    migration_cooldown: 30s
   state_cache: /var/lib/teleporter/tgateway-state.json
   metrics_listen: 127.0.0.1:9102
   health_listen: 127.0.0.1:9103
@@ -174,7 +178,7 @@ tgateway:
 | --- | --- | --- |
 | `enroll_token` | 空 | 一次性网关邀请；首次入网后由 `known_peers` 接管 |
 | `identity_key` | 无 | 必需；网关身份 |
-| `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | 注册/保活监听；数据面仍强制走 relay |
+| `listen` | `[/ip4/0.0.0.0/udp/4001/quic-v1]` | 注册/保活监听；数据先走 relay，可升级为 DCUtR 直连（直连 QUIC 需放行该 UDP 入站） |
 | `private_network_key` | 无 | 可选 PSK |
 | `tcenter_endpoints` | 无 | 必需；必须包含 `/p2p/<center-peer-id>` |
 | `region` | 空 | 站点显示名；不是唯一标识 |
@@ -195,6 +199,9 @@ tgateway:
 | `site_mesh.connect_timeout` | `10s` | 站点流连接超时 |
 | `site_mesh.min_backoff` / `max_backoff` | `1s` / `30s` | 重连退避 |
 | `site_mesh.queue_size` | `256` | 每站点队列长度，范围 1–4096 |
+| `direct.enabled` | `true` | 启用客户端/site mesh 的机会式 DCUtR 直连；`false` 恢复 relay-only |
+| `direct.psk_allowed` | `false` | 配置 `private_network_key` 时，直连默认关闭；仅当此项为 true 才允许（仅 TCP 打洞） |
+| `direct.migration_cooldown` | `30s` | 直连迁移的最小间隔，范围 1s–10m |
 | `state_cache` | `/var/lib/teleporter/tgateway-state.json` | 状态缓存路径；锁文件与 datapath journal 基于该路径 |
 | `metrics_listen` | `127.0.0.1:9102` | 指标；空表示禁用 |
 | `health_listen` | `127.0.0.1:9103` | `/healthz`、`/readyz`、`/status`；空表示禁用 |
@@ -202,6 +209,7 @@ tgateway:
 
 补充：
 
+- 直连会向对端暴露公网 IP；需要严格 relay-only 隐私的部署应设置 `direct.enabled: false` 或使用客户端 relay-only 开关。
 - `real_prefixes` 不能与 overlay 地址池重叠；中心也会拒绝与地址池冲突的前缀。
 - 使用 nftables prefix NAT 的场景（虚拟前缀、`site_mesh`）需要内核 ≥ 5.8；当前
   显式预检只在 `site_mesh` 启用时执行，其他虚拟地址部署也应先验证 nft 支持。

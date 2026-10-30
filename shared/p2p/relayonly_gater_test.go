@@ -41,4 +41,16 @@ func TestRelayOnlyGater(t *testing.T) {
 	if !g.InterceptSecured(network.DirInbound, peer.ID("client"), connAddrs{local: direct, remote: direct}) {
 		t.Fatal("direct inbound connection from a non-gateway should be allowed")
 	}
+
+	g.SetDirect(true)
+	if !g.InterceptAddrDial(gateway, direct) {
+		t.Fatal("direct gateway address should be allowed in direct mode")
+	}
+	if !g.InterceptSecured(network.DirInbound, gateway, connAddrs{local: direct, remote: direct}) {
+		t.Fatal("direct inbound connection from a gateway should be allowed in direct mode")
+	}
+	g.SetDirect(false)
+	if g.InterceptAddrDial(gateway, direct) {
+		t.Fatal("direct gateway address should be denied after returning to relay-only")
+	}
 }

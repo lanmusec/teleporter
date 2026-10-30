@@ -119,6 +119,26 @@ tgateway:
 	}
 }
 
+func TestEffectiveDirectPSK(t *testing.T) {
+	cfg := DefaultConfig()
+	if !cfg.EffectiveDirect() {
+		t.Fatal("direct should be enabled by default")
+	}
+	cfg.Direct.Enabled = false
+	if cfg.EffectiveDirect() {
+		t.Fatal("direct should be disabled when direct.enabled is false")
+	}
+	cfg.Direct.Enabled = true
+	cfg.PrivateNetworkKey = "/tmp/psk.key"
+	if cfg.EffectiveDirect() {
+		t.Fatal("direct should be disabled under a private network by default")
+	}
+	cfg.Direct.PSKAllowed = true
+	if !cfg.EffectiveDirect() {
+		t.Fatal("direct should be allowed with psk_allowed")
+	}
+}
+
 func writeFile(path, body string) error {
 	return os.WriteFile(path, []byte(body), 0o600)
 }

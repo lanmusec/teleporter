@@ -358,6 +358,8 @@ tgateway:
   tun: {name: tpgwbad, mtu: $MTU}
   relay: {max_reservations: 1, discovery_interval: 5s, health_interval: 2s}
   sync: {wait: 1s, retry_interval: 500ms}
+  direct:
+    enabled: false
   state_cache: $state
   metrics_listen: 127.0.0.1:$BAD_GW_METRICS_PORT
   health_listen: 127.0.0.1:$BAD_GW_HEALTH_PORT
@@ -509,6 +511,8 @@ tgateway:
   tun: {name: tpgw0, mtu: $MTU}
   relay: {max_reservations: 2, discovery_interval: 5s, health_interval: 2s}
   sync: {wait: 1s, retry_interval: 500ms}
+  direct:
+    enabled: false
   state_cache: $GW_STATE
   metrics_listen: 127.0.0.1:$GW_METRICS_PORT
   health_listen: 127.0.0.1:$GW_HEALTH_PORT
