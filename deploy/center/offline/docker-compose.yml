@@ -12,6 +12,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    restart: unless-stopped
 
   # Optional HA session/rate-limit store. Center-only; start with
   # `docker compose --profile ha up -d redis` when session_backend: redis.
